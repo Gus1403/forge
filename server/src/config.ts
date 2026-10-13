@@ -6,7 +6,8 @@ export interface BoardConfig { id: string; name: string; columns: string[]; defa
 export interface AgentConfig { label: string; process: string; models: string[]; homesGlob: string; homeEnv: string; launch: string; readyPattern?: string }
 export interface Config {
   listen: { host: string; port: number };
-  auth: { mode: 'none' | 'cloudflare-access'; teamDomain?: string; audience?: string; allowEmails?: string[]; certsUrl?: string; publicOrigin?: string };
+  auth: { mode: 'none' | 'cloudflare-access'; teamDomain?: string; audience?: string; allowEmails?: string[]; allowServiceTokens?: string[]; certsUrl?: string; publicOrigin?: string };
+  push?: { vapidFile?: string; subject?: string };
   boards: BoardConfig[];
   routines?: { id: string; name: string; cadence: string; days?: string[] }[];
   agents: Record<string, AgentConfig>;
@@ -31,7 +32,7 @@ export function validate(config: Config): Config {
   if (config.listen.host !== '127.0.0.1' && config.listen.host !== '::1') throw new Error('Forja only listens on loopback');
   if (config.auth.mode === 'none' && process.env.FORJA_ALLOW_NO_AUTH !== '1') throw new Error('Unauthenticated mode requires FORJA_ALLOW_NO_AUTH=1');
   if (!config.boards?.length || !config.agents) throw new Error('Missing boards or agents');
-  if (config.auth.mode === 'cloudflare-access' && (!config.auth.teamDomain || !config.auth.audience || !config.auth.allowEmails?.length)) throw new Error('Incomplete Cloudflare Access configuration');
+  if (config.auth.mode === 'cloudflare-access' && (!config.auth.teamDomain || !config.auth.audience || (!config.auth.allowEmails?.length && !config.auth.allowServiceTokens?.length))) throw new Error('Incomplete Cloudflare Access configuration');
   return config;
 }
 export async function loadConfig(): Promise<Config> {

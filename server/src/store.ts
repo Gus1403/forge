@@ -3,17 +3,19 @@ import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { statePath } from './config.js';
 import type { StoredCard } from './types.js';
+import type { PushSubscriptionRecord } from './push.js';
 
 export class Store {
   cards: Record<string, StoredCard> = Object.create(null);
   answers: { card: string; questionId: string; text: string; answeredAt: string }[] = [];
+  subscriptions: PushSubscriptionRecord[] = [];
   routineDay = '';
   private path: string;
   private pending: Promise<void> = Promise.resolve();
   constructor(path = statePath()) { this.path = path; }
-  async load() { try { const data = JSON.parse(await readFile(this.path, 'utf8')); this.cards = Object.assign(Object.create(null), data.cards || {}); this.answers = data.answers || []; this.routineDay = data.routineDay || ''; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } }
+  async load() { try { const data = JSON.parse(await readFile(this.path, 'utf8')); this.cards = Object.assign(Object.create(null), data.cards || {}); this.answers = data.answers || []; this.subscriptions = Array.isArray(data.subscriptions) ? data.subscriptions.slice(-20) : []; this.routineDay = data.routineDay || ''; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } }
   save() {
-    const data = JSON.stringify({ cards: this.cards, answers: this.answers, routineDay: this.routineDay });
+    const data = JSON.stringify({ cards: this.cards, answers: this.answers, subscriptions: this.subscriptions, routineDay: this.routineDay });
     this.pending = this.pending.catch(() => {}).then(async () => {
       await mkdir(dirname(this.path), { recursive: true });
       const tmp = `${this.path}.${randomUUID()}.tmp`;
