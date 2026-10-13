@@ -17,6 +17,7 @@ export interface Config {
   sessionCwd?: string;
   webDist?: string;
   answerPrefix?: string;
+  toolName?: string;
   tmuxArgs?: string[];
   agentSocket?: string;
 }

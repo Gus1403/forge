@@ -35,7 +35,7 @@ export class BoardService {
   private answeredAt = new Map<string, number>();
   private refreshPromise: Promise<State> | null = null;
   constructor(public config: Config, public store: Store) {
-    this.state = { boards: config.boards.map(({ id, name, columns, routines }) => ({ id, name, columns, ...(routines ? { routines } : {}) })), cards: [], others: [], tool: { name: 'forja' }, now: iso() };
+    this.state = { boards: config.boards.map(({ id, name, columns, routines }) => ({ id, name, columns, ...(routines ? { routines } : {}) })), cards: [], others: [], tool: { name: config.toolName || 'Forja' }, now: iso() };
   }
   pane(id: string) { return this.paneByCard.get(id); }
   card(id: string) { return this.state.cards.find(card => card.id === id); }
