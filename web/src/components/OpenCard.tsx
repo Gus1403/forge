@@ -58,7 +58,7 @@ export function OpenCard({ card: c, cards, boards, agents, phone, touch, backHre
           {c.question && <QuestionBox card={c} toast={toast} upsert={upsert} />}
           {hasTerminal ? (
             <>
-              <TerminalView cardId={c.id} title={c.title} touch={touch} fitHeight={!phone} />
+              <TerminalView key={c.sessionId} cardId={c.id} title={c.title} touch={touch} fitHeight={!phone} />
               <div className="dock">
                 {phone && (
                   <div className="keys" role="group" aria-label={m.terminalKeys}>
@@ -175,7 +175,7 @@ export function OpenCard({ card: c, cards, boards, agents, phone, touch, backHre
               <div className={cx('v', c.need && `why-${c.need}`)}>{c.needReason}</div>
             </>
           )}
-          {c.resultUrl && (
+          {c.resultUrl && (() => { try { return ['http:', 'https:'].includes(new URL(c.resultUrl).protocol); } catch { return false; } })() && (
             <a className="btn sm result" href={c.resultUrl} target="_blank" rel="noreferrer">
               {m.todayResult}
               <ExternalLink size={14} />
@@ -205,12 +205,12 @@ function QuestionBox({ card: c, toast, upsert }: { card: Card; toast: (t: string
   const q = c.question!;
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
-  const answer = async (value: string) => {
+  const answer = async (value: string, affirm = false) => {
     const v = value.trim();
     if (!v || busy) return;
     setBusy(true);
     try {
-      upsert(await api.answer(c.id, q.id, v));
+      upsert(await api.answer(c.id, q.id, v, affirm));
       toast(m.answerSent(c.title));
     } catch (err) {
       setBusy(false);
@@ -229,7 +229,7 @@ function QuestionBox({ card: c, toast, upsert }: { card: Card; toast: (t: string
           void answer(text);
         }}
       >
-        <button type="button" className="btn sm" disabled={busy} onClick={() => void answer(m.yes)}>
+        <button type="button" className="btn sm" disabled={busy} onClick={() => void answer(m.yes, true)}>
           {m.yes}
         </button>
         <button type="button" className="btn sm" disabled={busy} onClick={() => void answer(m.no)}>

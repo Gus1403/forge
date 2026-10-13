@@ -7,6 +7,9 @@ export class ApiError extends Error {
 }
 
 let onUnauthorized: () => void = () => {};
+const sessionIds = new Map<string, string>();
+function rememberSessions(state: State) { for (const card of state.cards) if (card.sessionId) sessionIds.set(card.id, card.sessionId); }
+export function sessionIdFor(cardId: string) { return sessionIds.get(cardId); }
 export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn;
 }
@@ -43,12 +46,19 @@ async function call(path: string, init: RequestInit): Promise<Response> {
 
 async function request<T>(method: string, path: string, body?: unknown, raw?: Blob): Promise<T> {
   const init: RequestInit = { method, credentials: 'same-origin' };
+  const cardId = path.match(/^\/api\/cards\/([^/]+)/)?.[1];
   if (raw) {
     init.body = raw;
     init.headers = { 'Content-Type': raw.type || 'audio/webm' };
   } else if (body !== undefined) {
     init.body = JSON.stringify(body);
     init.headers = { 'Content-Type': 'application/json' };
+  } else if (method !== 'GET' && method !== 'HEAD') {
+    init.headers = { 'Content-Type': 'application/json' };
+  }
+  if (cardId && method !== 'GET' && method !== 'HEAD') {
+    const sessionId = sessionIdFor(decodeURIComponent(cardId));
+    if (sessionId) init.headers = { ...init.headers, 'X-Forja-Session-Id': sessionId };
   }
   const res = await call(path, init);
   if (res.status === 401) {
@@ -63,7 +73,7 @@ async function request<T>(method: string, path: string, body?: unknown, raw?: Bl
 const card = (id: string) => `/api/cards/${encodeURIComponent(id)}`;
 
 export const api = {
-  state: () => request<State>('GET', '/api/state'),
+  state: async () => { const state = await request<State>('GET', '/api/state'); rememberSessions(state); return state; },
   options: () => request<Options>('GET', '/api/options'),
   patchCard: (id: string, patch: Partial<Pick<Card, 'board' | 'column' | 'work' | 'touches' | 'need' | 'needReason' | 'title'>>) =>
     request<Card>('PATCH', card(id), patch),
@@ -71,7 +81,7 @@ export const api = {
   deleteNote: (id: string) => request<void>('DELETE', card(id)),
   send: (id: string, text: string) => request<{ ok: true }>('POST', `${card(id)}/send`, { text }),
   key: (id: string, key: KeyName) => request<{ ok: true }>('POST', `${card(id)}/key`, { key }),
-  answer: (id: string, questionId: string, text: string) => request<Card>('POST', `${card(id)}/answer`, { questionId, text }),
+  answer: (id: string, questionId: string, text: string, affirm = false) => request<Card>('POST', `${card(id)}/answer`, { questionId, text, affirm }),
   createSession: (body: { name: string; task: string; agent: string; model: string; account: string; board: string; fromNote?: string }) =>
     request<Card>('POST', '/api/sessions', body),
   transcribe: (audio: Blob) => request<{ text: string }>('POST', '/api/transcribe', undefined, audio),
@@ -106,7 +116,7 @@ export async function events(signal: AbortSignal, onState: (state: State) => voi
         if (line.startsWith('event:')) event = line.slice(6).trim();
         else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
       }
-      if (event === 'state' && data.length) onState(JSON.parse(data.join('\n')) as State);
+      if (event === 'state' && data.length) { const state = JSON.parse(data.join('\n')) as State; rememberSessions(state); onState(state); }
     }
   }
 }

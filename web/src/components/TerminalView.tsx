@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { m } from '../messages';
+import { sessionIdFor } from '../api';
 
 const FONT = '"Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
 const MIN_FONT = 7;
@@ -84,7 +85,8 @@ export function TerminalView({ cardId, title, touch, fitHeight }: { cardId: stri
     const connect = () => {
       if (disposed) return;
       const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
-      const sock = new WebSocket(`${proto}://${window.location.host}/ws/term?card=${encodeURIComponent(cardId)}`);
+      const sessionId = sessionIdFor(cardId);
+      const sock = new WebSocket(`${proto}://${window.location.host}/ws/term?card=${encodeURIComponent(cardId)}${sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : ''}`);
       sock.binaryType = 'arraybuffer';
       ws = sock;
       sock.onopen = () => {
