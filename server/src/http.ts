@@ -48,7 +48,7 @@ function sendUpgradeError(socket: import('node:stream').Duplex, status: number) 
 export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, push?: PushService) {
   const auth = new Auth(board.config, keySource);
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
-  const clients = new Map<ServerResponse, { stable: string; timer?: NodeJS.Timeout }>();
+  const clients = new Map<ServerResponse, { stable: string; timer?: { timer?: NodeJS.Timeout } }>();
   const terminals = new Map<import('ws').WebSocket, string>();
   const server = createServer(async (req, res) => {
     const start = Date.now(); let path = '/'; let emailHash = '-';
