@@ -1,29 +1,68 @@
 import pty from 'node-pty';
 import type WebSocket from 'ws';
 import { tmuxArgs } from './config.js';
-import { exactSessionTarget, enqueuePane } from './tmux.js';
+import { exactSessionTarget, enqueuePane, tmux } from './tmux.js';
 import type { BoardService } from './cards.js';
 
-export function bridge(board: BoardService, id: string, ws: WebSocket) {
+const clamp = (value: number, lower: number, upper: number) => Math.max(lower, Math.min(upper, Math.trunc(value)));
+export async function bridge(board: BoardService, id: string, ws: WebSocket, fit = false, requested?: { cols: number; rows: number }) {
+  let closed = false;
+  let terminal: pty.IPty | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  const earlyFrames: string[] = [];
+  let handleFrame: ((data: string) => void) | undefined;
+  const stop = () => { closed = true; if (timer) clearInterval(timer); terminal?.kill(); };
+  ws.on('close', stop);
+  ws.on('error', stop);
+  ws.on('message', data => { const raw = data.toString(); if (handleFrame) handleFrame(raw); else earlyFrames.push(raw); });
   const pane = board.pane(id);
   if (!pane) { ws.send(JSON.stringify({ type: 'exit' })); ws.close(); return; }
-  const cols = pane.cols, rows = pane.rows;
+  const statusOption = (await tmux(board.config, ['show-option', '-qv', '-t', exactSessionTarget(pane.session), 'status']).catch(() => 'on')).trim();
+  if (closed || ws.readyState !== ws.OPEN) return;
+  const statusRows = statusOption === 'off' ? 0 : /^\d+$/.test(statusOption) ? Number(statusOption) : 1;
+  const cols = fit && requested ? clamp(requested.cols, 20, 300) : pane.cols;
+  const rows = fit && requested ? clamp(requested.rows, 5, 120) : pane.rows + statusRows;
   const sessionId = pane.sessionId;
   ws.send(JSON.stringify({ type: 'size', cols, rows }));
-  const terminal = pty.spawn('tmux', [...tmuxArgs(board.config), 'attach-session', '-f', 'ignore-size', '-t', exactSessionTarget(pane.session)], { cols, rows, name: 'xterm-256color', cwd: process.cwd(), env: process.env as Record<string, string> });
-  terminal.onData(data => { if (ws.readyState === ws.OPEN) ws.send(Buffer.from(data), { binary: true }); });
-  terminal.onExit(() => { if (ws.readyState === ws.OPEN) { ws.send(JSON.stringify({ type: 'exit' })); ws.close(); } });
-  ws.on('message', data => {
-    try { const frame = JSON.parse(data.toString()); if (frame.type === 'input' && typeof frame.data === 'string' && board.pane(id)?.sessionId === sessionId) void enqueuePane(pane.id, async () => { terminal.write(frame.data); }); }
+  const attached = pty.spawn('tmux', [...tmuxArgs(board.config), 'attach-session', ...(fit ? [] : ['-f', 'ignore-size']), '-t', exactSessionTarget(pane.session)], { cols, rows, name: 'xterm-256color', cwd: process.cwd(), env: process.env as Record<string, string> });
+  terminal = attached;
+  attached.onData(data => { if (ws.readyState === ws.OPEN) ws.send(Buffer.from(data), { binary: true }); });
+  attached.onExit(() => { if (ws.readyState === ws.OPEN) { ws.send(JSON.stringify({ type: 'exit' })); ws.close(); } });
+  let lastResize = 0;
+  handleFrame = data => {
+    try { const frame = JSON.parse(data); if (frame.type === 'input' && typeof frame.data === 'string' && board.pane(id)?.sessionId === sessionId) void enqueuePane(pane.id, async () => { attached.write(frame.data); }); }
     catch { /* Ignore malformed input frames. */ }
-  });
+    try {
+      const frame = JSON.parse(data);
+      if (fit && frame.type === 'resize' && Number.isFinite(frame.cols) && Number.isFinite(frame.rows) && board.pane(id)?.sessionId === sessionId && Date.now() - lastResize >= 250) {
+        lastResize = Date.now(); attached.resize(clamp(frame.cols, 20, 300), clamp(frame.rows, 5, 120));
+      }
+    } catch { /* Ignore malformed resize frames. */ }
+  };
+  for (const frame of earlyFrames) handleFrame(frame);
+  earlyFrames.length = 0;
   let lastSize = `${cols}x${rows}`;
-  const timer = setInterval(() => {
+  let checking = false;
+  if (closed) return;
+  timer = setInterval(async () => {
+    if (checking) return; checking = true;
+    try {
     const current = board.pane(id);
     if (!current || current.sessionId !== sessionId) { ws.send(JSON.stringify({ type: 'exit' })); ws.close(); return; }
-    const size = `${current.cols}x${current.rows}`;
-    if (size !== lastSize) { lastSize = size; ws.send(JSON.stringify({ type: 'size', cols: current.cols, rows: current.rows })); }
-  }, 5000);
-  ws.on('close', () => { clearInterval(timer); terminal.kill(); });
-  ws.on('error', () => { clearInterval(timer); terminal.kill(); });
+    const raw = await tmux(board.config, ['display-message', '-p', '-t', exactSessionTarget(pane.session), '#{window_width} #{window_height}']);
+    const [windowCols, windowRows] = raw.trim().split(' ').map(Number);
+    if (!Number.isInteger(windowCols) || !Number.isInteger(windowRows)) return;
+    const fullRows = windowRows + statusRows;
+    const size = `${windowCols}x${fullRows}`;
+    if (size !== lastSize) {
+      lastSize = size;
+      attached.resize(windowCols, fullRows);
+      if (ws.readyState === ws.OPEN) ws.send(JSON.stringify({ type: 'size', cols: windowCols, rows: fullRows }));
+      const clients = await tmux(board.config, ['list-clients', '-F', '#{client_pid}\t#{client_tty}']).catch(() => '');
+      const own = clients.split('\n').map(line => line.split('\t')).find(([pid]) => Number(pid) === attached.pid)?.[1];
+      if (own) await tmux(board.config, ['refresh-client', '-t', own]).catch(() => {});
+    }
+    } catch { /* The session may have ended between polls. */ }
+    finally { checking = false; }
+  }, 500);
 }

@@ -7,6 +7,7 @@ export interface Card {
   title: string; work: string; touches: string[]; crosses: string[]; requestedBy: string | null;
   agent: string | null; model: string | null; account: string | null; agentState: AgentState;
   need: Need; needReason: string; question: Question | null; cadence?: string; resultUrl?: string;
+  summary: string; stalledMinutes: number | null; contextPct: number | null; lastRunAt?: string | null;
   activityAt: string | null; size: { cols: number; rows: number } | null; updatedAt: string;
 }
 export interface State { boards: { id: string; name: string; columns: string[]; routines?: boolean }[]; cards: Card[]; others: { session: string }[]; tool: { name: string }; now: string }

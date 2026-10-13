@@ -133,7 +133,11 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       const timer = expiryTimer(identity.exp, () => ws.close(1008, 'expired'));
       ws.on('close', () => { terminals.delete(ws); if (timer) clearTimeout(timer); });
       ws.on('error', () => ws.terminate());
-      try { bridge(board, id, ws); } catch { ws.close(1011, 'terminal failed'); }
+      try {
+        const fit = url.searchParams.get('fit') === '1';
+        const cols = Number(url.searchParams.get('cols')), rows = Number(url.searchParams.get('rows'));
+        void bridge(board, id, ws, fit, fit && Number.isFinite(cols) && Number.isFinite(rows) ? { cols, rows } : undefined).catch(() => ws.close(1011, 'terminal failed'));
+      } catch { ws.close(1011, 'terminal failed'); }
     });
     } catch { sendUpgradeError(socket, 403); }
   });

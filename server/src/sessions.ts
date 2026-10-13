@@ -8,7 +8,7 @@ import { accountLabel } from './agents.js';
 import { expand } from './config.js';
 import { exactSessionTarget, paneText, send, tmux } from './tmux.js';
 const execFileAsync = promisify(execFile);
-const namePattern = /^[a-z0-9][a-z0-9-]{1,48}$/;
+const normalizeName = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48).replace(/-$/g, '');
 const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
 
 async function homes(pattern: string) {
@@ -17,14 +17,14 @@ async function homes(pattern: string) {
   return found.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
 }
 export async function options(board: BoardService) {
-  return { agents: await Promise.all(Object.entries(board.config.agents).map(async ([id, agent]) => ({ id, label: agent.label, models: agent.models, accounts: (await homes(agent.homesGlob)).map(path => ({ id: basename(path), label: accountLabel(path)! })) }))), boards: board.config.boards.map(({ id, name }) => ({ id, name })) };
+  return { agents: await Promise.all(Object.entries(board.config.agents).map(async ([id, agent]) => ({ id, label: agent.label, models: agent.models, accounts: (await homes(agent.homesGlob)).map(path => ({ id: basename(path), label: accountLabel(path)! })) }))), boards: board.config.boards.filter(item => !item.routines).map(({ id, name }) => ({ id, name })) };
 }
 export async function createSession(board: BoardService, input: Record<string, unknown>) {
-  const name = String(input.name || ''), task = String(input.task || ''), kind = String(input.agent || ''), model = String(input.model || '');
-  if (!namePattern.test(name)) throw new Error('invalid name');
+  const name = normalizeName(String(input.name || '')), task = String(input.task || ''), kind = String(input.agent || ''), model = String(input.model || '');
+  if (!name) throw new Error('invalid name');
   const agent = board.config.agents[kind];
   if (!agent || !agent.models.includes(model) || !task || task.length > 60000) throw new Error('invalid session options');
-  if (input.board !== undefined && !board.config.boards.some(item => item.id === input.board)) throw new Error('invalid board');
+  if (input.board !== undefined && !board.config.boards.some(item => item.id === input.board && !item.routines)) throw new Error('invalid board');
   const sourceNote = input.fromNote === undefined ? null : board.card(String(input.fromNote));
   if (input.fromNote !== undefined && (!sourceNote || sourceNote.kind !== 'note')) throw new Error('invalid source note');
   if (board.state.cards.some(card => card.id === name) || board.state.others.some(other => other.session === name)) throw new Error('session exists');
@@ -71,7 +71,7 @@ export async function createSession(board: BoardService, input: Record<string, u
     await send(board.config, board.pane(name)!.id, task);
     if (input.board !== undefined || input.fromNote !== undefined) {
       const updates: Record<string, unknown> = {};
-      if (input.board !== undefined) updates.board = input.board;
+      if (input.board !== undefined) { updates.board = input.board; updates.column = board.config.boards.find(item => item.id === input.board)!.defaultColumn || 0; }
       if (sourceNote) { updates.work = sourceNote.work; updates.touches = sourceNote.touches; updates.requestedBy = sourceNote.requestedBy; }
       if (Object.keys(updates).length) card = await board.patch(name, updates);
     }
