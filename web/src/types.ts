@@ -8,6 +8,8 @@ export interface Board {
   name: string;
   columns: string[];
   routines?: boolean;
+  /** Column where a new session card starts (server config); 0 when absent. */
+  defaultColumn?: number;
 }
 
 export interface Question {
@@ -27,6 +29,8 @@ export interface Card {
   column: number;
   title: string;
   work: string;
+  /** When `work` is empty: the last prompt the owner sent to the agent, one line, "" if unknown. */
+  summary?: string;
   touches: string[];
   crosses: string[];
   requestedBy: string | null;
@@ -34,11 +38,15 @@ export interface Card {
   model: string | null;
   account: string | null;
   agentState: AgentState;
+  /** Minutes without output while the agent says it is busy; not a `need`. */
+  stalledMinutes?: number | null;
+  contextPct?: number | null;
   need: Need;
   needReason: string;
   question: Question | null;
   cadence?: string;
   resultUrl?: string;
+  lastRunAt?: string | null;
   activityAt: string | null;
   size: { cols: number; rows: number } | null;
   updatedAt: string;

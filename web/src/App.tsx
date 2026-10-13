@@ -34,7 +34,7 @@ export function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || route.name === 'board') return;
+      if (e.key !== 'Escape' || route.name === 'board' || e.defaultPrevented) return;
       if ((e.target as HTMLElement | null)?.closest?.('.xterm')) return;
       go(href.board(board?.id ?? null));
     };

@@ -183,6 +183,29 @@ export function useRoute(): Route {
   return route;
 }
 
+// ---------- clock ----------
+// One timer for every relative time on screen: the texts that show it re-render, nothing else does.
+let clock = Date.now();
+const clockListeners = new Set<() => void>();
+function tick() {
+  clock = Date.now();
+  for (const fn of clockListeners) fn();
+}
+if (typeof window !== 'undefined') {
+  window.setInterval(tick, 30000);
+  document.addEventListener('visibilitychange', () => !document.hidden && tick());
+}
+/** Current time, refreshed every 30 s and when the page becomes visible again. */
+export function useNow(): number {
+  return useSyncExternalStore(
+    (fn) => {
+      clockListeners.add(fn);
+      return () => clockListeners.delete(fn);
+    },
+    () => clock,
+  );
+}
+
 // ---------- small hooks ----------
 export function useMedia(query: string): boolean {
   const [match, setMatch] = useState(() => window.matchMedia(query).matches);

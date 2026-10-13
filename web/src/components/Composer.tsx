@@ -35,6 +35,7 @@ type Rec = 'idle' | 'recording' | 'transcribing';
 export function Composer({ cardId, title, touch, toast }: { cardId: string; title: string; touch: boolean; toast: (t: string) => void }) {
   const [text, setTextState] = useState(() => loadDraft(cardId));
   const [rec, setRec] = useState<Rec>('idle');
+  const [sending, setSending] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
   const recorder = useRef<MediaRecorder | null>(null);
   const stream = useRef<MediaStream | null>(null);
@@ -93,17 +94,21 @@ export function Composer({ cardId, title, touch, toast }: { cardId: string; titl
     };
   }, []);
 
+  // The text stays in the box until the server took it: a failed send loses nothing.
   const send = async () => {
     const value = text.trim();
-    if (!value) return;
-    setText('');
+    if (!value || sending) return;
+    setSending(true);
     box.current?.focus();
     try {
       await api.send(cardId, value);
+      if (alive.current) setText('');
+      else saveDraft(cardId, '');
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) return;
-      setText((now) => (now ? now : value));
-      toast(m.sendFailed);
+      toast(!(err instanceof ApiError) ? m.sendFailedOffline : err.status === 404 || err.status === 409 ? m.sendFailedGone : m.sendFailed);
+    } finally {
+      if (alive.current) setSending(false);
     }
   };
 
@@ -142,7 +147,7 @@ export function Composer({ cardId, title, touch, toast }: { cardId: string; titl
           if (!alive.current) return;
           const clean = (heard || '').trim();
           if (clean) setText((now) => (now.trim() ? `${now.replace(/\s+$/, '')} ${clean}` : clean));
-          toast(clean ? m.transcribed : m.micEmpty);
+          toast(clean ? m.transcribed : m.heardNothing);
         } catch (err) {
           if (alive.current && !(err instanceof ApiError && err.status === 401)) toast(m.transcribeFailed);
         } finally {
@@ -170,11 +175,13 @@ export function Composer({ cardId, title, touch, toast }: { cardId: string; titl
 
   return (
     <div className="send">
-      <div className="cbox" onClick={(e) => e.target === e.currentTarget && box.current?.focus()}>
+      <div className={cx('cbox', sending && 'busy')} onClick={(e) => e.target === e.currentTarget && box.current?.focus()}>
         <textarea
           ref={box}
-          rows={1}
+          rows={touch ? 1 : 2}
           value={text}
+          readOnly={sending}
+          aria-busy={sending}
           placeholder={m.writeTo(title)}
           aria-label={m.writeTo(title)}
           enterKeyHint={touch ? 'enter' : 'send'}
@@ -200,8 +207,12 @@ export function Composer({ cardId, title, touch, toast }: { cardId: string; titl
             </span>
           ) : rec === 'transcribing' ? (
             <span className="recl busy">{m.transcribing}</span>
+          ) : sending ? (
+            <span className="recl busy" role="status">
+              {m.sending}
+            </span>
           ) : (
-            <span className="hint">{m.sendHint}</span>
+            <span className="hint">{touch ? m.sendHintTouch : m.sendHint}</span>
           )}
           <span className="sp" />
           <button
@@ -215,8 +226,8 @@ export function Composer({ cardId, title, touch, toast }: { cardId: string; titl
           >
             {rec === 'transcribing' ? <LoaderCircle size={18} className="spin" /> : <Mic size={18} />}
           </button>
-          <button type="button" className="sendb" title={m.send} aria-label={m.send} disabled={!text.trim()} onClick={() => void send()}>
-            <ArrowUp size={18} />
+          <button type="button" className="sendb" title={m.send} aria-label={m.send} disabled={sending || !text.trim()} onClick={() => void send()}>
+            {sending ? <LoaderCircle size={18} className="spin" /> : <ArrowUp size={18} />}
           </button>
         </div>
       </div>
