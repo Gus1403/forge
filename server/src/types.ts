@@ -1,0 +1,12 @@
+export type Need = 'ask' | 'stuck' | 'done' | null;
+export type AgentState = 'busy' | 'idle' | 'waiting' | 'gone' | null;
+export interface Question { id: string; text: string; recommendation?: string; askedAt: string }
+export interface Card {
+  id: string; kind: 'session' | 'note' | 'routine'; session: string | null; board: string; column: number;
+  title: string; work: string; touches: string[]; crosses: string[]; requestedBy: string | null;
+  agent: string | null; model: string | null; account: string | null; agentState: AgentState;
+  need: Need; needReason: string; question: Question | null; cadence?: string; resultUrl?: string;
+  activityAt: string | null; size: { cols: number; rows: number } | null; updatedAt: string;
+}
+export interface State { boards: { id: string; name: string; columns: string[]; routines?: boolean }[]; cards: Card[]; others: { session: string }[]; tool: { name: string }; now: string }
+export type StoredCard = Partial<Card> & { id: string; kind: Card['kind']; updatedAt: string; lastSeenAt?: string };

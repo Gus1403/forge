@@ -1,0 +1,148 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import type { Config, BoardConfig } from './config.js';
+import { detectAgents, processes } from './agents.js';
+import { panes, paneText, send } from './tmux.js';
+import type { Pane } from './tmux.js';
+import type { Card, Question, State, StoredCard } from './types.js';
+import { Store } from './store.js';
+
+const iso = () => new Date().toISOString();
+const finalColumn = (config: Config, card: Card) => card.column === (config.boards.find(board => board.id === card.board)?.columns.length || 1) - 1;
+const normalized = (path: string) => path.trim().toLowerCase().replace(/\/+$/, '');
+export function crosses(a: string[], b: string[]) { return a.some(one => b.some(two => { const x = normalized(one), y = normalized(two); return !!x && !!y && (x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`)); })); }
+function boardFor(config: Config, name: string): BoardConfig {
+  return config.boards.find(board => board.match?.some(pattern => new RegExp(pattern).test(name))) || config.boards.find(board => board.default) || config.boards[0];
+}
+function baseCard(id: string, kind: Card['kind'], board: BoardConfig, title: string): Card {
+  return { id, kind, session: kind === 'session' ? id : null, board: board.id, column: board.defaultColumn || 0, title, work: '', touches: [], crosses: [], requestedBy: null, agent: null, model: null, account: null, agentState: null, need: null, needReason: '', question: null, activityAt: null, size: null, updatedAt: iso() };
+}
+function hook(command: string, args: string[] = [], timeout = 10000): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('/bin/sh', ['-c', `exec ${command} "$@"`, 'forja-hook', ...args], { stdio: ['ignore', 'pipe', 'ignore'] });
+    let out = ''; const timer = setTimeout(() => child.kill(), timeout);
+    child.stdout.on('data', data => { out += data; if (out.length > 1024 * 1024) child.kill(); });
+    child.on('error', reject);
+    child.on('close', code => { clearTimeout(timer); code === 0 ? resolve(out) : reject(new Error('hook failed')); });
+  });
+}
+export class BoardService {
+  state: State;
+  private paneByCard = new Map<string, Pane>();
+  private activity = new Map<string, { hash: string; at: string }>();
+  private pendingQuestions = new Map<string, Question>();
+  private answeredAt = new Map<string, number>();
+  private refreshPromise: Promise<State> | null = null;
+  constructor(public config: Config, public store: Store) {
+    this.state = { boards: config.boards.map(({ id, name, columns, routines }) => ({ id, name, columns, ...(routines ? { routines } : {}) })), cards: [], others: [], tool: { name: 'forja' }, now: iso() };
+  }
+  pane(id: string) { return this.paneByCard.get(id); }
+  card(id: string) { return this.state.cards.find(card => card.id === id); }
+  async refresh() { if (!this.refreshPromise) this.refreshPromise = this.rebuild().finally(() => { this.refreshPromise = null; }); return this.refreshPromise; }
+  private day() { return new Intl.DateTimeFormat('en-CA', { timeZone: this.config.timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()); }
+  private async resetRoutines() {
+    const day = this.day();
+    if (this.store.routineDay && this.store.routineDay !== day) {
+      for (const card of Object.values(this.store.cards)) if (card.kind === 'routine') { card.column = 0; card.resultUrl = ''; card.need = null; card.needReason = ''; card.updatedAt = iso(); }
+    }
+    if (this.store.routineDay !== day) { this.store.routineDay = day; await this.store.save(); }
+  }
+  private async rebuild(): Promise<State> {
+    await this.resetRoutines();
+    const active = await panes(this.config);
+    const detected = await detectAgents(this.config, active.map(p => ({ pid: p.pid, command: p.command })), await processes());
+    const cards: Card[] = []; const others: { session: string }[] = [];
+    this.paneByCard.clear();
+    let dirty = false;
+    for (const pane of active) {
+      const agent = detected.get(pane.pid);
+      if (!agent) { others.push({ session: pane.session }); continue; }
+      const saved = this.store.cards[pane.session];
+      const card: Card = { ...baseCard(pane.session, 'session', boardFor(this.config, pane.session), pane.session), ...saved, id: pane.session, kind: 'session', session: pane.session, agent: agent.kind, model: agent.model, account: agent.account, size: { cols: pane.cols, rows: pane.rows } };
+      this.paneByCard.set(card.id, pane);
+      let changed = false;
+      try {
+        const hash = createHash('sha256').update(await paneText(this.config, pane.id)).digest('hex');
+        const previous = this.activity.get(card.id);
+        if (!previous || previous.hash !== hash) { this.activity.set(card.id, { hash, at: iso() }); changed = !!previous; }
+      } catch { /* A pane can disappear between enumeration and capture. */ }
+      const activityAt = this.activity.get(card.id)?.at || card.activityAt || iso();
+      card.activityAt = activityAt;
+      card.agentState = agent.kind === 'claude' ? agent.state : Date.now() - Date.parse(activityAt) < 60000 ? 'busy' : 'idle';
+      const hookQuestion = this.pendingQuestions.get(card.id);
+      if (hookQuestion && (!card.question || card.question.id !== hookQuestion.id)) { card.question = hookQuestion; card.need = 'ask'; card.needReason = ''; changed = true; }
+      if (card.need !== 'done' && (card.question || card.agentState === 'waiting' && Date.now() - (this.answeredAt.get(card.id) || 0) > 12000)) { card.need = 'ask'; card.needReason = ''; }
+      else if (card.need !== 'done' && card.agentState === 'busy' && Date.now() - Date.parse(activityAt) >= (this.config.stuckAfterMinutes || 30) * 60000) { card.need = 'stuck'; card.needReason = `Sin avance desde hace ${Math.floor((Date.now() - Date.parse(activityAt)) / 60000)} min`; }
+      else if (card.need === 'stuck' && changed) { card.need = null; card.needReason = ''; }
+      if (!saved || changed || !saved.lastSeenAt || Date.now() - Date.parse(saved.lastSeenAt) > 60000) {
+        this.store.cards[card.id] = { ...card, crosses: [], lastSeenAt: iso() }; dirty = true;
+      }
+      cards.push(card);
+    }
+    const routinesBoard = this.config.boards.find(board => board.routines);
+    if (routinesBoard) for (const routine of this.config.routines || []) {
+      const id = `routine-${routine.id}`; const saved = this.store.cards[id];
+      const card = { ...baseCard(id, 'routine', routinesBoard, routine.name), ...saved, id, kind: 'routine' as const, session: null, cadence: routine.cadence };
+      cards.push(card);
+      if (!saved) { this.store.cards[id] = card; dirty = true; }
+    }
+    for (const saved of Object.values(this.store.cards)) {
+      if (saved.kind === 'note') { const board = this.config.boards.find(b => b.id === saved.board) || this.config.boards[0]; cards.push({ ...baseCard(saved.id, 'note', board, saved.title || ''), ...saved } as Card); }
+      if (saved.kind === 'session' && !cards.some(card => card.id === saved.id)) {
+        const board = this.config.boards.find(b => b.id === saved.board) || boardFor(this.config, saved.id);
+        const card = { ...baseCard(saved.id, 'session', board, saved.id), ...saved, session: null, agentState: 'gone' as const, size: null } as Card;
+        if (finalColumn(this.config, card) && Date.now() - Date.parse(saved.lastSeenAt || saved.updatedAt) > 86400000) { delete this.store.cards[saved.id]; dirty = true; continue; }
+        if (!finalColumn(this.config, card) && card.column > 0 && card.need !== 'done') { card.need = 'stuck'; card.needReason = 'El programa se cerró'; }
+        cards.push(card);
+      }
+    }
+    for (const card of cards) if (!finalColumn(this.config, card)) card.crosses = cards.filter(other => other.id !== card.id && !finalColumn(this.config, other) && crosses(card.touches, other.touches)).map(other => other.title);
+    if (dirty) await this.store.save();
+    this.state = { ...this.state, cards, others, now: iso() };
+    return this.state;
+  }
+  async patch(id: string, input: Record<string, unknown>) {
+    const current = this.card(id); if (!current) throw new Error('card not found');
+    const allowed = ['board', 'column', 'work', 'touches', 'need', 'needReason', 'title', 'requestedBy', 'question', 'resultUrl'];
+    if (Object.keys(input).some(key => !allowed.includes(key))) throw new Error('invalid field');
+    const board = this.config.boards.find(b => b.id === (input.board || current.board));
+    if (!board) throw new Error('invalid board');
+    if (input.column !== undefined && (!Number.isInteger(input.column) || Number(input.column) < 0 || Number(input.column) >= board.columns.length)) throw new Error('invalid column');
+    if (input.need !== undefined && input.need !== null && !['ask', 'stuck', 'done'].includes(String(input.need))) throw new Error('invalid need');
+    if (input.touches !== undefined && (!Array.isArray(input.touches) || !input.touches.every(value => typeof value === 'string'))) throw new Error('invalid touches');
+    const next = { ...current, ...input, updatedAt: iso() } as Card;
+    await this.store.set({ ...next, crosses: [] }); await this.refresh(); return this.card(id)!;
+  }
+  async note(title: string, work = '', boardId?: string) {
+    if (boardId && !this.config.boards.some(board => board.id === boardId)) throw new Error('invalid board');
+    const board = this.config.boards.find(b => b.id === boardId) || this.config.boards.find(b => b.default) || this.config.boards[0];
+    const card = { ...baseCard(`note-${randomUUID()}`, 'note', board, title), column: 0, work };
+    await this.store.set(card); await this.refresh(); return this.card(card.id)!;
+  }
+  async removeNote(id: string) { if (this.card(id)?.kind !== 'note') throw new Error('not a note'); await this.store.delete(id); await this.refresh(); }
+  async ask(id: string, text: string, recommendation?: string) {
+    const question: Question = { id: randomUUID(), text, recommendation, askedAt: iso() };
+    await this.patch(id, { question, need: 'ask', needReason: '' }); return question;
+  }
+  async answer(id: string, questionId: string, text: string) {
+    const card = this.card(id); if (!card || !card.question || card.question.id !== questionId) throw new Error('question not found');
+    const pane = this.pane(id); if (!pane) throw new Error('session not running');
+    await send(this.config, pane.id, `${this.config.answerPrefix || '[Respuesta]'} ${text}`);
+    await this.store.recordAnswer(id, questionId, text);
+    const board = this.config.boards.find(b => b.id === card.board)!;
+    const advance = !board.routines && card.column === 0 && /^(?:si|sí|go|yes)(?:\b|$)/i.test(text.trim());
+    this.pendingQuestions.delete(id);
+    this.answeredAt.set(id, Date.now());
+    const result = await this.patch(id, { question: null, need: card.need === 'ask' ? null : card.need, needReason: '', ...(advance ? { column: 1 } : {}) });
+    if (this.config.hooks?.answerQuestion) hook(this.config.hooks.answerQuestion, [questionId, text]).catch(() => console.error('answerQuestion hook failed'));
+    return result;
+  }
+  async pollQuestions() {
+    if (!this.config.hooks?.pendingQuestions) return;
+    try {
+      const lines = (await hook(this.config.hooks.pendingQuestions, [], 10000)).split('\n').filter(Boolean);
+      for (const line of lines) { const item = JSON.parse(line); if (typeof item.id === 'string' && typeof item.session === 'string' && typeof item.text === 'string') this.pendingQuestions.set(item.session, { id: item.id, text: item.text, recommendation: item.recommendation, askedAt: item.askedAt || iso() }); }
+      await this.refresh();
+    } catch { console.error('pendingQuestions hook failed'); }
+  }
+}
