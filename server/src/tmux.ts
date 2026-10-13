@@ -33,7 +33,7 @@ export function send(config: Config, pane: string, value: string) { return enque
 async function sendNow(config: Config, pane: string, value: string) {
   const buffer = `forja-${Math.random().toString(36).slice(2)}`;
   await tmux(config, ['load-buffer', '-b', buffer, '-'], value);
-  try { await tmux(config, ['paste-buffer', '-p', '-d', '-b', buffer, '-t', pane]); }
+  try { await tmux(config, ['paste-buffer', '-p', '-r', '-d', '-b', buffer, '-t', pane]); }
   catch (error) { await tmux(config, ['delete-buffer', '-b', buffer]).catch(() => {}); throw error; }
   await new Promise(resolve => setTimeout(resolve, 400));
   await tmux(config, ['send-keys', '-t', pane, 'Enter']);

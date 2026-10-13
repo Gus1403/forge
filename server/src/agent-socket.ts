@@ -25,8 +25,8 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
   if (request.cmd === 'routine') {
     const id = `routine-${String(args.id || '')}`;
     const card = board.card(id); if (!card || card.kind !== 'routine') throw new Error('routine not found');
-    if (args.action === 'start') return { ok: true, card: await board.patch(id, { column: 1, need: null, resultUrl: '' }) };
-    if (args.action === 'done') return { ok: true, card: await board.patch(id, { column: 2, need: 'done', resultUrl: String(args.result || '') }) };
+    if (args.action === 'start') return { ok: true, card: await board.patch(id, { column: 1, need: null, resultUrl: '', lastRunAt: new Date().toISOString() }) };
+    if (args.action === 'done') return { ok: true, card: await board.patch(id, { column: 2, need: 'done', resultUrl: String(args.result || ''), lastRunAt: new Date().toISOString() }) };
     throw new Error('invalid routine action');
   }
   const id = typeof args.card === 'string' ? args.card : await sessionName(board, request.session, request.pane);
