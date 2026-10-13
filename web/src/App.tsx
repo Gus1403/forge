@@ -1,0 +1,159 @@
+import { useEffect, useMemo, useState } from 'react';
+import { cx } from './format';
+import { m } from './messages';
+import { go, href, useForja, useMedia, useNeedNotifications, useRoute, useToast, useVisibleHeight } from './store';
+import { BoardView } from './components/Board';
+import { OpenCard } from './components/OpenCard';
+import { NewSession } from './components/NewSession';
+
+export function App() {
+  const { toast, show } = useToast();
+  const forja = useForja(show);
+  const { state, cards, phase, offline, options } = forja;
+  const route = useRoute();
+  const phone = useMedia('(max-width: 699px)');
+  const touch = useMedia('(pointer: coarse)') || phone;
+  useVisibleHeight();
+
+  const boards = state?.boards ?? [];
+  const [lastBoard, setLastBoard] = useState<string | null>(null);
+  const openCard = route.name === 'card' ? cards.find((c) => c.id === route.id) : undefined;
+  useEffect(() => {
+    if (route.name === 'board' && route.board) setLastBoard(route.board);
+    else if (openCard) setLastBoard(openCard.board);
+  }, [route, openCard]);
+  const boardId = (route.name === 'board' && route.board) || lastBoard;
+  const board = boards.find((b) => b.id === boardId) ?? boards[0];
+
+  const needing = useMemo(() => cards.filter((c) => c.need), [cards]);
+  const toolName = state?.tool.name ?? '';
+  useEffect(() => {
+    if (toolName) document.title = needing.length ? `(${needing.length}) ${toolName}` : toolName;
+  }, [needing.length, toolName]);
+  useNeedNotifications(cards, phase === 'ready');
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || route.name === 'board') return;
+      if ((e.target as HTMLElement | null)?.closest?.('.xterm')) return;
+      go(href.board(board?.id ?? null));
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [route.name, board?.id]);
+
+  let body;
+  if (phase === 'unauthorized') {
+    body = (
+      <div className="full">
+        <div className="bx">
+          <h1>{m.expiredTitle}</h1>
+          <p>{m.expiredBody}</p>
+          <button className="btn p" onClick={() => window.location.reload()}>
+            {m.expiredAction}
+          </button>
+        </div>
+      </div>
+    );
+  } else if (phase === 'error') {
+    body = (
+      <div className="full">
+        <div className="bx">
+          <h1>{m.errorTitle}</h1>
+          <p>{m.errorBody}</p>
+        </div>
+      </div>
+    );
+  } else if (!state || !board) {
+    body = <Skeleton phone={phone} />;
+  } else {
+    body = (
+      <>
+        <BoardView
+          hidden={route.name !== 'board'}
+          state={state}
+          cards={cards}
+          needing={needing}
+          board={board}
+          agents={options?.agents ?? []}
+          phone={phone}
+          onMove={forja.moveCard}
+        />
+        {route.name === 'card' && (
+          <OpenCard
+            key={route.id}
+            card={openCard}
+            cards={cards}
+            boards={boards}
+            agents={options?.agents ?? []}
+            phone={phone}
+            touch={touch}
+            backHref={href.board(openCard?.board ?? board.id)}
+            toast={show}
+            upsert={forja.upsert}
+            onMove={forja.moveCard}
+          />
+        )}
+        {route.name === 'new' && (
+          <NewSession
+            key={route.note ?? ''}
+            options={options}
+            reloadOptions={forja.reloadOptions}
+            boards={boards}
+            defaultBoard={board.id}
+            note={route.note ? cards.find((c) => c.id === route.note && c.kind === 'note') : undefined}
+            backHref={href.board(board.id)}
+            toast={show}
+            upsert={forja.upsert}
+          />
+        )}
+      </>
+    );
+  }
+
+  return (
+    <div className={cx('app', phone && 'phone', touch && 'touch')}>
+      {offline && phase === 'ready' && (
+        <div className="offline" role="status">
+          {m.offline}
+        </div>
+      )}
+      {body}
+      <div className={cx('toast', toast && 'show')} role="status" aria-live="polite">
+        {toast?.text}
+      </div>
+    </div>
+  );
+}
+
+function Skeleton({ phone }: { phone: boolean }) {
+  return (
+    <div className="boardview" aria-busy="true" aria-label={m.loading}>
+      <div className="tb">
+        <span className="sk" style={{ width: 24, height: 24 }} />
+        <span className="sk" style={{ width: 110, height: 18 }} />
+        <span className="sk" style={{ width: 90, height: 18 }} />
+      </div>
+      <div className="need">
+        <span className="sk" style={{ width: 96, height: 14 }} />
+        <span className="sk" style={{ width: 190, height: 32, borderRadius: 16 }} />
+        {!phone && <span className="sk" style={{ width: 170, height: 32, borderRadius: 16 }} />}
+      </div>
+      <div className="scroll">
+        <div className={phone ? 'plist' : 'cols'} style={phone ? undefined : { gridTemplateColumns: 'repeat(4,minmax(0,1fr))' }}>
+          {Array.from({ length: phone ? 4 : 4 }, (_, i) => (
+            <div key={i} className={phone ? undefined : 'col'}>
+              {Array.from({ length: phone ? 1 : 3 - (i % 2) }, (_, j) => (
+                <div key={j} className="card skc">
+                  <span className="sk" style={{ width: '55%', height: 14 }} />
+                  <span className="sk" style={{ width: '90%', height: 12, marginTop: 8 }} />
+                  <span className="sk" style={{ width: '40%', height: 16, marginTop: 10 }} />
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}

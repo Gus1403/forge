@@ -1,0 +1,281 @@
+import { useEffect, useRef, useState } from 'react';
+import { Bell, ChevronDown, ChevronRight, Plus, TriangleAlert } from 'lucide-react';
+import { agentTag, cx } from '../format';
+import { m } from '../messages';
+import { href, notifications } from '../store';
+import type { AgentOption, Board, Card, State } from '../types';
+
+interface Props {
+  hidden: boolean;
+  state: State;
+  cards: Card[];
+  needing: Card[];
+  board: Board;
+  agents: AgentOption[];
+  phone: boolean;
+  onMove: (id: string, column: number) => void;
+}
+
+export function BoardView({ hidden, state, cards, needing, board, agents, phone, onMove }: Props) {
+  const mine = cards.filter((c) => c.board === board.id);
+  const [pcol, setPcol] = useState(-1);
+  const [over, setOver] = useState<number | null>(null);
+  const [dragging, setDragging] = useState<string | null>(null);
+  useEffect(() => setPcol(-1), [board.id]);
+
+  const orchestrator = cards.find((c) => /orchestrator/i.test(c.title));
+  const isDefault = state.boards[0]?.id === board.id;
+
+  return (
+    <div className="boardview" hidden={hidden}>
+      <div className="tb">
+        <div className="logo">
+          <span className="mk">{state.tool.name.charAt(0).toUpperCase()}</span>
+          {!phone && state.tool.name}
+        </div>
+        <nav className="tabs">
+          {state.boards.map((b) => (
+            <a key={b.id} href={href.board(b.id)} className={cx(b.id === board.id && 'on')} aria-current={b.id === board.id ? 'page' : undefined}>
+              {phone ? b.name.split(' ')[0] : b.name}
+              <span className="c">{cards.filter((c) => c.board === b.id).length}</span>
+            </a>
+          ))}
+        </nav>
+        <span className="sp" />
+        {!phone && orchestrator && (
+          <a className="btn sm" href={href.card(orchestrator.id)}>
+            {m.orchestrator}
+          </a>
+        )}
+        <BellButton count={needing.length} />
+        {!phone && (
+          <a className="btn p sm" href={href.create()}>
+            <Plus size={16} />
+            {m.newSession}
+          </a>
+        )}
+      </div>
+
+      <div className="need">
+        <span className="t">{m.needTitle(needing.length)}</span>
+        {needing.length === 0 && <span className="t none">{m.needNone}</span>}
+        {needing.map((c) => (
+          <a key={c.id} className={cx('nchip', `st-${c.need}`)} href={href.card(c.id)}>
+            <span className="dot" />
+            {c.title} · {m.need[c.need!].toLowerCase()}
+          </a>
+        ))}
+      </div>
+
+      {phone && (
+        <div className="pcols">
+          <button className={cx(pcol < 0 && 'on')} onClick={() => setPcol(-1)}>
+            {m.all} {mine.length}
+          </button>
+          {board.columns.map((name, i) => (
+            <button key={i} className={cx(pcol === i && 'on')} onClick={() => setPcol(i)}>
+              {name} {mine.filter((c) => c.column === i).length}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="scroll">
+        {mine.length === 0 ? (
+          <p className="empty">{m.emptyBoard}</p>
+        ) : phone ? (
+          <div className="plist">
+            {(pcol < 0 ? mine : mine.filter((c) => c.column === pcol))
+              .slice()
+              .sort((a, b) => Number(!!b.need) - Number(!!a.need))
+              .map((c) => (
+                <CardTile key={c.id} card={c} agents={agents} />
+              ))}
+            {pcol >= 0 && !mine.some((c) => c.column === pcol) && <p className="empty small">{m.emptyColumn}</p>}
+          </div>
+        ) : (
+          <div className="cols" style={{ gridTemplateColumns: `repeat(${board.columns.length},minmax(0,1fr))` }}>
+            {board.columns.map((name, i) => {
+              const inCol = mine.filter((c) => c.column === i);
+              return (
+                <section
+                  key={i}
+                  className={cx('col', over === i && 'over')}
+                  data-col={i}
+                  onDragOver={(e) => {
+                    if (!dragging) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    if (over !== i) setOver(i);
+                  }}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver((o) => (o === i ? null : o));
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const id = e.dataTransfer.getData('text/plain') || dragging;
+                    setOver(null);
+                    setDragging(null);
+                    if (id) onMove(id, i);
+                  }}
+                >
+                  <h4>
+                    {name}
+                    <span>{inCol.length}</span>
+                  </h4>
+                  {inCol.map((c) => (
+                    <CardTile
+                      key={c.id}
+                      card={c}
+                      agents={agents}
+                      dragging={dragging === c.id}
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData('text/plain', c.id);
+                        e.dataTransfer.effectAllowed = 'move';
+                        setDragging(c.id);
+                      }}
+                      onDragEnd={() => {
+                        setDragging(null);
+                        setOver(null);
+                      }}
+                    />
+                  ))}
+                </section>
+              );
+            })}
+          </div>
+        )}
+        {isDefault && state.others.length > 0 && <Others sessions={state.others.map((o) => o.session)} />}
+        {phone && <div className="fabroom" />}
+      </div>
+
+      {phone && (
+        <a className="fab" href={href.create()} aria-label={m.newSession} title={m.newSession}>
+          <Plus size={22} />
+        </a>
+      )}
+    </div>
+  );
+}
+
+interface TileProps {
+  card: Card;
+  agents: AgentOption[];
+  dragging?: boolean;
+  onDragStart?: (e: React.DragEvent) => void;
+  onDragEnd?: () => void;
+}
+
+function CardTile({ card: c, agents, dragging, onDragStart, onDragEnd }: TileProps) {
+  const state = c.need
+    ? m.need[c.need]
+    : c.kind === 'note'
+      ? ''
+      : c.agentState === 'gone'
+        ? m.gone
+        : c.agentState === 'idle'
+          ? m.idle
+          : '';
+  const tag = agentTag(c, agents);
+  return (
+    <a
+      className={cx('card', c.need && `st-${c.need}`, dragging && 'dragging')}
+      href={href.card(c.id)}
+      data-id={c.id}
+      draggable={!!onDragStart}
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
+    >
+      <div className="nm2">
+        <span className="dot" />
+        {c.title}
+      </div>
+      {c.work && <div className="w">{c.work}</div>}
+      <div className="ft">
+        {c.kind === 'note' ? (
+          <span className="tag">{m.notStarted}</span>
+        ) : (
+          <>
+            {tag && <span className="tag">{tag}</span>}
+            {c.account && <span className="tag">{c.account}</span>}
+          </>
+        )}
+        {c.cadence && <span className="tag">{c.cadence}</span>}
+        {state && <span className={cx('stl', !c.need && 'quiet')}>{state}</span>}
+      </div>
+      {c.crosses.length > 0 && (
+        <div className="ft">
+          <span className="tag x">
+            <TriangleAlert size={11} />
+            {m.crossesWith(c.crosses.join(', '))}
+          </span>
+        </div>
+      )}
+    </a>
+  );
+}
+
+function Others({ sessions }: { sessions: string[] }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="otras">
+      <button onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+        {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+        {m.others(sessions.length)}
+        <span className="hint">{m.othersHint}</span>
+      </button>
+      {open && <p>{sessions.join(' · ')}</p>}
+    </div>
+  );
+}
+
+function BellButton({ count }: { count: number }) {
+  const [open, setOpen] = useState(false);
+  const [perm, setPerm] = useState(notifications.permission);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: Event) => {
+      if (e instanceof KeyboardEvent ? e.key === 'Escape' : !ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener('pointerdown', close);
+    document.addEventListener('keydown', close);
+    return () => {
+      document.removeEventListener('pointerdown', close);
+      document.removeEventListener('keydown', close);
+    };
+  }, [open]);
+  return (
+    <div className="bellwrap" ref={ref}>
+      <button
+        className="bell"
+        title={m.notices}
+        aria-label={m.notices}
+        aria-expanded={open}
+        onClick={() => {
+          setPerm(notifications.permission());
+          setOpen((o) => !o);
+        }}
+      >
+        <Bell size={18} />
+        {count > 0 && <b>{count}</b>}
+      </button>
+      {open && (
+        <div className="pop" role="dialog">
+          <strong>{m.bellCount(count)}</strong>
+          {perm === 'default' && (
+            <>
+              <p>{m.bellEnableHint}</p>
+              <button className="btn p sm" onClick={async () => setPerm(await notifications.request())}>
+                {m.bellEnable}
+              </button>
+            </>
+          )}
+          {perm === 'granted' && <p>{m.bellOn}</p>}
+          {perm === 'denied' && <p>{m.bellBlocked}</p>}
+          {perm === 'unsupported' && <p>{m.bellUnsupported}</p>}
+        </div>
+      )}
+    </div>
+  );
+}
