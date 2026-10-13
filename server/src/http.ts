@@ -33,7 +33,17 @@ const csp = "default-src 'self'; connect-src 'self'; img-src 'self' data:; style
 function securityHeaders(res: ServerResponse) { res.setHeader('Content-Security-Policy', csp); res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('Referrer-Policy', 'no-referrer'); res.setHeader('X-Content-Type-Options', 'nosniff'); }
 function validType(req: IncomingMessage, path: string) { const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase(); return path === '/api/transcribe' ? type.startsWith('audio/') : type === 'application/json'; }
 function sessionMatches(board: BoardService, id: string, given: unknown) { const current = board.card(id); if (current?.kind === 'session' && typeof given === 'string' && given !== current.sessionId) throw new Error('stale session'); }
-function expiryTimer(exp: number, close: () => void) { if (!Number.isFinite(exp)) return undefined; const timer = setTimeout(close, Math.max(0, exp * 1000 - Date.now())); timer.unref(); return timer; }
+// setTimeout silently turns a delay above 2^31-1 ms (24.8 days) into 1 ms, so a 30-day identity would be closed at once:
+// wait in chunks and re-check.
+const MAX_TIMER_MS = 2 ** 31 - 1;
+export function expiryDelay(exp: number, now = Date.now()) { return Math.min(MAX_TIMER_MS, Math.max(0, exp * 1000 - now)); }
+export function expiryTimer(exp: number, close: () => void) {
+  if (!Number.isFinite(exp)) return undefined;
+  const handle: { timer?: NodeJS.Timeout } = {};
+  const arm = () => { handle.timer = setTimeout(() => { if (exp * 1000 - Date.now() <= 0) close(); else arm(); }, expiryDelay(exp)); handle.timer.unref(); };
+  arm();
+  return handle;
+}
 function sendUpgradeError(socket: import('node:stream').Duplex, status: number) { socket.end(`HTTP/1.1 ${status} ${status === 401 ? 'Unauthorized' : 'Forbidden'}\r\nContent-Type: application/json\r\nContent-Security-Policy: ${csp}\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n${JSON.stringify({ error: status === 401 ? 'unauthorized' : 'forbidden' })}`); }
 export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, push?: PushService) {
   const auth = new Auth(board.config, keySource);
@@ -60,7 +70,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         const state = board.state;
         const timer = expiryTimer(identity.exp, () => res.end());
         clients.set(res, { stable: JSON.stringify({ ...state, now: undefined }), timer });
-        res.on('close', () => { if (timer) clearTimeout(timer); clients.delete(res); });
+        res.on('close', () => { if (timer) clearTimeout(timer.timer); clients.delete(res); });
         res.write(`event: state\ndata: ${JSON.stringify(state)}\n\n`); return;
       }
       if (req.method === 'GET' && path === '/api/options') { json(res, 200, await options(board)); return; }
@@ -131,7 +141,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
     wss.handleUpgrade(req, socket, head, ws => {
       terminals.set(ws, id);
       const timer = expiryTimer(identity.exp, () => ws.close(1008, 'expired'));
-      ws.on('close', () => { terminals.delete(ws); if (timer) clearTimeout(timer); });
+      ws.on('close', () => { terminals.delete(ws); if (timer) clearTimeout(timer.timer); });
       ws.on('error', () => ws.terminate());
       try { bridge(board, id, ws); } catch { ws.close(1011, 'terminal failed'); }
     });
