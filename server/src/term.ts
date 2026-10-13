@@ -1,6 +1,7 @@
 import pty from 'node-pty';
 import type WebSocket from 'ws';
 import { tmuxArgs } from './config.js';
+import { exactSessionTarget } from './tmux.js';
 import type { BoardService } from './cards.js';
 
 export function bridge(board: BoardService, id: string, ws: WebSocket) {
@@ -8,7 +9,7 @@ export function bridge(board: BoardService, id: string, ws: WebSocket) {
   if (!pane) { ws.send(JSON.stringify({ type: 'exit' })); ws.close(); return; }
   const cols = pane.cols, rows = pane.rows;
   ws.send(JSON.stringify({ type: 'size', cols, rows }));
-  const terminal = pty.spawn('tmux', [...tmuxArgs(board.config), 'attach-session', '-f', 'ignore-size', '-t', pane.session], { cols, rows, name: 'xterm-256color', cwd: process.cwd(), env: process.env as Record<string, string> });
+  const terminal = pty.spawn('tmux', [...tmuxArgs(board.config), 'attach-session', '-f', 'ignore-size', '-t', exactSessionTarget(pane.session)], { cols, rows, name: 'xterm-256color', cwd: process.cwd(), env: process.env as Record<string, string> });
   terminal.onData(data => { if (ws.readyState === ws.OPEN) ws.send(Buffer.from(data), { binary: true }); });
   terminal.onExit(() => { if (ws.readyState === ws.OPEN) { ws.send(JSON.stringify({ type: 'exit' })); ws.close(); } });
   ws.on('message', data => {
