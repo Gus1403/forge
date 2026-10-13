@@ -16,6 +16,7 @@ export class Auth {
     if (!token || !this.key) return null;
     try {
       const { payload } = await jwtVerify(token, this.key, { issuer: `https://${this.config.auth.teamDomain}`, audience: this.config.auth.audience });
+      if (typeof payload.exp !== 'number') return null;
       const email = typeof payload.email === 'string' ? payload.email.toLowerCase() : '';
       return this.config.auth.allowEmails?.some(allowed => allowed.toLowerCase() === email) ? email : null;
     } catch { return null; }
