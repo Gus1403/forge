@@ -13,13 +13,19 @@ async function apiKey(config: Config) {
   }
   throw new Error('transcription key unavailable');
 }
+// The transcription API picks the decoder from the file name, so it must match what the browser recorded.
+export function audioFilename(contentType: string) {
+  const type = contentType.split(';')[0].trim().toLowerCase();
+  const ext = ({ 'audio/webm': 'webm', 'audio/mp4': 'm4a', 'audio/x-m4a': 'm4a', 'audio/aac': 'm4a', 'audio/mpeg': 'mp3', 'audio/mp3': 'mp3', 'audio/ogg': 'ogg', 'audio/wav': 'wav', 'audio/x-wav': 'wav' } as Record<string, string>)[type];
+  return `audio.${ext || 'webm'}`;
+}
 export async function transcribe(config: Config, audio: Buffer, contentType: string): Promise<string> {
   const key = await apiKey(config);
   const base = process.env.FORJA_OPENAI_BASE_URL || 'https://api.openai.com';
   for (const model of ['gpt-4o-mini-transcribe', 'whisper-1']) {
     const form = new FormData();
     form.append('model', model);
-    form.append('file', new Blob([new Uint8Array(audio)], { type: contentType }), 'audio.webm');
+    form.append('file', new Blob([new Uint8Array(audio)], { type: contentType.split(';')[0].trim() }), audioFilename(contentType));
     const response = await fetch(`${base.replace(/\/$/, '')}/v1/audio/transcriptions`, { method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: form });
     if (response.ok) { const result = await response.json() as { text?: string }; return result.text || ''; }
     if (model === 'gpt-4o-mini-transcribe' && response.status >= 400 && response.status < 500 && /model/i.test(await response.text())) continue;

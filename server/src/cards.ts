@@ -59,10 +59,10 @@ export class BoardService {
     let dirty = false;
     for (const pane of active) {
       const agent = detected.get(pane.pid);
-      if (!agent) { others.push({ session: pane.session }); continue; }
       const saved = this.store.cards[pane.session];
+      if (!agent && saved?.kind !== 'session') { others.push({ session: pane.session }); continue; }
       const { lastSeenAt: _lastSeenAt, ...publicSaved } = saved || {};
-      const card: Card = { ...baseCard(pane.session, 'session', boardFor(this.config, pane.session), pane.session), ...publicSaved, id: pane.session, kind: 'session', session: pane.session, agent: agent.kind, model: agent.model, account: agent.account, size: { cols: pane.cols, rows: pane.rows } };
+      const card: Card = { ...baseCard(pane.session, 'session', boardFor(this.config, pane.session), pane.session), ...publicSaved, id: pane.session, kind: 'session', session: pane.session, agent: agent?.kind || saved?.agent || null, model: agent?.model || saved?.model || null, account: agent?.account || saved?.account || null, size: { cols: pane.cols, rows: pane.rows } };
       this.paneByCard.set(card.id, pane);
       const paneActivity = pane.activity > 0 ? new Date(pane.activity * 1000).toISOString() : null;
       const previousActivity = this.activity.get(card.id);
@@ -70,12 +70,13 @@ export class BoardService {
       let changed = !!previousActivity && activityAt !== previousActivity;
       this.activity.set(card.id, activityAt);
       card.activityAt = activityAt;
-      card.agentState = agent.kind === 'claude' ? agent.state : Date.now() - Date.parse(activityAt) < 60000 ? 'busy' : 'idle';
+      card.agentState = !agent ? (saved?.agent ? 'gone' : null) : agent.kind === 'claude' ? agent.state : Date.now() - Date.parse(activityAt) < 60000 ? 'busy' : 'idle';
       const hookQuestion = this.pendingQuestions.get(card.id);
       if (hookQuestion && (!card.question || card.question.id !== hookQuestion.id)) { card.question = hookQuestion; card.need = 'ask'; card.needReason = ''; changed = true; }
       if (card.need !== 'done' && (card.question || card.agentState === 'waiting' && Date.now() - (this.answeredAt.get(card.id) || 0) > 12000)) { card.need = 'ask'; card.needReason = ''; }
+      else if (card.need !== 'done' && card.agentState === 'gone' && card.column > 0 && !finalColumn(this.config, card)) { card.need = 'stuck'; card.needReason = 'El programa se cerró'; }
       else if (card.need !== 'done' && card.agentState === 'busy' && Date.now() - Date.parse(activityAt) >= (this.config.stuckAfterMinutes || 30) * 60000) { card.need = 'stuck'; card.needReason = `Sin avance desde hace ${Math.floor((Date.now() - Date.parse(activityAt)) / 60000)} min`; }
-      else if (card.need === 'stuck' && changed) { card.need = null; card.needReason = ''; }
+      else if (card.need === 'stuck') { card.need = null; card.needReason = ''; }
       if (!saved || changed || !saved.lastSeenAt || Date.now() - Date.parse(saved.lastSeenAt) > 60000) {
         this.store.cards[card.id] = { ...card, crosses: [], lastSeenAt: iso() }; dirty = true;
       }
@@ -123,6 +124,14 @@ export class BoardService {
     const board = this.config.boards.find(b => b.id === boardId) || this.config.boards.find(b => b.default) || this.config.boards[0];
     const card = { ...baseCard(`note-${randomUUID()}`, 'note', board, title), column: 0, work };
     await this.store.set(card); await this.refresh(); return this.card(card.id)!;
+  }
+  async attachSession(id: string) {
+    if (this.card(id)) return this.card(id)!;
+    const pane = (await panes(this.config)).find(item => item.session === id);
+    if (!pane) throw new Error('session not running');
+    await this.store.set(baseCard(id, 'session', boardFor(this.config, id), id));
+    await this.refresh();
+    return this.card(id)!;
   }
   async removeNote(id: string) { if (this.card(id)?.kind !== 'note') throw new Error('not a note'); await this.store.delete(id); await this.refresh(); }
   async ask(id: string, text: string, recommendation?: string) {

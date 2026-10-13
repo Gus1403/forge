@@ -3,38 +3,55 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
+function fail(message) { console.error(String(message).replace(/\s+/g, ' ').trim()); process.exitCode = 1; }
 const argv = process.argv.slice(2);
 const flags = {};
 const positionals = [];
 for (let i = 0; i < argv.length; i++) {
-  if (argv[i].startsWith('--')) flags[argv[i].slice(2)] = argv[++i];
-  else positionals.push(argv[i]);
+  if (argv[i].startsWith('--')) {
+    const name = argv[i].slice(2);
+    if (!name || i + 1 >= argv.length || argv[i + 1].startsWith('--')) { fail(`missing value for --${name}`); process.exit(); }
+    flags[name] = argv[++i];
+  } else positionals.push(argv[i]);
 }
 const [head, action, value] = positionals;
 let cmd, args = { ...flags };
-if (head === 'card') {
+if (head === 'card' && ['move', 'note', 'done', 'clear'].includes(action)) {
   cmd = action;
   if (action === 'move') args.column = value;
+  if (action === 'note' && !['work', 'touches', 'requested-by'].some(key => Object.hasOwn(flags, key))) { fail('card note needs an update'); process.exit(); }
+  if (args['requested-by'] !== undefined) { args.requestedBy = args['requested-by']; delete args['requested-by']; }
 } else if (head === 'ask') { cmd = 'ask'; args.text = positionals.slice(1).join(' '); }
 else if (head === 'board') cmd = 'board';
-else if (head === 'routine') { cmd = 'routine'; args.action = action; args.id = value; }
-else { console.error('usage: forja card move|note|done|clear, ask, board, routine start|done'); process.exit(2); }
+else if (head === 'whoami') cmd = 'whoami';
+else if (head === 'routine' && ['start', 'done'].includes(action)) { cmd = 'routine'; args.action = action; args.id = value; }
+else { fail('usage: forja card move|note|done|clear, ask, board, whoami, routine start|done'); process.exit(); }
+
 const socketPath = process.env.FORJA_AGENT_SOCKET || path.join(os.homedir(), '.local/state/forja/agent.sock');
 const socket = net.createConnection(socketPath);
-socket.on('connect', () => socket.write(JSON.stringify({ cmd, args, session: process.env.TMUX || '' }) + '\n'));
+let finished = false;
+socket.on('connect', () => socket.write(JSON.stringify({ cmd, args, session: process.env.TMUX || '', pane: process.env.TMUX_PANE || '' }) + '\n'));
 let output = '';
 socket.on('data', chunk => output += chunk);
 socket.on('end', () => {
+  if (finished) return;
+  finished = true;
   try {
     const response = JSON.parse(output.trim());
-    if (!response.ok) { console.error(response.error); process.exitCode = 1; return; }
+    if (!response.ok) { fail(response.error || 'server error'); return; }
     if (cmd === 'ask') console.log(response.questionId);
+    else if (cmd === 'whoami') console.log(response.cardId);
     else if (cmd === 'board') {
-      for (const board of response.state.boards) {
-        console.log(board.name);
-        for (const card of response.state.cards.filter(item => item.board === board.id)) console.log(`${board.columns[card.column]}\t${card.title}\t${card.work}\t${card.touches.join(', ')}`);
+      for (const card of response.state.cards) {
+        const board = response.state.boards.find(item => item.id === card.board);
+        const work = String(card.work || '').replace(/\s+/g, ' ').slice(0, 60);
+        console.log([board?.name || card.board, board?.columns[card.column] || '', card.title, card.need || '', work, (card.touches || []).join(', ')].join('\t'));
       }
     } else if (response.card) console.log(`${response.card.title}: ${response.card.need || response.card.column}`);
-  } catch { console.error('invalid server response'); process.exitCode = 1; }
+  } catch { fail('invalid server response'); }
 });
-socket.on('error', error => { console.error(error.message); process.exitCode = 1; });
+socket.on('error', error => {
+  finished = true;
+  if (error.code === 'ENOENT' && process.env.FORJA_STRICT !== '1') return;
+  fail(error.message);
+});

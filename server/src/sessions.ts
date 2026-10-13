@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import type { BoardService } from './cards.js';
 import { accountLabel } from './agents.js';
 import { expand } from './config.js';
-import { send, tmux } from './tmux.js';
+import { exactSessionTarget, send, tmux } from './tmux.js';
 const execFileAsync = promisify(execFile);
 const namePattern = /^[a-z0-9][a-z0-9-]{1,48}$/;
 const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
@@ -31,16 +31,21 @@ export async function createSession(board: BoardService, input: Record<string, u
   let home: string | undefined;
   const account = String(input.account || 'auto');
   if (account === 'auto') {
+    const available = await homes(agent.homesGlob);
     if (board.config.hooks?.pickAccount) {
-      const { stdout } = await execFileAsync('/bin/sh', ['-c', 'exec ' + board.config.hooks.pickAccount + ' "$1"', 'forja-pick', kind], { timeout: 10000 });
-      home = stdout.trim();
-    } else home = (await homes(agent.homesGlob))[0];
+      try {
+        const { stdout } = await execFileAsync('/bin/sh', ['-c', 'exec ' + board.config.hooks.pickAccount + ' "$1"', 'forja-pick', kind], { timeout: 10000 });
+        if (available.includes(stdout.trim())) home = stdout.trim();
+      } catch { /* A missing or unavailable chooser uses the first configured home. */ }
+    }
+    home ||= available[0];
   } else { const available = await homes(agent.homesGlob); if (!available.includes(account)) throw new Error('invalid account'); home = account; }
   if (!home) throw new Error('no account home');
   const cwd = expand(board.config.sessionCwd || homedir());
   const launch = agent.launch.replaceAll('{model}', quote(model));
   const shell = `exec env ${agent.homeEnv}=${quote(home)} ${launch}`;
   await tmux(board.config, ['new-session', '-d', '-s', name, '-c', cwd, shell]);
+  await tmux(board.config, ['set-option', '-t', exactSessionTarget(name), '@forja_created', '1']);
   const deadline = Date.now() + 30000;
   let card;
   while (Date.now() < deadline) {
