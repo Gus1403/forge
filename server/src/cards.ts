@@ -58,7 +58,8 @@ export class BoardService {
       const agent = detected.get(pane.pid);
       if (!agent) { others.push({ session: pane.session }); continue; }
       const saved = this.store.cards[pane.session];
-      const card: Card = { ...baseCard(pane.session, 'session', boardFor(this.config, pane.session), pane.session), ...saved, id: pane.session, kind: 'session', session: pane.session, agent: agent.kind, model: agent.model, account: agent.account, size: { cols: pane.cols, rows: pane.rows } };
+      const { lastSeenAt: _lastSeenAt, ...publicSaved } = saved || {};
+      const card: Card = { ...baseCard(pane.session, 'session', boardFor(this.config, pane.session), pane.session), ...publicSaved, id: pane.session, kind: 'session', session: pane.session, agent: agent.kind, model: agent.model, account: agent.account, size: { cols: pane.cols, rows: pane.rows } };
       this.paneByCard.set(card.id, pane);
       let changed = false;
       try {
@@ -90,7 +91,8 @@ export class BoardService {
       if (saved.kind === 'note') { const board = this.config.boards.find(b => b.id === saved.board) || this.config.boards[0]; cards.push({ ...baseCard(saved.id, 'note', board, saved.title || ''), ...saved } as Card); }
       if (saved.kind === 'session' && !cards.some(card => card.id === saved.id)) {
         const board = this.config.boards.find(b => b.id === saved.board) || boardFor(this.config, saved.id);
-        const card = { ...baseCard(saved.id, 'session', board, saved.id), ...saved, session: null, agentState: 'gone' as const, size: null } as Card;
+        const { lastSeenAt: _lastSeenAt, ...publicSaved } = saved;
+        const card = { ...baseCard(saved.id, 'session', board, saved.id), ...publicSaved, session: null, agentState: 'gone' as const, size: null } as Card;
         if (finalColumn(this.config, card) && Date.now() - Date.parse(saved.lastSeenAt || saved.updatedAt) > 86400000) { delete this.store.cards[saved.id]; dirty = true; continue; }
         if (!finalColumn(this.config, card) && card.column > 0 && card.need !== 'done') { card.need = 'stuck'; card.needReason = 'El programa se cerró'; }
         cards.push(card);
@@ -111,6 +113,7 @@ export class BoardService {
     if (input.need !== undefined && input.need !== null && !['ask', 'stuck', 'done'].includes(String(input.need))) throw new Error('invalid need');
     if (input.touches !== undefined && (!Array.isArray(input.touches) || !input.touches.every(value => typeof value === 'string'))) throw new Error('invalid touches');
     const next = { ...current, ...input, updatedAt: iso() } as Card;
+    if (input.need === null && input.question === undefined) { next.question = null; this.pendingQuestions.delete(id); }
     await this.store.set({ ...next, crosses: [] }); await this.refresh(); return this.card(id)!;
   }
   async note(title: string, work = '', boardId?: string) {

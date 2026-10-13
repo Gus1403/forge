@@ -58,11 +58,15 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey) {
       if (match) {
         const id = decodeURIComponent(match[1]); await board.refresh();
         if (!board.card(id)) { json(res, 404, { error: 'card not found' }); return; }
-        if (req.method === 'PATCH' && !match[2]) { json(res, 200, await board.patch(id, JSON.parse((await body(req)).toString()))); return; }
+        if (req.method === 'PATCH' && !match[2]) {
+          const input = JSON.parse((await body(req)).toString());
+          if (!input || typeof input !== 'object' || Object.keys(input).some(field => !['board', 'column', 'work', 'touches', 'need', 'needReason', 'title'].includes(field))) throw new Error('invalid field');
+          json(res, 200, await board.patch(id, input)); return;
+        }
         if (req.method === 'DELETE' && !match[2]) { await board.removeNote(id); res.writeHead(204); res.end(); return; }
         if (req.method === 'POST' && match[2]) {
           const input = JSON.parse((await body(req)).toString());
-          if (match[2] === 'answer') { json(res, 200, await board.answer(id, String(input.questionId || ''), String(input.text || ''))); return; }
+          if (match[2] === 'answer') { if (typeof input.questionId !== 'string' || typeof input.text !== 'string') throw new Error('questionId and text required'); json(res, 200, await board.answer(id, input.questionId, input.text)); return; }
           const pane = board.pane(id); if (!pane) throw new Error('session not running');
           if (match[2] === 'send') { if (typeof input.text !== 'string') throw new Error('text required'); await send(board.config, pane.id, input.text); }
           else { if (typeof input.key !== 'string') throw new Error('key required'); await key(board.config, pane.id, input.key); }
