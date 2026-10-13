@@ -45,3 +45,37 @@ export const api = {
     request<Card>('POST', '/api/sessions', body),
   transcribe: (audio: Blob) => request<{ text: string }>('POST', '/api/transcribe', undefined, audio),
 };
+
+/**
+ * GET /api/events as a stream. `onAlive` fires on every chunk, heartbeat comments included,
+ * so the caller can tell a quiet stream from a dead one. Resolves when the server ends it.
+ */
+export async function events(signal: AbortSignal, onState: (state: State) => void, onAlive: () => void): Promise<void> {
+  const res = await fetch('/api/events', { headers: { Accept: 'text/event-stream' }, credentials: 'same-origin', cache: 'no-store', signal });
+  if (res.status === 401) {
+    onUnauthorized();
+    throw new ApiError(401);
+  }
+  if (!res.ok || !res.body) throw new ApiError(res.status);
+  onAlive();
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    onAlive();
+    buffer += decoder.decode(value, { stream: true });
+    for (let end = buffer.search(/\r?\n\r?\n/); end >= 0; end = buffer.search(/\r?\n\r?\n/)) {
+      const block = buffer.slice(0, end);
+      buffer = buffer.slice(end).replace(/^\r?\n\r?\n/, '');
+      let event = 'message';
+      const data: string[] = [];
+      for (const line of block.split(/\r?\n/)) {
+        if (line.startsWith('event:')) event = line.slice(6).trim();
+        else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
+      }
+      if (event === 'state' && data.length) onState(JSON.parse(data.join('\n')) as State);
+    }
+  }
+}

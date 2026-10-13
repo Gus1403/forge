@@ -30,6 +30,14 @@ export function TerminalView({ cardId, touch }: { cardId: string; touch: boolean
     let size = { cols: 80, rows: 24 };
     let pinBottom = true;
 
+    // Stay on the last row (where the prompt is) until the owner scrolls away from it.
+    let autoTop = -1;
+    const pin = () => {
+      if (!pinBottom) return;
+      wrap.scrollTop = wrap.scrollHeight;
+      autoTop = wrap.scrollTop;
+    };
+
     const fit = () => {
       if (!term) return;
       const avail = wrap.clientWidth - PAD * 2;
@@ -44,7 +52,7 @@ export function TerminalView({ cardId, touch }: { cardId: string; touch: boolean
       };
       set(Math.max(MIN_FONT, Math.min(MAX_FONT, Math.floor(((fs * avail) / screen.offsetWidth) * 2) / 2)));
       while (screen.offsetWidth > avail + 0.5 && fs > MIN_FONT) set(fs - 0.5);
-      if (pinBottom) wrap.scrollTop = wrap.scrollHeight;
+      pin();
     };
 
     const connect = () => {
@@ -86,6 +94,7 @@ export function TerminalView({ cardId, touch }: { cardId: string; touch: boolean
     };
 
     const onScroll = () => {
+      if (Math.abs(wrap.scrollTop - autoTop) <= 1) return; // our own pin, or a sideways scroll
       pinBottom = wrap.scrollTop + wrap.clientHeight >= wrap.scrollHeight - 4;
     };
     wrap.addEventListener('scroll', onScroll, { passive: true });
@@ -129,6 +138,7 @@ export function TerminalView({ cardId, touch }: { cardId: string; touch: boolean
           if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'input', data }));
         });
         ro.observe(wrap);
+        ro.observe(host); // the screen grows a frame after a resize: keep the bottom pinned
         fit();
         connect();
       });

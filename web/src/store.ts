@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, ApiError, setUnauthorizedHandler } from './api';
+import { api, ApiError, events, setUnauthorizedHandler } from './api';
 import { m } from './messages';
 import type { Card, Options, State } from './types';
 
 export type Phase = 'loading' | 'ready' | 'unauthorized' | 'error';
+
+const OFFLINE_AFTER_MS = 10000;
+const SILENCE_MS = 45000;
 
 /** Live board state: initial fetch, SSE with reconnect + refetch, optimistic column moves. */
 export function useForja(toast: (text: string) => void) {
@@ -15,69 +18,78 @@ export function useForja(toast: (text: string) => void) {
 
   useEffect(() => {
     let closed = false;
-    let es: EventSource | null = null;
+    let stream: AbortController | null = null;
     let retry = 0;
+    let lastAlive = 0;
     let retryTimer: number | undefined;
     let offlineTimer: number | undefined;
+    let watchdog: number | undefined;
 
     const down = () => {
-      if (offlineTimer === undefined) offlineTimer = window.setTimeout(() => setOffline(true), 10000);
+      if (offlineTimer === undefined) offlineTimer = window.setTimeout(() => setOffline(true), OFFLINE_AFTER_MS);
     };
-    const up = () => {
+    const alive = () => {
+      lastAlive = Date.now();
       window.clearTimeout(offlineTimer);
       offlineTimer = undefined;
       retry = 0;
       setOffline(false);
-    };
-    const again = () => {
-      if (closed) return;
-      retryTimer = window.setTimeout(connect, Math.min(1000 * 2 ** retry++, 10000));
+      // The server sends a heartbeat every 20 s: a longer silence means the stream is dead.
+      window.clearTimeout(watchdog);
+      watchdog = window.setTimeout(() => stream?.abort(), SILENCE_MS);
     };
     const connect = async () => {
       if (closed) return;
+      window.clearTimeout(retryTimer);
+      stream?.abort();
+      const mine = (stream = new AbortController());
       try {
         // Every (re)connection starts from a full state so nothing missed while down is lost.
         const fresh = await api.state();
-        if (closed) return;
+        if (closed || stream !== mine) return;
         setState(fresh);
         setPhase('ready');
+        await events(mine.signal, setState, alive);
       } catch {
-        if (closed) return;
-        setPhase((p) => (p === 'loading' ? 'error' : p));
-        down();
-        again();
-        return;
+        /* handled below: any way out of the stream is a reconnect */
       }
-      es = new EventSource('/api/events');
-      es.addEventListener('open', up);
-      es.addEventListener('state', (ev) => {
-        up();
-        setState(JSON.parse((ev as MessageEvent<string>).data) as State);
-      });
-      es.addEventListener('error', () => {
-        es?.close();
-        es = null;
-        down();
-        again();
-      });
+      if (closed || stream !== mine) return;
+      window.clearTimeout(watchdog);
+      setPhase((p) => (p === 'loading' ? 'error' : p));
+      down();
+      retryTimer = window.setTimeout(connect, Math.min(1000 * 2 ** retry++, 10000));
+    };
+    const onOnline = () => void connect();
+    const onOffline = () => stream?.abort();
+    const onVisible = () => {
+      // A phone that slept may hold a stream that will never speak again.
+      if (!document.hidden && Date.now() - lastAlive > 25000) void connect();
     };
 
     setUnauthorizedHandler(() => {
       closed = true;
-      es?.close();
+      stream?.abort();
       window.clearTimeout(retryTimer);
       window.clearTimeout(offlineTimer);
+      window.clearTimeout(watchdog);
       setOffline(false);
       setPhase('unauthorized');
     });
     void connect();
     api.options().then((o) => !closed && setOptions(o)).catch(() => {});
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    document.addEventListener('visibilitychange', onVisible);
 
     return () => {
       closed = true;
-      es?.close();
+      stream?.abort();
       window.clearTimeout(retryTimer);
       window.clearTimeout(offlineTimer);
+      window.clearTimeout(watchdog);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      document.removeEventListener('visibilitychange', onVisible);
       setUnauthorizedHandler(() => {});
     };
   }, []);

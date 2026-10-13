@@ -59,16 +59,18 @@ export function OpenCard({ card: c, cards, boards, agents, phone, touch, backHre
           {hasTerminal ? (
             <>
               <TerminalView cardId={c.id} touch={touch} />
-              {phone && (
-                <div className="keys">
-                  {m.keys.map(([label, key]) => (
-                    <button key={key} onClick={() => void sendKey(key)}>
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              )}
-              <Composer cardId={c.id} title={c.title} touch={touch} toast={toast} />
+              <div className="dock">
+                {phone && (
+                  <div className="keys">
+                    {m.keys.map(([label, key]) => (
+                      <button key={key} onClick={() => void sendKey(key)}>
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <Composer cardId={c.id} title={c.title} touch={touch} toast={toast} />
+              </div>
             </>
           ) : c.kind === 'note' ? (
             <div className="note">

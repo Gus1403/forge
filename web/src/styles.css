@@ -166,6 +166,8 @@ a { color: inherit; text-decoration: none; }
 .termhost { width: max-content; min-width: 100%; }
 .term .xterm { padding: 0; }
 .term .xterm-viewport { overflow: hidden !important; background: transparent !important; }
+/* xterm parks a helper textarea at the cursor; it must never stretch or scroll the screen */
+.term .xterm-screen { overflow: hidden; overflow: clip; }
 .touch .term .xterm { pointer-events: none; }
 .tpill { position: absolute; top: 10px; right: 10px; background: rgba(255, 255, 255, .14); color: #fff; backdrop-filter: blur(6px); border-radius: 12px; font-size: 12px; padding: 3px 10px; }
 .tpill.end { background: #fff; color: var(--tx); }
@@ -174,7 +176,8 @@ a { color: inherit; text-decoration: none; }
 .keys button { flex: 1 0 auto; height: 40px; min-width: 44px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--bd2); background: var(--bg2); font-family: "Geist Mono", ui-monospace, monospace; font-size: 12px; }
 .keys button:active { background: var(--bd); }
 
-.send { display: flex; gap: 8px; padding: 10px 14px 14px; align-items: flex-end; flex: none; }
+.dock { flex: none; }
+.send { display: flex; gap: 8px; padding: 10px 14px 14px; align-items: flex-end; }
 .cbox { flex: 1; min-width: 0; border: 1px solid var(--bd2); border-radius: 18px; padding: 10px 10px 8px 14px; background: #fff; box-shadow: 0 2px 10px rgba(15, 23, 42, .07); cursor: text; }
 .cbox:focus-within { border-color: var(--pri); }
 .cbox textarea { width: 100%; border: 0; outline: 0; resize: none; background: transparent; font-size: 15px; line-height: 22px; min-height: 26px; max-height: 132px; padding: 2px 0; display: block; overflow-y: auto; }
@@ -216,7 +219,9 @@ a { color: inherit; text-decoration: none; }
 .phone .ob { display: block; flex: none; }
 .phone .om { display: block; }
 .phone .termbox { height: clamp(240px, 46vh, 430px); min-height: 0; }
-.phone .send { position: sticky; bottom: 0; background: #fff; border-top: 1px solid var(--bd); padding: 10px calc(12px + var(--sar)) calc(12px + var(--sab)) calc(12px + var(--sal)); margin-top: 10px; z-index: 2; }
+.phone .dock { position: sticky; bottom: 0; background: #fff; z-index: 2; padding-top: 2px; }
+.phone .keys { padding: 8px 14px 10px; border-bottom: 1px solid var(--bd); }
+.phone .send { padding: 10px calc(12px + var(--sar)) calc(12px + var(--sab)) calc(12px + var(--sal)); }
 .phone .oi { border-left: 0; padding: 16px 14px calc(20px + var(--sab)); }
 .phone .note { padding: 22px 16px; }
 .touch .cbox textarea, .phone .inp, .phone .sel, .phone .f input, .phone .f select, .phone .f textarea { font-size: 16px; }
@@ -230,9 +235,10 @@ a { color: inherit; text-decoration: none; }
 .f select, .f input { width: 100%; height: 40px; border: 1px solid var(--bd2); border-radius: 8px; padding: 0 10px; background: #fff; }
 .f textarea { width: 100%; border: 1px solid var(--bd2); border-radius: 8px; padding: 9px 10px; min-height: 96px; background: #fff; resize: vertical; display: block; }
 .f input[aria-invalid="true"] { border-color: var(--red); }
-.ferr { color: var(--red); font-size: 12.5px; min-height: 18px; margin-top: 3px; }
-.f:has(.ferr) { margin-bottom: 0; }
+.ferr { color: var(--red); font-size: 12.5px; margin-top: 4px; }
+.ferr:empty { display: none; }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.phone .two.stack { grid-template-columns: 1fr; gap: 0; }
 .prev { background: var(--bg2); border-radius: 8px; padding: 10px 12px; color: var(--tx2); font-size: 13px; margin: 4px 0 16px; overflow-wrap: anywhere; }
 .prev b { font-weight: 600; }
 .linkb { display: block; margin: 6px auto 0; border: 0; background: transparent; color: var(--tx2); height: 44px; padding: 0 12px; font-size: 13px; font-weight: 500; border-radius: 8px; }

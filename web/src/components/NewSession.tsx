@@ -170,7 +170,7 @@ export function NewSession({ options, reloadOptions, boards, defaultBoard, note,
                 </select>
               </div>
             </div>
-            <div className="two">
+            <div className="two stack">
               <div className="f">
                 <label htmlFor="nAc">{m.account}</label>
                 <select id="nAc" value={ac} onChange={(e) => setAccount(e.target.value)}>
