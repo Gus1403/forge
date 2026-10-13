@@ -3,6 +3,7 @@ import type { Config } from './config.js';
 import { tmuxArgs } from './config.js';
 
 export interface Pane { session: string; id: string; pid: number; command: string; cols: number; rows: number; activity: number }
+export const exactSessionTarget = (name: string) => `=${name}:`;
 export async function tmux(config: Config, args: string[], input?: string | Buffer, timeout = 10000): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn('tmux', [...tmuxArgs(config), ...args], { stdio: ['pipe', 'pipe', 'pipe'] });

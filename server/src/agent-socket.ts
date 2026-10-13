@@ -9,6 +9,7 @@ async function sessionName(board: BoardService, raw: unknown): Promise<string> {
   if (typeof raw !== 'string' || !raw) throw new Error('session required');
   if (!raw.includes(',')) return raw;
   const token = raw.split(',').at(-1)!;
+  if (!/^\$\d+$/.test(token)) throw new Error('invalid session');
   return (await tmux(board.config, ['display-message', '-p', '-t', token, '#{session_name}'])).trim();
 }
 export async function handleAgentRequest(board: BoardService, request: { cmd?: string; args?: Record<string, unknown>; session?: string }) {
@@ -23,7 +24,9 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
     throw new Error('invalid routine action');
   }
   const id = typeof args.card === 'string' ? args.card : await sessionName(board, request.session);
-  const card = board.card(id); if (!card) throw new Error('card not found');
+  if (request.cmd === 'whoami') return { ok: true, cardId: id };
+  const card = board.card(id) || (request.cmd === 'ask' && typeof args.card !== 'string' ? await board.attachSession(id) : null);
+  if (!card) throw new Error('card not found');
   if (request.cmd === 'move') {
     const columns = board.config.boards.find(b => b.id === card.board)!.columns;
     const raw = String(args.column || '');
