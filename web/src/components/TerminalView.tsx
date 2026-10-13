@@ -8,16 +8,32 @@ const MIN_FONT = 7;
 const MAX_FONT = 16;
 const READABLE_FONT = 10;
 const PAD = 12;
+const MIN_COLS = 40;
+const RESIZE_MS = 150;
+const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
 
 type Conn = 'connecting' | 'open' | 'reconnecting' | 'exited';
 
+interface Props {
+  cardId: string;
+  title: string;
+  touch: boolean;
+  fitHeight: boolean;
+  /** Ask the remote window to take this box's size (docs/ref-api.md, "Terminal fit"). */
+  fit: boolean;
+  /** Comfortable font size for fit mode. */
+  fontSize: number;
+}
+
 /**
- * The real session terminal. The server owns the size ({"type":"size"}); this client only
- * mirrors it and scales the font. It never asks the remote window to resize.
+ * The real session terminal. Every {"type":"size"} frame from the server is applied as it comes.
+ * Original mode: this client never asks the remote window to resize, it only scales the font.
  * `fitHeight` (desktop): the whole remote screen fits the box, width and height, unless that
  * needs a font under 10 px; then, and on the phone, the columns fit the width and the box scrolls.
+ * Fit mode: the columns and rows that fill the box at a comfortable font are sent to the server
+ * (socket query, then "resize" frames when the box changes), so nothing scrolls sideways.
  */
-export function TerminalView({ cardId, title, touch, fitHeight }: { cardId: string; title: string; touch: boolean; fitHeight: boolean }) {
+export function TerminalView({ cardId, title, touch, fitHeight, fit: fitMode, fontSize }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const [conn, setConn] = useState<Conn>('connecting');
@@ -42,14 +58,58 @@ export function TerminalView({ cardId, title, touch, fitHeight }: { cardId: stri
       autoTop = wrap.scrollTop;
     };
 
+    // Fit mode: the size this box holds at the comfortable font (at least MIN_COLS columns, with a
+    // smaller font if the box is narrower than that), within the bounds the server accepts.
+    let asked: { cols: number; rows: number; font: number } | null = null;
+    let sent = '';
+    let resizeTimer: number | undefined;
+    const measure = () => {
+      const screen = host.querySelector<HTMLElement>('.xterm-screen');
+      const availW = wrap.clientWidth - PAD * 2;
+      const availH = wrap.clientHeight - PAD * 2;
+      if (!term || !screen || availW <= 0 || availH <= 0 || !screen.offsetWidth || !screen.offsetHeight) return null;
+      const cell = () => ({ w: screen.offsetWidth / term!.cols, h: screen.offsetHeight / term!.rows });
+      if (term.options.fontSize !== fontSize) term.options.fontSize = fontSize;
+      let c = cell();
+      if (availW / c.w < MIN_COLS) {
+        const fs = Math.max(MIN_FONT, Math.floor(((fontSize * availW) / (MIN_COLS * c.w)) * 2) / 2);
+        if (term.options.fontSize !== fs) term.options.fontSize = fs;
+        c = cell();
+      }
+      return { cols: clamp(Math.max(MIN_COLS, Math.floor(availW / c.w)), 20, 300), rows: clamp(Math.floor(availH / c.h), 5, 120), font: term.options.fontSize ?? fontSize };
+    };
+    const refit = () => {
+      const next = measure();
+      if (!next || !term) return;
+      asked = next;
+      size = { cols: next.cols, rows: next.rows };
+      term.resize(next.cols, next.rows);
+      const key = `${next.cols}x${next.rows}`;
+      if (ws?.readyState === WebSocket.OPEN && key !== sent) {
+        sent = key;
+        ws.send(JSON.stringify({ type: 'resize', cols: next.cols, rows: next.rows }));
+      }
+    };
+    const refitSoon = () => {
+      window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(refit, RESIZE_MS);
+    };
+
     const fit = () => {
       if (!term) return;
+      // Fit mode shows what it asked for at the comfortable font; only when the server answers with
+      // another size (another screen holds the window) does the font shrink to keep the width.
+      if (fitMode && asked && asked.cols === size.cols && asked.rows === size.rows) {
+        if (term.options.fontSize !== asked.font) term.options.fontSize = asked.font;
+        return;
+      }
       const availW = wrap.clientWidth - PAD * 2;
       const availH = wrap.clientHeight - PAD * 2;
       const screen = host.querySelector<HTMLElement>('.xterm-screen');
       if (availW <= 0 || !screen || !screen.offsetWidth || !screen.offsetHeight) return;
-      const both = fitHeight && availH > 0;
+      const both = fitHeight && !fitMode && availH > 0;
       let fs = term.options.fontSize ?? 12;
+      const maxFont = fitMode ? fontSize : MAX_FONT;
       const set = (next: number) => {
         fs = next;
         if (term!.options.fontSize !== next) term!.options.fontSize = next;
@@ -77,7 +137,7 @@ export function TerminalView({ cardId, title, touch, fitHeight }: { cardId: stri
         // a readable size and scroll down to the prompt, like the phone does.
         if (fs < READABLE_FONT) largest(READABLE_FONT, fs, wide);
       } else {
-        largest(MAX_FONT, byWidth, wide);
+        largest(maxFont, byWidth, wide);
       }
       pin();
     };
@@ -86,7 +146,13 @@ export function TerminalView({ cardId, title, touch, fitHeight }: { cardId: stri
       if (disposed) return;
       const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
       const sessionId = sessionIdFor(cardId);
-      const sock = new WebSocket(`${proto}://${window.location.host}/ws/term?card=${encodeURIComponent(cardId)}${sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : ''}`);
+      const want = fitMode ? (asked ?? measure()) : null;
+      if (want) {
+        asked = want;
+        sent = `${want.cols}x${want.rows}`;
+      }
+      const query = `card=${encodeURIComponent(cardId)}${sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : ''}${want ? `&fit=1&cols=${want.cols}&rows=${want.rows}` : ''}`;
+      const sock = new WebSocket(`${proto}://${window.location.host}/ws/term?${query}`);
       sock.binaryType = 'arraybuffer';
       ws = sock;
       sock.onopen = () => {
@@ -126,7 +192,14 @@ export function TerminalView({ cardId, title, touch, fitHeight }: { cardId: stri
       pinBottom = wrap.scrollTop + wrap.clientHeight >= wrap.scrollHeight - 4;
     };
     wrap.addEventListener('scroll', onScroll, { passive: true });
-    const ro = new ResizeObserver(() => fit());
+    // The box changed (window, rotation, a question that came or went): original mode rescales the
+    // font; fit mode asks for the new size once the change settles.
+    const ro = new ResizeObserver((entries) => {
+      if (fitMode && entries.some((e) => e.target === wrap)) refitSoon();
+      else fit();
+    });
+    const onRotate = () => fitMode && refitSoon();
+    window.addEventListener('orientationchange', onRotate);
 
     // Measure with the real font: xterm caches the cell size it sees when it opens.
     const fontReady = document.fonts?.load ? Promise.race([document.fonts.load(`12px ${FONT}`), new Promise((r) => setTimeout(r, 1500))]) : Promise.resolve();
@@ -139,8 +212,9 @@ export function TerminalView({ cardId, title, touch, fitHeight }: { cardId: stri
           rows: size.rows,
           scrollback: 5000,
           fontFamily: FONT,
-          fontSize: 12,
-          lineHeight: 1.2,
+          fontSize: fitMode ? fontSize : 12,
+          // fit mode is about how much of the session a small screen shows: rows as tight as a real terminal
+          lineHeight: fitMode ? 1 : 1.2,
           cursorBlink: !touch,
           disableStdin: touch,
           theme: {
@@ -167,13 +241,31 @@ export function TerminalView({ cardId, title, touch, fitHeight }: { cardId: stri
         });
         ro.observe(wrap);
         ro.observe(host); // the screen grows a frame after a resize: keep the bottom pinned
-        fit();
-        connect();
+        if (!fitMode) {
+          fit();
+          connect();
+          return;
+        }
+        // The socket carries the size, so it opens once the renderer can be measured.
+        let tries = 0;
+        const begin = () => {
+          if (disposed) return;
+          asked = measure();
+          if (!asked && tries++ < 20) return void requestAnimationFrame(begin);
+          if (asked) {
+            size = { cols: asked.cols, rows: asked.rows };
+            term!.resize(asked.cols, asked.rows);
+          }
+          connect();
+        };
+        begin();
       });
 
     return () => {
       disposed = true;
       window.clearTimeout(timer);
+      window.clearTimeout(resizeTimer);
+      window.removeEventListener('orientationchange', onRotate);
       ro.disconnect();
       wrap.removeEventListener('scroll', onScroll);
       ws?.close();
@@ -184,10 +276,10 @@ export function TerminalView({ cardId, title, touch, fitHeight }: { cardId: stri
         requestAnimationFrame(() => setTimeout(() => dead.dispose(), 0));
       }
     };
-  }, [cardId, touch, fitHeight]);
+  }, [cardId, touch, fitHeight, fitMode, fontSize]);
 
   return (
-    <div className="termbox">
+    <div className="termbox" data-fit={fitMode ? '1' : '0'}>
       <div className="term" ref={wrapRef} role="group" aria-label={m.terminal(title)}>
         <div ref={hostRef} className="termhost" />
       </div>
