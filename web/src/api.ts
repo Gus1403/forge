@@ -84,6 +84,10 @@ export const api = {
   answer: (id: string, questionId: string, text: string, affirm = false) => request<Card>('POST', `${card(id)}/answer`, { questionId, text, affirm }),
   createSession: (body: { name: string; task: string; agent: string; model: string; account: string; board: string; fromNote?: string }) =>
     request<Card>('POST', '/api/sessions', body),
+  pushKey: () => request<{ publicKey: string }>('GET', '/api/push/key'),
+  pushSubscribe: (subscription: PushSubscriptionJSON) => request<void>('POST', '/api/push/subscribe', subscription),
+  pushUnsubscribe: (endpoint: string) => request<void>('POST', '/api/push/unsubscribe', { endpoint }),
+  pushTest: () => request<void>('POST', '/api/push/test'),
   transcribe: (audio: Blob) => request<{ text: string }>('POST', '/api/transcribe', undefined, audio),
 };
 

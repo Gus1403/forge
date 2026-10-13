@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { api, ApiError, events, setUnauthorizedHandler } from './api';
 import { m } from './messages';
 import type { Card, Options, State } from './types';
@@ -261,7 +261,38 @@ export function registerWorker() {
     const data = e.data as { type?: string; cardId?: unknown } | null;
     if (data?.type === 'open-card' && typeof data.cardId === 'string') go(href.card(data.cardId));
   });
+  // Permission already granted: make sure the server still has this device's subscription.
+  if (push.supported() && Notification.permission === 'granted' && !stored.get(PUSH_OFF)) {
+    setPush('pending');
+    void subscribePush().then(
+      () => setPush('on'),
+      () => setPush('failed'),
+    );
+  }
 }
+
+/** localStorage is a convenience here: private windows and blocked site data must not break the page. */
+export const stored = {
+  get: (key: string): string | null => {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  },
+  set: (key: string, value: string | null) => {
+    try {
+      if (value === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
+    } catch {
+      /* not remembered */
+    }
+  },
+};
+
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isStandalone = () =>
+  (navigator as Navigator & { standalone?: boolean }).standalone === true || window.matchMedia?.('(display-mode: standalone)').matches === true;
 
 export const notifications = {
   permission: (): NotificationPermission | 'unsupported' => (hasNotification() ? Notification.permission : 'unsupported'),
@@ -274,10 +305,9 @@ export const notifications = {
     }
   },
   /** iPhone and iPad only notify from a page added to the home screen. */
-  needsHomeScreen: (): boolean => {
-    const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-    return ios && !(navigator as Navigator & { standalone?: boolean }).standalone;
-  },
+  needsHomeScreen: (): boolean => isIOS() && !isStandalone(),
+  /** Where a blocked permission is undone: the system settings for an installed iPhone app, the site settings elsewhere. */
+  installedIOS: (): boolean => isIOS() && isStandalone(),
   show: async (card: Card) => {
     const body = card.question?.text || card.needReason || (card.need ? m.need[card.need] : '');
     const reg = worker ? await worker : null;
@@ -302,7 +332,90 @@ export const notifications = {
   },
 };
 
-/** Notifies when a card starts needing the owner (null -> ask/stuck) while the tab is hidden. */
+// ---------- push (docs/ref-api.md, "Push notifications") ----------
+/** pending: syncing with the server · on: this device is subscribed · off: not subscribed · failed: the browser refused. */
+export type PushState = 'pending' | 'on' | 'off' | 'failed';
+const PUSH_OFF = 'forja.push.off';
+let pushState: PushState = 'off';
+const pushListeners = new Set<() => void>();
+function setPush(next: PushState) {
+  pushState = next;
+  for (const fn of pushListeners) fn();
+}
+const base64url = (buf: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+function keyBytes(key: string) {
+  const raw = atob(key.replace(/-/g, '+').replace(/_/g, '/'));
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+/** Subscribes this device (or reuses its subscription) and hands it to the server, which is idempotent. */
+async function subscribePush() {
+  const reg = worker ? await worker : null;
+  if (!reg?.pushManager) throw new Error('no push manager');
+  const { publicKey } = await api.pushKey();
+  const wanted = publicKey.replace(/=+$/, '');
+  let sub = await reg.pushManager.getSubscription();
+  const current = sub?.options?.applicationServerKey;
+  if (sub && current && base64url(current) !== wanted) {
+    // The server has a new key: pushes signed with it would never reach the old subscription.
+    const { endpoint } = sub;
+    await sub.unsubscribe();
+    void api.pushUnsubscribe(endpoint).catch(() => undefined);
+    sub = null;
+  }
+  sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(wanted) });
+  await api.pushSubscribe(sub.toJSON());
+}
+
+export const push = {
+  supported: (): boolean => hasNotification() && typeof navigator !== 'undefined' && !!navigator.serviceWorker && 'PushManager' in window,
+  /** Asks for permission and, where the browser can receive pushes, subscribes and sends the first one. */
+  enable: async (): Promise<NotificationPermission | 'unsupported'> => {
+    const permission = await notifications.request();
+    if (permission !== 'granted' || !push.supported()) return permission;
+    stored.set(PUSH_OFF, null);
+    setPush('pending');
+    try {
+      await subscribePush();
+      setPush('on');
+      void api.pushTest().catch(() => undefined);
+    } catch {
+      setPush('failed');
+    }
+    return permission;
+  },
+  disable: async () => {
+    stored.set(PUSH_OFF, '1');
+    setPush('off');
+    try {
+      const sub = await (worker ? await worker : null)?.pushManager.getSubscription();
+      if (!sub) return;
+      await sub.unsubscribe();
+      await api.pushUnsubscribe(sub.endpoint);
+    } catch {
+      /* the server drops a dead subscription on its next push */
+    }
+  },
+  test: () => api.pushTest(),
+};
+
+export function usePushState(): PushState {
+  return useSyncExternalStore(
+    (fn) => {
+      pushListeners.add(fn);
+      return () => pushListeners.delete(fn);
+    },
+    () => pushState,
+  );
+}
+
+/**
+ * Notifies when a card starts needing the owner (null -> ask/stuck) while the tab is hidden. Only
+ * where the server cannot push to this browser: with push, the service worker shows the server's
+ * notification and a second one from the page would be a duplicate.
+ */
 export function useNeedNotifications(cards: Card[], ready: boolean) {
   const prev = useRef<Map<string, Card['need']> | null>(null);
   useEffect(() => {
@@ -310,6 +423,7 @@ export function useNeedNotifications(cards: Card[], ready: boolean) {
     const before = prev.current;
     prev.current = new Map(cards.map((c) => [c.id, c.need]));
     if (!before || !document.hidden || notifications.permission() !== 'granted') return;
+    if (push.supported() && pushState !== 'failed') return;
     for (const c of cards) {
       if ((c.need === 'ask' || c.need === 'stuck') && before.has(c.id) && before.get(c.id) === null) void notifications.show(c);
     }

@@ -1,8 +1,8 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
-import { Bell, ChevronDown, ChevronRight, Plus, TriangleAlert } from 'lucide-react';
+import { Bell, ChevronDown, ChevronRight, Plus, Share, TriangleAlert, X } from 'lucide-react';
 import { agentTag, cx } from '../format';
 import { m } from '../messages';
-import { href, notifications } from '../store';
+import { href, notifications, push, stored, usePushState } from '../store';
 import type { AgentOption, Board, Card, State } from '../types';
 
 interface Props {
@@ -246,6 +246,9 @@ function Others({ sessions }: { sessions: string[] }) {
 function BellButton({ count }: { count: number }) {
   const [open, setOpen] = useState(false);
   const [perm, setPerm] = useState(notifications.permission);
+  const [busy, setBusy] = useState(false);
+  const [tested, setTested] = useState<'sent' | 'failed' | null>(null);
+  const pushState = usePushState();
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
@@ -259,6 +262,13 @@ function BellButton({ count }: { count: number }) {
       document.removeEventListener('keydown', close);
     };
   }, [open]);
+
+  // iPhone only pushes to an installed app, so there the offer is the install hint, not a button.
+  const install = notifications.needsHomeScreen();
+  const canPush = push.supported();
+  const on = !install && perm === 'granted' && (!canPush || pushState === 'on');
+  const offer = !install && !on && (perm === 'default' || perm === 'granted');
+  const enabling = busy || pushState === 'pending';
   return (
     <div className="bellwrap" ref={ref}>
       <button
@@ -268,6 +278,7 @@ function BellButton({ count }: { count: number }) {
         aria-expanded={open}
         onClick={() => {
           setPerm(notifications.permission());
+          setTested(null);
           setOpen((o) => !o);
         }}
       >
@@ -277,19 +288,73 @@ function BellButton({ count }: { count: number }) {
       {open && (
         <div className="pop" role="dialog" aria-label={m.notices}>
           <strong>{m.bellCount(count)}</strong>
-          {perm === 'default' && (
+          {install && <p>{m.bellHomeScreen}</p>}
+          {offer && (
             <>
-              <p>{m.bellEnableHint}</p>
-              <button className="btn p sm" onClick={async () => setPerm(await notifications.request())}>
-                {m.bellEnable}
+              <p>{pushState === 'failed' ? m.bellFailed : m.bellEnableHint}</p>
+              <button
+                className="btn p sm"
+                disabled={enabling}
+                onClick={async () => {
+                  setBusy(true);
+                  setPerm(await push.enable());
+                  setBusy(false);
+                }}
+              >
+                {enabling ? m.bellEnabling : m.bellEnable}
               </button>
             </>
           )}
-          {perm === 'granted' && <p>{m.bellOn}</p>}
-          {perm === 'denied' && <p>{m.bellBlocked}</p>}
-          {perm === 'unsupported' && <p>{notifications.needsHomeScreen() ? m.bellHomeScreen : m.bellUnsupported}</p>}
+          {on && <p>{m.bellOn}</p>}
+          {on && canPush && (
+            <>
+              <button
+                className="btn sm"
+                onClick={() =>
+                  push.test().then(
+                    () => setTested('sent'),
+                    () => setTested('failed'),
+                  )
+                }
+              >
+                {m.bellTest}
+              </button>
+              <button className="btn sm quiet" onClick={() => void push.disable()}>
+                {m.bellDisable}
+              </button>
+              <p role="status">{tested === 'sent' ? m.bellTestSent : tested === 'failed' ? m.bellTestFailed : ''}</p>
+            </>
+          )}
+          {!install && perm === 'denied' && <p>{notifications.installedIOS() ? m.bellBlockedInstalled : m.bellBlocked}</p>}
+          {!install && perm === 'unsupported' && <p>{m.bellUnsupported}</p>}
         </div>
       )}
+    </div>
+  );
+}
+
+const INSTALL_DISMISSED = 'forja.install.dismissed';
+
+/** iPhone in the browser: the app opens full screen and can notify only from the home screen. Shown until dismissed. */
+export function InstallHint({ name }: { name: string }) {
+  const [show, setShow] = useState(() => notifications.needsHomeScreen() && !stored.get(INSTALL_DISMISSED));
+  if (!show) return null;
+  return (
+    <div className="install" role="note">
+      <Share size={18} aria-hidden="true" />
+      <p>
+        {m.installTitle(name)} <span>{m.installSteps}</span>
+      </p>
+      <button
+        title={m.installDismiss}
+        aria-label={m.installDismiss}
+        onClick={() => {
+          stored.set(INSTALL_DISMISSED, '1');
+          setShow(false);
+        }}
+      >
+        <X size={18} />
+      </button>
     </div>
   );
 }

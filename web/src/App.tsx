@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { cx } from './format';
 import { m } from './messages';
 import { go, href, useForja, useMedia, useNeedNotifications, useRoute, useToast, useVisibleHeight } from './store';
-import { BoardView } from './components/Board';
+import { BoardView, InstallHint } from './components/Board';
 import { OpenCard } from './components/OpenCard';
 import { NewSession } from './components/NewSession';
 
@@ -119,6 +119,7 @@ export function App() {
         </div>
       )}
       {body}
+      {route.name === 'board' && phase === 'ready' && state && board && <InstallHint name={state.tool.name} />}
       <div className={cx('toast', toast && 'show')} role="status" aria-live="polite">
         {toast?.text}
       </div>
