@@ -1,9 +1,10 @@
-import { glob } from 'node:fs/promises';
+import { glob, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { BoardService } from './cards.js';
+import { accountLabel } from './agents.js';
 import { expand } from './config.js';
 import { send, tmux } from './tmux.js';
 const execFileAsync = promisify(execFile);
@@ -12,11 +13,11 @@ const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
 
 async function homes(pattern: string) {
   const found: string[] = [];
-  for await (const path of glob(expand(pattern))) found.push(path);
-  return found.sort();
+  for await (const path of glob(expand(pattern))) if (/^\.?[a-z]+(-\d+)?$/i.test(basename(path)) && (await stat(path)).isDirectory()) found.push(path);
+  return found.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
 }
 export async function options(board: BoardService) {
-  return { agents: await Promise.all(Object.entries(board.config.agents).map(async ([id, agent]) => ({ id, label: agent.label, models: agent.models, accounts: (await homes(agent.homesGlob)).map(path => ({ id: path, label: `cuenta ${basename(path).match(/-(\d+)$/)?.[1] || 1}` })) }))), boards: board.config.boards.map(({ id, name }) => ({ id, name })) };
+  return { agents: await Promise.all(Object.entries(board.config.agents).map(async ([id, agent]) => ({ id, label: agent.label, models: agent.models, accounts: (await homes(agent.homesGlob)).map(path => ({ id: path, label: accountLabel(path)! })) }))), boards: board.config.boards.map(({ id, name }) => ({ id, name })) };
 }
 export async function createSession(board: BoardService, input: Record<string, unknown>) {
   const name = String(input.name || ''), task = String(input.task || ''), kind = String(input.agent || ''), model = String(input.model || '');

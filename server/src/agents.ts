@@ -29,10 +29,10 @@ export async function agentHome(pid: number, key: string): Promise<string | null
     return entry?.slice(prefix.length) || null;
   } catch { return null; }
 }
-function accountLabel(home: string | null) {
+export function accountLabel(home: string | null) {
   if (!home) return null;
-  const match = basename(home).match(/-(\d+)$/);
-  return `cuenta ${match ? Number(match[1]) : 1}`;
+  const match = basename(home).match(/-(\d+)/);
+  return match ? `cuenta ${Number(match[1])}` : 'principal';
 }
 function modelFromArgs(args: string) { return args.match(/(?:^|\s)(?:--model|-m)(?:=|\s+)([^\s]+)/)?.[1] || null; }
 async function claudeStates(home: string): Promise<Map<number, AgentState>> {
