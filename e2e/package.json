@@ -1,0 +1,12 @@
+{
+  "name": "forja-e2e",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "e2e": "node run.mjs",
+    "bench": "cd ../server && node --import tsx ../e2e/bench.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.53.1"
+  }
+}

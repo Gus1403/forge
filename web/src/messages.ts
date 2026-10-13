@@ -74,6 +74,9 @@ export const m = {
   todayResult: 'Ver resultado de hoy',
   startSession: 'Iniciar sesión',
   noteHint: 'Anotada, sin iniciar.',
+  deleteNote: 'Eliminar',
+  deleteNoteConfirm: '¿Eliminar esta tarjeta?',
+  deleteNoteFailed: 'No se pudo eliminar la tarjeta.',
   cardMissing: 'Esta tarjeta ya no existe.',
   backToBoard: 'Volver al tablero',
 

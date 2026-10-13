@@ -38,6 +38,7 @@ export const api = {
   patchCard: (id: string, patch: Partial<Pick<Card, 'board' | 'column' | 'work' | 'touches' | 'need' | 'needReason' | 'title'>>) =>
     request<Card>('PATCH', card(id), patch),
   createNote: (body: { title: string; work?: string; board?: string }) => request<Card>('POST', '/api/cards', body),
+  deleteNote: (id: string) => request<void>('DELETE', card(id)),
   send: (id: string, text: string) => request<{ ok: true }>('POST', `${card(id)}/send`, { text }),
   key: (id: string, key: KeyName) => request<{ ok: true }>('POST', `${card(id)}/key`, { key }),
   answer: (id: string, questionId: string, text: string) => request<Card>('POST', `${card(id)}/answer`, { questionId, text }),

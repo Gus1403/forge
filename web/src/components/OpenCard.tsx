@@ -3,7 +3,7 @@ import { ChevronLeft, ExternalLink, TriangleAlert } from 'lucide-react';
 import { api, ApiError } from '../api';
 import { agentLine, cx } from '../format';
 import { m } from '../messages';
-import { href } from '../store';
+import { go, href } from '../store';
 import type { AgentOption, Board, Card, KeyName } from '../types';
 import { Composer } from './Composer';
 import { TerminalView } from './TerminalView';
@@ -80,10 +80,14 @@ export function OpenCard({ card: c, cards, boards, agents, phone, touch, backHre
               <a className="btn p" href={href.create(c.id)}>
                 {m.startSession}
               </a>
+              <button className="linkb" onClick={() => {
+                if (!window.confirm(m.deleteNoteConfirm)) return;
+                void api.deleteNote(c.id).then(() => go(backHref)).catch(() => toast(m.deleteNoteFailed));
+              }}>{m.deleteNote}</button>
             </div>
           ) : (
             <div className="note">
-              <p className="muted">{m.noSession}</p>
+              <p className="muted">{c.kind === 'session' && c.agentState === 'gone' ? m.sessionEnded : m.noSession}</p>
             </div>
           )}
         </div>

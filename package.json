@@ -1,0 +1,10 @@
+{
+  "name": "forja",
+  "private": true,
+  "scripts": {
+    "test": "npm --prefix server test",
+    "build": "npm --prefix web run build",
+    "e2e": "npm --prefix e2e run e2e",
+    "start": "npm --prefix server run dev"
+  }
+}
