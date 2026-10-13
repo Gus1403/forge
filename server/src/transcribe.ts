@@ -26,7 +26,7 @@ export async function transcribe(config: Config, audio: Buffer, contentType: str
     const form = new FormData();
     form.append('model', model);
     form.append('file', new Blob([new Uint8Array(audio)], { type: contentType.split(';')[0].trim() }), audioFilename(contentType));
-    const response = await fetch(`${base.replace(/\/$/, '')}/v1/audio/transcriptions`, { method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: form });
+    const response = await fetch(`${base.replace(/\/$/, '')}/v1/audio/transcriptions`, { method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: form, signal: AbortSignal.timeout(config.transcription?.timeoutMs ?? 60000) });
     if (response.ok) { const result = await response.json() as { text?: string }; return result.text || ''; }
     if (model === 'gpt-4o-mini-transcribe' && response.status >= 400 && response.status < 500 && /model/i.test(await response.text())) continue;
     throw new Error(`transcription failed: ${response.status}`);

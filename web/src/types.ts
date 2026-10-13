@@ -21,6 +21,8 @@ export interface Card {
   id: string;
   kind: 'session' | 'note' | 'routine';
   session: string | null;
+  sessionId?: string;
+  sessionCreated?: string;
   board: string;
   column: number;
   title: string;

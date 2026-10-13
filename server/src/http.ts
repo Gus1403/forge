@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import { resolve, extname } from 'node:path';
+import { createHash } from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import type { JWTVerifyGetKey } from 'jose';
 import type { BoardService } from './cards.js';
@@ -12,61 +13,83 @@ import { transcribe } from './transcribe.js';
 
 const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' };
 function json(res: ServerResponse, status: number, value: unknown) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); }
-async function body(req: IncomingMessage, max = 1024 * 1024): Promise<Buffer> {
+async function body(req: IncomingMessage, max = 64 * 1024): Promise<Buffer> {
   const chunks: Buffer[] = []; let length = 0;
   for await (const chunk of req) { length += chunk.length; if (length > max) throw new Error('body too large'); chunks.push(chunk); }
   return Buffer.concat(chunks);
 }
-function badRequest(error: unknown) { const message = error instanceof Error ? error.message : String(error); return /not found|not running|not a note/.test(message) ? 404 : /exists/.test(message) ? 409 : /unavailable|transcription failed|did not start/.test(message) ? 502 : 400; }
-function originAllowed(req: IncomingMessage) {
-  try { return !!req.headers.origin && new URL(req.headers.origin).host.toLowerCase() === String(req.headers.host || '').toLowerCase(); } catch { return false; }
+function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) return 504; const message = error instanceof Error ? error.message : String(error); return /not found|not running|not a note/.test(message) ? 404 : /exists|already answered|stale session/.test(message) ? 409 : /unavailable|transcription failed|did not start/.test(message) ? 502 : 400; }
+function originAllowed(req: IncomingMessage, websocket = false, publicOrigin?: string) {
+  try {
+    if (!req.headers.origin) return !websocket && (!req.headers['sec-fetch-site'] || ['same-origin', 'none'].includes(String(req.headers['sec-fetch-site'])));
+    const origin = new URL(req.headers.origin);
+    if (origin.host.toLowerCase() !== String(req.headers.host || '').toLowerCase()) return false;
+    if (websocket) return origin.protocol === (publicOrigin ? new URL(publicOrigin).protocol : req.headers['x-forwarded-proto'] === 'https' ? 'https:' : 'http:');
+    return true;
+  } catch { return false; }
 }
-function sendUpgradeError(socket: import('node:stream').Duplex, status: number) { socket.end(`HTTP/1.1 ${status} ${status === 401 ? 'Unauthorized' : 'Forbidden'}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n${JSON.stringify({ error: status === 401 ? 'unauthorized' : 'forbidden' })}`); }
+const csp = "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+function securityHeaders(res: ServerResponse) { res.setHeader('Content-Security-Policy', csp); res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('Referrer-Policy', 'no-referrer'); res.setHeader('X-Content-Type-Options', 'nosniff'); }
+function validType(req: IncomingMessage, path: string) { const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase(); return path === '/api/transcribe' ? type.startsWith('audio/') : type === 'application/json'; }
+function sessionMatches(board: BoardService, id: string, given: unknown) { const current = board.card(id); if (current?.kind === 'session' && typeof given === 'string' && given !== current.sessionId) throw new Error('stale session'); }
+function expiryTimer(exp: number, close: () => void) { if (!Number.isFinite(exp)) return undefined; const timer = setTimeout(close, Math.max(0, exp * 1000 - Date.now())); timer.unref(); return timer; }
+function sendUpgradeError(socket: import('node:stream').Duplex, status: number) { socket.end(`HTTP/1.1 ${status} ${status === 401 ? 'Unauthorized' : 'Forbidden'}\r\nContent-Type: application/json\r\nContent-Security-Policy: ${csp}\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n${JSON.stringify({ error: status === 401 ? 'unauthorized' : 'forbidden' })}`); }
 export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey) {
   const auth = new Auth(board.config, keySource);
-  const wss = new WebSocketServer({ noServer: true });
-  const clients = new Map<ServerResponse, string>();
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+  const clients = new Map<ServerResponse, { stable: string; timer?: NodeJS.Timeout }>();
+  const terminals = new Map<import('ws').WebSocket, string>();
   const server = createServer(async (req, res) => {
-    const start = Date.now(); const path = new URL(req.url || '/', 'http://localhost').pathname;
-    let email = '-';
-    res.on('finish', () => console.log(`${req.method} ${path} ${res.statusCode} ${Date.now() - start}ms ${email}`));
+    const start = Date.now(); let path = '/'; let emailHash = '-';
+    securityHeaders(res);
+    res.on('finish', () => console.log(`${req.method} ${path} ${res.statusCode} ${Date.now() - start}ms ${emailHash}`));
     try {
-      const identity = await auth.email(req);
-      if (!identity) { json(res, 401, { error: 'unauthorized' }); return; }
-      email = identity;
-      if (req.method === 'GET' && path === '/api/me') { json(res, 200, { email }); return; }
+      path = new URL(req.url || '/', 'http://localhost').pathname;
+      const unsafe = req.method !== 'GET' && req.method !== 'HEAD';
+      const forbidden = unsafe && (!originAllowed(req) || !validType(req, path));
+      const identity = await auth.identity(req);
+      if (!identity) { json(res, forbidden ? 403 : 401, { error: forbidden ? 'forbidden' : 'unauthorized' }); return; }
+      emailHash = createHash('sha256').update(identity.email).digest('hex').slice(0, 10);
+      if (forbidden) { json(res, 403, { error: 'forbidden' }); return; }
+      if (req.method === 'GET' && path === '/api/me') { json(res, 200, { email: identity.email }); return; }
       if (req.method === 'GET' && path === '/api/state') { json(res, 200, board.state); return; }
       if (req.method === 'GET' && path === '/api/events') {
+        if (clients.size >= (board.config.maxSseClients || 20)) { json(res, 503, { error: 'unavailable' }); return; }
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
         const state = board.state;
-        clients.set(res, JSON.stringify({ ...state, now: undefined })); req.on('close', () => clients.delete(res));
+        const timer = expiryTimer(identity.exp, () => res.end());
+        clients.set(res, { stable: JSON.stringify({ ...state, now: undefined }), timer });
+        res.on('close', () => { if (timer) clearTimeout(timer); clients.delete(res); });
         res.write(`event: state\ndata: ${JSON.stringify(state)}\n\n`); return;
       }
       if (req.method === 'GET' && path === '/api/options') { json(res, 200, await options(board)); return; }
       if (req.method === 'POST' && path === '/api/cards') {
         const input = JSON.parse((await body(req)).toString());
         if (typeof input.title !== 'string' || !input.title.trim()) throw new Error('title required');
-        json(res, 201, await board.note(input.title, input.work || '', input.board)); return;
+        json(res, 201, await board.note(input.title, input.work === undefined ? '' : input.work, input.board)); return;
       }
       if (req.method === 'POST' && path === '/api/sessions') { json(res, 201, await createSession(board, JSON.parse((await body(req)).toString()))); return; }
       if (req.method === 'POST' && path === '/api/transcribe') {
         const type = String(req.headers['content-type'] || '');
-        if (!type.startsWith('audio/')) throw new Error('audio content type required');
         json(res, 200, { text: await transcribe(board.config, await body(req, 25 * 1024 * 1024), type) }); return;
       }
       const match = path.match(/^\/api\/cards\/([^/]+)(?:\/(send|key|answer))?$/);
       if (match) {
         const id = decodeURIComponent(match[1]); await board.refresh();
         if (!board.card(id)) { json(res, 404, { error: 'card not found' }); return; }
+        sessionMatches(board, id, req.headers['x-forja-session-id']);
         if (req.method === 'PATCH' && !match[2]) {
           const input = JSON.parse((await body(req)).toString());
-          if (!input || typeof input !== 'object' || Object.keys(input).some(field => !['board', 'column', 'work', 'touches', 'need', 'needReason', 'title'].includes(field))) throw new Error('invalid field');
+          if (!input || typeof input !== 'object' || Object.keys(input).some(field => !['board', 'column', 'work', 'touches', 'need', 'needReason', 'title', 'sessionId'].includes(field))) throw new Error('invalid field');
+          sessionMatches(board, id, input.sessionId);
+          delete input.sessionId;
           json(res, 200, await board.patch(id, input)); return;
         }
         if (req.method === 'DELETE' && !match[2]) { await board.removeNote(id); res.writeHead(204); res.end(); return; }
         if (req.method === 'POST' && match[2]) {
           const input = JSON.parse((await body(req)).toString());
-          if (match[2] === 'answer') { if (typeof input.questionId !== 'string' || typeof input.text !== 'string') throw new Error('questionId and text required'); json(res, 200, await board.answer(id, input.questionId, input.text)); return; }
+          sessionMatches(board, id, input.sessionId);
+          if (match[2] === 'answer') { if (typeof input.questionId !== 'string' || typeof input.text !== 'string' || (input.affirm !== undefined && typeof input.affirm !== 'boolean')) throw new Error('questionId and text required'); json(res, 200, await board.answer(id, input.questionId, input.text, input.affirm === true)); return; }
           const pane = board.pane(id); if (!pane) throw new Error('session not running');
           if (match[2] === 'send') { if (typeof input.text !== 'string') throw new Error('text required'); await send(board.config, pane.id, input.text); }
           else { if (typeof input.key !== 'string') throw new Error('key required'); await key(board.config, pane.id, input.key); }
@@ -82,23 +105,37 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey) {
       catch { file = resolve(dist, 'index.html'); }
       try { const content = await readFile(file); res.writeHead(200, { 'Content-Type': mime[extname(file)] || 'application/octet-stream', 'Cache-Control': /[\\/]assets[\\/]/.test(file) ? 'public, max-age=31536000, immutable' : 'no-cache', 'X-Content-Type-Options': 'nosniff' }); res.end(req.method === 'HEAD' ? undefined : content); }
       catch { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(req.method === 'HEAD' ? undefined : 'Forja server running'); }
-    } catch (error) { if (!res.headersSent) json(res, badRequest(error), { error: error instanceof Error ? error.message : 'request failed' }); else res.end(); }
+    } catch (error) { if (!res.headersSent) json(res, badRequest(error), { error: 'request failed' }); else res.end(); }
   });
   server.on('upgrade', async (req, socket, head) => {
-    const start = Date.now(); const path = new URL(req.url || '/', 'http://localhost').pathname;
-    const email = await auth.email(req);
-    if (!email) { sendUpgradeError(socket, 401); console.log(`GET ${path} 401 ${Date.now() - start}ms -`); return; }
-    if (!originAllowed(req)) { sendUpgradeError(socket, 403); console.log(`GET ${path} 403 ${Date.now() - start}ms ${email}`); return; }
+    try {
+    const identity = await auth.identity(req);
+    if (!identity) { sendUpgradeError(socket, 401); return; }
+    if (!originAllowed(req, true, board.config.auth.publicOrigin)) { sendUpgradeError(socket, 403); return; }
     const url = new URL(req.url || '/', 'http://localhost');
-    if (url.pathname !== '/ws/term') { sendUpgradeError(socket, 403); console.log(`GET ${path} 403 ${Date.now() - start}ms ${email}`); return; }
+    if (url.pathname !== '/ws/term') { sendUpgradeError(socket, 403); return; }
     await board.refresh(); const id = url.searchParams.get('card') || '';
-    if (!board.pane(id) && board.card(id)?.kind !== 'session') { sendUpgradeError(socket, 403); console.log(`GET ${path} 403 ${Date.now() - start}ms ${email}`); return; }
-    wss.handleUpgrade(req, socket, head, ws => { console.log(`GET ${path} 101 ${Date.now() - start}ms ${email}`); bridge(board, id, ws); });
+    if (!board.pane(id) && board.card(id)?.kind !== 'session') { sendUpgradeError(socket, 403); return; }
+    if (url.searchParams.has('sessionId') && url.searchParams.get('sessionId') !== board.card(id)?.sessionId) { sendUpgradeError(socket, 409); return; }
+    const max = board.config.maxTerminals || 12;
+    if (terminals.size >= max) {
+      const oldest = [...terminals].find(([, card]) => card === id)?.[0];
+      if (oldest) { terminals.delete(oldest); oldest.close(1008, 'replaced'); }
+      else { sendUpgradeError(socket, 503); return; }
+    }
+    wss.handleUpgrade(req, socket, head, ws => {
+      terminals.set(ws, id);
+      const timer = expiryTimer(identity.exp, () => ws.close(1008, 'expired'));
+      ws.on('close', () => { terminals.delete(ws); if (timer) clearTimeout(timer); });
+      ws.on('error', () => ws.terminate());
+      try { bridge(board, id, ws); } catch { ws.close(1011, 'terminal failed'); }
+    });
+    } catch { sendUpgradeError(socket, 403); }
   });
   const heartbeat = setInterval(() => { for (const res of clients.keys()) res.write(': heartbeat\n\n'); }, 20000);
   const unsubscribe = board.subscribe(state => {
     const stable = JSON.stringify({ ...state, now: undefined });
-    for (const [res, previous] of clients) if (stable !== previous) { clients.set(res, stable); res.write(`event: state\ndata: ${JSON.stringify(state)}\n\n`); }
+    for (const [res, client] of clients) if (stable !== client.stable) { client.stable = stable; res.write(`event: state\ndata: ${JSON.stringify(state)}\n\n`); }
   });
   let polling = false;
   const poll = setInterval(async () => {
