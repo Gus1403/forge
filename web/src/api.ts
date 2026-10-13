@@ -11,6 +11,36 @@ export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn;
 }
 
+// Behind an access proxy an expired session does not answer 401: every call is redirected to a
+// login page on another origin, which the browser reports as a plain network error. After three
+// of those in a row while online, one probe that does not follow redirects tells the two apart.
+let failures = 0;
+let probing = false;
+async function probeSession() {
+  if (probing || ++failures < 3 || !navigator.onLine) return;
+  failures = 0;
+  probing = true;
+  try {
+    const res = await fetch('/api/me', { redirect: 'manual', credentials: 'same-origin', cache: 'no-store' });
+    if (res.type === 'opaqueredirect' || res.status === 401 || res.status === 403) onUnauthorized();
+  } catch {
+    /* the server really is unreachable: the offline banner covers it */
+  } finally {
+    probing = false;
+  }
+}
+async function call(path: string, init: RequestInit): Promise<Response> {
+  let res: Response;
+  try {
+    res = await fetch(path, init);
+  } catch (err) {
+    if ((err as Error | undefined)?.name !== 'AbortError') void probeSession();
+    throw err;
+  }
+  failures = 0;
+  return res;
+}
+
 async function request<T>(method: string, path: string, body?: unknown, raw?: Blob): Promise<T> {
   const init: RequestInit = { method, credentials: 'same-origin' };
   if (raw) {
@@ -20,7 +50,7 @@ async function request<T>(method: string, path: string, body?: unknown, raw?: Bl
     init.body = JSON.stringify(body);
     init.headers = { 'Content-Type': 'application/json' };
   }
-  const res = await fetch(path, init);
+  const res = await call(path, init);
   if (res.status === 401) {
     onUnauthorized();
     throw new ApiError(401);
@@ -52,7 +82,7 @@ export const api = {
  * so the caller can tell a quiet stream from a dead one. Resolves when the server ends it.
  */
 export async function events(signal: AbortSignal, onState: (state: State) => void, onAlive: () => void): Promise<void> {
-  const res = await fetch('/api/events', { headers: { Accept: 'text/event-stream' }, credentials: 'same-origin', cache: 'no-store', signal });
+  const res = await call('/api/events', { headers: { Accept: 'text/event-stream' }, credentials: 'same-origin', cache: 'no-store', signal });
   if (res.status === 401) {
     onUnauthorized();
     throw new ApiError(401);

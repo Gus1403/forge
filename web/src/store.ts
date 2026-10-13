@@ -8,6 +8,17 @@ export type Phase = 'loading' | 'ready' | 'unauthorized' | 'error';
 const OFFLINE_AFTER_MS = 10000;
 const SILENCE_MS = 45000;
 
+/** Keeps the previous object for every card that did not change, so memoized tiles skip the event. */
+function share(prev: State | null, next: State): State {
+  if (!prev) return next;
+  const old = new Map(prev.cards.map((c) => [c.id, c]));
+  const cards = next.cards.map((c) => {
+    const o = old.get(c.id);
+    return o && o.updatedAt === c.updatedAt && JSON.stringify(o) === JSON.stringify(c) ? o : c;
+  });
+  return { ...next, cards };
+}
+
 /** Live board state: initial fetch, SSE with reconnect + refetch, optimistic column moves. */
 export function useForja(toast: (text: string) => void) {
   const [state, setState] = useState<State | null>(null);
@@ -47,9 +58,9 @@ export function useForja(toast: (text: string) => void) {
         // Every (re)connection starts from a full state so nothing missed while down is lost.
         const fresh = await api.state();
         if (closed || stream !== mine) return;
-        setState(fresh);
+        setState((prev) => share(prev, fresh));
         setPhase('ready');
-        await events(mine.signal, setState, alive);
+        await events(mine.signal, (next) => setState((prev) => share(prev, next)), alive);
       } catch {
         /* handled below: any way out of the stream is a reconnect */
       }
@@ -197,28 +208,96 @@ export function useToast() {
   return { toast, show };
 }
 
-/** Keeps --app-h equal to the visible viewport so the composer stays above the phone keyboard. */
+/**
+ * Follows the visible viewport so the composer stays above the phone keyboard:
+ * --app-h is the visible height, --app-top how far the browser scrolled the page under the
+ * keyboard, --full-h the height without a keyboard (the terminal keeps its size from it).
+ */
 export function useVisibleHeight() {
   useEffect(() => {
     const vv = window.visualViewport;
-    if (!vv) return;
-    const set = () => document.documentElement.style.setProperty('--app-h', `${Math.round(vv.height)}px`);
+    if (!vv) return; // CSS falls back to 100dvh
+    const root = document.documentElement.style;
+    let full = 0;
+    let width = 0;
+    const set = () => {
+      if (!(vv.height > 0) || vv.scale > 1.01) return; // pinch zoom is not a keyboard
+      const h = Math.round(vv.height);
+      const w = Math.round(vv.width);
+      if (w !== width) full = 0; // rotated
+      width = w;
+      full = Math.max(full, h);
+      root.setProperty('--app-h', `${h}px`);
+      root.setProperty('--app-top', `${Math.max(0, Math.round(vv.offsetTop || 0))}px`);
+      root.setProperty('--full-h', `${full}px`);
+    };
     set();
     vv.addEventListener('resize', set);
-    return () => vv.removeEventListener('resize', set);
+    vv.addEventListener('scroll', set);
+    return () => {
+      vv.removeEventListener('resize', set);
+      vv.removeEventListener('scroll', set);
+    };
   }, []);
 }
 
 // ---------- notifications ----------
+const hasNotification = () => typeof window !== 'undefined' && 'Notification' in window;
+let worker: Promise<ServiceWorkerRegistration | null> | null = null;
+
+/**
+ * Phones only show notifications that come from a service worker (public/sw.js). Called once at
+ * startup; where service workers do not exist the page falls back to `new Notification`.
+ */
+export function registerWorker() {
+  const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
+  if (!sw || worker) return;
+  worker = sw
+    .register('/sw.js', { scope: '/' })
+    .then(() => sw.ready)
+    .catch(() => null);
+  // The worker asks the open page to show the card whose notification was tapped.
+  sw.addEventListener('message', (e) => {
+    const data = e.data as { type?: string; cardId?: unknown } | null;
+    if (data?.type === 'open-card' && typeof data.cardId === 'string') go(href.card(data.cardId));
+  });
+}
+
 export const notifications = {
-  supported: () => typeof window !== 'undefined' && 'Notification' in window,
-  permission: (): NotificationPermission | 'unsupported' => ('Notification' in window ? Notification.permission : 'unsupported'),
+  permission: (): NotificationPermission | 'unsupported' => (hasNotification() ? Notification.permission : 'unsupported'),
   request: async (): Promise<NotificationPermission | 'unsupported'> => {
-    if (!('Notification' in window)) return 'unsupported';
+    if (!hasNotification()) return 'unsupported';
     try {
       return await Notification.requestPermission();
     } catch {
       return Notification.permission;
+    }
+  },
+  /** iPhone and iPad only notify from a page added to the home screen. */
+  needsHomeScreen: (): boolean => {
+    const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    return ios && !(navigator as Navigator & { standalone?: boolean }).standalone;
+  },
+  show: async (card: Card) => {
+    const body = card.question?.text || card.needReason || (card.need ? m.need[card.need] : '');
+    const reg = worker ? await worker : null;
+    if (reg) {
+      try {
+        await reg.showNotification(card.title, { body, tag: card.id, data: { cardId: card.id } });
+        return;
+      } catch {
+        /* fall through to the in-page notification */
+      }
+    }
+    try {
+      const n = new Notification(card.title, { body, tag: card.id });
+      n.onclick = () => {
+        window.focus();
+        go(href.card(card.id));
+        n.close();
+      };
+    } catch {
+      /* this browser only notifies from a service worker and has none */
     }
   },
 };
@@ -232,18 +311,7 @@ export function useNeedNotifications(cards: Card[], ready: boolean) {
     prev.current = new Map(cards.map((c) => [c.id, c.need]));
     if (!before || !document.hidden || notifications.permission() !== 'granted') return;
     for (const c of cards) {
-      if ((c.need === 'ask' || c.need === 'stuck') && before.has(c.id) && before.get(c.id) === null) {
-        try {
-          const n = new Notification(c.title, { body: c.question?.text || c.needReason || m.need[c.need], tag: c.id });
-          n.onclick = () => {
-            window.focus();
-            go(href.card(c.id));
-            n.close();
-          };
-        } catch {
-          /* some mobile browsers only allow notifications from a service worker */
-        }
-      }
+      if ((c.need === 'ask' || c.need === 'stuck') && before.has(c.id) && before.get(c.id) === null) void notifications.show(c);
     }
   }, [cards, ready]);
 }

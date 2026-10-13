@@ -54,6 +54,28 @@ export function Composer({ cardId, title, touch, toast }: { cardId: string; titl
     el.style.height = `${Math.min(el.scrollHeight, 132)}px`;
   }, [text]);
 
+  // Touch keyboards cover the bottom of the page: once the visible height shrinks, bring the
+  // composer into it and keep the last rows of the terminal right above the dock.
+  const reveal = () => {
+    const el = box.current;
+    if (!el || document.activeElement !== el) return;
+    el.scrollIntoView({ block: 'nearest' });
+    const open = el.closest('.open');
+    const dock = el.closest('.dock');
+    const term = open?.querySelector('.termbox');
+    if (!open || !dock || !term) return;
+    const covered = term.getBoundingClientRect().bottom - dock.getBoundingClientRect().top;
+    if (covered > 0) open.scrollTop += covered;
+  };
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!touch || !vv) return;
+    // After the app resized itself to the new visible height (store.useVisibleHeight).
+    const later = () => requestAnimationFrame(reveal);
+    vv.addEventListener('resize', later);
+    return () => vv.removeEventListener('resize', later);
+  }, [touch]);
+
   const stopTracks = () => {
     stream.current?.getTracks().forEach((t) => t.stop());
     stream.current = null;
@@ -157,6 +179,7 @@ export function Composer({ cardId, title, touch, toast }: { cardId: string; titl
           aria-label={m.writeTo(title)}
           enterKeyHint={touch ? 'enter' : 'send'}
           onChange={(e) => setText(e.target.value)}
+          onFocus={touch ? reveal : undefined}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey && !touch && !e.nativeEvent.isComposing) {
               e.preventDefault();
