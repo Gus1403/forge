@@ -5,15 +5,17 @@ import { createHttp } from './http.js';
 import { startAgentSocket } from './agent-socket.js';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
+import { PushService } from './push.js';
 
 export async function start() {
   const config = await loadConfig();
   const store = new Store(); await store.load();
   const board = new BoardService(config, store); await board.refresh();
+  const push = await new PushService(board).init();
   const socket = await startAgentSocket(board);
-  const server = createHttp(board);
+  const server = createHttp(board, undefined, push);
   try { await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(config.listen.port, config.listen.host, () => { server.off('error', reject); resolve(); }); }); }
-  catch (error) { socket.close(); throw error; }
+  catch (error) { socket.close(); push.close(); throw error; }
   console.log(`Forja listening on ${config.listen.host}:${(server.address() as import('node:net').AddressInfo).port}`);
   return { server, socket, board };
 }

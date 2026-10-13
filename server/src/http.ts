@@ -10,6 +10,7 @@ import { bridge } from './term.js';
 import { createSession, options } from './sessions.js';
 import { key, send } from './tmux.js';
 import { transcribe } from './transcribe.js';
+import type { PushService } from './push.js';
 
 const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' };
 function json(res: ServerResponse, status: number, value: unknown) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); }
@@ -34,7 +35,7 @@ function validType(req: IncomingMessage, path: string) { const type = String(req
 function sessionMatches(board: BoardService, id: string, given: unknown) { const current = board.card(id); if (current?.kind === 'session' && typeof given === 'string' && given !== current.sessionId) throw new Error('stale session'); }
 function expiryTimer(exp: number, close: () => void) { if (!Number.isFinite(exp)) return undefined; const timer = setTimeout(close, Math.max(0, exp * 1000 - Date.now())); timer.unref(); return timer; }
 function sendUpgradeError(socket: import('node:stream').Duplex, status: number) { socket.end(`HTTP/1.1 ${status} ${status === 401 ? 'Unauthorized' : 'Forbidden'}\r\nContent-Type: application/json\r\nContent-Security-Policy: ${csp}\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n${JSON.stringify({ error: status === 401 ? 'unauthorized' : 'forbidden' })}`); }
-export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey) {
+export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, push?: PushService) {
   const auth = new Auth(board.config, keySource);
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
   const clients = new Map<ServerResponse, { stable: string; timer?: NodeJS.Timeout }>();
@@ -63,6 +64,10 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey) {
         res.write(`event: state\ndata: ${JSON.stringify(state)}\n\n`); return;
       }
       if (req.method === 'GET' && path === '/api/options') { json(res, 200, await options(board)); return; }
+      if (req.method === 'GET' && path === '/api/push/key') { if (!push) throw new Error('unavailable'); json(res, 200, { publicKey: push.publicKey() }); return; }
+      if (req.method === 'POST' && path === '/api/push/subscribe') { if (!push) throw new Error('unavailable'); await push.subscribe(identity.owner, JSON.parse((await body(req)).toString())); res.writeHead(204); res.end(); return; }
+      if (req.method === 'POST' && path === '/api/push/unsubscribe') { if (!push) throw new Error('unavailable'); await push.unsubscribeEndpoint(identity.owner, JSON.parse((await body(req)).toString()).endpoint); res.writeHead(204); res.end(); return; }
+      if (req.method === 'POST' && path === '/api/push/test') { if (!push) throw new Error('unavailable'); await push.test(identity.owner); res.writeHead(204); res.end(); return; }
       if (req.method === 'POST' && path === '/api/cards') {
         const input = JSON.parse((await body(req)).toString());
         if (typeof input.title !== 'string' || !input.title.trim()) throw new Error('title required');
@@ -146,6 +151,6 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey) {
     finally { polling = false; }
   }, 5000);
   const questions = setInterval(() => { void board.pollQuestions(); }, 30000);
-  server.on('close', () => { clearInterval(heartbeat); clearInterval(poll); clearInterval(questions); unsubscribe(); wss.close(); });
+  server.on('close', () => { clearInterval(heartbeat); clearInterval(poll); clearInterval(questions); unsubscribe(); push?.close(); wss.close(); });
   return server;
 }
