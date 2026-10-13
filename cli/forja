@@ -1,0 +1,40 @@
+#!/usr/bin/env node
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+
+const argv = process.argv.slice(2);
+const flags = {};
+const positionals = [];
+for (let i = 0; i < argv.length; i++) {
+  if (argv[i].startsWith('--')) flags[argv[i].slice(2)] = argv[++i];
+  else positionals.push(argv[i]);
+}
+const [head, action, value] = positionals;
+let cmd, args = { ...flags };
+if (head === 'card') {
+  cmd = action;
+  if (action === 'move') args.column = value;
+} else if (head === 'ask') { cmd = 'ask'; args.text = positionals.slice(1).join(' '); }
+else if (head === 'board') cmd = 'board';
+else if (head === 'routine') { cmd = 'routine'; args.action = action; args.id = value; }
+else { console.error('usage: forja card move|note|done|clear, ask, board, routine start|done'); process.exit(2); }
+const socketPath = process.env.FORJA_AGENT_SOCKET || path.join(os.homedir(), '.local/state/forja/agent.sock');
+const socket = net.createConnection(socketPath);
+socket.on('connect', () => socket.write(JSON.stringify({ cmd, args, session: process.env.TMUX || '' }) + '\n'));
+let output = '';
+socket.on('data', chunk => output += chunk);
+socket.on('end', () => {
+  try {
+    const response = JSON.parse(output.trim());
+    if (!response.ok) { console.error(response.error); process.exitCode = 1; return; }
+    if (cmd === 'ask') console.log(response.questionId);
+    else if (cmd === 'board') {
+      for (const board of response.state.boards) {
+        console.log(board.name);
+        for (const card of response.state.cards.filter(item => item.board === board.id)) console.log(`${board.columns[card.column]}\t${card.title}\t${card.work}\t${card.touches.join(', ')}`);
+      }
+    } else if (response.card) console.log(`${response.card.title}: ${response.card.need || response.card.column}`);
+  } catch { console.error('invalid server response'); process.exitCode = 1; }
+});
+socket.on('error', error => { console.error(error.message); process.exitCode = 1; });
