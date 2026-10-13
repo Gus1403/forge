@@ -1,9 +1,10 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
-import { Bell, ChevronDown, ChevronRight, Plus, Share, TriangleAlert, X } from 'lucide-react';
-import { agentTag, cx } from '../format';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Bell, ChevronDown, ChevronRight, Plus, Search, Share, TriangleAlert, X } from 'lucide-react';
+import { cx, hasLiveSession, isStalled, matchCard, modelTag, sortCards, stateWord } from '../format';
 import { m } from '../messages';
 import { href, notifications, push, stored, usePushState } from '../store';
 import type { AgentOption, Board, Card, State } from '../types';
+import { Ago } from './Ago';
 
 interface Props {
   hidden: boolean;
@@ -17,14 +18,44 @@ interface Props {
 }
 
 export function BoardView({ hidden, state, cards, needing, board, agents, phone, onMove }: Props) {
-  const mine = cards.filter((c) => c.board === board.id);
   const [pcol, setPcol] = useState(-1);
   const [over, setOver] = useState<number | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+  const [searching, setSearching] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
   useEffect(() => setPcol(-1), [board.id]);
+
+  const now = Date.parse(state.now) || Date.now();
+  const all = useMemo(() => cards.filter((c) => c.board === board.id), [cards, board.id]);
+  const q = query.trim();
+  const mine = useMemo(() => sortCards(q ? all.filter((c) => matchCard(c, q)) : all, now), [all, q, now]);
+  const stalled = useMemo(() => cards.filter((c) => isStalled(c) && !c.need), [cards]);
+  const counts = board.columns.map((_, i) => mine.filter((c) => c.column === i).length);
+  // A column that emptied (or was filtered out) cannot stay selected: its pill is gone.
+  const col = pcol >= 0 && counts[pcol] ? pcol : -1;
 
   const orchestrator = cards.find((c) => /orchestrator|orquestador/i.test(c.title));
   const isDefault = state.boards[0]?.id === board.id;
+
+  // "/" jumps to the search from anywhere on the board that is not a text field.
+  useEffect(() => {
+    if (hidden) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
+      const t = e.target as HTMLElement | null;
+      if (t?.closest?.('input, textarea, select, [contenteditable]')) return;
+      e.preventDefault();
+      setSearching(true);
+      requestAnimationFrame(() => searchRef.current?.focus());
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [hidden]);
+  const closeSearch = () => {
+    setQuery('');
+    setSearching(false);
+  };
 
   // Stable handlers: a memoized tile must not re-render because its column did.
   const onDragStart = useCallback((e: React.DragEvent, id: string) => {
@@ -38,8 +69,60 @@ export function BoardView({ hidden, state, cards, needing, board, agents, phone,
   }, []);
 
   const columns = board.columns.map((_, i) => mine.filter((c) => c.column === i));
-  // Empty columns stay narrow; a crowded one gets more room and lays its cards side by side.
-  const tracks = columns.map((inCol) => (inCol.length ? `minmax(0,${Math.min(4, Math.ceil(inCol.length / 6))}fr)` : 'minmax(0,150px)')).join(' ');
+  // Empty columns stay narrow; a crowded one gets more room and lays its cards side by side. Sized
+  // from the whole board so the columns do not jump while a search narrows them.
+  const tracks = board.columns
+    .map((_, i) => {
+      const n = all.filter((c) => c.column === i).length;
+      return n ? `minmax(0,${Math.min(4, Math.ceil(n / 6))}fr)` : 'minmax(0,150px)';
+    })
+    .join(' ');
+  const from = dragging ? all.find((c) => c.id === dragging)?.column : undefined;
+
+  const search = (
+    <div className="search">
+      <Search size={16} aria-hidden="true" />
+      <input
+        ref={searchRef}
+        type="text"
+        inputMode="search"
+        enterKeyHint="search"
+        value={query}
+        placeholder={m.search}
+        aria-label={m.searchLabel}
+        autoCapitalize="none"
+        autoCorrect="off"
+        spellCheck={false}
+        onChange={(e) => setQuery(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key !== 'Escape') return;
+          e.preventDefault();
+          if (query) setQuery('');
+          else {
+            setSearching(false);
+            e.currentTarget.blur();
+          }
+        }}
+      />
+      {query || phone ? (
+        <button
+          type="button"
+          title={query ? m.searchClear : m.searchClose}
+          aria-label={query ? m.searchClear : m.searchClose}
+          onClick={() => {
+            if (query) {
+              setQuery('');
+              searchRef.current?.focus();
+            } else closeSearch();
+          }}
+        >
+          <X size={16} />
+        </button>
+      ) : (
+        <kbd aria-hidden="true">/</kbd>
+      )}
+    </div>
+  );
 
   return (
     <div className="boardview" hidden={hidden}>
@@ -48,15 +131,33 @@ export function BoardView({ hidden, state, cards, needing, board, agents, phone,
           <span className="mk">{state.tool.name.charAt(0).toUpperCase()}</span>
           {!phone && state.tool.name}
         </div>
-        <nav className="tabs" aria-label={m.boards}>
-          {state.boards.map((b) => (
-            <a key={b.id} href={href.board(b.id)} className={cx(b.id === board.id && 'on')} aria-current={b.id === board.id ? 'page' : undefined}>
-              {phone ? b.name.split(' ')[0] : b.name}
-              <span className="c">{cards.filter((c) => c.board === b.id).length}</span>
-            </a>
-          ))}
-        </nav>
+        {phone && searching ? (
+          search
+        ) : (
+          <nav className="tabs" aria-label={m.boards}>
+            {state.boards.map((b) => (
+              <a key={b.id} href={href.board(b.id)} className={cx(b.id === board.id && 'on')} aria-current={b.id === board.id ? 'page' : undefined}>
+                {phone ? b.name.split(' ')[0] : b.name}
+                {(!phone || b.id === board.id) && <span className="c">{cards.filter((c) => c.board === b.id).length}</span>}
+              </a>
+            ))}
+          </nav>
+        )}
         <span className="sp" />
+        {!phone && search}
+        {phone && !searching && (
+          <button
+            className="icb"
+            title={m.searchLabel}
+            aria-label={m.searchLabel}
+            onClick={() => {
+              setSearching(true);
+              requestAnimationFrame(() => searchRef.current?.focus());
+            }}
+          >
+            <Search size={18} />
+          </button>
+        )}
         {!phone && orchestrator && (
           <a className="btn sm" href={href.card(orchestrator.id)}>
             {m.orchestrator}
@@ -73,85 +174,95 @@ export function BoardView({ hidden, state, cards, needing, board, agents, phone,
 
       <div className="need">
         <span className="t">{m.needTitle(needing.length)}</span>
-        {needing.length === 0 && <span className="t none">{m.needNone}</span>}
+        {needing.length === 0 && stalled.length === 0 && <span className="t none">{m.needNone}</span>}
         {needing.map((c) => (
           <a key={c.id} className={cx('nchip', `st-${c.need}`)} href={href.card(c.id)}>
             <span className="dot" />
             {c.title} · {m.need[c.need!].toLowerCase()}
           </a>
         ))}
+        {stalled.map((c) => (
+          <a key={c.id} className="nchip soft" href={href.card(c.id)}>
+            <span className="dot" />
+            {c.title} · {m.stalledChip(c.stalledMinutes!)}
+          </a>
+        ))}
       </div>
 
-      {phone && (
+      {phone && all.length > 0 && (
         <div className="pcols" role="group" aria-label={m.columns}>
-          <button className={cx(pcol < 0 && 'on')} aria-pressed={pcol < 0} onClick={() => setPcol(-1)}>
+          <button className={cx(col < 0 && 'on')} aria-pressed={col < 0} onClick={() => setPcol(-1)}>
             {m.all} {mine.length}
           </button>
-          {board.columns.map((name, i) => (
-            <button key={i} className={cx(pcol === i && 'on')} aria-pressed={pcol === i} onClick={() => setPcol(i)}>
-              {name} {mine.filter((c) => c.column === i).length}
-            </button>
-          ))}
+          {board.columns.map((name, i) =>
+            counts[i] ? (
+              <button key={i} className={cx(col === i && 'on')} aria-pressed={col === i} onClick={() => setPcol(i)}>
+                {name} {counts[i]}
+              </button>
+            ) : null,
+          )}
         </div>
       )}
 
       <div className="scroll">
-        {mine.length === 0 ? (
+        {all.length === 0 ? (
           <p className="empty">{m.emptyBoard}</p>
         ) : phone ? (
           <div className="plist">
-            {(pcol < 0 ? mine : mine.filter((c) => c.column === pcol))
-              .slice()
-              .sort((a, b) => Number(!!b.need) - Number(!!a.need))
-              .map((c) => (
-                <CardTile key={c.id} card={c} agents={agents} />
-              ))}
-            {pcol >= 0 && !mine.some((c) => c.column === pcol) && <p className="empty small">{m.emptyColumn}</p>}
+            {(col < 0 ? mine : columns[col]).map((c) => (
+              <CardTile key={c.id} card={c} agents={agents} />
+            ))}
+            {q && mine.length === 0 && <p className="empty small">{m.searchNone(q)}</p>}
           </div>
         ) : (
-          <div className="cols" style={{ gridTemplateColumns: tracks }}>
-            {board.columns.map((name, i) => {
-              const inCol = columns[i];
-              return (
-                <section
-                  key={i}
-                  className={cx('col', !inCol.length && 'none', over === i && 'over')}
-                  data-col={i}
-                  aria-label={name}
-                  onDragOver={(e) => {
-                    if (!dragging) return;
-                    e.preventDefault();
-                    e.dataTransfer.dropEffect = 'move';
-                    if (over !== i) setOver(i);
-                  }}
-                  onDragLeave={(e) => {
-                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver((o) => (o === i ? null : o));
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    const id = e.dataTransfer.getData('text/plain') || dragging;
-                    setOver(null);
-                    setDragging(null);
-                    if (id) onMove(id, i);
-                  }}
-                >
-                  <h4>
-                    {name}
-                    <span>{inCol.length}</span>
-                  </h4>
-                  {inCol.length > 0 && (
-                    <div className="stack">
-                      {inCol.map((c) => (
-                        <CardTile key={c.id} card={c} agents={agents} dragging={dragging === c.id} onDragStart={onDragStart} onDragEnd={onDragEnd} />
-                      ))}
-                    </div>
-                  )}
-                </section>
-              );
-            })}
-          </div>
+          <>
+            {q && mine.length === 0 && <p className="empty small found">{m.searchNone(q)}</p>}
+            <div className={cx('cols', dragging && 'drag')} style={{ gridTemplateColumns: tracks }}>
+              {board.columns.map((name, i) => {
+                const inCol = columns[i];
+                return (
+                  <section
+                    key={i}
+                    className={cx('col', !inCol.length && 'none', from === i && 'src', over === i && from !== i && 'over')}
+                    data-col={i}
+                    aria-label={name}
+                    onDragOver={(e) => {
+                      if (!dragging) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (over !== i) setOver(i);
+                    }}
+                    onDragLeave={(e) => {
+                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver((o) => (o === i ? null : o));
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const id = e.dataTransfer.getData('text/plain') || dragging;
+                      setOver(null);
+                      setDragging(null);
+                      if (id) onMove(id, i);
+                    }}
+                  >
+                    <h4>
+                      {name}
+                      <span>{inCol.length}</span>
+                    </h4>
+                    {inCol.length > 0 ? (
+                      <div className="stack">
+                        {inCol.map((c) => (
+                          <CardTile key={c.id} card={c} agents={agents} dragging={dragging === c.id} onDragStart={onDragStart} onDragEnd={onDragEnd} />
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="vac">{m.emptyColumn}</p>
+                    )}
+                  </section>
+                );
+              })}
+            </div>
+          </>
         )}
-        {isDefault && state.others.length > 0 && <Others sessions={state.others.map((o) => o.session)} />}
+        {isDefault && state.others.length > 0 && !q && <Others sessions={state.others.map((o) => o.session)} />}
         {phone && <div className="fabroom" />}
       </div>
 
@@ -177,18 +288,27 @@ const CardTile = memo(function CardTile({ card: c, agents, dragging, onDragStart
   // Render counter for verify.mjs (only counts when the check asks for it).
   const perf = (window as { __forjaPerf?: { tiles: number } }).__forjaPerf;
   if (perf) perf.tiles++;
-  const state = c.need
-    ? m.need[c.need]
-    : c.kind === 'note'
-      ? ''
-      : c.agentState === 'gone'
-        ? m.gone
-        : c.agentState === 'idle'
-          ? m.idle
-          : '';
-  const tag = agentTag(c, agents);
-  // A routine nobody started has no agent, account or state: no empty row under its title.
-  const hasFooter = c.kind === 'note' || !!tag || !!c.account || !!c.cadence || !!state;
+  const body = c.work || c.summary;
+  const tag = c.kind === 'note' ? '' : modelTag(c, agents);
+  const word = c.kind === 'note' ? '' : stateWord(c);
+  const live = hasLiveSession(c);
+  // One quiet line: what it is doing and since when. A routine nobody started says when it last ran.
+  const meta = isStalled(c) ? (
+    <span className="meta stalled">{m.stalled(c.stalledMinutes!)}</span>
+  ) : live && (word || c.activityAt) ? (
+    <span className="meta">
+      {word}
+      {word && c.activityAt && ' · '}
+      <Ago at={c.activityAt} />
+    </span>
+  ) : c.kind === 'routine' && c.lastRunAt ? (
+    <span className="meta">
+      {m.lastRun} <Ago at={c.lastRunAt} />
+    </span>
+  ) : word ? (
+    <span className="meta">{word}</span>
+  ) : null;
+  const hasFooter = c.kind === 'note' || !!meta || !!tag || !!c.cadence;
   return (
     <a
       className={cx('card', c.need && `st-${c.need}`, dragging && 'dragging')}
@@ -202,20 +322,15 @@ const CardTile = memo(function CardTile({ card: c, agents, dragging, onDragStart
         <span className="dot" />
         {c.title}
       </div>
-      {c.work && <div className="w">{c.work}</div>}
+      {body && <div className={cx('w', !c.work && 'sum')}>{body}</div>}
+      {c.need && <div className="why">{c.needReason || m.need[c.need]}</div>}
       {hasFooter && (
-      <div className="ft">
-        {c.kind === 'note' ? (
-          <span className="tag">{m.notStarted}</span>
-        ) : (
-          <>
-            {tag && <span className="tag">{tag}</span>}
-            {c.account && <span className="tag">{c.account}</span>}
-          </>
-        )}
-        {c.cadence && <span className="tag">{c.cadence}</span>}
-        {state && <span className={cx('stl', !c.need && 'quiet')}>{state}</span>}
-      </div>
+        <div className="ft">
+          {c.kind === 'note' && <span className="tag">{m.notStarted}</span>}
+          {meta}
+          {c.cadence && <span className="tag">{c.cadence}</span>}
+          {tag && <span className="tag mdl">{tag}</span>}
+        </div>
       )}
       {c.crosses.length > 0 && (
         <div className="ft">
