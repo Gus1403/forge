@@ -80,7 +80,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey) {
       if (!file.startsWith(dist + '/') && file !== dist) throw new Error('invalid path');
       try { if (!(await stat(file)).isFile()) file = resolve(dist, 'index.html'); }
       catch { file = resolve(dist, 'index.html'); }
-      try { const content = await readFile(file); res.writeHead(200, { 'Content-Type': mime[extname(file)] || 'application/octet-stream' }); res.end(req.method === 'HEAD' ? undefined : content); }
+      try { const content = await readFile(file); res.writeHead(200, { 'Content-Type': mime[extname(file)] || 'application/octet-stream', 'Cache-Control': /[\\/]assets[\\/]/.test(file) ? 'public, max-age=31536000, immutable' : 'no-cache', 'X-Content-Type-Options': 'nosniff' }); res.end(req.method === 'HEAD' ? undefined : content); }
       catch { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(req.method === 'HEAD' ? undefined : 'Forja server running'); }
     } catch (error) { if (!res.headersSent) json(res, badRequest(error), { error: error instanceof Error ? error.message : 'request failed' }); else res.end(); }
   });
