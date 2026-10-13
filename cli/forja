@@ -30,7 +30,7 @@ else { fail('usage: forja card move|note|done|clear, ask, board, whoami, routine
 const socketPath = process.env.FORJA_AGENT_SOCKET || path.join(os.homedir(), '.local/state/forja/agent.sock');
 const socket = net.createConnection(socketPath);
 let finished = false;
-socket.on('connect', () => socket.write(JSON.stringify({ cmd, args, session: process.env.TMUX || '' }) + '\n'));
+socket.on('connect', () => socket.write(JSON.stringify({ cmd, args, session: process.env.TMUX || '', pane: process.env.TMUX_PANE || '' }) + '\n'));
 let output = '';
 socket.on('data', chunk => output += chunk);
 socket.on('end', () => {

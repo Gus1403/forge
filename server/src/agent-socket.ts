@@ -5,14 +5,20 @@ import type { BoardService } from './cards.js';
 import { socketPath } from './config.js';
 import { tmux } from './tmux.js';
 
-async function sessionName(board: BoardService, raw: unknown): Promise<string> {
+// $TMUX is "<socket>,<server pid>,<session number>" (the number has no "$"); $TMUX_PANE ("%N") is the most exact target.
+export function tmuxTarget(raw: string, pane?: unknown): string | null {
+  if (typeof pane === 'string' && /^%\d+$/.test(pane)) return pane;
+  const token = raw.split(',').at(-1)!.replace(/^\$/, '');
+  return /^\d+$/.test(token) ? `$${token}` : null;
+}
+async function sessionName(board: BoardService, raw: unknown, pane?: unknown): Promise<string> {
   if (typeof raw !== 'string' || !raw) throw new Error('session required');
   if (!raw.includes(',')) return raw;
-  const token = raw.split(',').at(-1)!;
-  if (!/^\$\d+$/.test(token)) throw new Error('invalid session');
-  return (await tmux(board.config, ['display-message', '-p', '-t', token, '#{session_name}'])).trim();
+  const target = tmuxTarget(raw, pane);
+  if (!target) throw new Error('invalid session');
+  return (await tmux(board.config, ['display-message', '-p', '-t', target, '#{session_name}'])).trim();
 }
-export async function handleAgentRequest(board: BoardService, request: { cmd?: string; args?: Record<string, unknown>; session?: string }) {
+export async function handleAgentRequest(board: BoardService, request: { cmd?: string; args?: Record<string, unknown>; session?: string; pane?: string }) {
   await board.refresh();
   const args = request.args || {};
   if (request.cmd === 'board') return { ok: true, state: board.state };
@@ -23,7 +29,7 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
     if (args.action === 'done') return { ok: true, card: await board.patch(id, { column: 2, need: 'done', resultUrl: String(args.result || '') }) };
     throw new Error('invalid routine action');
   }
-  const id = typeof args.card === 'string' ? args.card : await sessionName(board, request.session);
+  const id = typeof args.card === 'string' ? args.card : await sessionName(board, request.session, request.pane);
   if (request.cmd === 'whoami') return { ok: true, cardId: id };
   const card = board.card(id) || (request.cmd === 'ask' && typeof args.card !== 'string' ? await board.attachSession(id) : null);
   if (!card) throw new Error('card not found');
