@@ -212,6 +212,9 @@ a { color: inherit; text-decoration: none; }
 .termbox { flex: 1; min-height: 230px; margin: 12px 14px 0; position: relative; display: flex; }
 .term { flex: 1; min-width: 0; background: var(--term); border-radius: 8px; padding: 12px; overflow: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; scrollbar-color: #48484a transparent; scrollbar-width: thin; }
 .termhost { width: max-content; min-width: 100%; }
+/* fit mode: a scrollbar would take width away from the columns that were just measured */
+.termbox[data-fit="1"] .term { scrollbar-width: none; }
+.termbox[data-fit="1"] .term::-webkit-scrollbar { display: none; }
 .term .xterm { padding: 0; }
 .term .xterm-viewport { overflow: hidden !important; background: transparent !important; }
 /* xterm parks a helper textarea at the cursor; it must never stretch or scroll the screen */

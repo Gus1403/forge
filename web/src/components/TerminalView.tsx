@@ -63,11 +63,18 @@ export function TerminalView({ cardId, title, touch, fitHeight, fit: fitMode, fo
     let asked: { cols: number; rows: number; font: number } | null = null;
     let sent = '';
     let resizeTimer: number | undefined;
+    // The box the current size was measured in. A box that only got shorter (the composer grew a
+    // line, a question arrived) keeps the remote size and scrolls to the prompt instead: writing a
+    // message must not resize the session for everyone.
+    let boxW = 0;
+    let boxH = 0;
     const measure = () => {
       const screen = host.querySelector<HTMLElement>('.xterm-screen');
       const availW = wrap.clientWidth - PAD * 2;
       const availH = wrap.clientHeight - PAD * 2;
       if (!term || !screen || availW <= 0 || availH <= 0 || !screen.offsetWidth || !screen.offsetHeight) return null;
+      boxW = wrap.clientWidth;
+      boxH = wrap.clientHeight;
       const cell = () => ({ w: screen.offsetWidth / term!.cols, h: screen.offsetHeight / term!.rows });
       if (term.options.fontSize !== fontSize) term.options.fontSize = fontSize;
       let c = cell();
@@ -194,12 +201,19 @@ export function TerminalView({ cardId, title, touch, fitHeight, fit: fitMode, fo
     wrap.addEventListener('scroll', onScroll, { passive: true });
     // The box changed (window, rotation, a question that came or went): original mode rescales the
     // font; fit mode asks for the new size once the change settles.
-    const ro = new ResizeObserver((entries) => {
-      if (fitMode && entries.some((e) => e.target === wrap)) refitSoon();
-      else fit();
+    const ro = new ResizeObserver(() => {
+      if (!fitMode) return fit();
+      if (wrap.clientWidth !== boxW || wrap.clientHeight > boxH) refitSoon();
+      else pin();
     });
-    const onRotate = () => fitMode && refitSoon();
-    window.addEventListener('orientationchange', onRotate);
+    // The window itself changed (or the phone turned): measure again, shorter or not.
+    const onWindow = () => {
+      if (!fitMode) return;
+      boxH = 0;
+      refitSoon();
+    };
+    window.addEventListener('orientationchange', onWindow);
+    window.addEventListener('resize', onWindow);
 
     // Measure with the real font: xterm caches the cell size it sees when it opens.
     const fontReady = document.fonts?.load ? Promise.race([document.fonts.load(`12px ${FONT}`), new Promise((r) => setTimeout(r, 1500))]) : Promise.resolve();
@@ -265,7 +279,8 @@ export function TerminalView({ cardId, title, touch, fitHeight, fit: fitMode, fo
       disposed = true;
       window.clearTimeout(timer);
       window.clearTimeout(resizeTimer);
-      window.removeEventListener('orientationchange', onRotate);
+      window.removeEventListener('orientationchange', onWindow);
+      window.removeEventListener('resize', onWindow);
       ro.disconnect();
       wrap.removeEventListener('scroll', onScroll);
       ws?.close();

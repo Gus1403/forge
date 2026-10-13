@@ -116,7 +116,7 @@ export const m = {
   noteTitle: 'Título',
   noteText: 'Nota',
   noteTextEmpty: 'Escribe la nota…',
-  routineLast: 'Última vez:',
+  routineLast: 'Última vez',
   routineNever: 'Aún no ha corrido.',
   noResult: 'Aún no hay resultado de hoy.',
   touches: 'Qué toca',

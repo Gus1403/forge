@@ -223,7 +223,7 @@ export function BoardView({ hidden, state, cards, needing, board, agents, phone,
                 return (
                   <section
                     key={i}
-                    className={cx('col', !inCol.length && 'none', from === i && 'src', over === i && from !== i && 'over')}
+                    className={cx('col', !inCol.length && !q && 'none', from === i && 'src', over === i && from !== i && 'over')}
                     data-col={i}
                     aria-label={name}
                     onDragOver={(e) => {
@@ -254,7 +254,8 @@ export function BoardView({ hidden, state, cards, needing, board, agents, phone,
                         ))}
                       </div>
                     ) : (
-                      <p className="vac">{m.emptyColumn}</p>
+                      // while a search is on, the column is not empty, only filtered
+                      !q && <p className="vac">{m.emptyColumn}</p>
                     )}
                   </section>
                 );
