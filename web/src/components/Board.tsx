@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Bell, ChevronDown, ChevronRight, Plus, TriangleAlert } from 'lucide-react';
 import { agentTag, cx } from '../format';
 import { m } from '../messages';
@@ -23,8 +23,23 @@ export function BoardView({ hidden, state, cards, needing, board, agents, phone,
   const [dragging, setDragging] = useState<string | null>(null);
   useEffect(() => setPcol(-1), [board.id]);
 
-  const orchestrator = cards.find((c) => /orchestrator/i.test(c.title));
+  const orchestrator = cards.find((c) => /orchestrator|orquestador/i.test(c.title));
   const isDefault = state.boards[0]?.id === board.id;
+
+  // Stable handlers: a memoized tile must not re-render because its column did.
+  const onDragStart = useCallback((e: React.DragEvent, id: string) => {
+    e.dataTransfer.setData('text/plain', id);
+    e.dataTransfer.effectAllowed = 'move';
+    setDragging(id);
+  }, []);
+  const onDragEnd = useCallback(() => {
+    setDragging(null);
+    setOver(null);
+  }, []);
+
+  const columns = board.columns.map((_, i) => mine.filter((c) => c.column === i));
+  // Empty columns stay narrow; a crowded one gets more room and lays its cards side by side.
+  const tracks = columns.map((inCol) => (inCol.length ? `minmax(0,${Math.min(4, Math.ceil(inCol.length / 6))}fr)` : 'minmax(0,150px)')).join(' ');
 
   return (
     <div className="boardview" hidden={hidden}>
@@ -33,7 +48,7 @@ export function BoardView({ hidden, state, cards, needing, board, agents, phone,
           <span className="mk">{state.tool.name.charAt(0).toUpperCase()}</span>
           {!phone && state.tool.name}
         </div>
-        <nav className="tabs">
+        <nav className="tabs" aria-label={m.boards}>
           {state.boards.map((b) => (
             <a key={b.id} href={href.board(b.id)} className={cx(b.id === board.id && 'on')} aria-current={b.id === board.id ? 'page' : undefined}>
               {phone ? b.name.split(' ')[0] : b.name}
@@ -68,12 +83,12 @@ export function BoardView({ hidden, state, cards, needing, board, agents, phone,
       </div>
 
       {phone && (
-        <div className="pcols">
-          <button className={cx(pcol < 0 && 'on')} onClick={() => setPcol(-1)}>
+        <div className="pcols" role="group" aria-label={m.columns}>
+          <button className={cx(pcol < 0 && 'on')} aria-pressed={pcol < 0} onClick={() => setPcol(-1)}>
             {m.all} {mine.length}
           </button>
           {board.columns.map((name, i) => (
-            <button key={i} className={cx(pcol === i && 'on')} onClick={() => setPcol(i)}>
+            <button key={i} className={cx(pcol === i && 'on')} aria-pressed={pcol === i} onClick={() => setPcol(i)}>
               {name} {mine.filter((c) => c.column === i).length}
             </button>
           ))}
@@ -94,14 +109,15 @@ export function BoardView({ hidden, state, cards, needing, board, agents, phone,
             {pcol >= 0 && !mine.some((c) => c.column === pcol) && <p className="empty small">{m.emptyColumn}</p>}
           </div>
         ) : (
-          <div className="cols" style={{ gridTemplateColumns: `repeat(${board.columns.length},minmax(0,1fr))` }}>
+          <div className="cols" style={{ gridTemplateColumns: tracks }}>
             {board.columns.map((name, i) => {
-              const inCol = mine.filter((c) => c.column === i);
+              const inCol = columns[i];
               return (
                 <section
                   key={i}
-                  className={cx('col', over === i && 'over')}
+                  className={cx('col', !inCol.length && 'none', over === i && 'over')}
                   data-col={i}
+                  aria-label={name}
                   onDragOver={(e) => {
                     if (!dragging) return;
                     e.preventDefault();
@@ -123,23 +139,13 @@ export function BoardView({ hidden, state, cards, needing, board, agents, phone,
                     {name}
                     <span>{inCol.length}</span>
                   </h4>
-                  {inCol.map((c) => (
-                    <CardTile
-                      key={c.id}
-                      card={c}
-                      agents={agents}
-                      dragging={dragging === c.id}
-                      onDragStart={(e) => {
-                        e.dataTransfer.setData('text/plain', c.id);
-                        e.dataTransfer.effectAllowed = 'move';
-                        setDragging(c.id);
-                      }}
-                      onDragEnd={() => {
-                        setDragging(null);
-                        setOver(null);
-                      }}
-                    />
-                  ))}
+                  {inCol.length > 0 && (
+                    <div className="stack">
+                      {inCol.map((c) => (
+                        <CardTile key={c.id} card={c} agents={agents} dragging={dragging === c.id} onDragStart={onDragStart} onDragEnd={onDragEnd} />
+                      ))}
+                    </div>
+                  )}
                 </section>
               );
             })}
@@ -162,11 +168,15 @@ interface TileProps {
   card: Card;
   agents: AgentOption[];
   dragging?: boolean;
-  onDragStart?: (e: React.DragEvent) => void;
+  onDragStart?: (e: React.DragEvent, id: string) => void;
   onDragEnd?: () => void;
 }
 
-function CardTile({ card: c, agents, dragging, onDragStart, onDragEnd }: TileProps) {
+/** Memoized: the store keeps the same card object until its content changes (store.share). */
+const CardTile = memo(function CardTile({ card: c, agents, dragging, onDragStart, onDragEnd }: TileProps) {
+  // Render counter for verify.mjs (only counts when the check asks for it).
+  const perf = (window as { __forjaPerf?: { tiles: number } }).__forjaPerf;
+  if (perf) perf.tiles++;
   const state = c.need
     ? m.need[c.need]
     : c.kind === 'note'
@@ -177,13 +187,15 @@ function CardTile({ card: c, agents, dragging, onDragStart, onDragEnd }: TilePro
           ? m.idle
           : '';
   const tag = agentTag(c, agents);
+  // A routine nobody started has no agent, account or state: no empty row under its title.
+  const hasFooter = c.kind === 'note' || !!tag || !!c.account || !!c.cadence || !!state;
   return (
     <a
       className={cx('card', c.need && `st-${c.need}`, dragging && 'dragging')}
       href={href.card(c.id)}
       data-id={c.id}
       draggable={!!onDragStart}
-      onDragStart={onDragStart}
+      onDragStart={onDragStart && ((e) => onDragStart(e, c.id))}
       onDragEnd={onDragEnd}
     >
       <div className="nm2">
@@ -191,6 +203,7 @@ function CardTile({ card: c, agents, dragging, onDragStart, onDragEnd }: TilePro
         {c.title}
       </div>
       {c.work && <div className="w">{c.work}</div>}
+      {hasFooter && (
       <div className="ft">
         {c.kind === 'note' ? (
           <span className="tag">{m.notStarted}</span>
@@ -203,6 +216,7 @@ function CardTile({ card: c, agents, dragging, onDragStart, onDragEnd }: TilePro
         {c.cadence && <span className="tag">{c.cadence}</span>}
         {state && <span className={cx('stl', !c.need && 'quiet')}>{state}</span>}
       </div>
+      )}
       {c.crosses.length > 0 && (
         <div className="ft">
           <span className="tag x">
@@ -213,7 +227,7 @@ function CardTile({ card: c, agents, dragging, onDragStart, onDragEnd }: TilePro
       )}
     </a>
   );
-}
+});
 
 function Others({ sessions }: { sessions: string[] }) {
   const [open, setOpen] = useState(false);
@@ -261,7 +275,7 @@ function BellButton({ count }: { count: number }) {
         {count > 0 && <b>{count}</b>}
       </button>
       {open && (
-        <div className="pop" role="dialog">
+        <div className="pop" role="dialog" aria-label={m.notices}>
           <strong>{m.bellCount(count)}</strong>
           {perm === 'default' && (
             <>
@@ -273,7 +287,7 @@ function BellButton({ count }: { count: number }) {
           )}
           {perm === 'granted' && <p>{m.bellOn}</p>}
           {perm === 'denied' && <p>{m.bellBlocked}</p>}
-          {perm === 'unsupported' && <p>{m.bellUnsupported}</p>}
+          {perm === 'unsupported' && <p>{notifications.needsHomeScreen() ? m.bellHomeScreen : m.bellUnsupported}</p>}
         </div>
       )}
     </div>
