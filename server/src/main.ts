@@ -1,0 +1,20 @@
+import { loadConfig } from './config.js';
+import { Store } from './store.js';
+import { BoardService } from './cards.js';
+import { createHttp } from './http.js';
+import { startAgentSocket } from './agent-socket.js';
+import { pathToFileURL } from 'node:url';
+import { resolve } from 'node:path';
+
+export async function start() {
+  const config = await loadConfig();
+  const store = new Store(); await store.load();
+  const board = new BoardService(config, store); await board.refresh();
+  const socket = await startAgentSocket(board);
+  const server = createHttp(board);
+  try { await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(config.listen.port, config.listen.host, () => { server.off('error', reject); resolve(); }); }); }
+  catch (error) { socket.close(); throw error; }
+  console.log(`Forja listening on ${config.listen.host}:${(server.address() as import('node:net').AddressInfo).port}`);
+  return { server, socket, board };
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) start().catch(error => { console.error(error.message); process.exitCode = 1; });
