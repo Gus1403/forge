@@ -4,16 +4,19 @@ import { m } from '../messages';
 
 const FONT = '"Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
 const MIN_FONT = 7;
-const MAX_FONT = 14;
+const MAX_FONT = 16;
+const READABLE_FONT = 10;
 const PAD = 12;
 
 type Conn = 'connecting' | 'open' | 'reconnecting' | 'exited';
 
 /**
  * The real session terminal. The server owns the size ({"type":"size"}); this client only
- * mirrors it and scales the font so the columns fit. It never asks the remote window to resize.
+ * mirrors it and scales the font. It never asks the remote window to resize.
+ * `fitHeight` (desktop): the whole remote screen fits the box, width and height, unless that
+ * needs a font under 10 px; then, and on the phone, the columns fit the width and the box scrolls.
  */
-export function TerminalView({ cardId, touch }: { cardId: string; touch: boolean }) {
+export function TerminalView({ cardId, title, touch, fitHeight }: { cardId: string; title: string; touch: boolean; fitHeight: boolean }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const [conn, setConn] = useState<Conn>('connecting');
@@ -40,18 +43,41 @@ export function TerminalView({ cardId, touch }: { cardId: string; touch: boolean
 
     const fit = () => {
       if (!term) return;
-      const avail = wrap.clientWidth - PAD * 2;
+      const availW = wrap.clientWidth - PAD * 2;
+      const availH = wrap.clientHeight - PAD * 2;
       const screen = host.querySelector<HTMLElement>('.xterm-screen');
-      if (avail <= 0 || !screen || !screen.offsetWidth) return;
-      // Largest half-pixel font size (7..14) at which every remote column fits the width.
-      // At the minimum the container scrolls sideways instead.
+      if (availW <= 0 || !screen || !screen.offsetWidth || !screen.offsetHeight) return;
+      const both = fitHeight && availH > 0;
       let fs = term.options.fontSize ?? 12;
       const set = (next: number) => {
         fs = next;
         if (term!.options.fontSize !== next) term!.options.fontSize = next;
       };
-      set(Math.max(MIN_FONT, Math.min(MAX_FONT, Math.floor(((fs * avail) / screen.offsetWidth) * 2) / 2)));
-      while (screen.offsetWidth > avail + 0.5 && fs > MIN_FONT) set(fs - 0.5);
+      const wide = () => screen.offsetWidth > availW + 0.5;
+      const tall = () => screen.offsetHeight > availH + 0.5;
+      // Largest half-pixel size up to `max` at which `over` is false; cell sizes are rounded,
+      // so the estimate is corrected one step at a time.
+      const largest = (max: number, estimate: number, over: () => boolean) => {
+        set(Math.max(MIN_FONT, Math.min(max, Math.floor(estimate * 2) / 2)));
+        while (over() && fs > MIN_FONT) set(fs - 0.5);
+        while (fs < max && !over()) {
+          set(fs + 0.5);
+          if (over()) {
+            set(fs - 0.5);
+            break;
+          }
+        }
+      };
+      const byWidth = (fs * availW) / screen.offsetWidth;
+      if (both) {
+        // Desktop: the whole remote screen, columns and rows, with nothing to scroll.
+        largest(MAX_FONT, Math.min(byWidth, (fs * availH) / screen.offsetHeight), () => wide() || tall());
+        // Unless that makes it unreadable (many rows in a short box): then fit the columns up to
+        // a readable size and scroll down to the prompt, like the phone does.
+        if (fs < READABLE_FONT) largest(READABLE_FONT, fs, wide);
+      } else {
+        largest(MAX_FONT, byWidth, wide);
+      }
       pin();
     };
 
@@ -156,11 +182,11 @@ export function TerminalView({ cardId, touch }: { cardId: string; touch: boolean
         requestAnimationFrame(() => setTimeout(() => dead.dispose(), 0));
       }
     };
-  }, [cardId, touch]);
+  }, [cardId, touch, fitHeight]);
 
   return (
     <div className="termbox">
-      <div className="term" ref={wrapRef}>
+      <div className="term" ref={wrapRef} role="group" aria-label={m.terminal(title)}>
         <div ref={hostRef} className="termhost" />
       </div>
       {conn === 'reconnecting' && <span className="tpill">{m.reconnecting}</span>}

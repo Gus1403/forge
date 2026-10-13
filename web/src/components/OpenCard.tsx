@@ -58,12 +58,12 @@ export function OpenCard({ card: c, cards, boards, agents, phone, touch, backHre
           {c.question && <QuestionBox card={c} toast={toast} upsert={upsert} />}
           {hasTerminal ? (
             <>
-              <TerminalView cardId={c.id} touch={touch} />
+              <TerminalView cardId={c.id} title={c.title} touch={touch} fitHeight={!phone} />
               <div className="dock">
                 {phone && (
-                  <div className="keys">
-                    {m.keys.map(([label, key]) => (
-                      <button key={key} onClick={() => void sendKey(key)}>
+                  <div className="keys" role="group" aria-label={m.terminalKeys}>
+                    {m.keys.map(([label, key, name]) => (
+                      <button key={key} aria-label={name} onClick={() => void sendKey(key)}>
                         {label}
                       </button>
                     ))}
