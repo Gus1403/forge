@@ -3,6 +3,7 @@ export type AgentState = 'busy' | 'idle' | 'waiting' | 'gone' | null;
 export interface Question { id: string; text: string; recommendation?: string; askedAt: string }
 export interface Card {
   id: string; kind: 'session' | 'note' | 'routine'; session: string | null; board: string; column: number;
+  sessionId?: string; sessionCreated?: string;
   title: string; work: string; touches: string[]; crosses: string[]; requestedBy: string | null;
   agent: string | null; model: string | null; account: string | null; agentState: AgentState;
   need: Need; needReason: string; question: Question | null; cadence?: string; resultUrl?: string;

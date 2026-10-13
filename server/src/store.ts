@@ -5,16 +5,16 @@ import { statePath } from './config.js';
 import type { StoredCard } from './types.js';
 
 export class Store {
-  cards: Record<string, StoredCard> = {};
+  cards: Record<string, StoredCard> = Object.create(null);
   answers: { card: string; questionId: string; text: string; answeredAt: string }[] = [];
   routineDay = '';
   private path: string;
   private pending: Promise<void> = Promise.resolve();
   constructor(path = statePath()) { this.path = path; }
-  async load() { try { const data = JSON.parse(await readFile(this.path, 'utf8')); this.cards = data.cards || {}; this.answers = data.answers || []; this.routineDay = data.routineDay || ''; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } }
+  async load() { try { const data = JSON.parse(await readFile(this.path, 'utf8')); this.cards = Object.assign(Object.create(null), data.cards || {}); this.answers = data.answers || []; this.routineDay = data.routineDay || ''; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } }
   save() {
     const data = JSON.stringify({ cards: this.cards, answers: this.answers, routineDay: this.routineDay });
-    this.pending = this.pending.then(async () => {
+    this.pending = this.pending.catch(() => {}).then(async () => {
       await mkdir(dirname(this.path), { recursive: true });
       const tmp = `${this.path}.${randomUUID()}.tmp`;
       await writeFile(tmp, data, { mode: 0o600 });
@@ -24,5 +24,5 @@ export class Store {
   }
   set(card: StoredCard) { this.cards[card.id] = card; return this.save(); }
   delete(id: string) { delete this.cards[id]; return this.save(); }
-  recordAnswer(card: string, questionId: string, value: string) { this.answers.push({ card, questionId, text: value, answeredAt: new Date().toISOString() }); return this.save(); }
+  recordAnswer(card: string, questionId: string, value: string) { this.answers.push({ card, questionId, text: value, answeredAt: new Date().toISOString() }); this.answers = this.answers.slice(-500); return this.save(); }
 }
