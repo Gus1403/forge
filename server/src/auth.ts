@@ -9,7 +9,15 @@ export class Auth {
     this.key = auth.mode === 'cloudflare-access' ? key || createRemoteJWKSet(new URL(auth.certsUrl || `https://${auth.teamDomain}/cdn-cgi/access/certs`)) : null;
   }
   async email(req: IncomingMessage): Promise<string | null> {
-    if (this.config.auth.mode === 'none') return 'local';
+    if (this.config.auth.mode === 'none') {
+      // Unauthenticated mode is for a loopback-only instance: refuse any request that was not addressed to loopback by
+      // name (DNS rebinding from a web page sends the attacker's host) or that comes from another origin.
+      const host = String(req.headers.host || '').replace(/:\d+$/, '').toLowerCase();
+      if (!['127.0.0.1', 'localhost', '[::1]'].includes(host)) return null;
+      const origin = req.headers.origin;
+      if (origin) { try { if (new URL(origin).host !== req.headers.host) return null; } catch { return null; } }
+      return 'local';
+    }
     const header = req.headers['cf-access-jwt-assertion'];
     const cookie = req.headers.cookie?.split(';').map(part => part.trim()).find(part => part.startsWith('CF_Authorization='))?.slice('CF_Authorization='.length);
     const token = (Array.isArray(header) ? header[0] : header) || cookie;
