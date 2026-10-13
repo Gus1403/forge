@@ -35,10 +35,10 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey) {
       if (!identity) { json(res, 401, { error: 'unauthorized' }); return; }
       email = identity;
       if (req.method === 'GET' && path === '/api/me') { json(res, 200, { email }); return; }
-      if (req.method === 'GET' && path === '/api/state') { json(res, 200, await board.refresh()); return; }
+      if (req.method === 'GET' && path === '/api/state') { json(res, 200, board.state); return; }
       if (req.method === 'GET' && path === '/api/events') {
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
-        const state = await board.refresh();
+        const state = board.state;
         clients.set(res, JSON.stringify({ ...state, now: undefined })); req.on('close', () => clients.delete(res));
         res.write(`event: state\ndata: ${JSON.stringify(state)}\n\n`); return;
       }
@@ -92,18 +92,23 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey) {
     const url = new URL(req.url || '/', 'http://localhost');
     if (url.pathname !== '/ws/term') { sendUpgradeError(socket, 403); console.log(`GET ${path} 403 ${Date.now() - start}ms ${email}`); return; }
     await board.refresh(); const id = url.searchParams.get('card') || '';
-    if (!board.pane(id)) { sendUpgradeError(socket, 403); console.log(`GET ${path} 403 ${Date.now() - start}ms ${email}`); return; }
+    if (!board.pane(id) && board.card(id)?.kind !== 'session') { sendUpgradeError(socket, 403); console.log(`GET ${path} 403 ${Date.now() - start}ms ${email}`); return; }
     wss.handleUpgrade(req, socket, head, ws => { console.log(`GET ${path} 101 ${Date.now() - start}ms ${email}`); bridge(board, id, ws); });
   });
   const heartbeat = setInterval(() => { for (const res of clients.keys()) res.write(': heartbeat\n\n'); }, 20000);
+  const unsubscribe = board.subscribe(state => {
+    const stable = JSON.stringify({ ...state, now: undefined });
+    for (const [res, previous] of clients) if (stable !== previous) { clients.set(res, stable); res.write(`event: state\ndata: ${JSON.stringify(state)}\n\n`); }
+  });
+  let polling = false;
   const poll = setInterval(async () => {
-    try {
-      const state = await board.refresh();
-      const stable = JSON.stringify({ ...state, now: undefined });
-      for (const [res, previous] of clients) if (stable !== previous) { clients.set(res, stable); res.write(`event: state\ndata: ${JSON.stringify(state)}\n\n`); }
-    } catch { console.error('board refresh failed'); }
+    if (polling) return;
+    polling = true;
+    try { await board.refresh(); }
+    catch { console.error('board refresh failed'); }
+    finally { polling = false; }
   }, 5000);
   const questions = setInterval(() => { void board.pollQuestions(); }, 30000);
-  server.on('close', () => { clearInterval(heartbeat); clearInterval(poll); clearInterval(questions); wss.close(); });
+  server.on('close', () => { clearInterval(heartbeat); clearInterval(poll); clearInterval(questions); unsubscribe(); wss.close(); });
   return server;
 }

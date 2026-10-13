@@ -6,7 +6,7 @@ export interface BoardConfig { id: string; name: string; columns: string[]; defa
 export interface AgentConfig { label: string; process: string; models: string[]; homesGlob: string; homeEnv: string; launch: string }
 export interface Config {
   listen: { host: string; port: number };
-  auth: { mode: 'none' | 'cloudflare-access'; teamDomain?: string; audience?: string; allowEmails?: string[] };
+  auth: { mode: 'none' | 'cloudflare-access'; teamDomain?: string; audience?: string; allowEmails?: string[]; certsUrl?: string };
   boards: BoardConfig[];
   routines?: { id: string; name: string; cadence: string }[];
   agents: Record<string, AgentConfig>;

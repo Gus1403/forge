@@ -5,7 +5,7 @@ import type { BoardService } from './cards.js';
 
 export function bridge(board: BoardService, id: string, ws: WebSocket) {
   const pane = board.pane(id);
-  if (!pane) { ws.close(1008, 'session unavailable'); return; }
+  if (!pane) { ws.send(JSON.stringify({ type: 'exit' })); ws.close(); return; }
   const cols = pane.cols, rows = pane.rows;
   ws.send(JSON.stringify({ type: 'size', cols, rows }));
   const terminal = pty.spawn('tmux', [...tmuxArgs(board.config), 'attach-session', '-f', 'ignore-size', '-t', pane.session], { cols, rows, name: 'xterm-256color', cwd: process.cwd(), env: process.env as Record<string, string> });

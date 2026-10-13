@@ -1,8 +1,8 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import type { Config, BoardConfig } from './config.js';
 import { detectAgents, processes } from './agents.js';
-import { panes, paneText, send } from './tmux.js';
+import { panes, send } from './tmux.js';
 import type { Pane } from './tmux.js';
 import type { Card, Question, State, StoredCard } from './types.js';
 import { Store } from './store.js';
@@ -29,7 +29,8 @@ function hook(command: string, args: string[] = [], timeout = 10000): Promise<st
 export class BoardService {
   state: State;
   private paneByCard = new Map<string, Pane>();
-  private activity = new Map<string, { hash: string; at: string }>();
+  private activity = new Map<string, string>();
+  private listeners = new Set<(state: State) => void>();
   private pendingQuestions = new Map<string, Question>();
   private answeredAt = new Map<string, number>();
   private refreshPromise: Promise<State> | null = null;
@@ -38,6 +39,8 @@ export class BoardService {
   }
   pane(id: string) { return this.paneByCard.get(id); }
   card(id: string) { return this.state.cards.find(card => card.id === id); }
+  subscribe(listener: (state: State) => void) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
+  private publish() { for (const listener of this.listeners) listener(this.state); }
   async refresh() { if (!this.refreshPromise) this.refreshPromise = this.rebuild().finally(() => { this.refreshPromise = null; }); return this.refreshPromise; }
   private day() { return new Intl.DateTimeFormat('en-CA', { timeZone: this.config.timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()); }
   private async resetRoutines() {
@@ -61,13 +64,11 @@ export class BoardService {
       const { lastSeenAt: _lastSeenAt, ...publicSaved } = saved || {};
       const card: Card = { ...baseCard(pane.session, 'session', boardFor(this.config, pane.session), pane.session), ...publicSaved, id: pane.session, kind: 'session', session: pane.session, agent: agent.kind, model: agent.model, account: agent.account, size: { cols: pane.cols, rows: pane.rows } };
       this.paneByCard.set(card.id, pane);
-      let changed = false;
-      try {
-        const hash = createHash('sha256').update(await paneText(this.config, pane.id)).digest('hex');
-        const previous = this.activity.get(card.id);
-        if (!previous || previous.hash !== hash) { this.activity.set(card.id, { hash, at: iso() }); changed = !!previous; }
-      } catch { /* A pane can disappear between enumeration and capture. */ }
-      const activityAt = this.activity.get(card.id)?.at || card.activityAt || iso();
+      const paneActivity = pane.activity > 0 ? new Date(pane.activity * 1000).toISOString() : null;
+      const previousActivity = this.activity.get(card.id);
+      const activityAt = paneActivity || previousActivity || card.activityAt || iso();
+      let changed = !!previousActivity && activityAt !== previousActivity;
+      this.activity.set(card.id, activityAt);
       card.activityAt = activityAt;
       card.agentState = agent.kind === 'claude' ? agent.state : Date.now() - Date.parse(activityAt) < 60000 ? 'busy' : 'idle';
       const hookQuestion = this.pendingQuestions.get(card.id);
@@ -101,6 +102,7 @@ export class BoardService {
     for (const card of cards) if (!finalColumn(this.config, card)) card.crosses = cards.filter(other => other.id !== card.id && !finalColumn(this.config, other) && crosses(card.touches, other.touches)).map(other => other.title);
     if (dirty) await this.store.save();
     this.state = { ...this.state, cards, others, now: iso() };
+    this.publish();
     return this.state;
   }
   async patch(id: string, input: Record<string, unknown>) {

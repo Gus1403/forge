@@ -6,7 +6,7 @@ export class Auth {
   private key: JWTVerifyGetKey | null;
   constructor(private config: Config, key?: JWTVerifyGetKey) {
     const auth = config.auth;
-    this.key = auth.mode === 'cloudflare-access' ? key || createRemoteJWKSet(new URL(`https://${auth.teamDomain}/cdn-cgi/access/certs`)) : null;
+    this.key = auth.mode === 'cloudflare-access' ? key || createRemoteJWKSet(new URL(auth.certsUrl || `https://${auth.teamDomain}/cdn-cgi/access/certs`)) : null;
   }
   async email(req: IncomingMessage): Promise<string | null> {
     if (this.config.auth.mode === 'none') return 'local';

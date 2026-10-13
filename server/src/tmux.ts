@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import type { Config } from './config.js';
 import { tmuxArgs } from './config.js';
 
-export interface Pane { session: string; id: string; pid: number; command: string; cols: number; rows: number }
+export interface Pane { session: string; id: string; pid: number; command: string; cols: number; rows: number; activity: number }
 export async function tmux(config: Config, args: string[], input?: string | Buffer, timeout = 10000): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn('tmux', [...tmuxArgs(config), ...args], { stdio: ['pipe', 'pipe', 'pipe'] });
@@ -16,10 +16,10 @@ export async function tmux(config: Config, args: string[], input?: string | Buff
 }
 export async function panes(config: Config): Promise<Pane[]> {
   let raw: string;
-  try { raw = await tmux(config, ['list-panes', '-a', '-F', '#{session_name}\t#{pane_id}\t#{pane_pid}\t#{pane_current_command}\t#{window_width}\t#{window_height}']); }
+  try { raw = await tmux(config, ['list-panes', '-a', '-F', '#{session_name}\t#{pane_id}\t#{pane_pid}\t#{pane_current_command}\t#{window_width}\t#{window_height}\t#{window_activity}']); }
   catch (error) { if (String(error).includes('no server running') || String(error).includes('error connecting')) return []; throw error; }
   const seen = new Set<string>();
-  return raw.trim().split('\n').filter(Boolean).map(row => { const [session, id, pid, command, cols, rows] = row.split('\t'); return { session, id, pid: Number(pid), command, cols: Number(cols), rows: Number(rows) }; }).filter(pane => { if (seen.has(pane.session)) return false; seen.add(pane.session); return true; });
+  return raw.trim().split('\n').filter(Boolean).map(row => { const [session, id, pid, command, cols, rows, activity] = row.split('\t'); return { session, id, pid: Number(pid), command, cols: Number(cols), rows: Number(rows), activity: Number(activity) }; }).filter(pane => { if (seen.has(pane.session)) return false; seen.add(pane.session); return true; });
 }
 export async function paneText(config: Config, pane: string) { return tmux(config, ['capture-pane', '-p', '-t', pane]); }
 export async function send(config: Config, pane: string, value: string) {
