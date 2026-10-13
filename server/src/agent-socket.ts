@@ -57,6 +57,7 @@ export async function startAgentSocket(board: BoardService): Promise<NetServer> 
   if (probe === 'stale') await unlink(path);
   const server = createServer(socket => {
     let buffer = '';
+    socket.on('error', () => {});
     socket.on('data', data => {
       buffer += data.toString();
       if (buffer.length > 1024 * 1024) { socket.destroy(); return; }

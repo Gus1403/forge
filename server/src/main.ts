@@ -17,4 +17,8 @@ export async function start() {
   console.log(`Forja listening on ${config.listen.host}:${(server.address() as import('node:net').AddressInfo).port}`);
   return { server, socket, board };
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) start().catch(error => { console.error(error.message); process.exitCode = 1; });
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  process.on('unhandledRejection', error => console.error('Unhandled rejection:', error instanceof Error ? error.name : 'unknown'));
+  process.on('uncaughtException', error => console.error('Uncaught exception:', error.name));
+  start().catch(error => { console.error(error.message); process.exitCode = 1; });
+}
