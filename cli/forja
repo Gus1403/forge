@@ -24,9 +24,9 @@ if (head === 'card' && ['move', 'note', 'done', 'clear'].includes(action)) {
 } else if (head === 'ask') { cmd = 'ask'; args.text = positionals.slice(1).join(' '); }
 else if (head === 'board') cmd = 'board';
 else if (head === 'whoami') cmd = 'whoami';
-else if (head === 'routine' && ['start', 'done'].includes(action)) { cmd = 'routine'; args.action = action; args.id = value; }
+else if (head === 'routine' && ['start', 'done', 'run'].includes(action)) { cmd = 'routine'; args.action = action; args.id = value; }
 else if (head === 'note' && action === 'add') { cmd = 'note-add'; }
-else { fail('usage: forja card move|note|done|clear, ask, board, whoami, routine start <id>, routine done <id> [--status ok|needs|failed] [--summary text] [--result url], note add --title text [--work text] [--board id] [--from routine-id]'); process.exit(); }
+else { fail('usage: forja card move|note|done|clear, ask, board, whoami, routine start <id>, routine run <id> [--context text], routine done [id] [--status ok|needs|failed] [--summary text] [--result url], note add --title text [--work text] [--board id] [--from routine-id]'); process.exit(); }
 
 const socketPath = process.env.FORJA_AGENT_SOCKET || path.join(os.homedir(), '.local/state/forja/agent.sock');
 const socket = net.createConnection(socketPath);
@@ -39,7 +39,7 @@ socket.on('end', () => {
   finished = true;
   try {
     const response = JSON.parse(output.trim());
-    if (!response.ok) { fail(response.error || 'server error', response.error === 'routine not found' ? 2 : 1); return; }
+    if (!response.ok) { fail(response.error || 'server error', ['routine not found', 'routine has no session'].includes(response.error) ? 2 : response.error === 'routine already running' ? 3 : 1); return; }
     if (cmd === 'ask') console.log(response.questionId);
     else if (cmd === 'whoami') console.log(response.cardId);
     else if (cmd === 'board') {
@@ -53,6 +53,6 @@ socket.on('end', () => {
 });
 socket.on('error', error => {
   finished = true;
-  if (error.code === 'ENOENT' && process.env.FORJA_STRICT !== '1') return;
+  if (error.code === 'ENOENT' && process.env.FORJA_STRICT !== '1' && !(cmd === 'routine' && action === 'run')) return;
   fail(error.message);
 });

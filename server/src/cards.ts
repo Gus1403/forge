@@ -69,7 +69,9 @@ export class BoardService {
     for (const answer of store.answers.slice(-500)) this.answeredIds.add(answer.questionId);
   }
   pane(id: string) { return this.paneByCard.get(id); }
+  now() { return this.clock(); }
   card(id: string) { return this.state.cards.find(card => card.id === id); }
+  cardForSession(session: string) { const routine = this.config.routines?.find(item => item.session === session); return routine ? `routine-${routine.id}` : session; }
   subscribe(listener: (state: State) => void) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   private publish() { for (const listener of this.listeners) listener(this.state); }
   async refresh() { if (!this.refreshPromise) this.refreshPromise = this.rebuild().finally(() => { this.refreshPromise = null; }); return this.refreshPromise; }
@@ -87,6 +89,18 @@ export class BoardService {
     if (this.store.routineDay !== day) { this.store.routineDay = day; await this.store.save(); }
   }
   private async rebuild(): Promise<State> {
+    // A session may already occupy the routine card's key when its name is "routine-<id>".
+    // Keep that stored session record, while the routine takes the public card id.
+    let migrated = false;
+    for (const routine of this.config.routines || []) {
+      if (routine.session !== `routine-${routine.id}`) continue;
+      const saved = this.store.cards[routine.session];
+      if (saved?.kind !== 'session') continue;
+      this.store.cards[`__bound-session__${routine.session}`] = saved;
+      delete this.store.cards[routine.session];
+      migrated = true;
+    }
+    if (migrated) await this.store.save();
     await this.resetRoutines();
     const allPanes = await panes(this.config);
     const detected = await detectAgents(this.config, allPanes.map(p => ({ pid: p.pid, command: p.command })), await processes());
@@ -97,6 +111,7 @@ export class BoardService {
     const paneByCard = new Map<string, Pane>();
     let dirty = false;
     for (const pane of active) {
+      if (this.config.routines?.some(routine => routine.session === pane.session)) continue;
       const agent = detected.get(pane.pid);
       let saved: StoredCard | undefined = this.store.cards[pane.session];
       if (saved?.sessionId && (saved.sessionId !== pane.sessionId || saved.sessionCreated !== pane.sessionCreated)) {
@@ -143,7 +158,35 @@ export class BoardService {
     if (routinesBoard) for (const routine of this.config.routines || []) {
       const id = `routine-${routine.id}`; const saved = this.store.cards[id];
       const { lastStartedAt: _lastStartedAt, ...publicSaved } = saved || {};
-      const card = { ...baseCard(id, 'routine', routinesBoard, routine.name), ...publicSaved, id, kind: 'routine' as const, session: null, cadence: routine.cadence, dueAt: routine.dueAt, lastRunAt: saved?.lastRunAt || null, runningSince: saved?.runningSince || null, lastStatus: saved?.lastStatus || null, lastSummary: saved?.lastSummary || '' };
+      const card: Card = { ...baseCard(id, 'routine', routinesBoard, routine.name), ...publicSaved, id, kind: 'routine', session: null, cadence: routine.cadence, dueAt: routine.dueAt, lastRunAt: saved?.lastRunAt || null, runningSince: saved?.runningSince || null, lastStatus: saved?.lastStatus || null, lastSummary: saved?.lastSummary || '' };
+      const pane = routine.session ? active.find(item => item.session === routine.session) : undefined;
+      if (pane) {
+        const agent = detected.get(pane.pid);
+        const sameIdentity = saved?.sessionId === pane.sessionId && saved?.sessionCreated === pane.sessionCreated;
+        if (!sameIdentity) { card.question = null; this.pendingQuestions.delete(id); this.paneHints.delete(id); }
+        card.session = pane.session;
+        card.sessionId = pane.sessionId; card.sessionCreated = pane.sessionCreated;
+        card.size = { cols: pane.cols, rows: pane.rows };
+        card.agent = agent?.kind || (sameIdentity ? saved?.agent || null : null);
+        card.model = agent?.model || (sameIdentity ? saved?.model || null : null);
+        card.account = agent?.account || (sameIdentity ? saved?.account || null : null);
+        card.activityAt = pane.activity > 0 ? new Date(pane.activity * 1000).toISOString() : sameIdentity ? saved?.activityAt || null : null;
+        card.agentState = !agent ? card.agent ? 'gone' : null : agent.kind === 'claude' ? agent.state : Date.now() - Date.parse(card.activityAt || '') < 60000 ? 'busy' : 'idle';
+        card.stalledMinutes = card.agentState === 'busy' && card.activityAt && Date.now() - Date.parse(card.activityAt) >= (this.config.stuckAfterMinutes || 30) * 60000 ? Math.floor((Date.now() - Date.parse(card.activityAt)) / 60000) : null;
+        let hints = this.paneHints.get(id);
+        if (capturesRemaining && (!hints || Date.now() - hints.at >= 60000)) {
+          capturesRemaining--;
+          try { hints = { at: Date.now(), ...paneHints(await paneText(this.config, pane.id), card.agent) }; this.paneHints.set(id, hints); }
+          catch { hints = { at: Date.now(), summary: '', contextPct: null }; this.paneHints.set(id, hints); }
+        }
+        card.summary = card.work ? '' : titleSummary(pane.title, pane.session) || hints?.summary || '';
+        card.contextPct = hints?.contextPct ?? null;
+        paneByCard.set(id, pane);
+      } else {
+        card.session = null; card.sessionId = undefined; card.sessionCreated = undefined;
+        card.size = null; card.agentState = null; card.activityAt = null;
+        card.summary = ''; card.contextPct = null; card.stalledMinutes = null;
+      }
       const now = this.clock();
       const today = now.toISOString().slice(0, 10);
       const weekday = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][now.getUTCDay()];
@@ -156,11 +199,11 @@ export class BoardService {
         routineChanged = true;
       }
       cards.push(card);
-      if (!saved || routineChanged) { this.store.cards[id] = { ...card, lastStartedAt: saved?.lastStartedAt }; dirty = true; }
+      if (!saved || routineChanged || pane && (saved.sessionId !== card.sessionId || saved.activityAt !== card.activityAt || saved.question !== card.question) || !pane && saved?.session) { this.store.cards[id] = { ...card, lastStartedAt: saved?.lastStartedAt }; dirty = true; }
     }
     for (const saved of Object.values(this.store.cards)) {
       if (saved.kind === 'note') { const board = this.config.boards.find(b => b.id === saved.board) || this.config.boards[0]; cards.push({ ...baseCard(saved.id, 'note', board, saved.title || ''), ...saved } as Card); }
-      if (saved.kind === 'session' && !cards.some(card => card.id === saved.id)) {
+      if (saved.kind === 'session' && !this.config.routines?.some(routine => routine.session === saved.id) && !cards.some(card => card.id === saved.id)) {
         const board = this.config.boards.find(b => b.id === saved.board) || boardFor(this.config, saved.id);
         const { lastSeenAt: _lastSeenAt, ...publicSaved } = saved;
         const card = { ...baseCard(saved.id, 'session', board, saved.id), ...publicSaved, session: null, agentState: 'gone' as const, size: null } as Card;
