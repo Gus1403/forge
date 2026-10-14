@@ -129,7 +129,9 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
     if (!originAllowed(req, true, board.config.auth.publicOrigin)) { sendUpgradeError(socket, 403); return; }
     const url = new URL(req.url || '/', 'http://localhost');
     if (url.pathname !== '/ws/term') { sendUpgradeError(socket, 403); return; }
-    await board.refresh(); const id = url.searchParams.get('card') || '';
+    const id = url.searchParams.get('card') || '';
+    // The poll keeps the snapshot current; a full pass here cost ~250 ms before every terminal opened.
+    if (!board.pane(id)) await board.refresh();
     if (!board.pane(id) && board.card(id)?.kind !== 'session') { sendUpgradeError(socket, 403); return; }
     if (url.searchParams.has('sessionId') && url.searchParams.get('sessionId') !== board.card(id)?.sessionId) { sendUpgradeError(socket, 409); return; }
     const max = board.config.maxTerminals || 12;
