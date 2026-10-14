@@ -93,7 +93,8 @@ export class BoardService {
     const active = [...new Set(allPanes.map(pane => pane.session))].map(session => allPanes.find(pane => pane.session === session && pane.windowActive && pane.paneActive) || allPanes.find(pane => pane.session === session && pane.windowActive) || allPanes.find(pane => pane.session === session)!);
     const cards: Card[] = []; const others: { session: string }[] = [];
     let capturesRemaining = Math.max(1, Math.ceil(active.length / 12));
-    this.paneByCard.clear();
+    // Built aside and swapped in whole: an open terminal polls pane() and must never see a half-built pass.
+    const paneByCard = new Map<string, Pane>();
     let dirty = false;
     for (const pane of active) {
       const agent = detected.get(pane.pid);
@@ -109,7 +110,7 @@ export class BoardService {
       if (!agent && saved?.kind !== 'session') { others.push({ session: pane.session }); continue; }
       const { lastSeenAt: _lastSeenAt, ...publicSaved } = saved || {};
       const card: Card = { ...baseCard(pane.session, 'session', boardFor(this.config, pane.session), pane.session), ...publicSaved, id: pane.session, kind: 'session', session: pane.session, sessionId: pane.sessionId, sessionCreated: pane.sessionCreated, agent: agent?.kind || saved?.agent || null, model: agent?.model || saved?.model || null, account: agent?.account || saved?.account || null, size: { cols: pane.cols, rows: pane.rows } };
-      this.paneByCard.set(card.id, pane);
+      paneByCard.set(card.id, pane);
       const paneActivity = pane.activity > 0 ? new Date(pane.activity * 1000).toISOString() : null;
       const previousActivity = this.activity.get(card.id);
       const activityAt = paneActivity || previousActivity || card.activityAt || iso();
@@ -138,6 +139,7 @@ export class BoardService {
       }
       cards.push(card);
     }
+    this.paneByCard = paneByCard;
     const routinesBoard = this.config.boards.find(board => board.routines);
     if (routinesBoard) for (const routine of this.config.routines || []) {
       const id = `routine-${routine.id}`; const saved = this.store.cards[id];
