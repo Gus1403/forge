@@ -148,6 +148,7 @@ a { color: inherit; text-decoration: none; }
 .card .tag.mdl { margin-left: auto; }
 .card .ft { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 7px; align-items: center; min-height: 20px; }
 .card .ft + .ft { margin-top: 6px; }
+.card .ft.now { margin-top: 4px; min-height: 0; }
 .tag { font-size: 11px; color: var(--tx2); background: var(--bg3); border-radius: 4px; padding: 2px 6px; white-space: nowrap; }
 .tag.x { background: #fff; border: 1px solid var(--amb-b); color: var(--amb); display: inline-flex; gap: 4px; align-items: center; white-space: normal; overflow-wrap: anywhere; }
 .tag.x svg { flex: none; }
@@ -223,6 +224,10 @@ a { color: inherit; text-decoration: none; }
 .oi.rich .sec.res { border: 1px solid var(--bd); border-radius: 10px; padding: 12px; }
 .oi.rich .sec.res .rline { font-size: 13.5px; margin: 0 0 10px; -webkit-line-clamp: unset; display: block; }
 .oi.rich .sec.res .rline:last-child { margin-bottom: 0; }
+.oi.rich .sec.res .facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 10px 0 0; font-size: 12.5px; }
+.oi.rich .sec.res .facts:empty { display: none; }
+.oi.rich .sec.res .facts dt { color: var(--txq); }
+.oi.rich .sec.res .facts dd { margin: 0; }
 .oi.rich .sec.quiet { color: var(--tx2); }
 .oi.rich .sec.quiet > .v:last-child { margin-bottom: 0; }
 .asktag { flex: none; height: 24px; padding: 0 9px; border-radius: 12px; border: 1px solid var(--amb-b); background: var(--amb-s); color: var(--amb-t); font-size: 12px; font-weight: 600; white-space: nowrap; position: relative; }

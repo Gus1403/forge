@@ -333,6 +333,8 @@ const CardTile = memo(function CardTile({ card: c, agents, dragging, onDragStart
   const routine = routineTone(c);
   const resultUrl = routine ? safeUrl(c.resultUrl) : null;
   const hasFooter = routine ? !!c.cadence || !!resultUrl : c.kind === 'note' || !!meta || !!tag || !!c.cadence;
+  // A routine that is a session (iteration 5) also says what that session is doing right now.
+  const bound = !!routine && live;
   return (
     <a
       className={cx('card', c.need && `st-${c.need}`, dragging && 'dragging')}
@@ -376,6 +378,12 @@ const CardTile = memo(function CardTile({ card: c, agents, dragging, onDragStart
               <ExternalLink size={12} />
             </span>
           )}
+        </div>
+      )}
+      {bound && (
+        <div className="ft now">
+          {meta}
+          {tag && <span className="tag mdl">{tag}</span>}
         </div>
       )}
       {c.crosses.length > 0 && (

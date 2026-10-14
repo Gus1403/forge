@@ -113,6 +113,18 @@ export function OpenCard({ card: c, cards, boards, agents, phone, compact, touch
               <ExternalLink size={14} />
             </a>
           )}
+          {/* a routine that lives in this session: what it is, next to how its last run went */}
+          {routineTone(c) && (
+            <dl className="facts">
+              {c.cadence && (
+                <>
+                  <dt>{m.cadence}</dt>
+                  <dd>{c.cadence}</dd>
+                </>
+              )}
+              <Due dueAt={c.dueAt} />
+            </dl>
+          )}
         </div>
       )}
       <div className="sec quiet">{details}</div>
