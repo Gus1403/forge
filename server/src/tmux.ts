@@ -30,7 +30,7 @@ export function enqueuePane(pane: string, action: () => Promise<void>): Promise<
   void next.finally(() => { if (queues.get(pane) === next) queues.delete(pane); }).catch(() => {});
   return next;
 }
-type FitClient = { pid: number; tty: string; table: string; desired: () => { cols: number; rows: number }; resize: (cols: number, rows: number) => void };
+type FitClient = { pid: number; tty: string; desired: () => { cols: number; rows: number }; resize: (cols: number, rows: number) => void };
 const fitClients = new Map<string, FitClient[]>();
 export async function registerFitClient(config: Config, pane: string, pid: number, desired: FitClient['desired'], resize: FitClient['resize']): Promise<() => Promise<void>> {
   let tty = '';
@@ -40,19 +40,17 @@ export async function registerFitClient(config: Config, pane: string, pid: numbe
     if (!tty) await new Promise(resolve => setTimeout(resolve, 50));
   }
   if (!tty) throw new Error('fit client did not attach');
-  const table = `forja-noop-${pid}`;
-  await tmux(config, ['bind-key', '-T', table, 'F12', 'switch-client', '-T', 'root']);
-  const client = { pid, tty, table, desired, resize };
+  const client = { pid, tty, desired, resize };
   fitClients.set(pane, [...(fitClients.get(pane) || []), client]);
   return async () => {
     const remaining = (fitClients.get(pane) || []).filter(item => item !== client);
     if (remaining.length) fitClients.set(pane, remaining); else fitClients.delete(pane);
-    await tmux(config, ['unbind-key', '-T', table, 'F12']).catch(() => {});
   };
 }
 export async function claimFitClient(config: Config, pane: string, pid?: number) {
   const clients = fitClients.get(pane) || [];
-  const client = pid === undefined ? clients.at(-1) : clients.find(item => item.pid === pid);
+  // Without a pid (a send or key from the HTTP API) the caller's screen is unknown: claim only when there is exactly one.
+  const client = pid === undefined ? (clients.length === 1 ? clients[0] : undefined) : clients.find(item => item.pid === pid);
   if (!client) return;
   const { cols, rows } = client.desired();
   const clientSize = async () => {
@@ -64,13 +62,16 @@ export async function claimFitClient(config: Config, pane: string, pid?: number)
     for (let attempt = 0; attempt < 20 && await clientSize() !== `${cols}x${rows}`; attempt++) await new Promise(resolve => setTimeout(resolve, 50));
     if (await clientSize() !== `${cols}x${rows}`) throw new Error('fit client resize timed out');
   }
-  // -K routes the key through this client's private table, so tmux records
-  // client activity without forwarding a byte to the pane.
-  await tmux(config, ['switch-client', '-c', client.tty, '-T', client.table]);
-  await tmux(config, ['send-keys', '-K', '-c', client.tty, '-t', pane, 'F12']);
+  // -K hands the key to this client as if typed there, so tmux makes it the latest client. A user key has no
+  // terminal encoding and no binding: nothing reaches the pane, no key table is involved, and a pending Escape
+  // typed just before is not disturbed (docs/runbook-fit-tmux.md).
+  await tmux(config, ['send-keys', '-K', '-c', client.tty, 'User999']);
 }
 export function send(config: Config, pane: string, value: string) { return enqueuePane(pane, () => sendNow(config, pane, value)); }
+// A pane left in copy or view mode (a mouse wheel does that) would swallow the Enter that submits the text.
+async function leaveMode(config: Config, pane: string) { if ((await tmux(config, ['display-message', '-p', '-t', pane, '#{pane_in_mode}'])).trim() === '1') await tmux(config, ['send-keys', '-t', pane, '-X', 'cancel']); }
 async function sendNow(config: Config, pane: string, value: string) {
+  await leaveMode(config, pane);
   const buffer = `forja-${Math.random().toString(36).slice(2)}`;
   await tmux(config, ['load-buffer', '-b', buffer, '-'], value);
   try { await tmux(config, ['paste-buffer', '-p', '-r', '-d', '-b', buffer, '-t', pane]); }
@@ -80,4 +81,4 @@ async function sendNow(config: Config, pane: string, value: string) {
   await claimFitClient(config, pane);
 }
 const keys: Record<string, string> = { Escape: 'Escape', Up: 'Up', Down: 'Down', Left: 'Left', Right: 'Right', Enter: 'Enter', Tab: 'Tab', 'C-c': 'C-c', BSpace: 'BSpace' };
-export async function key(config: Config, pane: string, name: string) { if (!Object.hasOwn(keys, name)) throw new Error('invalid key'); await enqueuePane(pane, async () => { await tmux(config, ['send-keys', '-t', pane, keys[name]]); await claimFitClient(config, pane); }); }
+export async function key(config: Config, pane: string, name: string) { if (!Object.hasOwn(keys, name)) throw new Error('invalid key'); await enqueuePane(pane, async () => { await leaveMode(config, pane); await tmux(config, ['send-keys', '-t', pane, keys[name]]); await claimFitClient(config, pane); }); }

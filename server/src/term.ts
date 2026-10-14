@@ -1,24 +1,29 @@
 import pty from 'node-pty';
 import type WebSocket from 'ws';
 import { tmuxArgs } from './config.js';
-import { claimFitClient, exactSessionTarget, enqueuePane, registerFitClient, tmux } from './tmux.js';
+import { claimFitClient, enqueuePane, registerFitClient, tmux } from './tmux.js';
 import type { BoardService } from './cards.js';
 
+// Device attribute, cursor and status reports, focus in/out, OSC and DCS answers that xterm.js sends by itself.
+const TERMINAL_REPLY = /^(?:\x1b\[[?>]?[\d;]*[cRn]|\x1b\[[IO]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\)+$/;
 const clamp = (value: number, lower: number, upper: number) => Math.max(lower, Math.min(upper, Math.trunc(value)));
 export async function bridge(board: BoardService, id: string, ws: WebSocket, fit = false, requested?: { cols: number; rows: number }) {
   let closed = false;
   let terminal: pty.IPty | undefined;
   let timer: NodeJS.Timeout | undefined;
+  let resizeTimer: NodeJS.Timeout | undefined;
   let unregisterFit: (() => Promise<void>) | undefined;
   const earlyFrames: string[] = [];
   let handleFrame: ((data: string) => void) | undefined;
-  const stop = () => { closed = true; if (timer) clearInterval(timer); terminal?.kill(); if (unregisterFit) void unregisterFit(); unregisterFit = undefined; };
+  const stop = () => { closed = true; if (timer) clearInterval(timer); if (resizeTimer) clearTimeout(resizeTimer); terminal?.kill(); if (unregisterFit) void unregisterFit(); unregisterFit = undefined; };
   ws.on('close', stop);
   ws.on('error', stop);
   ws.on('message', data => { const raw = data.toString(); if (handleFrame) handleFrame(raw); else earlyFrames.push(raw); });
   const pane = board.pane(id);
   if (!pane) { ws.send(JSON.stringify({ type: 'exit' })); ws.close(); return; }
-  const statusOption = (await tmux(board.config, ['show-option', '-qv', '-t', exactSessionTarget(pane.session), 'status']).catch(() => 'on')).trim();
+  // The session id, never the name: a name reused by a new session must not be attached under the old card.
+  const target = pane.sessionId;
+  const statusOption = (await tmux(board.config, ['show-option', '-qv', '-t', target, 'status']).catch(() => 'on')).trim();
   if (closed || ws.readyState !== ws.OPEN) return;
   const statusRows = statusOption === 'off' ? 0 : /^\d+$/.test(statusOption) ? Number(statusOption) : 1;
   const cols = fit && requested ? clamp(requested.cols, 20, 300) : pane.cols;
@@ -26,18 +31,11 @@ export async function bridge(board: BoardService, id: string, ws: WebSocket, fit
   const sessionId = pane.sessionId;
   ws.send(JSON.stringify({ type: 'size', cols, rows }));
   const env = { ...process.env }; delete env.TMUX; delete env.TMUX_PANE;
-  const attached = pty.spawn('tmux', [...tmuxArgs(board.config), 'attach-session', ...(fit ? [] : ['-f', 'ignore-size']), '-t', exactSessionTarget(pane.session)], { cols, rows, name: 'xterm-256color', cwd: process.cwd(), env: env as Record<string, string> });
+  const attached = pty.spawn('tmux', [...tmuxArgs(board.config), 'attach-session', ...(fit ? [] : ['-f', 'ignore-size']), '-t', target], { cols, rows, name: 'xterm-256color', cwd: process.cwd(), env: env as Record<string, string> });
   terminal = attached;
   let desired = { cols, rows };
   attached.onData(data => { if (ws.readyState === ws.OPEN) ws.send(Buffer.from(data), { binary: true }); });
   attached.onExit(() => { if (ws.readyState === ws.OPEN) { ws.send(JSON.stringify({ type: 'exit' })); ws.close(); } });
-  if (fit) {
-    try {
-      unregisterFit = await registerFitClient(board.config, pane.id, attached.pid, () => desired, (width, height) => attached.resize(width, height));
-      if (closed) { stop(); return; }
-      await enqueuePane(pane.id, () => claimFitClient(board.config, pane.id, attached.pid));
-    } catch (error) { stop(); throw error; }
-  }
   let lastResize = 0;
   let lastSize = `${cols}x${rows}`;
   // The size we last asked tmux for. We hold the window while tmux shows that size (or we asked a moment ago).
@@ -45,7 +43,15 @@ export async function bridge(board: BoardService, id: string, ws: WebSocket, fit
   const holds = () => lastSize === asked || Date.now() - askedAt < 600;
   const ask = () => { asked = `${desired.cols}x${desired.rows}`; askedAt = Date.now(); };
   handleFrame = data => {
-    try { const frame = JSON.parse(data); if (frame.type === 'input' && typeof frame.data === 'string' && board.pane(id)?.sessionId === sessionId) void enqueuePane(pane.id, async () => { attached.write(frame.data); if (fit) { ask(); await claimFitClient(board.config, pane.id, attached.pid); } }); }
+    try {
+      const frame = JSON.parse(data);
+      if (frame.type === 'input' && typeof frame.data === 'string' && board.pane(id)?.sessionId === sessionId) void enqueuePane(pane.id, async () => {
+        attached.write(frame.data);
+        // Typing here takes the window back, but only real input (not the terminal's automatic replies or focus
+        // reports) and only when another screen holds it: no tmux call per keystroke otherwise.
+        if (fit && !TERMINAL_REPLY.test(frame.data) && !holds()) { ask(); await claimFitClient(board.config, pane.id, attached.pid); }
+      }).catch(() => {});
+    }
     catch { /* Ignore malformed input frames. */ }
     try {
       const frame = JSON.parse(data);
@@ -54,19 +60,31 @@ export async function bridge(board: BoardService, id: string, ws: WebSocket, fit
       if (frame.type === 'claim') {
         ask();
         void enqueuePane(pane.id, () => claimFitClient(board.config, pane.id, attached.pid)).catch(() => {});
-      } else if (frame.type === 'resize' && Number.isFinite(frame.cols) && Number.isFinite(frame.rows) && Date.now() - lastResize >= 250) {
-        lastResize = Date.now();
+      } else if (frame.type === 'resize' && Number.isFinite(frame.cols) && Number.isFinite(frame.rows)) {
         // While another screen holds the window, a layout change here only records the wish:
         // resizing our client would make it the latest one and take the window without a claim.
-        const next = { cols: clamp(frame.cols, 20, 300), rows: clamp(frame.rows, 5, 120) };
         const held = holds();
-        desired = next;
-        if (held) { ask(); attached.resize(desired.cols, desired.rows); }
+        desired = { cols: clamp(frame.cols, 20, 300), rows: clamp(frame.rows, 5, 120) };
+        if (!held) return;
+        ask();
+        // At most one pty resize per 250 ms, and the last size asked always lands.
+        const apply = () => { resizeTimer = undefined; lastResize = Date.now(); if (!closed) attached.resize(desired.cols, desired.rows); };
+        if (resizeTimer) return;
+        const wait = 250 - (Date.now() - lastResize);
+        if (wait <= 0) apply(); else resizeTimer = setTimeout(apply, wait);
       }
     } catch { /* Ignore malformed frames. */ }
   };
   for (const frame of earlyFrames) handleFrame(frame);
   earlyFrames.length = 0;
+  // Registered after the input handler exists: the terminal's own replies to tmux's attach queries must not wait behind this.
+  if (fit) {
+    try {
+      unregisterFit = await registerFitClient(board.config, pane.id, attached.pid, () => desired, (width, height) => attached.resize(width, height));
+      if (closed) { stop(); return; }
+      await enqueuePane(pane.id, () => claimFitClient(board.config, pane.id, attached.pid));
+    } catch (error) { stop(); throw error; }
+  }
   let checking = false;
   if (closed) return;
   timer = setInterval(async () => {
@@ -74,7 +92,7 @@ export async function bridge(board: BoardService, id: string, ws: WebSocket, fit
     try {
     const current = board.pane(id);
     if (!current || current.sessionId !== sessionId) { ws.send(JSON.stringify({ type: 'exit' })); ws.close(); return; }
-    const raw = await tmux(board.config, ['display-message', '-p', '-t', exactSessionTarget(pane.session), '#{window_width} #{window_height}']);
+    const raw = await tmux(board.config, ['display-message', '-p', '-t', target, '#{window_width} #{window_height}']);
     const [windowCols, windowRows] = raw.trim().split(' ').map(Number);
     if (!Number.isInteger(windowCols) || !Number.isInteger(windowRows)) return;
     const fullRows = windowRows + statusRows;

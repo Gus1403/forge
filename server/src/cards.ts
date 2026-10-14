@@ -139,7 +139,6 @@ export class BoardService {
       }
       cards.push(card);
     }
-    this.paneByCard = paneByCard;
     const routinesBoard = this.config.boards.find(board => board.routines);
     if (routinesBoard) for (const routine of this.config.routines || []) {
       const id = `routine-${routine.id}`; const saved = this.store.cards[id];
@@ -161,6 +160,7 @@ export class BoardService {
     }
     for (const card of cards) if (!finalColumn(this.config, card)) card.crosses = cards.filter(other => other.id !== card.id && !finalColumn(this.config, other) && crosses(card.touches, other.touches)).map(other => other.title);
     if (dirty) await this.store.save();
+    this.paneByCard = paneByCard;
     this.state = { ...this.state, cards, others, now: iso() };
     this.publish();
     return this.state;
