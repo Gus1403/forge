@@ -32,7 +32,8 @@ export function OpenCard({ card: c, cards, boards, agents, phone, compact, touch
   // Fit the remote window to this screen: the default on every device, remembered per device once changed.
   const [fit, setFit] = useState(() => stored.get(FIT) !== '0');
   const [hintOff, setHintOff] = useState(() => !!stored.get(FIT_HINT));
-  const [details, setDetails] = useState(false);
+  const [openDetails, setOpenDetails] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
   const [answered, setAnswered] = useState<string | null>(null);
   const answeredTimer = useRef<number>();
   // Filled by the terminal in fit mode: tells the server the owner is at this screen.
@@ -91,12 +92,57 @@ export function OpenCard({ card: c, cards, boards, agents, phone, compact, touch
     answeredTimer.current = window.setTimeout(() => setAnswered(null), 1800);
   };
 
-  const panel = <Panel card={c} cards={cards} board={board} agents={agents} inTerminal={hasTerminal} patch={patch} onMove={onMove} />;
   const resultUrl = safeUrl(c.resultUrl);
+  // With a terminal: the terminal and its composer on the left, everything attached to the session
+  // on the right (most urgent first). In a narrow window and on the phone the right side folds
+  // into one row under the composer.
+  const wide = !phone && !compact;
+  const asking = !!c.question || answered !== null;
+  const question = asking ? <QuestionBox card={c} answered={answered} toast={toast} upsert={upsert} onAnswered={onAnswered} /> : null;
+  const details = <Panel card={c} cards={cards} board={board} agents={agents} patch={patch} onMove={onMove} />;
+  const attached = (
+    <>
+      {question}
+      {(routineTone(c) || resultUrl) && (
+        <div className="sec res">
+          <div className="lab">{m.result}</div>
+          <RoutineLine card={c} />
+          {resultUrl && (
+            <a className="btn sm result" href={resultUrl} target="_blank" rel="noreferrer">
+              {m.todayResult}
+              <ExternalLink size={14} />
+            </a>
+          )}
+          {/* a routine that lives in this session: what it is, next to how its last run went */}
+          {routineTone(c) && (
+            <dl className="facts">
+              {c.cadence && (
+                <>
+                  <dt>{m.cadence}</dt>
+                  <dd>{c.cadence}</dd>
+                </>
+              )}
+              <Due dueAt={c.dueAt} />
+            </dl>
+          )}
+        </div>
+      )}
+      <div className="sec quiet">{details}</div>
+    </>
+  );
+  // The header tag: bring the question into view and put the cursor in its answer field.
+  const toQuestion = () => {
+    setOpenDetails(true);
+    requestAnimationFrame(() => {
+      const box = rootRef.current?.querySelector<HTMLElement>('.oi .qb');
+      box?.scrollIntoView({ block: 'nearest' });
+      box?.querySelector<HTMLInputElement>('input')?.focus();
+    });
+  };
 
   return (
-    <div className="open">
-      <Header backHref={backHref} title={c.title} human={humanTitle(c)} need={routineTone(c) ? (`r-${routineTone(c)}` as const) : c.need} tag={phone ? '' : tag}>
+    <div className="open" ref={rootRef}>
+      <Header backHref={backHref} title={c.title} human={humanTitle(c)} need={routineTone(c) ? (`r-${routineTone(c)}` as const) : c.need} tag={phone ? '' : tag} onAsk={hasTerminal && c.question ? toQuestion : undefined}>
         {hasTerminal && (
           <button className={cx('fitb', !phone && compact && 'ico')} title={fit ? m.fitOff : m.fitOn} aria-label={fit ? m.fitOff : m.fitOn} onClick={toggleFit}>
             {fit ? <Monitor size={17} /> : <Maximize2 size={17} />}
@@ -104,9 +150,9 @@ export function OpenCard({ card: c, cards, boards, agents, phone, compact, touch
           </button>
         )}
       </Header>
-      <div className={cx('ob', !phone && compact && hasTerminal && 'stack')}>
+      <div className={cx('ob', hasTerminal && wide && 'side', !phone && compact && hasTerminal && 'stack')}>
         <div className={cx('om', hasTerminal && 'live')}>
-          {(c.question || answered !== null) && <QuestionBox card={c} answered={answered} toast={toast} upsert={upsert} onAnswered={onAnswered} />}
+          {!hasTerminal && question}
           {hasTerminal ? (
             <>
               <TerminalView key={`${c.sessionId ?? ''}:${fit ? 1 : 0}`} cardId={c.id} title={c.title} touch={touch} fitHeight={!phone} fit={fit} fontSize={phone ? 13 : 14} claimRef={claimRef} hint={hint} onHintOk={() => setHintOff(true)} />
@@ -120,7 +166,7 @@ export function OpenCard({ card: c, cards, boards, agents, phone, compact, touch
                     ))}
                   </div>
                 )}
-                <Composer cardId={c.id} title={c.title} touch={touch} toast={toast} onFocus={() => claimRef.current?.()} />
+                <Composer cardId={c.id} title={humanTitle(c) || c.title} touch={touch} toast={toast} onFocus={() => claimRef.current?.()} />
               </div>
             </>
           ) : c.kind === 'note' ? (
@@ -188,21 +234,27 @@ export function OpenCard({ card: c, cards, boards, agents, phone, compact, touch
             </div>
           )}
         </div>
-        {!phone && !(compact && hasTerminal) ? (
-          <aside className="oi">{panel}</aside>
-        ) : hasTerminal ? (
-          <div className="odet">
-            <button className="osum" aria-expanded={details} onClick={() => setDetails((d) => !d)}>
-              <span className="l">
-                <Summary card={c} tag={tag} />
-              </span>
-              <span className="more">{m.details}</span>
-              {details ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-            </button>
-            {details && <aside className="oi">{panel}</aside>}
-          </div>
+        {!hasTerminal ? (
+          <aside className="oi">{details}</aside>
+        ) : wide ? (
+          <aside className="oi rich">{attached}</aside>
         ) : (
-          <aside className="oi">{panel}</aside>
+          <div className={cx('odet', c.question && 'asks')}>
+            {/* the answer just given stays for a moment where the question was */}
+            {!c.question && answered !== null && !openDetails && question}
+            {c.question ? (
+              <AskRow card={c} open={openDetails} onToggle={() => setOpenDetails((d) => !d)} toast={toast} upsert={upsert} onAnswered={onAnswered} />
+            ) : (
+              <button className="osum" aria-expanded={openDetails} onClick={() => setOpenDetails((d) => !d)}>
+                <span className="l">
+                  <Summary card={c} tag={tag} />
+                </span>
+                <span className="more">{m.details}</span>
+                {openDetails ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+              </button>
+            )}
+            {openDetails && <aside className="oi rich">{attached}</aside>}
+          </div>
         )}
       </div>
     </div>
@@ -243,7 +295,7 @@ function Due({ dueAt }: { dueAt?: string }) {
   );
 }
 
-function Header({ backHref, title, human, need, tag, children }: { backHref: string; title: string; human?: string; need?: Card['need'] | `r-${string}`; tag?: string; children?: React.ReactNode }) {
+function Header({ backHref, title, human, need, tag, onAsk, children }: { backHref: string; title: string; human?: string; need?: Card['need'] | `r-${string}`; tag?: string; onAsk?: () => void; children?: React.ReactNode }) {
   return (
     <div className="oh">
       <a className="back" href={backHref} title={m.back} aria-label={m.back}>
@@ -258,6 +310,11 @@ function Header({ backHref, title, human, need, tag, children }: { backHref: str
       ) : (
         <span className="ti">{title}</span>
       )}
+      {onAsk && (
+        <button className="asktag" onClick={onAsk}>
+          {m.asksYou}
+        </button>
+      )}
       <span className="sp" />
       {children}
       {tag && <span className="tag">{tag}</span>}
@@ -270,15 +327,13 @@ interface PanelProps {
   cards: Card[];
   board: Board | undefined;
   agents: AgentOption[];
-  inTerminal: boolean;
   patch: (body: Parameters<typeof api.patchCard>[1]) => Promise<void>;
   onMove: (id: string, column: number) => void;
 }
 
-function Panel({ card: c, cards, board, agents, inTerminal, patch, onMove }: PanelProps) {
+function Panel({ card: c, cards, board, agents, patch, onMove }: PanelProps) {
   const line = agentLine(c, agents);
   const requester = c.requestedBy ? cards.find((x) => x.id === c.requestedBy) : undefined;
-  const resultUrl = safeUrl(c.resultUrl);
   const pct = typeof c.contextPct === 'number' ? Math.max(0, Math.min(100, Math.round(c.contextPct))) : null;
   const status = c.need ? c.needReason || m.need[c.need] : isStalled(c) ? m.stalled(c.stalledMinutes!) : '';
   return (
@@ -388,12 +443,6 @@ function Panel({ card: c, cards, board, agents, inTerminal, patch, onMove }: Pan
           <div className="v agentline">{line}</div>
         </>
       )}
-      {inTerminal && resultUrl && (
-        <a className="btn sm result" href={resultUrl} target="_blank" rel="noreferrer">
-          {m.todayResult}
-          <ExternalLink size={14} />
-        </a>
-      )}
     </>
   );
 }
@@ -502,7 +551,6 @@ function QuestionBox({ card: c, answered, toast, upsert, onAnswered }: QuestionP
   const q = c.question;
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
-  const [whole, setWhole] = useState(false);
   if (answered !== null || !q) {
     // Stays in place for a moment after the answer left, so the owner sees it was taken.
     return (
@@ -529,12 +577,7 @@ function QuestionBox({ card: c, answered, toast, upsert, onAnswered }: QuestionP
     <div className="qb">
       <div className="ql">{m.asksYou}</div>
       <div className="qq">{q.text}</div>
-      {q.recommendation && (
-        // one line where the window is low (styles.css); the whole text on hover, or on a tap
-        <div className={cx('qr', whole && 'all')} title={q.recommendation} onClick={() => setWhole((w) => !w)}>
-          {q.recommendation}
-        </div>
-      )}
+      {q.recommendation && <div className="qr">{q.recommendation}</div>}
       <form
         className="qa"
         onSubmit={(e) => {
@@ -553,6 +596,49 @@ function QuestionBox({ card: c, answered, toast, upsert, onAnswered }: QuestionP
           {m.answer}
         </button>
       </form>
+    </div>
+  );
+}
+
+/**
+ * The folded right side while a question waits: the question itself, Sí / No where they fit, and
+ * the way to the rest. With the details open the full question is right below, so the row only names it.
+ */
+function AskRow({ card: c, open, onToggle, toast, upsert, onAnswered }: { card: Card; open: boolean; onToggle: () => void; toast: (t: string) => void; upsert: (c: Card) => void; onAnswered: (text: string) => void }) {
+  const q = c.question!;
+  const [busy, setBusy] = useState(false);
+  const answer = async (value: string, affirm: boolean) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const card = await api.answer(c.id, q.id, value, affirm);
+      onAnswered(value);
+      upsert(card);
+    } catch (err) {
+      setBusy(false);
+      if (!(err instanceof ApiError && err.status === 401)) toast(m.answerFailed);
+    }
+  };
+  return (
+    <div className="osum ask">
+      <button className="oq" aria-expanded={open} onClick={onToggle}>
+        <span className="ql">{m.asksYou}</span>
+        {!open && <span className="qt">{q.text}</span>}
+      </button>
+      {!open && (
+        <>
+          <button className="btn sm yn" disabled={busy} onClick={() => void answer(m.yes, true)}>
+            {m.yes}
+          </button>
+          <button className="btn sm yn" disabled={busy} onClick={() => void answer(m.no, false)}>
+            {m.no}
+          </button>
+        </>
+      )}
+      <button className="more" aria-expanded={open} aria-label={m.details} title={m.details} onClick={onToggle}>
+        <span>{m.details}</span>
+        {open ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+      </button>
     </div>
   );
 }
