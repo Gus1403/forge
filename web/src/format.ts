@@ -62,6 +62,13 @@ export function absolute(iso: string | null | undefined): string {
 export const hasLiveSession = (c: Card) => !!c.session && c.agentState !== 'gone';
 export const isStalled = (c: Card) => typeof c.stalledMinutes === 'number';
 
+/**
+ * What the owner calls a session: what it works on, or the title its agent gave the terminal. ""
+ * when nobody said; then the session name is all there is. Notes and routines already carry a
+ * title a person wrote.
+ */
+export const humanTitle = (c: Card) => (c.kind === 'session' ? c.work || c.summary || '' : '');
+
 /** One word for what the session is doing; "" when there is nothing to say (a routine nobody started). */
 export function stateWord(c: Card): string {
   if (c.kind === 'note') return m.notStarted;

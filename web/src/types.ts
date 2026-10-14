@@ -29,7 +29,7 @@ export interface Card {
   column: number;
   title: string;
   work: string;
-  /** When `work` is empty: the last prompt the owner sent to the agent, one line, "" if unknown. */
+  /** One line for when `work` is empty: the title the agent gave its terminal, else the last prompt the owner sent; "" if unknown. */
   summary?: string;
   touches: string[];
   crosses: string[];

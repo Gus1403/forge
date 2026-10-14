@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronLeft, ChevronUp, ExternalLink, Maximize2, Monitor, Pencil, TriangleAlert } from 'lucide-react';
 import { api, ApiError } from '../api';
-import { absolute, agentLine, cx, hasLiveSession, isStalled, modelTag, safeUrl, stateWord } from '../format';
+import { absolute, agentLine, cx, hasLiveSession, humanTitle, isStalled, modelTag, safeUrl, stateWord } from '../format';
 import { m } from '../messages';
 import { go, href, stored } from '../store';
 import type { AgentOption, Board, Card, KeyName } from '../types';
@@ -31,18 +31,21 @@ export function OpenCard({ card: c, cards, boards, agents, phone, touch, backHre
     const saved = stored.get(FIT);
     return saved === null ? touch : saved === '1';
   });
-  const [hint, setHint] = useState(false);
+  const [hintOff, setHintOff] = useState(() => !!stored.get(FIT_HINT));
   const [details, setDetails] = useState(false);
   const [answered, setAnswered] = useState<string | null>(null);
   const answeredTimer = useRef<number>();
+  // Filled by the terminal in fit mode: tells the server the owner is at this screen.
+  const claimRef = useRef<(() => void) | null>(null);
   useEffect(() => () => window.clearTimeout(answeredTimer.current), []);
 
   const hasTerminal = !!c && c.kind !== 'note' && !!c.session;
+  // The one-time note about fit mode: on screen from the terminal's first frame (it takes rows from
+  // it), remembered as seen the moment it shows.
+  const hint = fit && hasTerminal && !hintOff;
   useEffect(() => {
-    if (!fit || !hasTerminal || stored.get(FIT_HINT)) return;
-    stored.set(FIT_HINT, '1');
-    setHint(true);
-  }, [fit, hasTerminal]);
+    if (hint) stored.set(FIT_HINT, '1');
+  }, [hint]);
 
   if (!c) {
     return (
@@ -80,7 +83,7 @@ export function OpenCard({ card: c, cards, boards, agents, phone, touch, backHre
   const toggleFit = () => {
     stored.set(FIT, fit ? '0' : '1');
     setFit(!fit);
-    if (fit) setHint(false);
+    if (fit) setHintOff(true);
   };
   const onAnswered = (text: string) => {
     setAnswered(text);
@@ -93,7 +96,7 @@ export function OpenCard({ card: c, cards, boards, agents, phone, touch, backHre
 
   return (
     <div className="open">
-      <Header backHref={backHref} title={c.title} need={c.need} tag={phone ? '' : tag}>
+      <Header backHref={backHref} title={c.title} human={humanTitle(c)} need={c.need} tag={phone ? '' : tag}>
         {hasTerminal && (
           <button className="fitb" title={fit ? m.fitOff : m.fitOn} aria-label={fit ? m.fitOff : m.fitOn} onClick={toggleFit}>
             {fit ? <Monitor size={17} /> : <Maximize2 size={17} />}
@@ -101,20 +104,12 @@ export function OpenCard({ card: c, cards, boards, agents, phone, touch, backHre
           </button>
         )}
       </Header>
-      {hint && (
-        <div className="fithint" role="note">
-          <p>{m.fitHint}</p>
-          <button className="btn sm" onClick={() => setHint(false)}>
-            {m.fitHintOk}
-          </button>
-        </div>
-      )}
       <div className="ob">
         <div className={cx('om', hasTerminal && 'live')}>
           {(c.question || answered !== null) && <QuestionBox card={c} answered={answered} toast={toast} upsert={upsert} onAnswered={onAnswered} />}
           {hasTerminal ? (
             <>
-              <TerminalView key={`${c.sessionId ?? ''}:${fit ? 1 : 0}`} cardId={c.id} title={c.title} touch={touch} fitHeight={!phone} fit={fit} fontSize={phone ? 13 : 14} />
+              <TerminalView key={`${c.sessionId ?? ''}:${fit ? 1 : 0}`} cardId={c.id} title={c.title} touch={touch} fitHeight={!phone} fit={fit} fontSize={phone ? 13 : 14} claimRef={claimRef} hint={hint} onHintOk={() => setHintOff(true)} />
               <div className="dock">
                 {phone && (
                   <div className="keys" role="group" aria-label={m.terminalKeys}>
@@ -125,7 +120,7 @@ export function OpenCard({ card: c, cards, boards, agents, phone, touch, backHre
                     ))}
                   </div>
                 )}
-                <Composer cardId={c.id} title={c.title} touch={touch} toast={toast} />
+                <Composer cardId={c.id} title={c.title} touch={touch} toast={toast} onFocus={() => claimRef.current?.()} />
               </div>
             </>
           ) : c.kind === 'note' ? (
@@ -229,14 +224,21 @@ function Summary({ card: c, tag }: { card: Card; tag: string }) {
   );
 }
 
-function Header({ backHref, title, need, tag, children }: { backHref: string; title: string; need?: Card['need']; tag?: string; children?: React.ReactNode }) {
+function Header({ backHref, title, human, need, tag, children }: { backHref: string; title: string; human?: string; need?: Card['need']; tag?: string; children?: React.ReactNode }) {
   return (
     <div className="oh">
       <a className="back" href={backHref} title={m.back} aria-label={m.back}>
         <ChevronLeft size={20} />
       </a>
       {title && <span className={cx('dot', need)} />}
-      <span className="ti">{title}</span>
+      {human ? (
+        <span className="ti duo">
+          <span className="h">{human}</span>
+          <span className="s">{title}</span>
+        </span>
+      ) : (
+        <span className="ti">{title}</span>
+      )}
       <span className="sp" />
       {children}
       {tag && <span className="tag">{tag}</span>}

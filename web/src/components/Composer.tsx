@@ -32,7 +32,7 @@ function pickMime(): string | undefined {
 
 type Rec = 'idle' | 'recording' | 'transcribing';
 
-export function Composer({ cardId, title, touch, toast }: { cardId: string; title: string; touch: boolean; toast: (t: string) => void }) {
+export function Composer({ cardId, title, touch, toast, onFocus }: { cardId: string; title: string; touch: boolean; toast: (t: string) => void; onFocus?: () => void }) {
   const [text, setTextState] = useState(() => loadDraft(cardId));
   const [rec, setRec] = useState<Rec>('idle');
   const [sending, setSending] = useState(false);
@@ -186,7 +186,10 @@ export function Composer({ cardId, title, touch, toast }: { cardId: string; titl
           aria-label={m.writeTo(title)}
           enterKeyHint={touch ? 'enter' : 'send'}
           onChange={(e) => setText(e.target.value)}
-          onFocus={touch ? reveal : undefined}
+          onFocus={() => {
+            onFocus?.();
+            if (touch) reveal();
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey && !touch && !e.nativeEvent.isComposing) {
               e.preventDefault();

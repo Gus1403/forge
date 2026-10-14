@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, ChevronDown, ChevronRight, Plus, Search, Share, TriangleAlert, X } from 'lucide-react';
-import { cx, hasLiveSession, isStalled, matchCard, modelTag, sortCards, stateWord } from '../format';
+import { cx, hasLiveSession, humanTitle, isStalled, matchCard, modelTag, sortCards, stateWord } from '../format';
 import { m } from '../messages';
 import { href, notifications, push, stored, usePushState } from '../store';
 import type { AgentOption, Board, Card, State } from '../types';
@@ -69,14 +69,14 @@ export function BoardView({ hidden, state, cards, needing, board, agents, phone,
   }, []);
 
   const columns = board.columns.map((_, i) => mine.filter((c) => c.column === i));
-  // Empty columns stay narrow; a crowded one gets more room and lays its cards side by side. Sized
-  // from the whole board so the columns do not jump while a search narrows them.
-  const tracks = board.columns
-    .map((_, i) => {
-      const n = all.filter((c) => c.column === i).length;
-      return n ? `minmax(0,${Math.min(4, Math.ceil(n / 6))}fr)` : 'minmax(0,150px)';
-    })
-    .join(' ');
+  // An empty column is a slim rail; a crowded one gets more room and lays its cards side by side.
+  // Sized from the whole board so the columns do not jump while a search narrows them. A rail opens
+  // over its neighbours while a card is dragged over it, so nothing on the board moves under the card.
+  const sizes = board.columns.map((_, i) => all.filter((c) => c.column === i).length);
+  const tracks = sizes.map((n) => (n ? `minmax(0,${Math.min(4, Math.ceil(n / 6))}fr)` : '40px')).join(' ');
+  // An open rail is 110 px wider than its track: it grows to the right when a column with cards or
+  // three more rails (50 px each with the gap) are there to take it, else to the left.
+  const roomRight = (i: number) => sizes.slice(i + 1).some((n) => n > 0) || sizes.length - 1 - i >= 3;
   const from = dragging ? all.find((c) => c.id === dragging)?.column : undefined;
 
   const search = (
@@ -159,7 +159,7 @@ export function BoardView({ hidden, state, cards, needing, board, agents, phone,
           </button>
         )}
         {!phone && orchestrator && (
-          <a className="btn sm" href={href.card(orchestrator.id)}>
+          <a className="btn sm" href={href.card(orchestrator.id)} title={m.orchestratorHint}>
             {m.orchestrator}
           </a>
         )}
@@ -174,19 +174,31 @@ export function BoardView({ hidden, state, cards, needing, board, agents, phone,
 
       <div className="need">
         <span className="t">{m.needTitle(needing.length)}</span>
-        {needing.length === 0 && stalled.length === 0 && <span className="t none">{m.needNone}</span>}
+        {needing.length === 0 && <span className="t none">{m.needNone}</span>}
         {needing.map((c) => (
-          <a key={c.id} className={cx('nchip', `st-${c.need}`)} href={href.card(c.id)}>
+          <a key={c.id} className={cx('nchip', `st-${c.need}`)} href={href.card(c.id)} data-id={c.id} title={c.title}>
             <span className="dot" />
-            {c.title} · {m.need[c.need!].toLowerCase()}
+            <span className="tx">
+              <span className="who">{humanTitle(c) || c.title}</span>
+              {` · ${m.need[c.need!].toLowerCase()}`}
+            </span>
           </a>
         ))}
-        {stalled.map((c) => (
-          <a key={c.id} className="nchip soft" href={href.card(c.id)}>
-            <span className="dot" />
-            {c.title} · {m.stalledChip(c.stalledMinutes!)}
-          </a>
-        ))}
+        {stalled.length > 0 && (
+          <>
+            <span className="div" aria-hidden="true" />
+            <span className="t soft">{m.stalledTitle(stalled.length)}</span>
+            {stalled.map((c) => (
+              <a key={c.id} className="nchip soft" href={href.card(c.id)} data-id={c.id} title={c.title}>
+                <span className="dot" />
+                <span className="tx">
+                  <span className="who">{humanTitle(c) || c.title}</span>
+                  {` · ${m.stalledFor(c.stalledMinutes!)}`}
+                </span>
+              </a>
+            ))}
+          </>
+        )}
       </div>
 
       {phone && all.length > 0 && (
@@ -220,18 +232,23 @@ export function BoardView({ hidden, state, cards, needing, board, agents, phone,
             <div className={cx('cols', dragging && 'drag')} style={{ gridTemplateColumns: tracks }}>
               {board.columns.map((name, i) => {
                 const inCol = columns[i];
+                const open = sizes[i] === 0 && over === i && from !== i;
+                const rail = sizes[i] === 0 && !open;
+                // entering counts too: a card held still over a rail must open it
+                const enter = (e: React.DragEvent) => {
+                  if (!dragging) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  if (over !== i) setOver(i);
+                };
                 return (
                   <section
                     key={i}
-                    className={cx('col', !inCol.length && !q && 'none', from === i && 'src', over === i && from !== i && 'over')}
+                    className={cx('col', sizes[i] === 0 && 'none', rail && 'rail', open && (roomRight(i) ? 'open to-r' : 'open to-l'), from === i && 'src', over === i && from !== i && 'over')}
                     data-col={i}
                     aria-label={name}
-                    onDragOver={(e) => {
-                      if (!dragging) return;
-                      e.preventDefault();
-                      e.dataTransfer.dropEffect = 'move';
-                      if (over !== i) setOver(i);
-                    }}
+                    onDragEnter={enter}
+                    onDragOver={enter}
                     onDragLeave={(e) => {
                       if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver((o) => (o === i ? null : o));
                     }}
@@ -245,17 +262,17 @@ export function BoardView({ hidden, state, cards, needing, board, agents, phone,
                   >
                     <h4>
                       {name}
-                      <span>{inCol.length}</span>
+                      {!rail && <span>{inCol.length}</span>}
                     </h4>
-                    {inCol.length > 0 ? (
+                    {rail ? null : inCol.length > 0 ? (
                       <div className="stack">
                         {inCol.map((c) => (
                           <CardTile key={c.id} card={c} agents={agents} dragging={dragging === c.id} onDragStart={onDragStart} onDragEnd={onDragEnd} />
                         ))}
                       </div>
                     ) : (
-                      // while a search is on, the column is not empty, only filtered
-                      !q && <p className="vac">{m.emptyColumn}</p>
+                      // while a search is on, a column with cards is not empty, only filtered
+                      sizes[i] === 0 && <p className="vac">{m.emptyColumn}</p>
                     )}
                   </section>
                 );
@@ -289,7 +306,9 @@ const CardTile = memo(function CardTile({ card: c, agents, dragging, onDragStart
   // Render counter for verify.mjs (only counts when the check asks for it).
   const perf = (window as { __forjaPerf?: { tiles: number } }).__forjaPerf;
   if (perf) perf.tiles++;
-  const body = c.work || c.summary;
+  // A session is known by what it works on; its tmux name becomes the quiet label above.
+  const human = humanTitle(c);
+  const body = human || c.work;
   const tag = c.kind === 'note' ? '' : modelTag(c, agents);
   const word = c.kind === 'note' ? '' : stateWord(c);
   const live = hasLiveSession(c);
@@ -319,11 +338,11 @@ const CardTile = memo(function CardTile({ card: c, agents, dragging, onDragStart
       onDragStart={onDragStart && ((e) => onDragStart(e, c.id))}
       onDragEnd={onDragEnd}
     >
-      <div className="nm2">
+      <div className={cx('nm2', human && 'sub')}>
         <span className="dot" />
-        {c.title}
+        {human ? <span title={c.title}>{c.title}</span> : c.title}
       </div>
-      {body && <div className={cx('w', !c.work && 'sum')}>{body}</div>}
+      {body && <div className={cx('w', human && 'main', !c.work && 'sum')}>{body}</div>}
       {c.need && <div className="why">{c.needReason || m.need[c.need]}</div>}
       {hasFooter && (
         <div className="ft">
