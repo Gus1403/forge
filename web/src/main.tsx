@@ -6,6 +6,8 @@ import { App } from './App';
 import { registerWorker } from './store';
 
 registerWorker();
+// The terminal face is asked for with the app, not when the first card opens.
+void document.fonts?.load?.('13px "Geist Mono"').catch(() => {});
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

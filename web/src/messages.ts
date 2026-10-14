@@ -95,6 +95,7 @@ export const m = {
   fitOn: 'Ajustar a esta pantalla',
   fitOff: 'Tamaño original',
   fitHint: 'Mientras esté abierta aquí, esta sesión se ve a este tamaño también en tu computadora.',
+  fitHintDesk: 'Mientras esté abierta aquí, esta sesión se ve a este tamaño también en tus otras pantallas.',
   fitHintOk: 'Entendido',
   fitHeld: 'Otra pantalla controla el tamaño.',
   fitClaim: 'Usar este tamaño',

@@ -13,6 +13,8 @@ export function App() {
   const route = useRoute();
   const phone = useMedia('(max-width: 699px)');
   const touch = useMedia('(pointer: coarse)') || phone;
+  // Under this width a terminal and the 250 px side panel do not both fit comfortably.
+  const compact = useMedia('(max-width: 1099px)');
   useVisibleHeight();
 
   const boards = state?.boards ?? [];
@@ -87,6 +89,7 @@ export function App() {
             boards={boards}
             agents={options?.agents ?? []}
             phone={phone}
+            compact={compact}
             touch={touch}
             backHref={href.board(openCard?.board ?? board.id)}
             toast={show}

@@ -15,6 +15,8 @@ interface Props {
   boards: Board[];
   agents: AgentOption[];
   phone: boolean;
+  /** A desktop window too narrow for the side panel next to a terminal: it folds into the summary row. */
+  compact: boolean;
   touch: boolean;
   backHref: string;
   toast: (text: string) => void;
@@ -25,12 +27,9 @@ interface Props {
 const FIT = 'forja.term.fit';
 const FIT_HINT = 'forja.term.fit.hint';
 
-export function OpenCard({ card: c, cards, boards, agents, phone, touch, backHref, toast, upsert, onMove }: Props) {
-  // Fit the remote window to this screen: on by default where the screen is small, remembered per device.
-  const [fit, setFit] = useState(() => {
-    const saved = stored.get(FIT);
-    return saved === null ? touch : saved === '1';
-  });
+export function OpenCard({ card: c, cards, boards, agents, phone, compact, touch, backHref, toast, upsert, onMove }: Props) {
+  // Fit the remote window to this screen: the default on every device, remembered per device once changed.
+  const [fit, setFit] = useState(() => stored.get(FIT) !== '0');
   const [hintOff, setHintOff] = useState(() => !!stored.get(FIT_HINT));
   const [details, setDetails] = useState(false);
   const [answered, setAnswered] = useState<string | null>(null);
@@ -98,13 +97,13 @@ export function OpenCard({ card: c, cards, boards, agents, phone, touch, backHre
     <div className="open">
       <Header backHref={backHref} title={c.title} human={humanTitle(c)} need={c.need} tag={phone ? '' : tag}>
         {hasTerminal && (
-          <button className="fitb" title={fit ? m.fitOff : m.fitOn} aria-label={fit ? m.fitOff : m.fitOn} onClick={toggleFit}>
+          <button className={cx('fitb', !phone && compact && 'ico')} title={fit ? m.fitOff : m.fitOn} aria-label={fit ? m.fitOff : m.fitOn} onClick={toggleFit}>
             {fit ? <Monitor size={17} /> : <Maximize2 size={17} />}
-            {!phone && <span>{fit ? m.fitOff : m.fitOn}</span>}
+            {!phone && !compact && <span>{fit ? m.fitOff : m.fitOn}</span>}
           </button>
         )}
       </Header>
-      <div className="ob">
+      <div className={cx('ob', !phone && compact && hasTerminal && 'stack')}>
         <div className={cx('om', hasTerminal && 'live')}>
           {(c.question || answered !== null) && <QuestionBox card={c} answered={answered} toast={toast} upsert={upsert} onAnswered={onAnswered} />}
           {hasTerminal ? (
@@ -181,7 +180,7 @@ export function OpenCard({ card: c, cards, boards, agents, phone, touch, backHre
             </div>
           )}
         </div>
-        {!phone ? (
+        {!phone && !(compact && hasTerminal) ? (
           <aside className="oi">{panel}</aside>
         ) : hasTerminal ? (
           <div className="odet">

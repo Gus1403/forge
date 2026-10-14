@@ -210,9 +210,15 @@ a { color: inherit; text-decoration: none; }
 .fitb { flex: none; height: 32px; padding: 0 10px; border: 1px solid var(--bd); border-radius: 8px; background: #fff; display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 500; color: var(--tx2); position: relative; }
 .fitb::after { content: ""; position: absolute; inset: -4px 0; }
 .fitb:hover { background: var(--bg2); color: var(--tx); }
+.fitb.ico { width: 40px; padding: 0; justify-content: center; }
 .phone .fitb { width: 40px; height: 40px; padding: 0; justify-content: center; border-color: transparent; }
 .sel { width: 100%; height: 40px; border: 1px solid var(--bd2); border-radius: 8px; padding: 0 8px; background: #fff; }
 .ob { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 250px; min-height: 0; }
+/* a narrow desktop window: the terminal takes the width, the side panel folds under it */
+.ob.stack { display: flex; flex-direction: column; }
+.ob.stack .om { flex: 1; }
+.ob.stack .odet { flex: none; }
+.ob.stack .odet .oi { border-left: 0; max-height: 40vh; }
 .om { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .qb { margin: 12px 14px 0; border: 1px solid var(--amb-b); background: var(--amb-s); border-radius: 10px; padding: 12px; flex: none; }
 .qb .ql { font-size: 11px; font-weight: 700; color: var(--amb); letter-spacing: .05em; text-transform: uppercase; }
@@ -226,6 +232,9 @@ a { color: inherit; text-decoration: none; }
 .qb.sent svg { flex: none; }
 
 .termbox { flex: 1; min-height: 230px; margin: 12px 14px 0; position: relative; display: flex; flex-direction: column; }
+/* original size on a desktop: the box is as wide as the columns it draws, not as wide as the page */
+.termbox[data-hug="1"] { align-self: flex-start; max-width: calc(100% - 28px); }
+.termbox[data-hug="1"] .term { scrollbar-gutter: stable; }
 /* a note about the terminal sits on top of it, as part of the same box, never over the screen */
 .tbar { flex: none; display: flex; align-items: center; gap: 10px; padding: 5px 5px 5px 12px; background: var(--term2); color: #e5e5e7; border-radius: 8px 8px 0 0; font-size: 12.5px; line-height: 1.35; }
 .tbar p { margin: 0; flex: 1; min-width: 0; }
