@@ -64,7 +64,7 @@ export class BoardService {
   private answeredIds = new Set<string>();
   private questionPoll: Promise<void> | null = null;
   private refreshPromise: Promise<State> | null = null;
-  constructor(public config: Config, public store: Store) {
+  constructor(public config: Config, public store: Store, private clock: () => Date = () => new Date()) {
     this.state = { boards: config.boards.map(({ id, name, columns, routines, defaultColumn }) => ({ id, name, columns, defaultColumn: defaultColumn || 0, ...(routines ? { routines } : {}) })), cards: [], others: [], tool: { name: config.toolName || 'Forja' }, now: iso() };
     for (const answer of store.answers.slice(-500)) this.answeredIds.add(answer.questionId);
   }
@@ -73,15 +73,15 @@ export class BoardService {
   subscribe(listener: (state: State) => void) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   private publish() { for (const listener of this.listeners) listener(this.state); }
   async refresh() { if (!this.refreshPromise) this.refreshPromise = this.rebuild().finally(() => { this.refreshPromise = null; }); return this.refreshPromise; }
-  private day() { return new Intl.DateTimeFormat('en-CA', { timeZone: this.config.timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()); }
+  private day() { return new Intl.DateTimeFormat('en-CA', { timeZone: this.config.timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(this.clock()); }
   private async resetRoutines() {
     const day = this.day();
     if (this.store.routineDay && this.store.routineDay !== day) {
-      const weekday = new Intl.DateTimeFormat('en-US', { timeZone: this.config.timezone, weekday: 'short' }).format(new Date()).toLowerCase();
+      const weekday = new Intl.DateTimeFormat('en-US', { timeZone: this.config.timezone, weekday: 'short' }).format(this.clock()).toLowerCase();
       for (const routine of this.config.routines || []) {
         if (routine.days && !routine.days.includes(weekday)) continue;
         const card = this.store.cards[`routine-${routine.id}`];
-        if (card) { card.column = 0; card.resultUrl = ''; card.need = null; card.needReason = ''; card.updatedAt = iso(); }
+        if (card) { card.column = 0; card.resultUrl = ''; card.need = null; card.needReason = ''; card.updatedAt = this.clock().toISOString(); }
       }
     }
     if (this.store.routineDay !== day) { this.store.routineDay = day; await this.store.save(); }
@@ -143,9 +143,21 @@ export class BoardService {
     const routinesBoard = this.config.boards.find(board => board.routines);
     if (routinesBoard) for (const routine of this.config.routines || []) {
       const id = `routine-${routine.id}`; const saved = this.store.cards[id];
-      const card = { ...baseCard(id, 'routine', routinesBoard, routine.name), ...saved, id, kind: 'routine' as const, session: null, cadence: routine.cadence, lastRunAt: saved?.lastRunAt || null };
+      const { lastStartedAt: _lastStartedAt, ...publicSaved } = saved || {};
+      const card = { ...baseCard(id, 'routine', routinesBoard, routine.name), ...publicSaved, id, kind: 'routine' as const, session: null, cadence: routine.cadence, dueAt: routine.dueAt, lastRunAt: saved?.lastRunAt || null, runningSince: saved?.runningSince || null, lastStatus: saved?.lastStatus || null, lastSummary: saved?.lastSummary || '' };
+      const now = this.clock();
+      const today = now.toISOString().slice(0, 10);
+      const weekday = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][now.getUTCDay()];
+      let routineChanged = false;
+      if (card.runningSince && now.getTime() > Date.parse(card.runningSince) + (routine.maxMinutes ?? 120) * 60000 && card.needReason !== 'Empezó y no terminó') {
+        card.lastStatus = 'failed'; card.need = 'stuck'; card.needReason = 'Empezó y no terminó'; card.updatedAt = now.toISOString(); dirty = true;
+        routineChanged = true;
+      } else if (routine.dueAt && (!routine.days || routine.days.includes(weekday)) && !card.runningSince && saved?.lastStartedAt?.slice(0, 10) !== today && now.getTime() > Date.parse(`${today}T${routine.dueAt}:00Z`) + (routine.graceMinutes ?? 30) * 60000 && card.needReason !== 'No corrió hoy') {
+        card.lastStatus = 'missed'; card.need = 'stuck'; card.needReason = 'No corrió hoy'; card.updatedAt = now.toISOString(); dirty = true;
+        routineChanged = true;
+      }
       cards.push(card);
-      if (!saved) { this.store.cards[id] = card; dirty = true; }
+      if (!saved || routineChanged) { this.store.cards[id] = { ...card, lastStartedAt: saved?.lastStartedAt }; dirty = true; }
     }
     for (const saved of Object.values(this.store.cards)) {
       if (saved.kind === 'note') { const board = this.config.boards.find(b => b.id === saved.board) || this.config.boards[0]; cards.push({ ...baseCard(saved.id, 'note', board, saved.title || ''), ...saved } as Card); }
@@ -161,7 +173,7 @@ export class BoardService {
     }
     for (const card of cards) if (!finalColumn(this.config, card)) card.crosses = cards.filter(other => other.id !== card.id && !finalColumn(this.config, other) && crosses(card.touches, other.touches)).map(other => other.title);
     if (dirty) await this.store.save();
-    this.state = { ...this.state, cards, others, now: iso() };
+    this.state = { ...this.state, cards, others, now: this.clock().toISOString() };
     this.publish();
     return this.state;
   }
@@ -189,6 +201,41 @@ export class BoardService {
     const board = this.config.boards.find(b => b.id === boardId) || this.config.boards.find(b => b.default) || this.config.boards[0];
     const card = { ...baseCard(`note-${randomUUID()}`, 'note', board, title), column: 0, work };
     await this.store.set(card); await this.refresh(); return this.card(card.id)!;
+  }
+  async addRoutineNote(title: unknown, work: unknown, boardId: unknown, from: unknown) {
+    if (typeof title !== 'string' || !title.trim() || title.length > 200 || typeof work !== 'string' || work.length > 10000) throw new Error('invalid note');
+    if (boardId !== undefined && typeof boardId !== 'string') throw new Error('invalid board');
+    const board = boardId === undefined ? this.config.boards.find(item => !item.routines) : this.config.boards.find(item => item.id === boardId && !item.routines);
+    if (!board) throw new Error('invalid board');
+    let requestedBy: string | null = null;
+    if (from !== undefined) {
+      const routine = this.config.routines?.find(item => item.id === from);
+      if (!routine) throw new Error('routine not found');
+      requestedBy = routine.name;
+    }
+    const card = { ...baseCard(`note-${randomUUID()}`, 'note', board, title.trim()), column: 0, work, requestedBy };
+    await this.store.set(card); await this.refresh(); return this.card(card.id)!;
+  }
+  async routine(action: unknown, id: unknown, status: unknown, summary: unknown, result: unknown) {
+    if (typeof id !== 'string' || !this.config.routines?.some(item => item.id === id)) throw new Error('routine not found');
+    const card = this.card(`routine-${id}`); if (!card) throw new Error('routine not found');
+    const now = this.clock().toISOString();
+    if (action === 'start') {
+      if (status !== undefined || summary !== undefined || result !== undefined) throw new Error('invalid routine start');
+      await this.store.set({ ...card, column: 1, need: null, needReason: '', runningSince: now, lastStatus: card.lastStatus === 'missed' ? null : card.lastStatus, lastStartedAt: now, resultUrl: '', updatedAt: now });
+    } else if (action === 'done') {
+      if (status === undefined) status = 'ok';
+      if (!['ok', 'needs', 'failed'].includes(String(status))) throw new Error('invalid status');
+      if (summary === undefined) summary = '';
+      if (typeof summary !== 'string' || summary.length > 240 || /[\u0000-\u001f\u007f\u2028\u2029]/.test(summary)) throw new Error('invalid summary');
+      if (result === undefined) result = '';
+      if (typeof result !== 'string' || result.length > 500) throw new Error('invalid result URL');
+      if (result) { try { if (!/^https?:$/.test(new URL(result).protocol)) throw new Error(); } catch { throw new Error('invalid result URL'); } }
+      const need = status === 'needs' ? 'ask' : status === 'failed' ? 'stuck' : null;
+      const previousStart = this.store.cards[card.id]?.lastStartedAt;
+      await this.store.set({ ...card, column: 2, need, needReason: status === 'needs' ? summary : status === 'failed' ? summary || 'Falló' : '', runningSince: null, lastRunAt: now, lastStatus: status as Card['lastStatus'], lastSummary: summary, resultUrl: result, lastStartedAt: previousStart?.slice(0, 10) === now.slice(0, 10) ? previousStart : now, updatedAt: now });
+    } else throw new Error('invalid routine action');
+    await this.refresh(); return this.card(card.id)!;
   }
   async attachSession(id: string) {
     if (this.card(id)) return this.card(id)!;
