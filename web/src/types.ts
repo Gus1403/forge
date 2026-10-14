@@ -47,6 +47,12 @@ export interface Card {
   cadence?: string;
   resultUrl?: string;
   lastRunAt?: string | null;
+  /** Iteration 4 (daily routines); all absent on an older server. */
+  runningSince?: string | null;
+  lastStatus?: 'ok' | 'needs' | 'failed' | 'missed' | null;
+  lastSummary?: string;
+  /** "HH:MM" in UTC: when the run normally starts. */
+  dueAt?: string;
   activityAt: string | null;
   size: { cols: number; rows: number } | null;
   updatedAt: string;

@@ -1,10 +1,11 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bell, ChevronDown, ChevronRight, Plus, Search, Share, TriangleAlert, X } from 'lucide-react';
-import { cx, hasLiveSession, humanTitle, isStalled, matchCard, modelTag, sortCards, stateWord } from '../format';
+import { Bell, ChevronDown, ChevronRight, ExternalLink, Plus, Search, Share, TriangleAlert, X } from 'lucide-react';
+import { cx, hasLiveSession, humanTitle, isStalled, matchCard, modelTag, routineTone, safeUrl, sortCards, stateWord } from '../format';
 import { m } from '../messages';
 import { href, notifications, push, stored, usePushState } from '../store';
 import type { AgentOption, Board, Card, State } from '../types';
 import { Ago } from './Ago';
+import { RoutineLine } from './RoutineLine';
 
 interface Props {
   hidden: boolean;
@@ -180,7 +181,7 @@ export function BoardView({ hidden, state, cards, needing, board, agents, phone,
             <span className="dot" />
             <span className="tx">
               <span className="who">{humanTitle(c) || c.title}</span>
-              {` · ${m.need[c.need!].toLowerCase()}`}
+              {` · ${routineTone(c) ? m.routineChip[c.lastStatus === 'missed' ? 'missed' : c.need === 'ask' ? 'needs' : 'failed'] : m.need[c.need!].toLowerCase()}`}
             </span>
           </a>
         ))}
@@ -328,7 +329,10 @@ const CardTile = memo(function CardTile({ card: c, agents, dragging, onDragStart
   ) : word ? (
     <span className="meta">{word}</span>
   ) : null;
-  const hasFooter = c.kind === 'note' || !!meta || !!tag || !!c.cadence;
+  // A routine that reports its runs is its own kind of card: name, how the last run went, the result.
+  const routine = routineTone(c);
+  const resultUrl = routine ? safeUrl(c.resultUrl) : null;
+  const hasFooter = routine ? !!c.cadence || !!resultUrl : c.kind === 'note' || !!meta || !!tag || !!c.cadence;
   return (
     <a
       className={cx('card', c.need && `st-${c.need}`, dragging && 'dragging')}
@@ -339,17 +343,39 @@ const CardTile = memo(function CardTile({ card: c, agents, dragging, onDragStart
       onDragEnd={onDragEnd}
     >
       <div className={cx('nm2', human && 'sub')}>
-        <span className="dot" />
+        <span className={cx('dot', routine && `r-${routine}`)} />
         {human ? <span title={c.title}>{c.title}</span> : c.title}
       </div>
-      {body && <div className={cx('w', human && 'main', !c.work && 'sum')}>{body}</div>}
-      {c.need && <div className="why">{c.needReason || m.need[c.need]}</div>}
+      {routine ? <RoutineLine card={c} /> : body && <div className={cx('w', human && 'main', !c.work && 'sum')}>{body}</div>}
+      {!routine && c.need && <div className="why">{c.needReason || m.need[c.need]}</div>}
       {hasFooter && (
         <div className="ft">
           {c.kind === 'note' && <span className="tag">{m.notStarted}</span>}
-          {meta}
+          {!routine && meta}
           {c.cadence && <span className="tag">{c.cadence}</span>}
-          {tag && <span className="tag mdl">{tag}</span>}
+          {!routine && tag && <span className="tag mdl">{tag}</span>}
+          {resultUrl && (
+            // the card itself is a link: this one opens the result without opening the card
+            <span
+              className="rlink"
+              role="link"
+              tabIndex={0}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                window.open(resultUrl, '_blank', 'noopener,noreferrer');
+              }}
+              onKeyDown={(e) => {
+                if (e.key !== 'Enter') return;
+                e.preventDefault();
+                e.stopPropagation();
+                window.open(resultUrl, '_blank', 'noopener,noreferrer');
+              }}
+            >
+              {m.viewResult}
+              <ExternalLink size={12} />
+            </span>
+          )}
         </div>
       )}
       {c.crosses.length > 0 && (

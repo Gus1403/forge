@@ -218,7 +218,7 @@ a { color: inherit; text-decoration: none; }
 .ob.stack { display: flex; flex-direction: column; }
 .ob.stack .om { flex: 1; }
 .ob.stack .odet { flex: none; }
-.ob.stack .odet .oi { border-left: 0; max-height: 40vh; }
+.ob.stack .odet .oi { border-left: 0; max-height: 32vh; }
 .om { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .qb { margin: 12px 14px 0; border: 1px solid var(--amb-b); background: var(--amb-s); border-radius: 10px; padding: 12px; flex: none; }
 .qb .ql { font-size: 11px; font-weight: 700; color: var(--amb); letter-spacing: .05em; text-transform: uppercase; }
@@ -230,6 +230,23 @@ a { color: inherit; text-decoration: none; }
 .phone .qb .qa input { height: 40px; min-width: 170px; }
 .qb.sent { display: flex; align-items: center; gap: 8px; border-color: var(--grn-b); background: var(--grn-s); color: var(--grn-t); font-weight: 500; overflow-wrap: anywhere; }
 .qb.sent svg { flex: none; }
+/* A desktop terminal keeps at least 14 rows of 18 px; what does not fit above and below it scrolls. */
+.app:not(.phone) .om.live { overflow-y: auto; }
+.app:not(.phone) .om.live .termbox { min-height: auto; }
+.app:not(.phone) .om.live .term { flex: 1 1 0px; min-height: 278px; }
+/* A low window: the question is one compact block (label, question and answers on a line where they fit,
+   the recommendation on one line with the whole text on hover or tap). */
+@media (max-height: 760px) {
+  .app:not(.phone) .qb:not(.sent) { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 8px 10px; margin-top: 10px; }
+  .app:not(.phone) .qb .ql { flex: none; }
+  .app:not(.phone) .qb .qq { flex: 1 1 280px; margin: 0; font-size: 14px; }
+  .app:not(.phone) .qb .qa { flex: 0 1 auto; margin-top: 0; flex-wrap: nowrap; }
+  .app:not(.phone) .qb .qa input { flex: 0 1 150px; min-width: 110px; }
+  .app:not(.phone) .qb .qr { order: 3; flex: 1 1 100%; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; font-size: 12.5px; }
+  .app:not(.phone) .qb .qr.all { white-space: normal; }
+  .app:not(.phone) .termbox { margin-top: 10px; }
+  .app:not(.phone) .send { padding: 8px 14px 10px; }
+}
 
 .termbox { flex: 1; min-height: 230px; margin: 12px 14px 0; position: relative; display: flex; flex-direction: column; }
 /* original size on a desktop: the box is as wide as the columns it draws, not as wide as the page */
@@ -294,6 +311,21 @@ a { color: inherit; text-decoration: none; }
 .note .body { color: var(--tx2); font-size: 15px; }
 .nact { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
 .nact .linkb { margin: 0; height: 40px; }
+.rline { font-size: 12.5px; margin-top: 3px; color: var(--tx2); overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.rline.t-needs { color: var(--amb-t); font-weight: 500; }
+.rline.t-bad { color: var(--red); font-weight: 500; }
+.rline.t-run { color: var(--pri-h); font-weight: 500; }
+.rline.t-none { color: var(--txq); }
+.dot.r-ok { background: var(--grn); }
+.dot.r-needs { background: var(--amb); }
+.dot.r-bad { background: var(--red); }
+.dot.r-run { background: var(--pri); animation: pulse-dot 1.4s infinite; }
+@keyframes pulse-dot { 50% { box-shadow: 0 0 0 4px rgba(37, 99, 235, .18); } }
+.rlink { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 500; color: var(--pri-h); border-radius: 4px; position: relative; }
+.rlink::after { content: ""; position: absolute; inset: -12px -6px; }
+.rlink:hover { text-decoration: underline; }
+.routine .rline { font-size: 15px; margin: 0; -webkit-line-clamp: unset; display: block; }
+.phone .card .rline { font-size: 13px; }
 .routine dl { display: grid; grid-template-columns: max-content 1fr; gap: 8px 18px; margin: 2px 0 12px; font-size: 14px; }
 .routine dt { color: var(--txq); }
 .routine dd { margin: 0; }

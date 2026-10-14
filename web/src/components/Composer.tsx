@@ -3,6 +3,7 @@ import { ArrowUp, LoaderCircle, Mic } from 'lucide-react';
 import { api, ApiError } from '../api';
 import { cx } from '../format';
 import { m } from '../messages';
+import { useMedia } from '../store';
 
 // Drafts survive switching cards (memory) and a reload (sessionStorage, best effort).
 const drafts = new Map<string, string>();
@@ -36,6 +37,8 @@ export function Composer({ cardId, title, touch, toast, onFocus }: { cardId: str
   const [text, setTextState] = useState(() => loadDraft(cardId));
   const [rec, setRec] = useState<Rec>('idle');
   const [sending, setSending] = useState(false);
+  // A low window keeps the rows for the terminal: the box starts at one line and grows as it is written in.
+  const low = useMedia('(max-height: 760px)');
   const box = useRef<HTMLTextAreaElement>(null);
   const recorder = useRef<MediaRecorder | null>(null);
   const stream = useRef<MediaStream | null>(null);
@@ -178,7 +181,7 @@ export function Composer({ cardId, title, touch, toast, onFocus }: { cardId: str
       <div className={cx('cbox', sending && 'busy')} onClick={(e) => e.target === e.currentTarget && box.current?.focus()}>
         <textarea
           ref={box}
-          rows={touch ? 1 : 2}
+          rows={touch || low ? 1 : 2}
           value={text}
           readOnly={sending}
           aria-busy={sending}

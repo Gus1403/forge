@@ -138,3 +138,50 @@ export function safeUrl(url: string | undefined): string | null {
     return null;
   }
 }
+
+// ---------- daily routines (docs/ref-api.md, "Iteration 4") ----------
+export type RoutineTone = 'ok' | 'needs' | 'bad' | 'run' | 'none';
+
+const clockTime = (d: Date) => d.toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const overran = (c: Card) => !!c.runningSince && c.lastStatus === 'failed' && c.need === 'stuck';
+
+/** How the last run went, as a color; null for other cards and for a server that does not report runs yet. */
+export function routineTone(c: Card): RoutineTone | null {
+  if (c.kind !== 'routine' || (c.lastStatus === undefined && c.runningSince === undefined)) return null;
+  if (c.lastStatus === 'missed' || overran(c)) return 'bad';
+  if (c.runningSince) return 'run';
+  if (!c.lastStatus) return 'none';
+  return c.lastStatus === 'ok' ? 'ok' : c.lastStatus === 'needs' ? 'needs' : 'bad';
+}
+
+/** `dueAt` is "HH:MM" in UTC; the owner reads it in the time zone of the screen. "" when unknown. */
+export function dueLocal(dueAt: string | undefined, now: number): string {
+  const hm = /^(\d{1,2}):(\d{2})$/.exec(dueAt ?? '');
+  if (!hm) return '';
+  const d = new Date(now);
+  d.setUTCHours(Number(hm[1]), Number(hm[2]), 0, 0);
+  return clockTime(d);
+}
+
+/** "Hoy 13:04", "Ayer 13:04", "10 oct 13:04". */
+export function dayTime(iso: string, now: number): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const day = (t: number) => new Date(t).toDateString();
+  const when = day(d.getTime()) === day(now) ? m.today : day(d.getTime()) === day(now - 86400000) ? m.yesterday : d.toLocaleDateString('es-MX', { day: 'numeric', month: 'short' }).replace('.', '');
+  return `${when} ${clockTime(d)}`;
+}
+
+/** The one line a routine says about its last run. */
+export function routineLine(c: Card, now: number): string {
+  const tone = routineTone(c);
+  if (!tone) return '';
+  if (c.lastStatus === 'missed') return m.routineMissed(dueLocal(c.dueAt, now));
+  if (c.runningSince) {
+    const since = clockTime(new Date(c.runningSince));
+    return overran(c) ? m.routineSince(c.needReason || m.routineOverrun, since) : m.routineRunning(since);
+  }
+  if (tone === 'none') return m.routineNever;
+  const said = c.lastSummary || (tone === 'ok' ? m.routineQuiet : tone === 'needs' ? c.needReason || m.routineNeeds : c.needReason || m.routineFailed);
+  return c.lastRunAt ? `${dayTime(c.lastRunAt, now)} · ${said}` : said;
+}
