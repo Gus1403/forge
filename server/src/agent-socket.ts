@@ -3,7 +3,8 @@ import { chmod, mkdir, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { BoardService } from './cards.js';
 import { socketPath } from './config.js';
-import { tmux } from './tmux.js';
+import { send, tmux } from './tmux.js';
+import { createSession } from './sessions.js';
 
 // $TMUX is "<socket>,<server pid>,<session number>" (the number has no "$"); $TMUX_PANE ("%N") is the most exact target.
 export function tmuxTarget(raw: string, pane?: unknown): string | null {
@@ -18,15 +19,45 @@ async function sessionName(board: BoardService, raw: unknown, pane?: unknown): P
   if (!target) throw new Error('invalid session');
   return (await tmux(board.config, ['display-message', '-p', '-t', target, '#{session_name}'])).trim();
 }
+const starting = new WeakMap<BoardService, Set<string>>();
+async function runRoutine(board: BoardService, id: unknown, context: unknown) {
+  const routine = typeof id === 'string' ? board.config.routines?.find(item => item.id === id) : undefined;
+  if (!routine) throw new Error('routine not found');
+  if (!routine.session) throw new Error('routine has no session');
+  if (context !== undefined && (typeof context !== 'string' || context.length > 1000 || /[\r\n\u2028\u2029]/.test(context))) throw new Error('invalid context');
+  let active = starting.get(board);
+  if (!active) { active = new Set(); starting.set(board, active); }
+  if (active.has(routine.id)) throw new Error('routine already running');
+  active.add(routine.id);
+  try {
+    await board.refresh();
+    const card = board.card(`routine-${routine.id}`)!;
+    if (card.runningSince && board.now().getTime() < Date.parse(card.runningSince) + (routine.maxMinutes ?? 120) * 60000) throw new Error('routine already running');
+    const prompt = `${routine.prompt ?? 'Corre tu rutina de hoy.'}${context ? `\n${context}` : ''}`;
+    const pane = board.pane(card.id);
+    if (pane) await send(board.config, pane.id, prompt);
+    else {
+      const agentId = routine.agent ?? Object.keys(board.config.agents)[0];
+      await createSession(board, { name: routine.session, task: prompt, agent: agentId, model: routine.model ?? board.config.agents[agentId].models[0], account: 'auto' }, card.id);
+    }
+    return await board.routine('start', routine.id, undefined, undefined, undefined);
+  } finally { active.delete(routine.id); }
+}
 export async function handleAgentRequest(board: BoardService, request: { cmd?: string; args?: Record<string, unknown>; session?: string; pane?: string }) {
   await board.refresh();
   const args = request.args || {};
   if (request.cmd === 'board') return { ok: true, state: board.state };
   if (request.cmd === 'routine') {
-    return { ok: true, card: await board.routine(args.action, args.id, args.status, args.summary, args.result) };
+    let id = args.id;
+    if (id === undefined && args.action === 'done') {
+      const session = await sessionName(board, request.session, request.pane);
+      id = board.config.routines?.find(item => item.session === session)?.id;
+    }
+    if (args.action === 'run') return { ok: true, card: await runRoutine(board, id, args.context) };
+    return { ok: true, card: await board.routine(args.action, id, args.status, args.summary, args.result) };
   }
   if (request.cmd === 'note-add') return { ok: true, card: await board.addRoutineNote(args.title, args.work ?? '', args.board, args.from) };
-  const id = typeof args.card === 'string' ? args.card : await sessionName(board, request.session, request.pane);
+  const id = typeof args.card === 'string' ? args.card : board.cardForSession(await sessionName(board, request.session, request.pane));
   if (request.cmd === 'whoami') return { ok: true, cardId: id };
   const card = board.card(id) || (request.cmd === 'ask' && typeof args.card !== 'string' ? await board.attachSession(id) : null);
   if (!card) throw new Error('card not found');
