@@ -41,7 +41,7 @@ export async function registerFitClient(config: Config, pane: string, pid: numbe
   }
   if (!tty) throw new Error('fit client did not attach');
   const table = `forja-noop-${pid}`;
-  await tmux(config, ['bind-key', '-T', table, 'F12', 'display-message', '-p', '']);
+  await tmux(config, ['bind-key', '-T', table, 'F12', 'switch-client', '-T', 'root']);
   const client = { pid, tty, table, desired, resize };
   fitClients.set(pane, [...(fitClients.get(pane) || []), client]);
   return async () => {

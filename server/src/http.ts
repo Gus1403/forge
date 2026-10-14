@@ -90,7 +90,9 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       }
       const match = path.match(/^\/api\/cards\/([^/]+)(?:\/(send|key|answer))?$/);
       if (match) {
-        const id = decodeURIComponent(match[1]); await board.refresh();
+        const id = decodeURIComponent(match[1]);
+        // A full pass costs hundreds of ms with many sessions; the poll keeps the snapshot current and sends target the exact pane id.
+        if (!board.card(id)) await board.refresh();
         if (!board.card(id)) { json(res, 404, { error: 'card not found' }); return; }
         sessionMatches(board, id, req.headers['x-forja-session-id']);
         if (req.method === 'PATCH' && !match[2]) {
