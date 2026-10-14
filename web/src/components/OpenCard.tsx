@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronLeft, ChevronUp, ExternalLink, Maximize2, Monitor, Pencil, TriangleAlert } from 'lucide-react';
 import { api, ApiError } from '../api';
-import { absolute, agentLine, cx, hasLiveSession, humanTitle, isStalled, modelTag, safeUrl, stateWord } from '../format';
+import { absolute, agentLine, cx, dueLocal, hasLiveSession, humanTitle, isStalled, modelTag, routineTone, safeUrl, stateWord } from '../format';
 import { m } from '../messages';
-import { go, href, stored } from '../store';
+import { go, href, stored, useNow } from '../store';
 import type { AgentOption, Board, Card, KeyName } from '../types';
 import { Ago } from './Ago';
 import { Composer } from './Composer';
+import { RoutineLine } from './RoutineLine';
 import { TerminalView } from './TerminalView';
 
 interface Props {
@@ -95,7 +96,7 @@ export function OpenCard({ card: c, cards, boards, agents, phone, compact, touch
 
   return (
     <div className="open">
-      <Header backHref={backHref} title={c.title} human={humanTitle(c)} need={c.need} tag={phone ? '' : tag}>
+      <Header backHref={backHref} title={c.title} human={humanTitle(c)} need={routineTone(c) ? (`r-${routineTone(c)}` as const) : c.need} tag={phone ? '' : tag}>
         {hasTerminal && (
           <button className={cx('fitb', !phone && compact && 'ico')} title={fit ? m.fitOff : m.fitOn} aria-label={fit ? m.fitOff : m.fitOn} onClick={toggleFit}>
             {fit ? <Monitor size={17} /> : <Maximize2 size={17} />}
@@ -147,6 +148,7 @@ export function OpenCard({ card: c, cards, boards, agents, phone, compact, touch
           ) : c.kind === 'routine' ? (
             <div className="note routine">
               <h2>{c.title}</h2>
+              <RoutineLine card={c} />
               {c.work && <p>{c.work}</p>}
               <dl>
                 {c.cadence && (
@@ -161,8 +163,14 @@ export function OpenCard({ card: c, cards, boards, agents, phone, compact, touch
                     <dd>{board.columns[c.column]}</dd>
                   </>
                 )}
-                <dt>{m.routineLast}</dt>
-                <dd>{c.lastRunAt ? <Ago at={c.lastRunAt} /> : m.routineNever}</dd>
+                {routineTone(c) ? (
+                  <Due dueAt={c.dueAt} />
+                ) : (
+                  <>
+                    <dt>{m.routineLast}</dt>
+                    <dd>{c.lastRunAt ? <Ago at={c.lastRunAt} /> : m.routineNever}</dd>
+                  </>
+                )}
               </dl>
               {resultUrl ? (
                 <a className="btn p result" href={resultUrl} target="_blank" rel="noreferrer">
@@ -223,7 +231,19 @@ function Summary({ card: c, tag }: { card: Card; tag: string }) {
   );
 }
 
-function Header({ backHref, title, human, need, tag, children }: { backHref: string; title: string; human?: string; need?: Card['need']; tag?: string; children?: React.ReactNode }) {
+/** The hour a routine is expected, in the time zone of this screen. */
+function Due({ dueAt }: { dueAt?: string }) {
+  const due = dueLocal(dueAt, useNow());
+  if (!due) return null;
+  return (
+    <>
+      <dt>{m.expectedAt}</dt>
+      <dd>{due}</dd>
+    </>
+  );
+}
+
+function Header({ backHref, title, human, need, tag, children }: { backHref: string; title: string; human?: string; need?: Card['need'] | `r-${string}`; tag?: string; children?: React.ReactNode }) {
   return (
     <div className="oh">
       <a className="back" href={backHref} title={m.back} aria-label={m.back}>
@@ -482,6 +502,7 @@ function QuestionBox({ card: c, answered, toast, upsert, onAnswered }: QuestionP
   const q = c.question;
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
+  const [whole, setWhole] = useState(false);
   if (answered !== null || !q) {
     // Stays in place for a moment after the answer left, so the owner sees it was taken.
     return (
@@ -508,7 +529,12 @@ function QuestionBox({ card: c, answered, toast, upsert, onAnswered }: QuestionP
     <div className="qb">
       <div className="ql">{m.asksYou}</div>
       <div className="qq">{q.text}</div>
-      {q.recommendation && <div className="qr">{q.recommendation}</div>}
+      {q.recommendation && (
+        // one line where the window is low (styles.css); the whole text on hover, or on a tap
+        <div className={cx('qr', whole && 'all')} title={q.recommendation} onClick={() => setWhole((w) => !w)}>
+          {q.recommendation}
+        </div>
+      )}
       <form
         className="qa"
         onSubmit={(e) => {
