@@ -39,23 +39,29 @@ export async function bridge(board: BoardService, id: string, ws: WebSocket, fit
     } catch (error) { stop(); throw error; }
   }
   let lastResize = 0;
+  let lastSize = `${cols}x${rows}`;
+  let holding = true;
   handleFrame = data => {
-    try { const frame = JSON.parse(data); if (frame.type === 'input' && typeof frame.data === 'string' && board.pane(id)?.sessionId === sessionId) void enqueuePane(pane.id, async () => { attached.write(frame.data); if (fit) await claimFitClient(board.config, pane.id, attached.pid); }); }
+    try { const frame = JSON.parse(data); if (frame.type === 'input' && typeof frame.data === 'string' && board.pane(id)?.sessionId === sessionId) void enqueuePane(pane.id, async () => { attached.write(frame.data); if (fit) { holding = true; await claimFitClient(board.config, pane.id, attached.pid); } }); }
     catch { /* Ignore malformed input frames. */ }
     try {
       const frame = JSON.parse(data);
       if (!fit) return;
       if (board.pane(id)?.sessionId !== sessionId) return;
       if (frame.type === 'claim') {
+        holding = true;
         void enqueuePane(pane.id, () => claimFitClient(board.config, pane.id, attached.pid)).catch(() => {});
       } else if (frame.type === 'resize' && Number.isFinite(frame.cols) && Number.isFinite(frame.rows) && Date.now() - lastResize >= 250) {
-        lastResize = Date.now(); desired = { cols: clamp(frame.cols, 20, 300), rows: clamp(frame.rows, 5, 120) }; attached.resize(desired.cols, desired.rows);
+        lastResize = Date.now();
+        // While another screen holds the window, a layout change here only records the wish:
+        // resizing our client would make it the latest one and take the window without a claim.
+        desired = { cols: clamp(frame.cols, 20, 300), rows: clamp(frame.rows, 5, 120) };
+        if (holding) attached.resize(desired.cols, desired.rows);
       }
     } catch { /* Ignore malformed frames. */ }
   };
   for (const frame of earlyFrames) handleFrame(frame);
   earlyFrames.length = 0;
-  let lastSize = `${cols}x${rows}`;
   let checking = false;
   if (closed) return;
   timer = setInterval(async () => {
@@ -68,6 +74,7 @@ export async function bridge(board: BoardService, id: string, ws: WebSocket, fit
     if (!Number.isInteger(windowCols) || !Number.isInteger(windowRows)) return;
     const fullRows = windowRows + statusRows;
     const size = `${windowCols}x${fullRows}`;
+    if (fit && Date.now() - lastResize > 1000) holding = size === `${desired.cols}x${desired.rows}`;
     if (size !== lastSize) {
       lastSize = size;
       attached.resize(windowCols, fullRows);
