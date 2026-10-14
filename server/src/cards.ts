@@ -55,7 +55,7 @@ export class BoardService {
   private questionPoll: Promise<void> | null = null;
   private refreshPromise: Promise<State> | null = null;
   constructor(public config: Config, public store: Store) {
-    this.state = { boards: config.boards.map(({ id, name, columns, routines }) => ({ id, name, columns, ...(routines ? { routines } : {}) })), cards: [], others: [], tool: { name: config.toolName || 'Forja' }, now: iso() };
+    this.state = { boards: config.boards.map(({ id, name, columns, routines, defaultColumn }) => ({ id, name, columns, defaultColumn: defaultColumn || 0, ...(routines ? { routines } : {}) })), cards: [], others: [], tool: { name: config.toolName || 'Forja' }, now: iso() };
     for (const answer of store.answers.slice(-500)) this.answeredIds.add(answer.questionId);
   }
   pane(id: string) { return this.paneByCard.get(id); }

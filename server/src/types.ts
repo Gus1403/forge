@@ -10,5 +10,5 @@ export interface Card {
   summary: string; stalledMinutes: number | null; contextPct: number | null; lastRunAt?: string | null;
   activityAt: string | null; size: { cols: number; rows: number } | null; updatedAt: string;
 }
-export interface State { boards: { id: string; name: string; columns: string[]; routines?: boolean }[]; cards: Card[]; others: { session: string }[]; tool: { name: string }; now: string }
+export interface State { boards: { id: string; name: string; columns: string[]; defaultColumn?: number; routines?: boolean }[]; cards: Card[]; others: { session: string }[]; tool: { name: string }; now: string }
 export type StoredCard = Partial<Card> & { id: string; kind: Card['kind']; updatedAt: string; lastSeenAt?: string };
