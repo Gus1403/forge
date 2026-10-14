@@ -10,8 +10,9 @@ import { PushService } from './push.js';
 export async function start() {
   const config = await loadConfig();
   const store = new Store(); await store.load();
-  const board = new BoardService(config, store); await board.refresh();
+  const board = new BoardService(config, store);
   const push = await new PushService(board).init();
+  await board.refresh();
   const socket = await startAgentSocket(board);
   const server = createHttp(board, undefined, push);
   try { await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(config.listen.port, config.listen.host, () => { server.off('error', reject); resolve(); }); }); }

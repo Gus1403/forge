@@ -23,12 +23,9 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
   const args = request.args || {};
   if (request.cmd === 'board') return { ok: true, state: board.state };
   if (request.cmd === 'routine') {
-    const id = `routine-${String(args.id || '')}`;
-    const card = board.card(id); if (!card || card.kind !== 'routine') throw new Error('routine not found');
-    if (args.action === 'start') return { ok: true, card: await board.patch(id, { column: 1, need: null, resultUrl: '', lastRunAt: new Date().toISOString() }) };
-    if (args.action === 'done') return { ok: true, card: await board.patch(id, { column: 2, need: 'done', resultUrl: String(args.result || ''), lastRunAt: new Date().toISOString() }) };
-    throw new Error('invalid routine action');
+    return { ok: true, card: await board.routine(args.action, args.id, args.status, args.summary, args.result) };
   }
+  if (request.cmd === 'note-add') return { ok: true, card: await board.addRoutineNote(args.title, args.work ?? '', args.board, args.from) };
   const id = typeof args.card === 'string' ? args.card : await sessionName(board, request.session, request.pane);
   if (request.cmd === 'whoami') return { ok: true, cardId: id };
   const card = board.card(id) || (request.cmd === 'ask' && typeof args.card !== 'string' ? await board.attachSession(id) : null);

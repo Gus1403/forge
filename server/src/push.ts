@@ -67,9 +67,17 @@ export class PushService {
     this.previous = next;
     const now = Date.now();
     for (const card of next.cards) {
-      const before = old.get(card.id)?.need || null;
-      const edge = (before === null && (card.need === 'ask' || card.need === 'stuck')) || (card.need === 'done' && before !== 'done');
-      if (!edge || card.kind === 'routine' && card.need !== 'ask' || now - (this.lastSent.get(card.id) || 0) < 60000) continue;
+      const previous = old.get(card.id);
+      const before = previous?.need || null;
+      const routineEdge = card.kind === 'routine' && (card.need === 'ask' || card.need === 'stuck') && (before !== card.need || previous?.needReason !== card.needReason || previous?.lastStatus !== card.lastStatus);
+      const edge = card.kind === 'routine' ? routineEdge : (before === null && (card.need === 'ask' || card.need === 'stuck')) || (card.need === 'done' && before !== 'done');
+      if (!edge) continue;
+      if (card.kind === 'routine') {
+        const day = next.now.slice(0, 10);
+        if (this.board.store.routinePushDays[card.id] === day) continue;
+        this.board.store.routinePushDays[card.id] = day;
+        void this.board.store.save();
+      } else if (now - (this.lastSent.get(card.id) || 0) < 60000) continue;
       this.lastSent.set(card.id, now);
       const message = payload(card);
       const urgent = card.need === 'ask' || card.need === 'stuck';
