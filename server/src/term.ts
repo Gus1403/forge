@@ -40,23 +40,28 @@ export async function bridge(board: BoardService, id: string, ws: WebSocket, fit
   }
   let lastResize = 0;
   let lastSize = `${cols}x${rows}`;
-  let holding = true;
+  // The size we last asked tmux for. We hold the window while tmux shows that size (or we asked a moment ago).
+  let asked = `${cols}x${rows}`, askedAt = Date.now();
+  const holds = () => lastSize === asked || Date.now() - askedAt < 600;
+  const ask = () => { asked = `${desired.cols}x${desired.rows}`; askedAt = Date.now(); };
   handleFrame = data => {
-    try { const frame = JSON.parse(data); if (frame.type === 'input' && typeof frame.data === 'string' && board.pane(id)?.sessionId === sessionId) void enqueuePane(pane.id, async () => { attached.write(frame.data); if (fit) { holding = true; await claimFitClient(board.config, pane.id, attached.pid); } }); }
+    try { const frame = JSON.parse(data); if (frame.type === 'input' && typeof frame.data === 'string' && board.pane(id)?.sessionId === sessionId) void enqueuePane(pane.id, async () => { attached.write(frame.data); if (fit) { ask(); await claimFitClient(board.config, pane.id, attached.pid); } }); }
     catch { /* Ignore malformed input frames. */ }
     try {
       const frame = JSON.parse(data);
       if (!fit) return;
       if (board.pane(id)?.sessionId !== sessionId) return;
       if (frame.type === 'claim') {
-        holding = true;
+        ask();
         void enqueuePane(pane.id, () => claimFitClient(board.config, pane.id, attached.pid)).catch(() => {});
       } else if (frame.type === 'resize' && Number.isFinite(frame.cols) && Number.isFinite(frame.rows) && Date.now() - lastResize >= 250) {
         lastResize = Date.now();
         // While another screen holds the window, a layout change here only records the wish:
         // resizing our client would make it the latest one and take the window without a claim.
-        desired = { cols: clamp(frame.cols, 20, 300), rows: clamp(frame.rows, 5, 120) };
-        if (holding) attached.resize(desired.cols, desired.rows);
+        const next = { cols: clamp(frame.cols, 20, 300), rows: clamp(frame.rows, 5, 120) };
+        const held = holds();
+        desired = next;
+        if (held) { ask(); attached.resize(desired.cols, desired.rows); }
       }
     } catch { /* Ignore malformed frames. */ }
   };
@@ -74,7 +79,7 @@ export async function bridge(board: BoardService, id: string, ws: WebSocket, fit
     if (!Number.isInteger(windowCols) || !Number.isInteger(windowRows)) return;
     const fullRows = windowRows + statusRows;
     const size = `${windowCols}x${fullRows}`;
-    if (fit && Date.now() - lastResize > 1000) holding = size === `${desired.cols}x${desired.rows}`;
+    if (fit && size === `${desired.cols}x${desired.rows}`) asked = size;
     if (size !== lastSize) {
       lastSize = size;
       attached.resize(windowCols, fullRows);
