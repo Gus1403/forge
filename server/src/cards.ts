@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { hostname } from 'node:os';
 import type { Config, BoardConfig } from './config.js';
 import { detectAgents, processes } from './agents.js';
 import { panes, paneText, send } from './tmux.js';
@@ -10,6 +11,16 @@ import { Store } from './store.js';
 const iso = () => new Date().toISOString();
 const finalColumn = (config: Config, card: Card) => card.column === (config.boards.find(board => board.id === card.board)?.columns.length || 1) - 1;
 const normalized = (path: string) => path.trim().toLowerCase().replace(/\/+$/, '');
+function cleanSummary(value: string) {
+  const summary = value.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim().slice(0, 140);
+  if (/(?:sk-|Bearer\s|password|token=|[a-f0-9]{32,}|[A-Za-z0-9+/=_-]{48,})/i.test(summary)) return '';
+  return summary;
+}
+function titleSummary(title: string, session: string) {
+  const value = cleanSummary(title.replace(/^[\s\p{S}\u2800-\u28ff]+/u, ''));
+  const generic = new Set([session.toLowerCase(), hostname().toLowerCase(), hostname().split('.')[0].toLowerCase(), 'claude code', 'claude', 'codex', 'sh', 'bash', 'zsh', 'fish', 'dash', 'ksh', 'nu', 'pwsh', 'powershell']);
+  return generic.has(value.toLowerCase()) ? '' : value;
+}
 function paneHints(text: string, agent: string | null) {
   const lines = text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').split('\n');
   const status = [...lines].reverse().find(line => /ctx:\s*[\d.]+[kKmM]?\s*\/\s*[\d.]+[kKmM]?\s*\(\d+%\)/.test(line));
@@ -18,12 +29,11 @@ function paneHints(text: string, agent: string | null) {
   if (agent === 'claude' || agent === 'codex') {
     for (let index = lines.length - 2; index >= 0; index--) {
       const match = lines[index].match(/^\s*(?:❯|›|>)(?:\s+)(.+?)\s*$/u);
-      if (match) { summary = match[1]; break; }
+      if (match && !match[1].trimStart().startsWith('[')) { summary = match[1]; break; }
     }
   }
-  summary = summary.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim().slice(0, 140);
+  summary = cleanSummary(summary);
   if (/^(?:Ask Codex to do anything|Try ")/.test(summary)) summary = '';
-  if (/(?:sk-|Bearer\s|password|token=|[a-f0-9]{32,}|[A-Za-z0-9+/=_-]{48,})/i.test(summary)) summary = '';
   return { summary, contextPct: percent === undefined ? null : Math.min(100, Number(percent)) };
 }
 export function crosses(a: string[], b: string[]) { return a.some(one => b.some(two => { const x = normalized(one), y = normalized(two); return !!x && !!y && (x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`)); })); }
@@ -82,7 +92,7 @@ export class BoardService {
     const detected = await detectAgents(this.config, allPanes.map(p => ({ pid: p.pid, command: p.command })), await processes());
     const active = [...new Set(allPanes.map(pane => pane.session))].map(session => allPanes.find(pane => pane.session === session && pane.windowActive && pane.paneActive) || allPanes.find(pane => pane.session === session && pane.windowActive) || allPanes.find(pane => pane.session === session)!);
     const cards: Card[] = []; const others: { session: string }[] = [];
-    let capturesRemaining = 1;
+    let capturesRemaining = Math.max(1, Math.ceil(active.length / 12));
     this.paneByCard.clear();
     let dirty = false;
     for (const pane of active) {
@@ -110,15 +120,14 @@ export class BoardService {
       if (card.need === 'stuck' && (card.needReason.startsWith('Sin avance') || card.agentState !== 'gone' || card.column === 0 || finalColumn(this.config, card))) { card.need = null; card.needReason = ''; }
       const ageMinutes = Math.floor((Date.now() - Date.parse(activityAt)) / 60000);
       card.stalledMinutes = card.agentState === 'busy' && ageMinutes >= (this.config.stuckAfterMinutes || 30) ? ageMinutes : null;
-      if (!card.work) {
-        let hints = this.paneHints.get(card.id);
-        if (capturesRemaining && (!hints || Date.now() - hints.at >= 20000)) {
-          capturesRemaining--;
-          try { const text = await paneText(this.config, pane.id); hints = { at: Date.now(), ...paneHints(text, card.agent) }; this.paneHints.set(card.id, hints); }
-          catch { hints = { at: Date.now(), summary: '', contextPct: null }; this.paneHints.set(card.id, hints); }
-        }
-        card.summary = hints?.summary || ''; card.contextPct = hints?.contextPct ?? null;
-      } else { card.summary = ''; card.contextPct = null; }
+      let hints = this.paneHints.get(card.id);
+      if (capturesRemaining && (!hints || Date.now() - hints.at >= 60000)) {
+        capturesRemaining--;
+        try { const text = await paneText(this.config, pane.id); hints = { at: Date.now(), ...paneHints(text, card.agent) }; this.paneHints.set(card.id, hints); }
+        catch { hints = { at: Date.now(), summary: '', contextPct: null }; this.paneHints.set(card.id, hints); }
+      }
+      card.summary = card.work ? '' : titleSummary(pane.title, pane.session) || hints?.summary || '';
+      card.contextPct = hints?.contextPct ?? null;
       const hookQuestion = this.pendingQuestions.get(card.id);
       if (hookQuestion && !this.answeredIds.has(hookQuestion.id) && (!card.question || card.question.id !== hookQuestion.id)) { card.question = hookQuestion; changed = true; }
       if (card.need === null && (card.question || card.agentState === 'waiting' && Date.now() - (this.answeredAt.get(card.id) || 0) > 12000)) { card.need = 'ask'; card.needReason = ''; }

@@ -1,7 +1,7 @@
 import pty from 'node-pty';
 import type WebSocket from 'ws';
 import { tmuxArgs } from './config.js';
-import { exactSessionTarget, enqueuePane, tmux } from './tmux.js';
+import { claimFitClient, exactSessionTarget, enqueuePane, registerFitClient, tmux } from './tmux.js';
 import type { BoardService } from './cards.js';
 
 const clamp = (value: number, lower: number, upper: number) => Math.max(lower, Math.min(upper, Math.trunc(value)));
@@ -9,9 +9,10 @@ export async function bridge(board: BoardService, id: string, ws: WebSocket, fit
   let closed = false;
   let terminal: pty.IPty | undefined;
   let timer: NodeJS.Timeout | undefined;
+  let unregisterFit: (() => Promise<void>) | undefined;
   const earlyFrames: string[] = [];
   let handleFrame: ((data: string) => void) | undefined;
-  const stop = () => { closed = true; if (timer) clearInterval(timer); terminal?.kill(); };
+  const stop = () => { closed = true; if (timer) clearInterval(timer); terminal?.kill(); if (unregisterFit) void unregisterFit(); unregisterFit = undefined; };
   ws.on('close', stop);
   ws.on('error', stop);
   ws.on('message', data => { const raw = data.toString(); if (handleFrame) handleFrame(raw); else earlyFrames.push(raw); });
@@ -24,20 +25,33 @@ export async function bridge(board: BoardService, id: string, ws: WebSocket, fit
   const rows = fit && requested ? clamp(requested.rows, 5, 120) : pane.rows + statusRows;
   const sessionId = pane.sessionId;
   ws.send(JSON.stringify({ type: 'size', cols, rows }));
-  const attached = pty.spawn('tmux', [...tmuxArgs(board.config), 'attach-session', ...(fit ? [] : ['-f', 'ignore-size']), '-t', exactSessionTarget(pane.session)], { cols, rows, name: 'xterm-256color', cwd: process.cwd(), env: process.env as Record<string, string> });
+  const env = { ...process.env }; delete env.TMUX; delete env.TMUX_PANE;
+  const attached = pty.spawn('tmux', [...tmuxArgs(board.config), 'attach-session', ...(fit ? [] : ['-f', 'ignore-size']), '-t', exactSessionTarget(pane.session)], { cols, rows, name: 'xterm-256color', cwd: process.cwd(), env: env as Record<string, string> });
   terminal = attached;
+  let desired = { cols, rows };
   attached.onData(data => { if (ws.readyState === ws.OPEN) ws.send(Buffer.from(data), { binary: true }); });
   attached.onExit(() => { if (ws.readyState === ws.OPEN) { ws.send(JSON.stringify({ type: 'exit' })); ws.close(); } });
+  if (fit) {
+    try {
+      unregisterFit = await registerFitClient(board.config, pane.id, attached.pid, () => desired, (width, height) => attached.resize(width, height));
+      if (closed) { stop(); return; }
+      await enqueuePane(pane.id, () => claimFitClient(board.config, pane.id, attached.pid));
+    } catch (error) { stop(); throw error; }
+  }
   let lastResize = 0;
   handleFrame = data => {
-    try { const frame = JSON.parse(data); if (frame.type === 'input' && typeof frame.data === 'string' && board.pane(id)?.sessionId === sessionId) void enqueuePane(pane.id, async () => { attached.write(frame.data); }); }
+    try { const frame = JSON.parse(data); if (frame.type === 'input' && typeof frame.data === 'string' && board.pane(id)?.sessionId === sessionId) void enqueuePane(pane.id, async () => { attached.write(frame.data); if (fit) await claimFitClient(board.config, pane.id, attached.pid); }); }
     catch { /* Ignore malformed input frames. */ }
     try {
       const frame = JSON.parse(data);
-      if (fit && frame.type === 'resize' && Number.isFinite(frame.cols) && Number.isFinite(frame.rows) && board.pane(id)?.sessionId === sessionId && Date.now() - lastResize >= 250) {
-        lastResize = Date.now(); attached.resize(clamp(frame.cols, 20, 300), clamp(frame.rows, 5, 120));
+      if (!fit) return;
+      if (board.pane(id)?.sessionId !== sessionId) return;
+      if (frame.type === 'claim') {
+        void enqueuePane(pane.id, () => claimFitClient(board.config, pane.id, attached.pid)).catch(() => {});
+      } else if (frame.type === 'resize' && Number.isFinite(frame.cols) && Number.isFinite(frame.rows) && Date.now() - lastResize >= 250) {
+        lastResize = Date.now(); desired = { cols: clamp(frame.cols, 20, 300), rows: clamp(frame.rows, 5, 120) }; attached.resize(desired.cols, desired.rows);
       }
-    } catch { /* Ignore malformed resize frames. */ }
+    } catch { /* Ignore malformed frames. */ }
   };
   for (const frame of earlyFrames) handleFrame(frame);
   earlyFrames.length = 0;
