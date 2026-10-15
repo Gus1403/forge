@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { readFile, stat, mkdir, writeFile } from 'node:fs/promises';
+import { readFile, stat, mkdir, writeFile, readdir, lstat, rm, unlink } from 'node:fs/promises';
 import { resolve, extname, dirname, join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { WebSocketServer } from 'ws';
@@ -19,7 +19,7 @@ async function body(req: IncomingMessage, max = 64 * 1024): Promise<Buffer> {
   for await (const chunk of req) { length += chunk.length; if (length > max) throw new Error('body too large'); chunks.push(chunk); }
   return Buffer.concat(chunks);
 }
-function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /body too large/.test(message) ? 413 : /not found|not running|not a note/.test(message) ? 404 : /exists|already answered|stale session/.test(message) ? 409 : /hook unavailable|did not start|hook failed/.test(message) ? 502 : 400; }
+function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /upload quota/.test(message) ? 507 : /body too large/.test(message) ? 413 : /not found|not running|not a note/.test(message) ? 404 : /exists|already answered|stale session/.test(message) ? 409 : /hook unavailable|did not start|hook failed/.test(message) ? 502 : 400; }
 function originAllowed(req: IncomingMessage, websocket = false, publicOrigin?: string) {
   try {
     if (!req.headers.origin) return !websocket && (!req.headers['sec-fetch-site'] || ['same-origin', 'none'].includes(String(req.headers['sec-fetch-site'])));
@@ -45,11 +45,31 @@ export function expiryTimer(exp: number, close: () => void) {
   return handle;
 }
 function sendUpgradeError(socket: import('node:stream').Duplex, status: number) { socket.end(`HTTP/1.1 ${status} ${status === 401 ? 'Unauthorized' : 'Forbidden'}\r\nContent-Type: application/json\r\nContent-Security-Policy: ${csp}\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n${JSON.stringify({ error: status === 401 ? 'unauthorized' : 'forbidden' })}`); }
+const UPLOAD_QUOTA = 2 * 1024 * 1024 * 1024;
+async function uploadUsage(root: string): Promise<number> {
+  let total = 0;
+  for (const entry of await readdir(root, { withFileTypes: true }).catch(() => [])) {
+    const path = join(root, entry.name);
+    if (entry.isDirectory()) total += await uploadUsage(path);
+    else total += (await lstat(path)).size;
+  }
+  return total;
+}
+async function expireUploads(root: string, now: Date) {
+  const cutoff = new Date(now); cutoff.setUTCHours(0, 0, 0, 0); cutoff.setUTCDate(cutoff.getUTCDate() - 14);
+  for (const entry of await readdir(root, { withFileTypes: true }).catch(() => [])) {
+    if (!entry.isDirectory() || !/^\d{8}$/.test(entry.name)) continue;
+    const date = Date.parse(`${entry.name.slice(0, 4)}-${entry.name.slice(4, 6)}-${entry.name.slice(6)}T00:00:00Z`);
+    if (Number.isFinite(date) && date < cutoff.getTime()) await rm(join(root, entry.name), { recursive: true, force: true });
+  }
+}
 export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, push?: PushService) {
   const auth = new Auth(board.config, keySource);
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
   const clients = new Map<ServerResponse, { stable: string; timer?: { timer?: NodeJS.Timeout } }>();
   const terminals = new Map<import('ws').WebSocket, string>();
+  let lastUploadCleanup = -Infinity;
+  let uploadQueue = Promise.resolve();
   const server = createServer(async (req, res) => {
     const start = Date.now(); let path = '/'; let emailHash = '-';
     securityHeaders(res);
@@ -104,7 +124,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           const target = await linkedFile(board.config, board.card(id)!, new URL(req.url || '/', 'http://localhost').searchParams.get('path') || '');
           if (!target) { json(res, 404, { error: 'not found' }); return; }
           if (target.type.startsWith('text/html')) res.setHeader('Content-Security-Policy', 'sandbox allow-scripts');
-          res.setHeader('Content-Type', target.type); res.setHeader('Cache-Control', 'no-store'); res.end(await readFile(target.target)); return;
+          res.setHeader('Content-Type', target.type); res.setHeader('Cache-Control', 'no-store'); res.end(target.body); return;
         }
         if (req.method === 'POST' && match[2] === 'upload') {
           const pane = board.pane(id); if (!pane) throw new Error('session not running');
@@ -115,11 +135,22 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           if (!name) throw new Error('invalid filename');
           const data = await body(req, 25 * 1024 * 1024);
           const day = board.now().toISOString().slice(0, 10).replace(/-/g, '');
-          const directory = join(dirname(board.store.path), 'uploads', day);
-          await mkdir(directory, { recursive: true });
+          const uploads = join(dirname(board.store.path), 'uploads');
+          const directory = join(uploads, day);
           const file = join(directory, `${randomUUID()}-${name}`);
-          await writeFile(file, data, { mode: 0o600, flag: 'wx' });
-          await paste(board.config, pane.id, `${file} `);
+          if (/[\u0000-\u001f\u007f-\u009f]/u.test(file)) throw new Error('invalid upload path');
+          const previous = uploadQueue;
+          let release!: () => void;
+          uploadQueue = new Promise<void>(resolve => { release = resolve; });
+          await previous;
+          try {
+            if (Date.now() - lastUploadCleanup >= 3600000) { await expireUploads(uploads, board.now()); lastUploadCleanup = Date.now(); }
+            if (await uploadUsage(uploads) + data.length > UPLOAD_QUOTA) throw new Error('upload quota exceeded');
+            await mkdir(directory, { recursive: true });
+            await writeFile(file, data, { mode: 0o600, flag: 'wx' });
+          } finally { release(); }
+          try { await paste(board.config, pane.id, `${file} `); }
+          catch (error) { await unlink(file).catch(() => {}); throw error; }
           json(res, 200, { path: file }); return;
         }
         if (req.method === 'PATCH' && !match[2]) {
