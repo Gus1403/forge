@@ -68,7 +68,8 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
     return { ok: true, card: await board.patch(id, { column: index }) };
   }
   if (request.cmd === 'note') return { ok: true, card: await board.patch(id, { ...(args.work !== undefined ? { work: String(args.work) } : {}), ...(args.touches !== undefined ? { touches: String(args.touches).split(',').map(item => item.trim()).filter(Boolean) } : {}), ...(args.requestedBy !== undefined ? { requestedBy: String(args.requestedBy) } : {}) }) };
-  if (request.cmd === 'done') return { ok: true, card: await board.patch(id, { need: 'done', needReason: String(args.reason || ''), question: null }) };
+  if (request.cmd === 'done') return { ok: true, card: await board.deliver(id, args.reason, args.result) };
+  if (request.cmd === 'link') return { ok: true, card: await board.addCardLink(id, args.title, args.url) };
   if (request.cmd === 'clear') return { ok: true, card: await board.patch(id, { need: null, needReason: '', question: null }) };
   if (request.cmd === 'ask') { const question = await board.ask(id, String(args.text || ''), args.recommendation ? String(args.recommendation) : undefined); return { ok: true, questionId: question.id }; }
   throw new Error('unknown command');

@@ -4,7 +4,7 @@ import webpush from 'web-push';
 import { request as httpRequest } from 'node:http';
 import { expand } from './config.js';
 import type { BoardService } from './cards.js';
-import type { Card, State } from './types.js';
+import type { State } from './types.js';
 
 export interface PushSubscriptionRecord extends webpush.PushSubscription { owner: string; createdAt: string }
 
@@ -17,14 +17,13 @@ function validEndpoint(value: string) {
   return ['push.apple.com', 'fcm.googleapis.com', 'mozilla.com', 'windows.com'].some(host => url.hostname === host || url.hostname.endsWith(`.${host}`));
 }
 
-function payload(card: Card) {
-  return JSON.stringify({ title: card.title, body: card.question?.text || card.needReason, cardId: card.id, tag: card.id });
+function payload(item: State['inbox'][number]) {
+  return JSON.stringify({ title: item.title, body: item.text, cardId: item.cardId, tag: item.id });
 }
 
 export class PushService {
   private keys!: webpush.VapidKeys;
   private previous: State;
-  private lastSent = new Map<string, number>();
   private unsubscribe: (() => void) | undefined;
   constructor(private board: BoardService) { this.previous = board.state; }
   async init() {
@@ -63,24 +62,12 @@ export class PushService {
     await Promise.all(this.board.store.subscriptions.filter(item => item.owner === owner).map(item => this.deliver(item, JSON.stringify({ title: 'Avisos activados', body: '', tag: 'forja-test' }), false)));
   }
   private onSnapshot(next: State) {
-    const old = new Map(this.previous.cards.map(card => [card.id, card]));
+    const old = new Set(this.previous.inbox.filter(item => ['question', 'review', 'routine'].includes(item.kind)).map(item => item.id));
     this.previous = next;
-    const now = Date.now();
-    for (const card of next.cards) {
-      const previous = old.get(card.id);
-      const before = previous?.need || null;
-      const routineEdge = card.kind === 'routine' && (card.need === 'ask' || card.need === 'stuck') && (before !== card.need || previous?.needReason !== card.needReason || previous?.lastStatus !== card.lastStatus);
-      const edge = card.kind === 'routine' ? routineEdge : (before === null && (card.need === 'ask' || card.need === 'stuck')) || (card.need === 'done' && before !== 'done');
-      if (!edge) continue;
-      if (card.kind === 'routine') {
-        const day = next.now.slice(0, 10);
-        if (this.board.store.routinePushDays[card.id] === day) continue;
-        this.board.store.routinePushDays[card.id] = day;
-        void this.board.store.save();
-      } else if (now - (this.lastSent.get(card.id) || 0) < 60000) continue;
-      this.lastSent.set(card.id, now);
-      const message = payload(card);
-      const urgent = card.need === 'ask' || card.need === 'stuck';
+    for (const item of next.inbox.filter(item => ['question', 'review', 'routine'].includes(item.kind))) {
+      if (old.has(item.id)) continue;
+      const message = payload(item);
+      const urgent = item.kind === 'question';
       for (const item of [...this.board.store.subscriptions]) void this.deliver(item, message, urgent);
     }
   }
