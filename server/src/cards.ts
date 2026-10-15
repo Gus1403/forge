@@ -114,6 +114,18 @@ export class BoardService {
       if (this.config.routines?.some(routine => routine.session === pane.session)) continue;
       const agent = detected.get(pane.pid);
       let saved: StoredCard | undefined = this.store.cards[pane.session];
+      {
+        // A renamed tmux session keeps its id: the card follows it instead of turning into a closed card plus a blank one.
+        const oldName = Object.keys(this.store.cards).find(key => { const c = this.store.cards[key]; return key !== pane.session && c.kind === 'session' && c.sessionId === pane.sessionId && c.sessionCreated === pane.sessionCreated && !active.some(p => p.session === key); });
+        if (oldName) {
+          const fresh = saved?.sessionId === pane.sessionId && saved.work ? { work: saved.work, column: saved.column, touches: saved.touches } : {};
+          saved = { ...this.store.cards[oldName], ...fresh, id: pane.session, session: pane.session };
+          delete this.store.cards[oldName];
+          this.store.cards[pane.session] = saved;
+          for (const map of [this.pendingQuestions, this.activity, this.paneHints] as Map<string, unknown>[]) { if (map.has(oldName)) { map.set(pane.session, map.get(oldName)); map.delete(oldName); } }
+          dirty = true;
+        }
+      }
       if (saved?.sessionId && (saved.sessionId !== pane.sessionId || saved.sessionCreated !== pane.sessionCreated)) {
         saved = undefined;
         delete this.store.cards[pane.session];
