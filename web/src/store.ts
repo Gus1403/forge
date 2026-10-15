@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { api, ApiError, events, setUnauthorizedHandler } from './api';
 import { m } from './messages';
-import type { Card, Options, State } from './types';
+import type { Card, InboxItem, Options, State } from './types';
 
 export type Phase = 'loading' | 'ready' | 'unauthorized' | 'error';
 
@@ -150,21 +150,43 @@ export function useForja(toast: (text: string) => void) {
 
   const reloadOptions = useCallback(() => api.options().then(setOptions), []);
 
-  return { state, cards, phase, offline, options, reloadOptions, upsert, moveCard };
+  // Para ti: a row the owner just acted on leaves at once; it comes back only if the action failed.
+  // Keyed with `since`, so a new question from the same card is never hidden by an old answer.
+  const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
+  const hideInbox = useCallback((items: InboxItem[], hide: boolean) => {
+    setHidden((prev) => {
+      const next = new Set(prev);
+      for (const item of items) {
+        if (hide) next.add(inboxKey(item));
+        else next.delete(inboxKey(item));
+      }
+      return next;
+    });
+  }, []);
+  const inbox = useMemo(() => (state?.inbox ?? []).filter((item) => !hidden.has(inboxKey(item))), [state, hidden]);
+
+  return { state, cards, inbox, hideInbox, phase, offline, options, reloadOptions, upsert, moveCard };
 }
 
+export const inboxKey = (item: InboxItem) => `${item.id}@${item.since}`;
+/** What the "Para ti" tab and the bell count: everything except old items and quiet cards. */
+export const inboxCount = (inbox: InboxItem[]) => inbox.filter((i) => !i.old && i.kind !== 'quiet').length;
+
 // ---------- routing (hash) ----------
-export type Route = { name: 'board'; board: string | null } | { name: 'card'; id: string } | { name: 'new'; note: string | null };
+export type Route = { name: 'inbox' } | { name: 'board'; board: string } | { name: 'card'; id: string } | { name: 'new'; note: string | null };
 
 function parse(hash: string): Route {
   const [, a, b] = hash.replace(/^#/, '').split('/');
   if (a === 'card' && b) return { name: 'card', id: decodeURIComponent(b) };
   if (a === 'new') return { name: 'new', note: b ? decodeURIComponent(b) : null };
-  return { name: 'board', board: a === 'b' && b ? decodeURIComponent(b) : null };
+  if (a === 'b' && b) return { name: 'board', board: decodeURIComponent(b) };
+  // "/" and "#/inbox" land on Para ti
+  return { name: 'inbox' };
 }
 
 export const href = {
-  board: (id: string | null) => (id ? `#/b/${encodeURIComponent(id)}` : '#/'),
+  inbox: '#/inbox',
+  board: (id: string | null) => (id ? `#/b/${encodeURIComponent(id)}` : '#/inbox'),
   card: (id: string) => `#/card/${encodeURIComponent(id)}`,
   create: (note?: string | null) => (note ? `#/new/${encodeURIComponent(note)}` : '#/new'),
 };
