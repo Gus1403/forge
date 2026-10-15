@@ -107,7 +107,8 @@ function Row({ item, card, touch, act }: RowProps) {
   const one = [item];
   // a quiet card says how long it has been quiet, in words, from the card itself
   const text = item.kind === 'quiet' && card?.quiet ? (card.quiet.reason === 'gone' ? m.quietGone : m.quietSince(relative(card.quiet.since, now))) : readable(item.text, item.title);
-  const recommendation = readable(item.recommendation ?? '', item.title);
+  // "answer on the page" only repeats what the Abrir página button already says
+  const recommendation = item.url && /p[aá]gina/i.test(item.recommendation ?? '') ? '' : readable(item.recommendation ?? '', item.title);
   // who asks, when the row's title does not already say it
   const owner = card ? card.customer?.name || card.title : '';
   const from = owner && owner !== item.title ? owner : '';
