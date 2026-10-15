@@ -296,7 +296,8 @@ export class BoardService {
       return;
     }
     if (closed !== undefined && !card.delivery) {
-      const last = card.agentState === 'gone' ? saved?.goneSince || saved?.lastSeenAt || card.activityAt : card.activityAt;
+      const lastActivity = card.agentState === 'gone' ? saved?.goneSince || saved?.lastSeenAt || card.activityAt : card.activityAt;
+      const last = [lastActivity, card.updatedAt].filter(Boolean).sort().at(-1);
       if (last && now - Date.parse(last) >= (this.config.autoCloseIdleDays ?? 7) * 86400000 && !card.question) {
         card.column = closed; card.closedAt = stamp; card.quiet = null; card.need = null; card.needReason = ''; return;
       }
@@ -342,7 +343,7 @@ export class BoardService {
     if (result !== undefined && (typeof result !== 'string' || !validManualLink(result))) throw new Error('invalid result');
     const board = this.config.boards.find(item => item.id === card.board)!;
     const at = this.clock().toISOString();
-    const next = { ...card, delivery: { reason, ...(result ? { result } : {}), at }, column: board.reviewColumn ?? card.column, need: null, needReason: '', question: null, quiet: null, updatedAt: at };
+    const next = { ...card, delivery: { reason, ...(result ? { result } : {}), at }, ...(board.reviewColumn === undefined ? {} : { column: board.reviewColumn, need: null, needReason: '', question: null, quiet: null }), updatedAt: at };
     if (result) addLink(next, result.startsWith('/') ? result.split('/').at(-1)! : new URL(result).pathname.split('/').filter(Boolean).at(-1) || new URL(result).hostname, result, at);
     await this.store.set(next); await this.refresh(); return this.card(id)!;
   }
@@ -353,7 +354,7 @@ export class BoardService {
     await this.store.set(next); await this.refresh(); return this.card(id)!;
   }
   async closeCard(id: string) { const card = this.card(id)!; const board = this.config.boards.find(item => item.id === card.board)!; if (board.closedColumn === undefined) throw new Error('closed column required'); await this.store.set({ ...card, column: board.closedColumn, closedAt: this.clock().toISOString(), need: null, needReason: '', quiet: null }); await this.refresh(); return this.card(id)!; }
-  async reopenCard(id: string) { const card = this.card(id)!; const board = this.config.boards.find(item => item.id === card.board)!; if (board.closedColumn === undefined) throw new Error('closed column required'); await this.store.set({ ...card, column: board.defaultColumn ?? 0, closedAt: null, quiet: null }); await this.refresh(); return this.card(id)!; }
+  async reopenCard(id: string) { const card = this.card(id)!; const board = this.config.boards.find(item => item.id === card.board)!; if (board.closedColumn === undefined) throw new Error('closed column required'); await this.store.set({ ...card, column: board.defaultColumn ?? 0, closedAt: null, quiet: null, updatedAt: this.clock().toISOString() }); await this.refresh(); return this.card(id)!; }
   async missingCard(id: string, text: unknown) { const card = this.card(id)!; const board = this.config.boards.find(item => item.id === card.board)!; if (board.reviewColumn === undefined) throw new Error('review column required'); if (typeof text !== 'string' || !text.trim()) throw new Error('text required'); const pane = this.pane(id); if (!pane) throw new Error('session not running'); await send(this.config, pane.id, `[owner, revisando tu entrega] ${text}`); await this.store.set({ ...card, column: board.defaultColumn ?? 0, quiet: null }); await this.refresh(); return this.card(id)!; }
   async nudgeCard(id: string) { const card = this.card(id)!; const pane = this.pane(id); if (!pane) throw new Error('session not running'); await send(this.config, pane.id, '¿En qué quedó esto? Si ya terminaste, entrega con forja card done --reason "…" --result <página o enlace>. Si te falta algo mío, pregúntalo con forja ask. Si sigues trabajando, di qué falta.'); this.idleSince.set(id, this.clock().toISOString()); await this.store.set({ ...card, quiet: null }); await this.refresh(); return this.card(id)!; }
   history(id: string) { const card = this.store.cards[id]; if (card?.kind !== 'routine') throw new Error('card not found'); return card.history || []; }
