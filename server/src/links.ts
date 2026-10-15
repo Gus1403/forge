@@ -1,10 +1,15 @@
-import { readdir, readFile, open, realpath, stat } from 'node:fs/promises';
+import { readdir, open, realpath, stat, type FileHandle } from 'node:fs/promises';
 import { basename, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { Config } from './config.js';
 import type { Card } from './types.js';
 
 const fileExt = new Set(['.html', '.pdf', '.md', '.png', '.jpg']);
 const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.pdf': 'application/pdf', '.md': 'text/plain; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg' };
+const FILE_LIMIT = 20 * 1024 * 1024;
+const TRANSCRIPT_LIMIT = 2 * 1024 * 1024;
+const INDEX_TTL = 120000;
+const pathCache = new Map<string, { path: string; fingerprint: string }>();
+const projectIndexes = new Map<string, { at: number; paths: Map<string, string> }>();
 export function addLink(card: Card, title: string, url: string, at: string) {
   card.links = [{ title: title.slice(0, 240), url, at }, ...(card.links || []).filter(link => link.url !== url)].slice(0, 30);
 }
@@ -17,31 +22,98 @@ export function validManualLink(value: string) {
   try { const url = new URL(value); return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password; } catch { return false; }
 }
 function within(path: string, root: string) { const rel = relative(root, path); return rel === '' || rel !== '..' && !rel.startsWith('../') && !isAbsolute(rel); }
+async function verified(handle: FileHandle, root: string) {
+  const [target, details] = await Promise.all([realpath(`/proc/self/fd/${handle.fd}`), handle.stat()]);
+  if (!details.isFile() || !within(target, root)) return null;
+  return details;
+}
+async function homeSubdir(home: string, name: 'sessions' | 'projects') {
+  const expected = join(await realpath(home), name);
+  const actual = await realpath(join(home, name));
+  if (!within(actual, expected)) throw new Error('agent directory outside home');
+  return actual;
+}
+async function readBounded(handle: FileHandle, length: number, start = 0) {
+  const buffer = Buffer.alloc(length);
+  let offset = 0;
+  while (offset < length) {
+    const result = await handle.read(buffer, offset, length - offset, start + offset);
+    if (!result.bytesRead) break;
+    offset += result.bytesRead;
+  }
+  return buffer.subarray(0, offset);
+}
 export async function linkedFile(config: Config, card: Card, path: string) {
   if (!isAbsolute(path) || !card.links?.some(link => link.url === path)) return null;
+  let handle: FileHandle | undefined;
   try {
-    const target = await realpath(path);
+    handle = await open(path, 'r');
     const roots = await Promise.all((config.fileRoots || []).map(root => realpath(resolve(root)).catch(() => null)));
-    if (!roots.some(root => root && within(target, root))) return null;
-    const details = await stat(target);
-    if (!details.isFile() || details.size > 20 * 1024 * 1024) return null;
-    return { target, type: mime[extname(path).toLowerCase()] || 'application/octet-stream' };
+    const target = await realpath(`/proc/self/fd/${handle.fd}`);
+    const details = await handle.stat();
+    if (!details.isFile() || details.size > FILE_LIMIT || !roots.some(root => root && within(target, root))) return null;
+    return { body: await readBounded(handle, details.size), type: mime[extname(path).toLowerCase()] || 'application/octet-stream' };
   } catch { return null; }
+  finally { await handle?.close(); }
+}
+async function sessionId(home: string, pid: number) {
+  let handle: FileHandle | undefined;
+  try {
+    const root = await homeSubdir(home, 'sessions');
+    handle = await open(join(home, 'sessions', `${pid}.json`), 'r');
+    const details = await verified(handle, root);
+    if (!details || details.size > 1024 * 1024) return null;
+    const session = JSON.parse((await readBounded(handle, details.size)).toString('utf8'));
+    return typeof session.sessionId === 'string' && /^[\w-]+$/.test(session.sessionId) ? session.sessionId as string : null;
+  } catch { return null; }
+  finally { await handle?.close(); }
+}
+async function projectIndex(home: string, force = false) {
+  const cached = projectIndexes.get(home);
+  if (!force && cached && Date.now() - cached.at < INDEX_TTL) return cached.paths;
+  const root = join(home, 'projects');
+  const projects = await readdir(root, { withFileTypes: true });
+  const paths = new Map<string, string>();
+  // Read each project's filenames once per home, then reuse the index across its cards.
+  const entries = await Promise.all(projects.filter(project => project.isDirectory()).sort((a, b) => a.name.localeCompare(b.name)).map(async project => {
+    try {
+      const directory = join(root, project.name);
+      return { directory, names: await readdir(directory) };
+    } catch { return null; }
+  }));
+  for (const entry of entries) if (entry) for (const name of entry.names) if (name.endsWith('.jsonl') && !paths.has(name.slice(0, -6))) paths.set(name.slice(0, -6), join(entry.directory, name));
+  projectIndexes.set(home, { at: Date.now(), paths });
+  return paths;
+}
+async function transcriptHandle(home: string, id: string) {
+  const root = await homeSubdir(home, 'projects');
+  const key = `${home}\0${id}`;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const cached = pathCache.get(key);
+    const path = cached?.path || (await projectIndex(home, attempt > 0)).get(id);
+    if (!path) return null;
+    let handle: FileHandle | undefined;
+    try {
+      handle = await open(path, 'r');
+      const details = await verified(handle, root);
+      if (!details) throw new Error('invalid transcript');
+      const fingerprint = `${details.dev}:${details.ino}:${details.size}:${details.mtimeMs}`;
+      if (cached && cached.fingerprint !== fingerprint) { pathCache.delete(key); projectIndexes.delete(home); await handle.close(); continue; }
+      pathCache.set(key, { path, fingerprint });
+      return { handle, size: details.size };
+    } catch { await handle?.close(); pathCache.delete(key); projectIndexes.delete(home); }
+  }
+  return null;
 }
 export async function scanTranscript(config: Config, home: string, pid: number): Promise<{ title: string; url: string }[]> {
   try {
-    const session = JSON.parse(await readFile(join(home, 'sessions', `${pid}.json`), 'utf8'));
-    if (typeof session.sessionId !== 'string' || !/^[\w-]+$/.test(session.sessionId)) return [];
-    const projects = await readdir(join(home, 'projects'), { withFileTypes: true });
-    let transcript: string | null = null;
-    for (const project of projects) if (project.isDirectory()) {
-      const candidate = join(home, 'projects', project.name, `${session.sessionId}.jsonl`);
-      try { if ((await stat(candidate)).isFile()) { transcript = candidate; break; } } catch { /* next project */ }
-    }
+    const id = await sessionId(home, pid);
+    if (!id) return [];
+    const transcript = await transcriptHandle(home, id);
     if (!transcript) return [];
-    const handle = await open(transcript, 'r');
     let raw = '';
-    try { const size = (await handle.stat()).size; const length = Math.min(size, 2 * 1024 * 1024); const buffer = Buffer.alloc(length); await handle.read(buffer, 0, length, size - length); raw = buffer.toString('utf8'); } finally { await handle.close(); }
+    try { const length = Math.min(transcript.size, TRANSCRIPT_LIMIT); raw = (await readBounded(transcript.handle, length, transcript.size - length)).toString('utf8'); }
+    finally { await transcript.handle.close(); }
     if (raw && !raw.startsWith('{')) raw = raw.slice(raw.indexOf('\n') + 1);
     const found = new Map<string, string>();
     for (const line of raw.split('\n')) {

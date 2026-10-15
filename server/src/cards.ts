@@ -79,6 +79,11 @@ export class BoardService {
   pane(id: string) { return this.paneByCard.get(id); }
   now() { return this.clock(); }
   card(id: string) { return this.state.cards.find(card => card.id === id); }
+  private resolveSession(session: string) {
+    const seen = new Set<string>();
+    while (this.store.sessionAliases[session] && !seen.has(session)) { seen.add(session); session = this.store.sessionAliases[session]; }
+    return session;
+  }
   cardForSession(session: string) { const routine = this.config.routines?.find(item => item.session === session); return routine ? `routine-${routine.id}` : session; }
   subscribe(listener: (state: State) => void) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   private publish() { for (const listener of this.listeners) listener(this.state); }
@@ -154,6 +159,9 @@ export class BoardService {
           saved = { ...this.store.cards[oldName], ...fresh, id: pane.session, session: pane.session };
           delete this.store.cards[oldName];
           this.store.cards[pane.session] = saved;
+          delete this.store.sessionAliases[pane.session];
+          for (const [alias, target] of Object.entries(this.store.sessionAliases)) if (target === oldName) this.store.sessionAliases[alias] = pane.session;
+          this.store.sessionAliases[oldName] = pane.session;
           for (const map of [this.pendingQuestions, this.activity, this.paneHints] as Map<string, unknown>[]) { if (map.has(oldName)) { map.set(pane.session, map.get(oldName)); map.delete(oldName); } }
           dirty = true;
         }
@@ -245,6 +253,7 @@ export class BoardService {
       if (card.runningSince && now.getTime() > Date.parse(card.runningSince) + (routine.maxMinutes ?? 120) * 60000 && card.needReason !== 'Empezó y no terminó') {
         card.lastStatus = 'failed'; card.need = 'stuck'; card.needReason = 'Empezó y no terminó'; card.updatedAt = now.toISOString(); dirty = true;
         this.recordHistory(card, this.historyEntry(card, 'failed', card.needReason, card.resultUrl || '', now.toISOString()));
+        card.runningSince = null;
         routineChanged = true;
       } else if (routine.dueAt && (!routine.days || routine.days.includes(weekday)) && !card.runningSince && saved?.lastStartedAt?.slice(0, 10) !== today && now.getTime() > Date.parse(`${today}T${routine.dueAt}:00Z`) + (routine.graceMinutes ?? 30) * 60000 && card.needReason !== 'No corrió hoy') {
         card.lastStatus = 'missed'; card.need = 'stuck'; card.needReason = 'No corrió hoy'; card.updatedAt = now.toISOString(); dirty = true;
@@ -284,7 +293,7 @@ export class BoardService {
     const now = this.clock().getTime(), stamp = this.clock().toISOString();
     const closed = board.closedColumn;
     if (closed !== undefined && card.column === closed) {
-      if (card.question || card.session && card.activityAt && card.closedAt && Date.parse(card.activityAt) > Date.parse(card.closedAt)) {
+      if (card.question || card.need === 'ask' || card.session && card.activityAt && card.closedAt && Date.parse(card.activityAt) > Date.parse(card.closedAt)) {
         card.column = board.defaultColumn ?? 0; card.closedAt = null;
       } else { card.quiet = null; return; }
     }
@@ -298,7 +307,7 @@ export class BoardService {
     if (closed !== undefined && !card.delivery) {
       const lastActivity = card.agentState === 'gone' ? saved?.goneSince || saved?.lastSeenAt || card.activityAt : card.activityAt;
       const last = [lastActivity, card.updatedAt].filter(Boolean).sort().at(-1);
-      if (last && now - Date.parse(last) >= (this.config.autoCloseIdleDays ?? 7) * 86400000 && !card.question) {
+      if (last && now - Date.parse(last) >= (this.config.autoCloseIdleDays ?? 7) * 86400000 && !card.question && card.need !== 'ask') {
         card.column = closed; card.closedAt = stamp; card.quiet = null; card.need = null; card.needReason = ''; return;
       }
     }
@@ -309,6 +318,7 @@ export class BoardService {
     }
     if (card.agentState === 'idle') {
       const since = activityChanged || !this.idleSince.has(card.id) ? stamp : this.idleSince.get(card.id)!;
+      if (activityChanged) card.quiet = null;
       this.idleSince.set(card.id, since);
       if (now - Date.parse(since) >= (this.config.quietAfterMinutes ?? 45) * 60000 && (!card.delivery || !card.activityAt || Date.parse(card.delivery.at) <= Date.parse(card.activityAt))) card.quiet = { since, reason: 'idle' };
       return;
@@ -318,11 +328,12 @@ export class BoardService {
   private deriveCustomer(card: Card) {
     const board = this.config.boards.find(item => item.id === card.board);
     if (board?.derived !== 'chat') return;
-    card.customer = this.customerStatuses[card.session || card.id] || null;
+    const session = card.session || card.id;
+    card.customer = this.customerStatuses[session] || Object.entries(this.customerStatuses).find(([key]) => this.resolveSession(key) === session)?.[1] || null;
     if (card.customer?.name) card.title = card.customer.name;
     const now = this.clock().getTime();
     // An old ask stays in the inbox's "Viejas" group; only a recent one says the customer needs the owner.
-    const pending = this.externalAsks.some(item => item.session === (card.session || card.id) && !this.store.dismissed.includes(item.id) && now - Date.parse(item.since) <= (this.config.externalMaxAgeDays ?? 7) * 86400000);
+    const pending = this.externalAsks.some(item => this.resolveSession(item.session) === session && !this.store.dismissed.includes(item.id) && now - Date.parse(item.since) <= (this.config.externalMaxAgeDays ?? 7) * 86400000);
     card.column = card.question || card.need === 'ask' || pending ? 0 : card.customer?.lastFrom === 'customer' && now - Date.parse(card.customer.lastAt) >= (board.replyAfterMinutes ?? 10) * 60000 ? 1 : card.agentState === 'gone' || card.customer && now - Date.parse(card.customer.lastAt) >= (board.dormantDays ?? 3) * 86400000 ? 3 : 2;
   }
   private makeInbox(cards: Card[]): InboxItem[] {
@@ -335,7 +346,7 @@ export class BoardService {
       if (board?.reviewColumn !== undefined && card.column === board.reviewColumn && card.delivery) items.push({ id: `v:${card.id}`, kind: 'review', cardId: card.id, title: card.title, text: card.delivery.reason, since: card.delivery.at, url: card.delivery.result });
       if (card.quiet) items.push({ id: `i:${card.id}`, kind: 'quiet', cardId: card.id, title: card.title, text: `Quieta desde ${card.quiet.since} · ${card.quiet.reason === 'gone' ? 'programa cerrado' : 'sin actividad'}`, since: card.quiet.since });
     }
-    for (const ask of this.externalAsks) if (!this.store.dismissed.includes(ask.id)) items.push({ id: `x:${ask.id}`, kind: 'external', cardId: bySession.get(ask.session)?.id || null, title: ask.label, text: ask.text, recommendation: ask.recommendation, since: ask.since, url: ask.url, old: this.clock().getTime() - Date.parse(ask.since) > (this.config.externalMaxAgeDays ?? 7) * 86400000 });
+    for (const ask of this.externalAsks) if (!this.store.dismissed.includes(ask.id)) items.push({ id: `x:${ask.id}`, kind: 'external', cardId: (bySession.get(ask.session) || bySession.get(this.resolveSession(ask.session)))?.id || null, title: ask.label, text: ask.text, recommendation: ask.recommendation, since: ask.since, url: ask.url, old: this.clock().getTime() - Date.parse(ask.since) > (this.config.externalMaxAgeDays ?? 7) * 86400000 });
     return items.sort((a, b) => Date.parse(a.since) - Date.parse(b.since) || a.id.localeCompare(b.id));
   }
   async deliver(id: string, reason: unknown, result?: unknown) {
