@@ -73,7 +73,8 @@ async function request<T>(method: string, path: string, body?: unknown, raw?: { 
 }
 
 const card = (id: string) => `/api/cards/${encodeURIComponent(id)}`;
-const inbox = (id: string) => `/api/inbox/${encodeURIComponent(id)}`;
+// the colon in "x:<id>" stays literal: the server matches the raw path against /api/inbox/x:<id>/…
+const inbox = (id: string) => `/api/inbox/${encodeURIComponent(id).replace(/%3A/gi, ':')}`;
 
 /** A link a session made: an https URL as it is, an absolute path through the card's file endpoint. */
 export function linkHref(cardId: string, url: string): string | null {
