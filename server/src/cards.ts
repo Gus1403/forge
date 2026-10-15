@@ -321,7 +321,8 @@ export class BoardService {
     card.customer = this.customerStatuses[card.session || card.id] || null;
     if (card.customer?.name) card.title = card.customer.name;
     const now = this.clock().getTime();
-    const pending = this.externalAsks.some(item => item.session === (card.session || card.id) && !this.store.dismissed.includes(item.id));
+    // An old ask stays in the inbox's "Viejas" group; only a recent one says the customer needs the owner.
+    const pending = this.externalAsks.some(item => item.session === (card.session || card.id) && !this.store.dismissed.includes(item.id) && now - Date.parse(item.since) <= (this.config.externalMaxAgeDays ?? 7) * 86400000);
     card.column = card.question || card.need === 'ask' || pending ? 0 : card.customer?.lastFrom === 'customer' && now - Date.parse(card.customer.lastAt) >= (board.replyAfterMinutes ?? 10) * 60000 ? 1 : card.agentState === 'gone' || card.customer && now - Date.parse(card.customer.lastAt) >= (board.dormantDays ?? 3) * 86400000 ? 3 : 2;
   }
   private makeInbox(cards: Card[]): InboxItem[] {
