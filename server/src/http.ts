@@ -1,15 +1,15 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { readFile, stat } from 'node:fs/promises';
-import { resolve, extname } from 'node:path';
-import { createHash } from 'node:crypto';
+import { readFile, stat, mkdir, writeFile } from 'node:fs/promises';
+import { resolve, extname, dirname, join } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import type { JWTVerifyGetKey } from 'jose';
 import type { BoardService } from './cards.js';
 import { Auth } from './auth.js';
 import { bridge } from './term.js';
 import { createSession, options } from './sessions.js';
-import { key, send } from './tmux.js';
-import { transcribe } from './transcribe.js';
+import { key, send, paste } from './tmux.js';
+import { linkedFile } from './links.js';
 import type { PushService } from './push.js';
 
 const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' };
@@ -19,7 +19,7 @@ async function body(req: IncomingMessage, max = 64 * 1024): Promise<Buffer> {
   for await (const chunk of req) { length += chunk.length; if (length > max) throw new Error('body too large'); chunks.push(chunk); }
   return Buffer.concat(chunks);
 }
-function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) return 504; const message = error instanceof Error ? error.message : String(error); return /not found|not running|not a note/.test(message) ? 404 : /exists|already answered|stale session/.test(message) ? 409 : /unavailable|transcription failed|did not start/.test(message) ? 502 : 400; }
+function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /body too large/.test(message) ? 413 : /not found|not running|not a note/.test(message) ? 404 : /exists|already answered|stale session/.test(message) ? 409 : /hook unavailable|did not start|hook failed/.test(message) ? 502 : 400; }
 function originAllowed(req: IncomingMessage, websocket = false, publicOrigin?: string) {
   try {
     if (!req.headers.origin) return !websocket && (!req.headers['sec-fetch-site'] || ['same-origin', 'none'].includes(String(req.headers['sec-fetch-site'])));
@@ -31,7 +31,7 @@ function originAllowed(req: IncomingMessage, websocket = false, publicOrigin?: s
 }
 const csp = "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 function securityHeaders(res: ServerResponse) { res.setHeader('Content-Security-Policy', csp); res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('Referrer-Policy', 'no-referrer'); res.setHeader('X-Content-Type-Options', 'nosniff'); }
-function validType(req: IncomingMessage, path: string) { const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase(); return path === '/api/transcribe' ? type.startsWith('audio/') : type === 'application/json'; }
+function validType(req: IncomingMessage, path: string) { const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase(); return path.endsWith('/upload') ? true : type === 'application/json'; }
 function sessionMatches(board: BoardService, id: string, given: unknown) { const current = board.card(id); const pane = board.pane(id); if (current?.session && typeof given === 'string' && (given !== current.sessionId || (pane && given !== pane.sessionId))) throw new Error('stale session'); }
 // setTimeout silently turns a delay above 2^31-1 ms (24.8 days) into 1 ms, so a 30-day identity would be closed at once:
 // wait in chunks and re-check.
@@ -84,17 +84,44 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         json(res, 201, await board.note(input.title, input.work === undefined ? '' : input.work, input.board)); return;
       }
       if (req.method === 'POST' && path === '/api/sessions') { json(res, 201, await createSession(board, JSON.parse((await body(req)).toString()))); return; }
-      if (req.method === 'POST' && path === '/api/transcribe') {
-        const type = String(req.headers['content-type'] || '');
-        json(res, 200, { text: await transcribe(board.config, await body(req, 25 * 1024 * 1024), type) }); return;
+      if (req.method === 'POST' && path === '/api/inbox/dismiss') { await board.dismissExternal(JSON.parse((await body(req)).toString()).ids); json(res, 200, { ok: true }); return; }
+      const inbox = path.match(/^\/api\/inbox\/(x:[^/]+)\/(answer|dismiss)$/);
+      if (req.method === 'POST' && inbox) {
+        const id = decodeURIComponent(inbox[1]);
+        if (inbox[2] === 'answer') { try { await board.answerExternal(id, JSON.parse((await body(req)).toString()).text); } catch (error) { if (error instanceof Error && !/item not found|text required|hook timeout/.test(error.message)) { json(res, 502, { error: error.message.split(/\r?\n/)[0] }); return; } throw error; } }
+        else await board.dismissExternal([id]);
+        json(res, 200, { ok: true }); return;
       }
-      const match = path.match(/^\/api\/cards\/([^/]+)(?:\/(send|key|answer))?$/);
+      const match = path.match(/^\/api\/cards\/([^/]+)(?:\/(send|key|answer|close|reopen|missing|nudge|history|file|upload))?$/);
       if (match) {
         const id = decodeURIComponent(match[1]);
         // A full pass costs hundreds of ms with many sessions; the poll keeps the snapshot current and sends target the exact pane id.
         if (!board.card(id)) await board.refresh();
         if (!board.card(id)) { json(res, 404, { error: 'card not found' }); return; }
         sessionMatches(board, id, req.headers['x-forja-session-id']);
+        if (req.method === 'GET' && match[2] === 'history') { json(res, 200, board.history(id)); return; }
+        if (req.method === 'GET' && match[2] === 'file') {
+          const target = await linkedFile(board.config, board.card(id)!, new URL(req.url || '/', 'http://localhost').searchParams.get('path') || '');
+          if (!target) { json(res, 404, { error: 'not found' }); return; }
+          if (target.type.startsWith('text/html')) res.setHeader('Content-Security-Policy', 'sandbox allow-scripts');
+          res.setHeader('Content-Type', target.type); res.setHeader('Cache-Control', 'no-store'); res.end(await readFile(target.target)); return;
+        }
+        if (req.method === 'POST' && match[2] === 'upload') {
+          const pane = board.pane(id); if (!pane) throw new Error('session not running');
+          const rawName = req.headers['x-filename'];
+          if (typeof rawName !== 'string') throw new Error('filename required');
+          let name: string; try { name = decodeURIComponent(rawName); } catch { throw new Error('invalid filename'); }
+          name = name.split(/[\\/]/).at(-1)!.replace(/[^\p{L}\p{N}._-]/gu, '-').replace(/^\.+/, '').slice(0, 120);
+          if (!name) throw new Error('invalid filename');
+          const data = await body(req, 25 * 1024 * 1024);
+          const day = board.now().toISOString().slice(0, 10).replace(/-/g, '');
+          const directory = join(dirname(board.store.path), 'uploads', day);
+          await mkdir(directory, { recursive: true });
+          const file = join(directory, `${randomUUID()}-${name}`);
+          await writeFile(file, data, { mode: 0o600, flag: 'wx' });
+          await paste(board.config, pane.id, `${file} `);
+          json(res, 200, { path: file }); return;
+        }
         if (req.method === 'PATCH' && !match[2]) {
           const input = JSON.parse((await body(req)).toString());
           if (!input || typeof input !== 'object' || Object.keys(input).some(field => !['board', 'column', 'work', 'touches', 'need', 'needReason', 'title', 'sessionId'].includes(field))) throw new Error('invalid field');
@@ -107,6 +134,10 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           const input = JSON.parse((await body(req)).toString());
           sessionMatches(board, id, input.sessionId);
           if (match[2] === 'answer') { if (typeof input.questionId !== 'string' || typeof input.text !== 'string' || (input.affirm !== undefined && typeof input.affirm !== 'boolean')) throw new Error('questionId and text required'); json(res, 200, await board.answer(id, input.questionId, input.text, input.affirm === true)); return; }
+          if (match[2] === 'close') { json(res, 200, await board.closeCard(id)); return; }
+          if (match[2] === 'reopen') { json(res, 200, await board.reopenCard(id)); return; }
+          if (match[2] === 'missing') { json(res, 200, await board.missingCard(id, input.text)); return; }
+          if (match[2] === 'nudge') { json(res, 200, await board.nudgeCard(id)); return; }
           const pane = board.pane(id); if (!pane) throw new Error('session not running');
           if (match[2] === 'send') { if (typeof input.text !== 'string') throw new Error('text required'); await send(board.config, pane.id, input.text); }
           else { if (typeof input.key !== 'string') throw new Error('key required'); await key(board.config, pane.id, input.key); }

@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 
-export interface BoardConfig { id: string; name: string; columns: string[]; default?: boolean; defaultColumn?: number; match?: string[]; routines?: boolean }
+export interface BoardConfig { id: string; name: string; columns: string[]; default?: boolean; defaultColumn?: number; reviewColumn?: number; closedColumn?: number; derived?: 'chat'; replyAfterMinutes?: number; dormantDays?: number; match?: string[]; routines?: boolean }
 export interface AgentConfig { label: string; process: string; models: string[]; homesGlob: string; homeEnv: string; launch: string; readyPattern?: string }
 export interface Config {
   listen: { host: string; port: number };
@@ -12,8 +12,9 @@ export interface Config {
   routines?: { id: string; name: string; cadence: string; days?: string[]; dueAt?: string; graceMinutes?: number; maxMinutes?: number; session?: string; agent?: string; model?: string; prompt?: string }[];
   agents: Record<string, AgentConfig>;
   stuckAfterMinutes?: number;
-  transcription?: { provider: string; apiKeyEnv: string; envFile?: string; timeoutMs?: number };
-  hooks?: { pendingQuestions?: string; answerQuestion?: string; pickAccount?: string };
+  quietAfterMinutes?: number; autoCloseReviewHours?: number; autoCloseIdleDays?: number; externalMaxAgeDays?: number;
+  linkHosts?: string[]; fileRoots?: string[];
+  hooks?: { pendingQuestions?: string; answerQuestion?: string; pickAccount?: string; externalAsks?: string; answerExternalAsk?: string; customerStatus?: string };
   timezone?: string;
   sessionCwd?: string;
   webDist?: string;
@@ -33,6 +34,15 @@ export function validate(config: Config): Config {
   if (config.listen.host !== '127.0.0.1' && config.listen.host !== '::1') throw new Error('Forja only listens on loopback');
   if (config.auth.mode === 'none' && process.env.FORJA_ALLOW_NO_AUTH !== '1') throw new Error('Unauthenticated mode requires FORJA_ALLOW_NO_AUTH=1');
   if (!config.boards?.length || !config.agents) throw new Error('Missing boards or agents');
+  for (const board of config.boards) {
+    if (!Array.isArray(board.columns) || !board.columns.length) throw new Error(`Invalid columns for ${board.id}`);
+    for (const key of ['defaultColumn', 'reviewColumn', 'closedColumn'] as const) if (board[key] !== undefined && (!Number.isInteger(board[key]) || board[key]! < 0 || board[key]! >= board.columns.length)) throw new Error(`Invalid ${key} for ${board.id}`);
+    if (board.reviewColumn !== undefined && board.reviewColumn === board.closedColumn) throw new Error(`Invalid lifecycle columns for ${board.id}`);
+    if (board.derived !== undefined && board.derived !== 'chat') throw new Error(`Invalid derived board ${board.id}`);
+    if (board.derived === 'chat' && board.columns.length !== 4) throw new Error(`Invalid chat columns for ${board.id}`);
+    for (const key of ['replyAfterMinutes', 'dormantDays'] as const) if (board[key] !== undefined && (!Number.isFinite(board[key]) || board[key]! < 0)) throw new Error(`Invalid ${key} for ${board.id}`);
+  }
+  for (const key of ['quietAfterMinutes', 'autoCloseReviewHours', 'autoCloseIdleDays', 'externalMaxAgeDays'] as const) if (config[key] !== undefined && (!Number.isFinite(config[key]) || config[key]! < 0)) throw new Error(`Invalid ${key}`);
   const bound = new Set<string>();
   for (const routine of config.routines || []) {
     if (routine.session !== undefined) {

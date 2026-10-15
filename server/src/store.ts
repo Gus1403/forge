@@ -10,13 +10,13 @@ export class Store {
   answers: { card: string; questionId: string; text: string; answeredAt: string }[] = [];
   subscriptions: PushSubscriptionRecord[] = [];
   routineDay = '';
-  routinePushDays: Record<string, string> = Object.create(null);
-  private path: string;
+  dismissed: string[] = [];
+  readonly path: string;
   private pending: Promise<void> = Promise.resolve();
   constructor(path = statePath()) { this.path = path; }
-  async load() { try { const data = JSON.parse(await readFile(this.path, 'utf8')); this.cards = Object.assign(Object.create(null), data.cards || {}); this.answers = data.answers || []; this.subscriptions = Array.isArray(data.subscriptions) ? data.subscriptions.slice(-20) : []; this.routineDay = data.routineDay || ''; this.routinePushDays = Object.assign(Object.create(null), data.routinePushDays || {}); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } }
+  async load() { try { const data = JSON.parse(await readFile(this.path, 'utf8')); this.cards = Object.assign(Object.create(null), data.cards || {}); this.answers = data.answers || []; this.subscriptions = Array.isArray(data.subscriptions) ? data.subscriptions.slice(-20) : []; this.routineDay = data.routineDay || ''; this.dismissed = Array.isArray(data.dismissed) ? data.dismissed : []; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } }
   save() {
-    const data = JSON.stringify({ cards: this.cards, answers: this.answers, subscriptions: this.subscriptions, routineDay: this.routineDay, routinePushDays: this.routinePushDays });
+    const data = JSON.stringify({ cards: this.cards, answers: this.answers, subscriptions: this.subscriptions, routineDay: this.routineDay, dismissed: this.dismissed });
     this.pending = this.pending.catch(() => {}).then(async () => {
       await mkdir(dirname(this.path), { recursive: true });
       const tmp = `${this.path}.${randomUUID()}.tmp`;
