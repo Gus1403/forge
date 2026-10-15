@@ -408,9 +408,17 @@ a { color: inherit; text-decoration: none; }
 .ir { padding: 12px 14px 12px; border-top: 1px solid var(--bd); }
 .ir:first-child { border-top: 0; }
 .ib { display: block; }
-a.ib:hover .who { color: var(--pri-h); }
-.it { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.it .who { flex: 1; min-width: 0; font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+a.ih:hover .who { color: var(--pri-h); }
+.ih { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.ih .from { font-size: 12px; color: var(--txq); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ixs.more { cursor: pointer; border-radius: 6px; }
+.ixs.more:hover .ix, .ixs.more:hover .irc { color: var(--tx); }
+.ixs .mm { display: inline-block; margin: 2px 0 0 16px; font-size: 12px; font-weight: 500; color: var(--pri-h); }
+.ixs.open .ix, .ixs.open .irc { -webkit-line-clamp: unset; display: block; }
+.lab .none { text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--txq); }
+.it { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.it .dot { position: relative; top: -1px; }
+.it .who { min-width: 0; font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .it .when { flex: none; font-size: 12px; color: var(--txq); font-variant-numeric: tabular-nums; }
 .ix, .irc { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; margin: 3px 0 0 16px; }
 .ix { font-size: 13.5px; color: var(--tx); }

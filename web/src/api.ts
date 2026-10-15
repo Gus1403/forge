@@ -95,22 +95,22 @@ export const api = {
   send: (id: string, text: string) => request<{ ok: true }>('POST', `${card(id)}/send`, { text }),
   key: (id: string, key: KeyName) => request<{ ok: true }>('POST', `${card(id)}/key`, { key }),
   answer: (id: string, questionId: string, text: string, affirm = false) => request<Card>('POST', `${card(id)}/answer`, { questionId, text, affirm }),
-  close: (id: string) => request<Card>('POST', `${card(id)}/close`),
-  reopen: (id: string) => request<Card>('POST', `${card(id)}/reopen`),
+  close: (id: string) => request<Card>('POST', `${card(id)}/close`, {}),
+  reopen: (id: string) => request<Card>('POST', `${card(id)}/reopen`, {}),
   missing: (id: string, text: string) => request<Card>('POST', `${card(id)}/missing`, { text }),
-  nudge: (id: string) => request<Card>('POST', `${card(id)}/nudge`),
+  nudge: (id: string) => request<Card>('POST', `${card(id)}/nudge`, {}),
   /** Saves the file next to the session and types its path into the pane (no Enter). */
   upload: (id: string, file: File) =>
     request<{ path: string }>('POST', `${card(id)}/upload`, undefined, { blob: file, headers: { 'X-Filename': encodeURIComponent(file.name || 'archivo') } }),
   answerExternal: (id: string, text: string) => request<unknown>('POST', `${inbox(id)}/answer`, { text }),
-  dismiss: (id: string) => request<unknown>('POST', `${inbox(id)}/dismiss`),
+  dismiss: (id: string) => request<unknown>('POST', `${inbox(id)}/dismiss`, {}),
   dismissMany: (ids: string[]) => request<unknown>('POST', '/api/inbox/dismiss', { ids }),
   createSession: (body: { name: string; task: string; agent: string; model: string; account: string; board: string; fromNote?: string }) =>
     request<Card>('POST', '/api/sessions', body),
   pushKey: () => request<{ publicKey: string }>('GET', '/api/push/key'),
   pushSubscribe: (subscription: PushSubscriptionJSON) => request<void>('POST', '/api/push/subscribe', subscription),
   pushUnsubscribe: (endpoint: string) => request<void>('POST', '/api/push/unsubscribe', { endpoint }),
-  pushTest: () => request<void>('POST', '/api/push/test'),
+  pushTest: () => request<void>('POST', '/api/push/test', {}),
 };
 
 /**

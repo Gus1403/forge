@@ -824,7 +824,10 @@ function HistoryBox({ card: c, resultUrl }: { card: Card; resultUrl: string | nu
   const history = c.history ?? [];
   return (
     <div className="sec res hist">
-      <div className="lab">{history.length ? m.history : m.result}</div>
+      <div className="lab">
+        {m.history}
+        {!history.length && <span className="none"> · {m.historyEmpty}</span>}
+      </div>
       {(c.runningSince || !history.length) && <RoutineLine card={c} />}
       {!history.length && resultUrl && (
         <a className="btn sm result" href={resultUrl} target="_blank" rel="noreferrer">

@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, ExternalLink } from 'lucide-react';
 import { api, ApiError, linkHref } from '../api';
-import { cx, since } from '../format';
+import { cx, relative, since } from '../format';
 import { m } from '../messages';
 import { href, inboxKey, useNow } from '../store';
 import type { Card, InboxItem } from '../types';
@@ -105,6 +105,14 @@ function Row({ item, card, touch, act }: RowProps) {
   const question = item.kind === 'question' ? card?.question : null;
   const url = item.url ? linkHref(cardId ?? '', item.url) : null;
   const one = [item];
+  // a quiet card says how long it has been quiet, in words, from the card itself
+  const text = item.kind === 'quiet' && card?.quiet ? (card.quiet.reason === 'gone' ? m.quietGone : m.quietSince(relative(card.quiet.since, now))) : readable(item.text, item.title);
+  const recommendation = readable(item.recommendation ?? '', item.title);
+  // who asks, when the row's title does not already say it
+  const owner = card ? card.customer?.name || card.title : '';
+  const from = owner && owner !== item.title ? owner : '';
+  // a page to read and answer there, not a yes/no question
+  const page = (item.kind === 'external' || item.kind === 'question') && item.url ? linkHref(cardId ?? '', item.url) : null;
 
   const answer = (text: string, affirm = false, typed = false) => {
     const opts = { done: m.answered(text), failed: m.answerFailed, typed };
@@ -114,7 +122,26 @@ function Row({ item, card, touch, act }: RowProps) {
   };
 
   let actions: React.ReactNode = null;
-  if (item.kind === 'external' || question) {
+  if (page) {
+    actions = (
+      <>
+        <a className="btn sm p" href={page} target="_blank" rel="noreferrer">
+          {m.openPage}
+          <ExternalLink size={13} />
+        </a>
+        {(item.kind === 'external' || question) && (
+          <button className={cx('btn sm', box === 'answer' && 'on')} aria-expanded={box === 'answer'} onClick={() => setBox(box === 'answer' ? null : 'answer')}>
+            {m.answer}
+          </button>
+        )}
+        {item.kind === 'external' && (
+          <button className="btn sm quiet end" onClick={() => void act(one, () => api.dismiss(item.id))}>
+            {m.dismiss}
+          </button>
+        )}
+      </>
+    );
+  } else if (item.kind === 'external' || question) {
     actions = (
       <>
         <button className="btn sm yn" onClick={() => void answer(m.yes, true)}>
@@ -178,29 +205,32 @@ function Row({ item, card, touch, act }: RowProps) {
     );
   }
 
-  const body = (
+  const head = (
     <>
-      <span className="it">
-        <span className="dot" />
-        <span className="who">{item.title}</span>
-        <time className="when" dateTime={item.since}>
-          {since(item.since, now)}
-        </time>
-      </span>
-      {item.text && <span className="ix">{item.text}</span>}
-      {item.recommendation && <span className="irc">{m.suggests(item.recommendation)}</span>}
+      <span className="who">{item.title}</span>
+      {from && <span className="from">{m.from(from)}</span>}
     </>
   );
 
   return (
     <li className={cx('ir', `k-${item.kind}`)} data-id={item.id}>
-      {cardId ? (
-        <a className="ib" href={href.card(cardId)}>
-          {body}
-        </a>
-      ) : (
-        <div className="ib">{body}</div>
-      )}
+      <div className="ib">
+        <span className="it">
+          <span className="dot" />
+          {/* the title opens the card; the text below opens up when it was cut */}
+          {cardId ? (
+            <a className="ih" href={href.card(cardId)}>
+              {head}
+            </a>
+          ) : (
+            <span className="ih">{head}</span>
+          )}
+          <time className="when" dateTime={item.since}>
+            {since(item.since, now)}
+          </time>
+        </span>
+        <Clamped text={text} recommendation={recommendation ? m.suggests(recommendation) : ''} />
+      </div>
       {actions && <div className="ia">{actions}</div>}
       {box && (
         <InlineBox
@@ -271,5 +301,54 @@ export function InlineBox({ touch, placeholder, onSend, onCancel }: { touch: boo
         </button>
       </div>
     </form>
+  );
+}
+
+/** Text that a session wrote for a person: links live behind the buttons, and a leading "title:" repeats the row title. */
+function readable(text: string, title: string): string {
+  let out = text.replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (title && out.toLowerCase().startsWith(`${title.toLowerCase()}:`)) out = out.slice(title.length + 1).trim();
+  return out.replace(/^[:\s·-]+|[:\s·-]+$/g, '');
+}
+
+/** Two lines each at most; a click on the text shows all of it when something was cut. */
+function Clamped({ text, recommendation }: { text: string; recommendation: string }) {
+  const [open, setOpen] = useState(false);
+  const [cut, setCut] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || open) return;
+    const measure = () => setCut([...el.children].some((child) => child.scrollHeight > child.clientHeight + 1));
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [text, recommendation, open]);
+  if (!text && !recommendation) return null;
+  const toggle = cut || open;
+  return (
+    <div
+      ref={ref}
+      className={cx('ixs', open && 'open', toggle && 'more')}
+      role={toggle ? 'button' : undefined}
+      tabIndex={toggle ? 0 : undefined}
+      aria-expanded={toggle ? open : undefined}
+      title={toggle ? (open ? m.showLess : m.showMore) : undefined}
+      onClick={toggle ? () => setOpen((o) => !o) : undefined}
+      onKeyDown={
+        toggle
+          ? (e) => {
+              if (e.key !== 'Enter' && e.key !== ' ') return;
+              e.preventDefault();
+              setOpen((o) => !o);
+            }
+          : undefined
+      }
+    >
+      {text && <span className="ix">{text}</span>}
+      {recommendation && <span className="irc">{recommendation}</span>}
+      {toggle && <span className="mm">{open ? m.showLess : m.showMore}</span>}
+    </div>
   );
 }
