@@ -1,12 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronLeft, ChevronUp, ExternalLink, Maximize2, Monitor, Pencil, TriangleAlert } from 'lucide-react';
-import { api, ApiError } from '../api';
-import { absolute, agentLine, cx, dueLocal, hasLiveSession, humanTitle, isStalled, modelTag, routineTone, safeUrl, stateWord } from '../format';
+import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink, FileCode2, FileText, Globe, Image, Maximize2, Monitor, PackageCheck, Pencil, RotateCcw, TriangleAlert } from 'lucide-react';
+import { api, ApiError, linkHref } from '../api';
+import { absolute, agentLine, cx, dayLabel, dueLocal, hasLiveSession, humanTitle, isClosed, isStalled, modelTag, relative, routineTone, safeUrl, stateWord } from '../format';
 import { m } from '../messages';
 import { go, href, stored, useNow } from '../store';
-import type { AgentOption, Board, Card, KeyName } from '../types';
+import type { AgentOption, Board, Card, CardLink, HistoryEntry, KeyName } from '../types';
 import { Ago } from './Ago';
-import { Composer } from './Composer';
+import { InlineBox } from './Inbox';
 import { RoutineLine } from './RoutineLine';
 import { TerminalView } from './TerminalView';
 
@@ -91,43 +91,37 @@ export function OpenCard({ card: c, cards, boards, agents, phone, compact, touch
     window.clearTimeout(answeredTimer.current);
     answeredTimer.current = window.setTimeout(() => setAnswered(null), 1800);
   };
+  // A file dropped or pasted on the terminal: saved next to the session, its path typed in the pane.
+  const upload = async (files: File[]) => {
+    for (const file of files) {
+      toast(m.uploading(file.name || 'archivo'));
+      try {
+        await api.upload(c.id, file);
+        toast(m.uploaded);
+        claimRef.current?.();
+      } catch (err) {
+        const status = err instanceof ApiError ? err.status : 0;
+        if (status === 401) return;
+        toast(status === 413 ? m.uploadTooBig : status === 409 ? m.uploadGone : m.uploadFailed);
+        return;
+      }
+    }
+  };
 
   const resultUrl = safeUrl(c.resultUrl);
-  // With a terminal: the terminal and its composer on the left, everything attached to the session
-  // on the right (most urgent first). In a narrow window and on the phone the right side folds
-  // into one row under the composer.
+  // The terminal on the left, everything attached to the session on the right (the question first).
+  // In a narrow window and on the phone the right side folds into one row under the terminal.
   const wide = !phone && !compact;
   const asking = !!c.question || answered !== null;
   const question = asking ? <QuestionBox card={c} answered={answered} toast={toast} upsert={upsert} onAnswered={onAnswered} /> : null;
   const details = <Panel card={c} cards={cards} board={board} agents={agents} patch={patch} onMove={onMove} />;
-  const attached = (
+  const attached = (folded: boolean) => (
     <>
       {question}
-      {(routineTone(c) || resultUrl) && (
-        <div className="sec res">
-          <div className="lab">{m.result}</div>
-          <RoutineLine card={c} />
-          {resultUrl && (
-            <a className="btn sm result" href={resultUrl} target="_blank" rel="noreferrer">
-              {m.todayResult}
-              <ExternalLink size={14} />
-            </a>
-          )}
-          {/* a routine that lives in this session: what it is, next to how its last run went */}
-          {routineTone(c) && (
-            <dl className="facts">
-              {c.cadence && (
-                <>
-                  <dt>{m.cadence}</dt>
-                  <dd>{c.cadence}</dd>
-                </>
-              )}
-              <Due dueAt={c.dueAt} />
-            </dl>
-          )}
-        </div>
-      )}
-      <div className="sec quiet">{details}</div>
+      <DeliveryBox card={c} board={board} touch={touch} toast={toast} upsert={upsert} />
+      <LinksBox card={c} />
+      {c.kind === 'routine' && <HistoryBox card={c} resultUrl={resultUrl} />}
+      {folded ? <DetailsFold>{details}</DetailsFold> : <div className="sec quiet">{details}</div>}
     </>
   );
   // The header tag: bring the question into view and put the cursor in its answer field.
@@ -139,10 +133,11 @@ export function OpenCard({ card: c, cards, boards, agents, phone, compact, touch
       box?.querySelector<HTMLInputElement>('input')?.focus();
     });
   };
+  const delivered = deliveryState(c, board) === 'review';
 
   return (
     <div className="open" ref={rootRef}>
-      <Header backHref={backHref} title={c.title} human={humanTitle(c)} need={routineTone(c) ? (`r-${routineTone(c)}` as const) : c.need} tag={phone ? '' : tag} onAsk={hasTerminal && c.question ? toQuestion : undefined}>
+      <Header backHref={backHref} title={c.customer?.name || c.title} human={c.customer ? '' : humanTitle(c)} need={routineTone(c) ? (`r-${routineTone(c)}` as const) : c.need} tag={phone ? '' : tag} onAsk={hasTerminal && c.question ? toQuestion : undefined}>
         {hasTerminal && (
           <button className={cx('fitb', !phone && compact && 'ico')} title={fit ? m.fitOff : m.fitOn} aria-label={fit ? m.fitOff : m.fitOn} onClick={toggleFit}>
             {fit ? <Monitor size={17} /> : <Maximize2 size={17} />}
@@ -150,14 +145,14 @@ export function OpenCard({ card: c, cards, boards, agents, phone, compact, touch
           </button>
         )}
       </Header>
-      <div className={cx('ob', hasTerminal && wide && 'side', !phone && compact && hasTerminal && 'stack')}>
+      <div className={cx('ob', wide && c.kind !== 'note' && 'side', !phone && compact && hasTerminal && 'stack')}>
         <div className={cx('om', hasTerminal && 'live')}>
-          {!hasTerminal && question}
+          {!hasTerminal && c.kind === 'note' && question}
           {hasTerminal ? (
             <>
-              <TerminalView key={`${c.sessionId ?? ''}:${fit ? 1 : 0}`} cardId={c.id} title={c.title} touch={touch} fitHeight={!phone} fit={fit} fontSize={phone ? 13 : 14} claimRef={claimRef} hint={hint} onHintOk={() => setHintOff(true)} />
-              <div className="dock">
-                {phone && (
+              <TerminalView key={`${c.sessionId ?? ''}:${fit ? 1 : 0}`} cardId={c.id} title={c.title} touch={touch} fitHeight={!phone} fit={fit} fontSize={phone ? 13 : 14} claimRef={claimRef} hint={hint} onHintOk={() => setHintOff(true)} onFiles={(files) => void upload(files)} toast={toast} />
+              {phone && (
+                <div className="dock">
                   <div className="keys" role="group" aria-label={m.terminalKeys}>
                     {m.keys.map(([label, key, name]) => (
                       <button key={key} aria-label={name} onClick={() => void sendKey(key)}>
@@ -165,9 +160,8 @@ export function OpenCard({ card: c, cards, boards, agents, phone, compact, touch
                       </button>
                     ))}
                   </div>
-                )}
-                <Composer cardId={c.id} title={humanTitle(c) || c.title} touch={touch} toast={toast} onFocus={() => claimRef.current?.()} />
-              </div>
+                </div>
+              )}
             </>
           ) : c.kind === 'note' ? (
             <div className="note">
@@ -234,16 +228,18 @@ export function OpenCard({ card: c, cards, boards, agents, phone, compact, touch
             </div>
           )}
         </div>
-        {!hasTerminal ? (
+        {c.kind === 'note' ? (
           <aside className="oi">{details}</aside>
-        ) : wide ? (
-          <aside className="oi rich">{attached}</aside>
+        ) : wide || !hasTerminal ? (
+          <aside className="oi rich">{attached(true)}</aside>
         ) : (
-          <div className={cx('odet', c.question && 'asks')}>
+          <div className={cx('odet', c.question && 'asks', !c.question && delivered && 'dlv')}>
             {/* the answer just given stays for a moment where the question was */}
             {!c.question && answered !== null && !openDetails && question}
             {c.question ? (
               <AskRow card={c} open={openDetails} onToggle={() => setOpenDetails((d) => !d)} toast={toast} upsert={upsert} onAnswered={onAnswered} />
+            ) : delivered && c.delivery ? (
+              <DeliveryRow card={c} open={openDetails} onToggle={() => setOpenDetails((d) => !d)} />
             ) : (
               <button className="osum" aria-expanded={openDetails} onClick={() => setOpenDetails((d) => !d)}>
                 <span className="l">
@@ -253,7 +249,7 @@ export function OpenCard({ card: c, cards, boards, agents, phone, compact, touch
                 {openDetails ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
               </button>
             )}
-            {openDetails && <aside className="oi rich">{attached}</aside>}
+            {openDetails && <aside className="oi rich">{attached(false)}</aside>}
           </div>
         )}
       </div>
@@ -335,13 +331,14 @@ function Panel({ card: c, cards, board, agents, patch, onMove }: PanelProps) {
   const line = agentLine(c, agents);
   const requester = c.requestedBy ? cards.find((x) => x.id === c.requestedBy) : undefined;
   const pct = typeof c.contextPct === 'number' ? Math.max(0, Math.min(100, Math.round(c.contextPct))) : null;
-  const status = c.need ? c.needReason || m.need[c.need] : isStalled(c) ? m.stalled(c.stalledMinutes!) : '';
+  const now = useNow();
+  const status = c.need ? c.needReason || m.need[c.need] : c.quiet ? (c.quiet.reason === 'gone' ? m.quietGone : m.quietSince(relative(c.quiet.since, now))) : isStalled(c) ? m.stalled(c.stalledMinutes!) : '';
   return (
     <>
       {status && (
         <>
           <div className="lab">{m.status}</div>
-          <div className={cx('v', c.need ? `why-${c.need}` : 'why-stalled')}>{status}</div>
+          <div className={cx('v', c.need === 'stuck' ? 'why-stuck' : 'why-ask')}>{status}</div>
         </>
       )}
       {c.kind !== 'note' && (
@@ -357,7 +354,7 @@ function Panel({ card: c, cards, board, agents, patch, onMove }: PanelProps) {
         <>
           <div className="lab">{m.stage}</div>
           <div className="v">
-            <select className="sel" value={c.column} aria-label={m.stage} onChange={(e) => onMove(c.id, Number(e.target.value))}>
+            <select className="sel" value={c.column} aria-label={m.stage} disabled={!!board.derived} onChange={(e) => onMove(c.id, Number(e.target.value))}>
               {board.columns.map((name, i) => (
                 <option key={i} value={i}>
                   {name}
@@ -639,6 +636,247 @@ function AskRow({ card: c, open, onToggle, toast, upsert, onAnswered }: { card: 
         <span>{m.details}</span>
         {open ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
       </button>
+    </div>
+  );
+}
+
+// ---------- iteration 6: delivery, files and links, history ----------
+
+/** Where the card's delivery stands: waiting for the owner, closed, or a previous one (the card went back to work). */
+function deliveryState(c: Card, board: Board | undefined): 'closed' | 'review' | 'previous' | null {
+  if (isClosed(c, board)) return 'closed';
+  if (!c.delivery) return null;
+  return board?.reviewColumn === undefined || c.column === board.reviewColumn ? 'review' : 'previous';
+}
+
+interface DeliveryProps {
+  card: Card;
+  board: Board | undefined;
+  touch: boolean;
+  toast: (t: string) => void;
+  upsert: (c: Card) => void;
+}
+
+function DeliveryBox({ card: c, board, touch, toast, upsert }: DeliveryProps) {
+  const [missing, setMissing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const state = deliveryState(c, board);
+  if (!state) return null;
+  const d = c.delivery;
+  const open = d?.result ? linkHref(c.id, d.result) : null;
+  const run = async (action: () => Promise<Card>, done?: string) => {
+    setBusy(true);
+    try {
+      upsert(await action());
+      if (done) toast(done);
+      return true;
+    } catch (err) {
+      if (!(err instanceof ApiError && err.status === 401)) toast(m.actionFailed);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  const canClose = board?.closedColumn !== undefined;
+  return (
+    <div className={cx('sec dlv', `d-${state}`)}>
+      <div className="lab">{state === 'previous' ? m.previousDelivery : m.delivery}</div>
+      {state === 'closed' && <div className="closed">{m.closedOn(c.closedAt ? absoluteDay(c.closedAt) : board?.columns[c.column] ?? '')}</div>}
+      {d && (
+        <div className="why">
+          <PackageCheck size={14} aria-hidden="true" />
+          <span>{d.reason}</span>
+        </div>
+      )}
+      {d?.at && state !== 'closed' && (
+        <div className="when">
+          <Ago at={d.at} />
+        </div>
+      )}
+      <div className="acts">
+        {open && (
+          <a className={cx('btn sm', state === 'review' && 'p')} href={open} target="_blank" rel="noreferrer">
+            {m.openDelivery}
+            <ExternalLink size={13} />
+          </a>
+        )}
+        {state === 'review' && canClose && (
+          <>
+            <button className="btn sm" disabled={busy} onClick={() => void run(() => api.close(c.id))}>
+              {m.close}
+            </button>
+            <button className={cx('btn sm', missing && 'on')} aria-expanded={missing} disabled={busy} onClick={() => setMissing((x) => !x)}>
+              {m.missing}
+            </button>
+          </>
+        )}
+        {state === 'closed' && (
+          <button className="btn sm" disabled={busy} onClick={() => void run(() => api.reopen(c.id))}>
+            <RotateCcw size={14} />
+            {m.reopen}
+          </button>
+        )}
+      </div>
+      {missing && state === 'review' && (
+        <InlineBox
+          touch={touch}
+          placeholder={m.missingPlaceholder}
+          onCancel={() => setMissing(false)}
+          onSend={async (text) => {
+            const ok = await run(() => api.missing(c.id, text), m.missingSent);
+            if (ok) setMissing(false);
+            return ok;
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+const absoluteDay = (iso: string) => {
+  const t = Date.parse(iso);
+  return Number.isNaN(t) ? '' : new Date(t).toLocaleDateString('es-MX', { day: 'numeric', month: 'short', year: 'numeric' }).replace('.', '');
+};
+
+/** The folded right side while a delivery waits: its reason and the way to open it. */
+function DeliveryRow({ card: c, open, onToggle }: { card: Card; open: boolean; onToggle: () => void }) {
+  const url = c.delivery?.result ? linkHref(c.id, c.delivery.result) : null;
+  return (
+    <div className="osum ask dl">
+      <button className="oq" aria-expanded={open} onClick={onToggle}>
+        <span className="ql">{m.delivery}</span>
+        {!open && <span className="qt">{c.delivery?.reason}</span>}
+      </button>
+      {!open && url && (
+        <a className="btn sm yn" href={url} target="_blank" rel="noreferrer">
+          {m.open}
+        </a>
+      )}
+      <button className="more" aria-expanded={open} aria-label={m.details} title={m.details} onClick={onToggle}>
+        <span>{m.details}</span>
+        {open ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+      </button>
+    </div>
+  );
+}
+
+const LINKS_SHOWN = 5;
+
+function linkIcon(url: string) {
+  const ext = /\.([a-z0-9]+)(?:[?#].*)?$/i.exec(url)?.[1]?.toLowerCase() ?? '';
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext)) return Image;
+  if (['pdf', 'md', 'txt'].includes(ext)) return FileText;
+  if (ext === 'html' && url.startsWith('/')) return FileCode2;
+  return Globe;
+}
+
+/** Where a link lives, in a word: the site, or the kind of file. */
+function linkWhere(url: string): string {
+  if (url.startsWith('/')) return (/\.([a-z0-9]+)$/i.exec(url)?.[1] ?? '').toUpperCase();
+  try {
+    return new URL(url).host.replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+}
+
+function LinksBox({ card: c }: { card: Card }) {
+  const [all, setAll] = useState(false);
+  const links = (c.links ?? []).filter((l) => linkHref(c.id, l.url)).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  if (!links.length) return null;
+  const shown = all ? links : links.slice(0, LINKS_SHOWN);
+  return (
+    <div className="sec links">
+      <div className="lab">{m.links}</div>
+      <ul>
+        {shown.map((l: CardLink) => {
+          const Icon = linkIcon(l.url);
+          const where = linkWhere(l.url);
+          return (
+            <li key={l.url}>
+              <a href={linkHref(c.id, l.url)!} target="_blank" rel="noreferrer" title={l.title}>
+                <Icon size={16} aria-hidden="true" />
+                <span className="t">{l.title || where}</span>
+                <span className="s">
+                  {where}
+                  {where && l.at && ' · '}
+                  <Ago at={l.at} />
+                </span>
+              </a>
+            </li>
+          );
+        })}
+      </ul>
+      {links.length > LINKS_SHOWN && (
+        <button className="linkb more" onClick={() => setAll((x) => !x)}>
+          {all ? m.linksLess : m.linksAll(links.length)}
+        </button>
+      )}
+    </div>
+  );
+}
+
+const historyTone = (h: HistoryEntry) => (h.status === 'ok' ? 'ok' : h.status === 'needs' ? 'needs' : 'bad');
+
+/** One row per day the routine ran (or should have): the day, how it went, what it said, its result. */
+function HistoryBox({ card: c, resultUrl }: { card: Card; resultUrl: string | null }) {
+  const now = useNow();
+  const history = c.history ?? [];
+  return (
+    <div className="sec res hist">
+      <div className="lab">{history.length ? m.history : m.result}</div>
+      {(c.runningSince || !history.length) && <RoutineLine card={c} />}
+      {!history.length && resultUrl && (
+        <a className="btn sm result" href={resultUrl} target="_blank" rel="noreferrer">
+          {m.todayResult}
+          <ExternalLink size={14} />
+        </a>
+      )}
+      {history.length > 0 && (
+        <ul>
+          {history.map((h) => {
+            const url = h.result ? linkHref(c.id, h.result) : null;
+            const text = h.summary || m.historyStatus[h.status] || '';
+            return (
+              <li key={h.date}>
+                <span className={cx('dot', `r-${historyTone(h)}`)} title={m.historyStatus[h.status]} />
+                <span className="d">{dayLabel(h.date, now)}</span>
+                <span className="t">{text}</span>
+                {url && (
+                  <a href={url} target="_blank" rel="noreferrer" aria-label={m.viewResult} title={m.viewResult}>
+                    <ExternalLink size={14} />
+                  </a>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {(c.cadence || c.dueAt) && (
+        <dl className="facts">
+          {c.cadence && (
+            <>
+              <dt>{m.cadence}</dt>
+              <dd>{c.cadence}</dd>
+            </>
+          )}
+          <Due dueAt={c.dueAt} />
+        </dl>
+      )}
+    </div>
+  );
+}
+
+/** Stage, context, what it touches, agent: there when wanted, folded by default. */
+function DetailsFold({ children }: { children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="sec fold">
+      <button className="tg" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        {open ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+        {m.details}
+      </button>
+      {open && <div className="quiet">{children}</div>}
     </div>
   );
 }

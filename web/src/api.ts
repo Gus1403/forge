@@ -44,12 +44,12 @@ async function call(path: string, init: RequestInit): Promise<Response> {
   return res;
 }
 
-async function request<T>(method: string, path: string, body?: unknown, raw?: Blob): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, raw?: { blob: Blob; headers: Record<string, string> }): Promise<T> {
   const init: RequestInit = { method, credentials: 'same-origin' };
   const cardId = path.match(/^\/api\/cards\/([^/]+)/)?.[1];
   if (raw) {
-    init.body = raw;
-    init.headers = { 'Content-Type': raw.type || 'audio/webm' };
+    init.body = raw.blob;
+    init.headers = { 'Content-Type': raw.blob.type || 'application/octet-stream', ...raw.headers };
   } else if (body !== undefined) {
     init.body = JSON.stringify(body);
     init.headers = { 'Content-Type': 'application/json' };
@@ -67,10 +67,23 @@ async function request<T>(method: string, path: string, body?: unknown, raw?: Bl
   }
   if (!res.ok) throw new ApiError(res.status);
   if (res.status === 204) return undefined as T;
-  return (await res.json()) as T;
+  // some actions answer with an empty body
+  const text = await res.text();
+  return (text ? JSON.parse(text) : undefined) as T;
 }
 
 const card = (id: string) => `/api/cards/${encodeURIComponent(id)}`;
+const inbox = (id: string) => `/api/inbox/${encodeURIComponent(id)}`;
+
+/** A link a session made: an https URL as it is, an absolute path through the card's file endpoint. */
+export function linkHref(cardId: string, url: string): string | null {
+  if (url.startsWith('/')) return `${card(cardId)}/file?path=${encodeURIComponent(url)}`;
+  try {
+    return ['http:', 'https:'].includes(new URL(url).protocol) ? url : null;
+  } catch {
+    return null;
+  }
+}
 
 export const api = {
   state: async () => { const state = await request<State>('GET', '/api/state'); rememberSessions(state); return state; },
@@ -82,13 +95,22 @@ export const api = {
   send: (id: string, text: string) => request<{ ok: true }>('POST', `${card(id)}/send`, { text }),
   key: (id: string, key: KeyName) => request<{ ok: true }>('POST', `${card(id)}/key`, { key }),
   answer: (id: string, questionId: string, text: string, affirm = false) => request<Card>('POST', `${card(id)}/answer`, { questionId, text, affirm }),
+  close: (id: string) => request<Card>('POST', `${card(id)}/close`),
+  reopen: (id: string) => request<Card>('POST', `${card(id)}/reopen`),
+  missing: (id: string, text: string) => request<Card>('POST', `${card(id)}/missing`, { text }),
+  nudge: (id: string) => request<Card>('POST', `${card(id)}/nudge`),
+  /** Saves the file next to the session and types its path into the pane (no Enter). */
+  upload: (id: string, file: File) =>
+    request<{ path: string }>('POST', `${card(id)}/upload`, undefined, { blob: file, headers: { 'X-Filename': encodeURIComponent(file.name || 'archivo') } }),
+  answerExternal: (id: string, text: string) => request<unknown>('POST', `${inbox(id)}/answer`, { text }),
+  dismiss: (id: string) => request<unknown>('POST', `${inbox(id)}/dismiss`),
+  dismissMany: (ids: string[]) => request<unknown>('POST', '/api/inbox/dismiss', { ids }),
   createSession: (body: { name: string; task: string; agent: string; model: string; account: string; board: string; fromNote?: string }) =>
     request<Card>('POST', '/api/sessions', body),
   pushKey: () => request<{ publicKey: string }>('GET', '/api/push/key'),
   pushSubscribe: (subscription: PushSubscriptionJSON) => request<void>('POST', '/api/push/subscribe', subscription),
   pushUnsubscribe: (endpoint: string) => request<void>('POST', '/api/push/unsubscribe', { endpoint }),
   pushTest: () => request<void>('POST', '/api/push/test'),
-  transcribe: (audio: Blob) => request<{ text: string }>('POST', '/api/transcribe', undefined, audio),
 };
 
 /**

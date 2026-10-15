@@ -1,5 +1,5 @@
 import { m } from './messages';
-import type { AgentOption, Card } from './types';
+import type { AgentOption, Board, Card } from './types';
 
 /** "claude-opus-5-5" -> "Opus 5.5", "gpt-6-sol" -> "GPT-6 Sol". Labels that are already readable pass through. */
 export function modelName(model: string | null): string {
@@ -40,6 +40,8 @@ export function cx(...parts: (string | false | null | undefined)[]): string {
 }
 
 // ---------- time ----------
+const clockTime = (d: Date) => d.toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+
 /** "ahora", "hace 2 min", "hace 3 h", "ayer", "hace 4 días". */
 export function relative(iso: string | null | undefined, now: number): string {
   const t = iso ? Date.parse(iso) : NaN;
@@ -52,6 +54,41 @@ export function relative(iso: string | null | undefined, now: number): string {
   return m.ago.days(Math.floor(s / 86400));
 }
 
+/** "hace 3 h" for the last two days, then the date ("12 oct"). */
+export function since(iso: string | null | undefined, now: number): string {
+  const t = iso ? Date.parse(iso) : NaN;
+  if (Number.isNaN(t)) return '';
+  if (now - t < 172800000) return relative(iso, now);
+  return shortDate(new Date(t), now);
+}
+
+function shortDate(d: Date, now: number): string {
+  const sameYear = d.getFullYear() === new Date(now).getFullYear();
+  return d.toLocaleDateString('es-MX', { day: 'numeric', month: 'short', ...(sameYear ? {} : { year: 'numeric' }) }).replace('.', '');
+}
+
+/** When a chat message arrived: "10:42" today, "ayer 18:20", then the date. */
+export function chatTime(iso: string, now: number): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const day = (t: number) => new Date(t).toDateString();
+  if (day(d.getTime()) === day(now)) return clockTime(d);
+  if (day(d.getTime()) === day(now - 86400000)) return `${m.ago.yesterday} ${clockTime(d)}`;
+  return shortDate(d, now);
+}
+
+/** A routine's local day ("2026-10-15") as "Hoy", "Ayer" or "lun 13 oct". */
+export function dayLabel(date: string, now: number): string {
+  const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!ymd) return date;
+  const d = new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]));
+  const day = (t: number) => new Date(t).toDateString();
+  if (day(d.getTime()) === day(now)) return m.today;
+  if (day(d.getTime()) === day(now - 86400000)) return m.yesterday;
+  const part = (o: Intl.DateTimeFormatOptions) => d.toLocaleDateString('es-MX', o).replace('.', '');
+  return `${part({ weekday: 'short' })} ${d.getDate()} ${part({ month: 'short' })}`;
+}
+
 export function absolute(iso: string | null | undefined): string {
   const t = iso ? Date.parse(iso) : NaN;
   if (Number.isNaN(t)) return '';
@@ -61,6 +98,7 @@ export function absolute(iso: string | null | undefined): string {
 // ---------- card state, order, search ----------
 export const hasLiveSession = (c: Card) => !!c.session && c.agentState !== 'gone';
 export const isStalled = (c: Card) => typeof c.stalledMinutes === 'number';
+export const isClosed = (c: Card, board: Board | undefined) => board?.closedColumn !== undefined && c.column === board.closedColumn;
 
 /**
  * What the owner calls a session: what it works on, or the title its agent gave the terminal. ""
@@ -79,22 +117,28 @@ export function stateWord(c: Card): string {
 }
 
 const LIVE_MS = 120000;
+const asks = (c: Card) => !!c.question || c.need === 'ask';
 /**
- * Cards that need the owner (questions and closed programs before finished work), then stalled ones, then the most recently active. Sessions active in
- * the last two minutes count as equally recent (by name), so a busy column does not reshuffle on
- * every snapshot.
+ * Cards with a question first, the one waiting longest on top; then the most recently active.
+ * Sessions active in the last two minutes count as equally recent (by name), so a busy column does
+ * not reshuffle on every snapshot.
  */
 export function sortCards(cards: Card[], now: number): Card[] {
-  // a finished card needs a look, not an answer: after the ones that are waiting for one
-  const rank = (c: Card) => (c.need ? (c.need === 'done' ? 1 : 0) : isStalled(c) ? 2 : 3);
+  const asked = (c: Card) => {
+    const t = Date.parse(c.question?.askedAt ?? c.updatedAt);
+    return Number.isNaN(t) ? Infinity : t;
+  };
   const at = (c: Card) => {
-    const t = c.activityAt ? Date.parse(c.activityAt) : NaN;
+    // a customer's activity is the chat, not the session
+    const iso = c.customer?.lastAt ?? c.activityAt;
+    const t = iso ? Date.parse(iso) : NaN;
     if (Number.isNaN(t)) return -Infinity;
     return t >= now - LIVE_MS ? Infinity : t;
   };
   return cards.slice().sort((a, b) => {
-    const r = rank(a) - rank(b);
-    if (r) return r;
+    const qa = asks(a);
+    if (qa !== asks(b)) return qa ? -1 : 1;
+    if (qa && asked(a) !== asked(b)) return asked(a) - asked(b);
     const ta = at(a);
     const tb = at(b);
     if (ta !== tb) return tb > ta ? 1 : -1;
@@ -142,7 +186,6 @@ export function safeUrl(url: string | undefined): string | null {
 // ---------- daily routines (docs/ref-api.md, "Iteration 4") ----------
 export type RoutineTone = 'ok' | 'needs' | 'bad' | 'run' | 'none';
 
-const clockTime = (d: Date) => d.toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const overran = (c: Card) => !!c.runningSince && c.lastStatus === 'failed' && c.need === 'stuck';
 
 /** How the last run went, as a color; null for other cards and for a server that does not report runs yet. */

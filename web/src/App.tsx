@@ -1,15 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
 import { cx } from './format';
 import { m } from './messages';
-import { go, href, useForja, useMedia, useNeedNotifications, useRoute, useToast, useVisibleHeight } from './store';
+import { go, href, inboxCount, useForja, useMedia, useNeedNotifications, useRoute, useToast, useVisibleHeight } from './store';
 import { BoardView, InstallHint } from './components/Board';
+import { InboxList } from './components/Inbox';
 import { OpenCard } from './components/OpenCard';
 import { NewSession } from './components/NewSession';
 
 export function App() {
   const { toast, show } = useToast();
   const forja = useForja(show);
-  const { state, cards, phase, offline, options } = forja;
+  const { state, cards, inbox, phase, offline, options } = forja;
   const route = useRoute();
   const phone = useMedia('(max-width: 699px)');
   const touch = useMedia('(pointer: coarse)') || phone;
@@ -19,30 +20,37 @@ export function App() {
 
   const boards = state?.boards ?? [];
   const [lastBoard, setLastBoard] = useState<string | null>(null);
+  // Where "back" goes from a card: the list it was opened from (Para ti until a board is visited).
+  const [fromInbox, setFromInbox] = useState(true);
   const openCard = route.name === 'card' ? cards.find((c) => c.id === route.id) : undefined;
   useEffect(() => {
-    if (route.name === 'board' && route.board) setLastBoard(route.board);
+    if (route.name === 'board') {
+      setLastBoard(route.board);
+      setFromInbox(false);
+    } else if (route.name === 'inbox') setFromInbox(true);
     else if (openCard) setLastBoard(openCard.board);
   }, [route, openCard]);
   const boardId = (route.name === 'board' && route.board) || lastBoard;
   const board = boards.find((b) => b.id === boardId) ?? boards[0];
+  const listHref = fromInbox ? href.inbox : href.board(board?.id ?? null);
 
-  const needing = useMemo(() => cards.filter((c) => c.need), [cards]);
+  const waiting = useMemo(() => inboxCount(inbox), [inbox]);
   const toolName = state?.tool.name ?? '';
   useEffect(() => {
-    if (toolName) document.title = needing.length ? `(${needing.length}) ${toolName}` : toolName;
-  }, [needing.length, toolName]);
+    if (toolName) document.title = waiting ? `(${waiting}) ${toolName}` : toolName;
+  }, [waiting, toolName]);
   useNeedNotifications(cards, phase === 'ready');
 
+  const onList = route.name === 'board' || route.name === 'inbox';
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || route.name === 'board' || e.defaultPrevented) return;
+      if (e.key !== 'Escape' || onList || e.defaultPrevented) return;
       if ((e.target as HTMLElement | null)?.closest?.('.xterm')) return;
-      go(href.board(board?.id ?? null));
+      go(listHref);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [route.name, board?.id]);
+  }, [onList, listHref]);
 
   let body;
   if (phase === 'unauthorized') {
@@ -72,15 +80,20 @@ export function App() {
     body = (
       <>
         <BoardView
-          hidden={route.name !== 'board'}
+          hidden={!onList}
           state={state}
           cards={cards}
-          needing={needing}
+          waiting={waiting}
           board={board}
+          inbox={route.name === 'inbox' || (route.name !== 'board' && fromInbox)}
           agents={options?.agents ?? []}
           phone={phone}
           onMove={forja.moveCard}
-        />
+          toast={show}
+          upsert={forja.upsert}
+        >
+          <InboxList inbox={inbox} cards={cards} touch={touch} hide={forja.hideInbox} toast={show} upsert={forja.upsert} />
+        </BoardView>
         {route.name === 'card' && (
           <OpenCard
             key={route.id}
@@ -91,7 +104,7 @@ export function App() {
             phone={phone}
             compact={compact}
             touch={touch}
-            backHref={href.board(openCard?.board ?? board.id)}
+            backHref={listHref}
             toast={show}
             upsert={forja.upsert}
             onMove={forja.moveCard}
@@ -105,7 +118,7 @@ export function App() {
             boards={boards}
             defaultBoard={board.id}
             note={route.note ? cards.find((c) => c.id === route.note && c.kind === 'note') : undefined}
-            backHref={href.board(board.id)}
+            backHref={listHref}
             toast={show}
             upsert={forja.upsert}
           />
@@ -122,7 +135,7 @@ export function App() {
         </div>
       )}
       {body}
-      {route.name === 'board' && phase === 'ready' && state && board && <InstallHint name={state.tool.name} />}
+      {onList && phase === 'ready' && state && board && <InstallHint name={state.tool.name} />}
       <div className={cx('toast', toast && 'show')} role="status" aria-live="polite">
         {toast?.text}
       </div>
@@ -137,11 +150,6 @@ function Skeleton({ phone }: { phone: boolean }) {
         <span className="sk" style={{ width: 24, height: 24 }} />
         <span className="sk" style={{ width: 110, height: 18 }} />
         <span className="sk" style={{ width: 90, height: 18 }} />
-      </div>
-      <div className="need">
-        <span className="sk" style={{ width: 96, height: 14 }} />
-        <span className="sk" style={{ width: 190, height: 32, borderRadius: 16 }} />
-        {!phone && <span className="sk" style={{ width: 170, height: 32, borderRadius: 16 }} />}
       </div>
       <div className="scroll">
         <div className={phone ? 'plist' : 'cols'} style={phone ? undefined : { gridTemplateColumns: 'repeat(4,minmax(0,1fr))' }}>

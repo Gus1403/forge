@@ -1,5 +1,6 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
+import { Paperclip, Upload } from 'lucide-react';
 import { m } from '../messages';
 import { sessionIdFor } from '../api';
 
@@ -64,6 +65,59 @@ interface Props {
   /** One-time note about fit mode, shown as a bar above the screen; `onHintOk` dismisses it. */
   hint?: boolean;
   onHintOk?: () => void;
+  /** Files dropped, pasted or picked for the terminal (docs/ref-api.md, "Iteration 6", upload). */
+  onFiles?: (files: File[]) => void;
+  /** Short notices from the terminal ("Copiado"). */
+  toast?: (text: string) => void;
+}
+
+const hasFiles = (dt: DataTransfer | null) => !!dt && Array.from(dt.types).includes('Files');
+const pad = (n: number) => String(n).padStart(2, '0');
+
+/** A pasted image has no real name (browsers call every one "image.png"): name it by the moment it was pasted, like a screenshot. */
+function pastedName(file: File, i: number, at: Date): File {
+  if (!file.type.startsWith('image/')) return file;
+  const ext = (file.type.split('/')[1] || 'png').replace('jpeg', 'jpg').replace(/[^a-z0-9]/g, '') || 'png';
+  const stamp = `${at.getFullYear()}${pad(at.getMonth() + 1)}${pad(at.getDate())}-${pad(at.getHours())}${pad(at.getMinutes())}${pad(at.getSeconds())}`;
+  return new File([file], `pegado-${stamp}${i ? `-${i + 1}` : ''}.${ext}`, { type: file.type, lastModified: file.lastModified });
+}
+
+/** OSC 52 carries base64 of UTF-8 bytes. */
+function decodeBase64Utf8(b64: string): string | null {
+  try {
+    const raw = atob(b64);
+    const bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    return new TextDecoder().decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+/** Writes to the system clipboard; true when it landed. */
+async function writeClipboard(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // older browsers, or a page without clipboard permission: the selection-and-copy fallback
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none';
+    const active = document.activeElement as HTMLElement | null;
+    document.body.appendChild(area);
+    area.select();
+    let ok = false;
+    try {
+      ok = document.execCommand('copy');
+    } catch {
+      ok = false;
+    }
+    area.remove();
+    active?.focus?.();
+    return ok;
+  }
 }
 
 /**
@@ -79,13 +133,43 @@ interface Props {
  * server answers with another size, another screen sizes the window: that size is shown as it is
  * (never under 10 px, the box scrolls sideways) with a bar that offers to take the window back.
  */
-export function TerminalView({ cardId, title, touch, fitHeight, fit: fitMode, fontSize, claimRef, hint, onHintOk }: Props) {
+export function TerminalView({ cardId, title, touch, fitHeight, fit: fitMode, fontSize, claimRef, hint, onHintOk, onFiles, toast }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
   const [conn, setConn] = useState<Conn>('connecting');
   const [held, setHeld] = useState(false);
+  const [dropping, setDropping] = useState(false);
   const takeRef = useRef<() => void>(() => {});
+  const filesRef = useRef(onFiles);
+  filesRef.current = onFiles;
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
+  const pickRef = useRef<HTMLInputElement>(null);
   const hug = !fitMode && fitHeight;
+
+  // xterm takes every paste for itself: a pasted file is caught on the way down (capture phase),
+  // text keeps going to the terminal as before.
+  useEffect(() => {
+    const box = boxRef.current;
+    if (!box) return;
+    const onPaste = (e: ClipboardEvent) => {
+      const files = Array.from(e.clipboardData?.files ?? []);
+      if (!files.length || !filesRef.current) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const at = new Date();
+      filesRef.current(files.map((f, i) => pastedName(f, i, at)));
+    };
+    box.addEventListener('paste', onPaste, true);
+    return () => box.removeEventListener('paste', onPaste, true);
+  }, []);
+  const onDrag = (e: React.DragEvent) => {
+    if (!onFiles || !hasFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    if (!dropping) setDropping(true);
+  };
 
   // A layout effect: the socket opens in the commit that mounts the card, before the first paint.
   useLayoutEffect(() => {
@@ -333,6 +417,9 @@ export function TerminalView({ cardId, title, touch, fitHeight, fit: fitMode, fo
       lineHeight: fitMode ? 1 : 1.2,
       cursorBlink: !touch,
       disableStdin: touch,
+      // tmux owns the mouse (mouse on); Shift+drag, and Option+drag on a Mac, select here instead
+      macOptionClickForcesSelection: true,
+      rightClickSelectsWord: false,
       theme: {
         background: '#1c1c1e',
         foreground: '#e5e5e7',
@@ -352,9 +439,51 @@ export function TerminalView({ cardId, title, touch, fitHeight, fit: fitMode, fo
       },
     });
     term.open(host);
-    term.onData((data) => {
+    const input = (data: string) => {
       if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'input', data }));
+    };
+    term.onData(input);
+    const copy = (text: string) => {
+      if (!text) return;
+      void writeClipboard(text).then((ok) => ok && toastRef.current?.(m.copied));
+    };
+    // Text selected in tmux (mouse on, set-clipboard) arrives as OSC 52: it goes to the clipboard.
+    // A request to read the clipboard ("?") is ignored: the session never sees what the owner copied.
+    const osc = term.parser.registerOscHandler(52, (data) => {
+      const at = data.indexOf(';');
+      const payload = at < 0 ? '' : data.slice(at + 1);
+      if (!payload || payload === '?') return true;
+      const text = decodeBase64Utf8(payload);
+      if (text) copy(text);
+      return true;
     });
+    // Cmd/Ctrl+C copies a selection made here (and sends nothing); without one it is ^C for the session.
+    term.attachCustomKeyEventHandler((e) => {
+      if (e.type !== 'keydown' || e.altKey || e.shiftKey || !(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'c') return true;
+      if (term!.hasSelection()) {
+        e.preventDefault();
+        copy(term!.getSelection());
+        term!.clearSelection();
+        return false;
+      }
+      if (e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        input('\x03');
+        return false;
+      }
+      return true;
+    });
+    // Right click on a selection copies it (and does not reach tmux, whose right click opens a menu).
+    const onRightDown = (e: MouseEvent) => {
+      if (e.button === 2 && term?.hasSelection()) e.stopPropagation();
+    };
+    const onMenu = (e: MouseEvent) => {
+      if (!term?.hasSelection()) return;
+      e.preventDefault();
+      copy(term.getSelection());
+    };
+    wrap.addEventListener('mousedown', onRightDown, true);
+    wrap.addEventListener('contextmenu', onMenu);
     ro.observe(wrap);
     ro.observe(host); // the screen grows a frame after a resize: keep the bottom pinned
     if (hug) ro.observe(around);
@@ -419,6 +548,9 @@ export function TerminalView({ cardId, title, touch, fitHeight, fit: fitMode, fo
       window.removeEventListener('resize', onWindow);
       ro.disconnect();
       wrap.removeEventListener('scroll', onScroll);
+      wrap.removeEventListener('mousedown', onRightDown, true);
+      wrap.removeEventListener('contextmenu', onMenu);
+      osc.dispose();
       ws?.close();
       // xterm 5 keeps a pending frame/timer that reads the renderer; disposing in the same tick throws.
       const dead = term;
@@ -429,30 +561,78 @@ export function TerminalView({ cardId, title, touch, fitHeight, fit: fitMode, fo
     };
   }, [cardId, touch, fitHeight, fitMode, fontSize, claimRef, hug]);
 
+  // A paperclip in the corner: the way to send a file where nothing can be dragged (the phone).
+  const clip = onFiles ? (
+    <button type="button" className="tclip" title={m.attach} aria-label={m.attach} onClick={() => pickRef.current?.click()}>
+      <Paperclip size={16} />
+    </button>
+  ) : null;
+
   return (
-    <div className="termbox" data-fit={fitMode ? '1' : '0'} data-held={held ? '1' : '0'} data-hug={hug ? '1' : '0'}>
+    <div
+      className="termbox"
+      ref={boxRef}
+      data-fit={fitMode ? '1' : '0'}
+      data-held={held ? '1' : '0'}
+      data-hug={hug ? '1' : '0'}
+      onDragEnter={onDrag}
+      onDragOver={onDrag}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false);
+      }}
+      onDrop={(e) => {
+        if (!onFiles || !hasFiles(e.dataTransfer)) return;
+        e.preventDefault();
+        setDropping(false);
+        const files = Array.from(e.dataTransfer.files);
+        if (files.length) onFiles(files);
+      }}
+    >
       {held ? (
         <div className="tbar held" role="status">
           <p>{m.fitHeld}</p>
           <button className="btn sm" onClick={() => takeRef.current()}>
             {m.fitClaim}
           </button>
+          {clip}
+        </div>
+      ) : hint ? (
+        <div className="tbar fithint" role="note">
+          <p>{touch ? m.fitHint : m.fitHintDesk}</p>
+          <button className="btn sm" onClick={onHintOk}>
+            {m.fitHintOk}
+          </button>
+          {clip}
         </div>
       ) : (
-        hint && (
-          <div className="tbar fithint" role="note">
-            <p>{touch ? m.fitHint : m.fitHintDesk}</p>
-            <button className="btn sm" onClick={onHintOk}>
-              {m.fitHintOk}
-            </button>
-          </div>
-        )
+        clip
+      )}
+      {onFiles && (
+        <input
+          ref={pickRef}
+          type="file"
+          multiple
+          hidden
+          aria-hidden="true"
+          tabIndex={-1}
+          onChange={(e) => {
+            const files = Array.from(e.target.files ?? []);
+            e.target.value = '';
+            if (files.length) onFiles(files);
+          }}
+        />
       )}
       <div className="term" ref={wrapRef} role="group" aria-label={m.terminal(title)}>
         <div ref={hostRef} className="termhost" />
       </div>
       {conn === 'reconnecting' && <span className="tpill">{m.reconnecting}</span>}
       {conn === 'exited' && <span className="tpill end">{m.sessionEnded}</span>}
+      {dropping && (
+        <div className="tdrop" aria-hidden="true">
+          <Upload size={22} />
+          {m.dropHere}
+        </div>
+      )}
     </div>
   );
 }
