@@ -105,7 +105,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       }
       if (req.method === 'POST' && path === '/api/sessions') { json(res, 201, await createSession(board, JSON.parse((await body(req)).toString()))); return; }
       if (req.method === 'POST' && path === '/api/inbox/dismiss') { await board.dismissExternal(JSON.parse((await body(req)).toString()).ids); json(res, 200, { ok: true }); return; }
-      const inbox = path.match(/^\/api\/inbox\/(x:[^/]+)\/(answer|dismiss)$/);
+      const inbox = path.match(/^\/api\/inbox\/(x(?::|%3[Aa])[^/]+)\/(answer|dismiss)$/);
       if (req.method === 'POST' && inbox) {
         const id = decodeURIComponent(inbox[1]);
         if (inbox[2] === 'answer') { try { await board.answerExternal(id, JSON.parse((await body(req)).toString()).text); } catch (error) { if (error instanceof Error && !/item not found|text required|hook timeout/.test(error.message)) { json(res, 502, { error: error.message.split(/\r?\n/)[0] }); return; } throw error; } }
@@ -162,7 +162,9 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         }
         if (req.method === 'DELETE' && !match[2]) { await board.removeNote(id); res.writeHead(204); res.end(); return; }
         if (req.method === 'POST' && match[2]) {
-          const input = JSON.parse((await body(req)).toString());
+          // An action without fields (close, reopen, nudge) may come with an empty body.
+          const raw = (await body(req)).toString();
+          const input = raw.trim() ? JSON.parse(raw) : {};
           sessionMatches(board, id, input.sessionId);
           if (match[2] === 'answer') { if (typeof input.questionId !== 'string' || typeof input.text !== 'string' || (input.affirm !== undefined && typeof input.affirm !== 'boolean')) throw new Error('questionId and text required'); json(res, 200, await board.answer(id, input.questionId, input.text, input.affirm === true)); return; }
           if (match[2] === 'close') { json(res, 200, await board.closeCard(id)); return; }
