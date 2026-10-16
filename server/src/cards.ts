@@ -428,10 +428,12 @@ export class BoardService {
       if (typeof summary !== 'string' || summary.length > 240 || /[\u0000-\u001f\u007f\u2028\u2029]/.test(summary)) throw new Error('invalid summary');
       if (result === undefined) result = '';
       if (typeof result !== 'string' || result.length > 500) throw new Error('invalid result URL');
-      if (result) { try { if (!/^https?:$/.test(new URL(result).protocol)) throw new Error(); } catch { throw new Error('invalid result URL'); } }
+      if (result && !validManualLink(result)) throw new Error('invalid result URL');
       const need = status === 'needs' ? 'ask' : status === 'failed' ? 'stuck' : null;
       const previousStart = this.store.cards[card.id]?.lastStartedAt;
       const next = { ...card, history: this.store.cards[card.id]?.history || card.history, column: 2, need, needReason: status === 'needs' ? summary : status === 'failed' ? summary || 'Falló' : '', runningSince: null, lastRunAt: now, lastStatus: status as Card['lastStatus'], lastSummary: summary, resultUrl: result, lastStartedAt: previousStart?.slice(0, 10) === now.slice(0, 10) ? previousStart : now, updatedAt: now } as Card;
+      // A file of the day becomes a card link, so the file endpoint serves it like a delivery page.
+      if (result.startsWith('/')) addLink(next, result.split('/').at(-1)!, result, now);
       this.recordHistory(next, this.historyEntry(card, status as HistoryEntry['status'], summary, result, now));
       await this.store.set(next);
     } else throw new Error('invalid routine action');

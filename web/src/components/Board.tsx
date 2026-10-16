@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, ChevronDown, ChevronRight, ExternalLink, PackageCheck, Plus, RotateCcw, Search, Share, TriangleAlert, X } from 'lucide-react';
-import { api, ApiError } from '../api';
-import { chatTime, cx, hasLiveSession, humanTitle, isStalled, matchCard, modelTag, relative, routineTone, safeUrl, sortCards, stateWord } from '../format';
+import { api, ApiError, linkHref } from '../api';
+import { chatTime, cx, hasLiveSession, humanTitle, isStalled, matchCard, modelTag, relative, routineTone, sortCards, stateWord } from '../format';
 import { m } from '../messages';
 import { href, notifications, push, stored, useNow, usePushState } from '../store';
 import type { AgentOption, Board, Card, State } from '../types';
@@ -352,7 +352,7 @@ const CardTile = memo(function CardTile({ card: c, agents, reviewCol, dragging, 
   ) : null;
   // A routine that reports its runs is its own kind of card: name, how the last run went, the result.
   const routine = routineTone(c);
-  const resultUrl = routine ? safeUrl(c.resultUrl) : null;
+  const resultUrl = routine && c.resultUrl ? linkHref(c.id, c.resultUrl) : null;
   const hasFooter = routine ? !!c.cadence || !!resultUrl : c.kind === 'note' || !!meta || !!tag || !!c.cadence;
   // A routine that is a session (iteration 5) also says what that session is doing right now.
   const bound = !!routine && live;

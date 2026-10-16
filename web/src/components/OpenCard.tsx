@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink, FileCode2, FileText, Globe, Image, Maximize2, Monitor, PackageCheck, Pencil, RotateCcw, TriangleAlert } from 'lucide-react';
 import { api, ApiError, linkHref } from '../api';
-import { absolute, agentLine, cx, dayLabel, dueLocal, hasLiveSession, humanTitle, isClosed, isStalled, modelTag, relative, routineTone, safeUrl, stateWord } from '../format';
+import { absolute, agentLine, cx, dayLabel, dueLocal, hasLiveSession, humanTitle, isClosed, isStalled, modelTag, relative, routineTone, stateWord } from '../format';
 import { m } from '../messages';
 import { go, href, stored, useNow } from '../store';
 import type { AgentOption, Board, Card, CardLink, HistoryEntry, KeyName } from '../types';
@@ -108,7 +108,7 @@ export function OpenCard({ card: c, cards, boards, agents, phone, compact, touch
     }
   };
 
-  const resultUrl = safeUrl(c.resultUrl);
+  const resultUrl = c.resultUrl ? linkHref(c.id, c.resultUrl) : null;
   // The terminal on the left, everything attached to the session on the right (the question first).
   // In a narrow window and on the phone the right side folds into one row under the terminal.
   const wide = !phone && !compact;

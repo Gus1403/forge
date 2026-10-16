@@ -175,14 +175,6 @@ export function proposeName(task: string, prefix: string): string {
   return out ? prefix + out : '';
 }
 
-export function safeUrl(url: string | undefined): string | null {
-  try {
-    return url && ['http:', 'https:'].includes(new URL(url).protocol) ? url : null;
-  } catch {
-    return null;
-  }
-}
-
 // ---------- daily routines (docs/ref-api.md, "Iteration 4") ----------
 export type RoutineTone = 'ok' | 'needs' | 'bad' | 'run' | 'none';
 
