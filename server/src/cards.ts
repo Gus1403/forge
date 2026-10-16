@@ -222,7 +222,7 @@ export class BoardService {
       if (pane) {
         const agent = detected.get(pane.pid);
         const sameIdentity = saved?.sessionId === pane.sessionId && saved?.sessionCreated === pane.sessionCreated;
-        if (!sameIdentity) { card.question = null; this.pendingQuestions.delete(id); this.paneHints.delete(id); }
+        if (!sameIdentity) { card.question = null; card.laterQuestions = []; this.pendingQuestions.delete(id); this.paneHints.delete(id); }
         card.session = pane.session;
         card.sessionId = pane.sessionId; card.sessionCreated = pane.sessionCreated;
         card.size = { cols: pane.cols, rows: pane.rows };
@@ -357,7 +357,7 @@ export class BoardService {
     if (result !== undefined && (typeof result !== 'string' || !validManualLink(result))) throw new Error('invalid result');
     const board = this.config.boards.find(item => item.id === card.board)!;
     const at = this.clock().toISOString();
-    const next = { ...card, delivery: { reason, ...(result ? { result } : {}), at }, ...(board.reviewColumn === undefined ? {} : { column: board.reviewColumn, need: null, needReason: '', question: null, quiet: null }), updatedAt: at };
+    const next = { ...card, delivery: { reason, ...(result ? { result } : {}), at }, ...(board.reviewColumn === undefined ? {} : { column: board.reviewColumn, need: null, needReason: '', question: null, laterQuestions: [], quiet: null }), updatedAt: at };
     if (result) addLink(next, result.startsWith('/') ? result.split('/').at(-1)! : new URL(result).pathname.split('/').filter(Boolean).at(-1) || new URL(result).hostname, result, at);
     await this.store.set(next); await this.refresh(); return this.card(id)!;
   }
@@ -390,7 +390,7 @@ export class BoardService {
     if (input.need === 'stuck' && current.kind === 'session') throw new Error('invalid need');
     if (input.touches !== undefined && (!Array.isArray(input.touches) || input.touches.length > 100 || !input.touches.every(value => typeof value === 'string' && value.length <= 500))) throw new Error('invalid touches');
     const next = { ...current, ...input, column: input.column === undefined ? Math.min(current.column, board.columns.length - 1) : input.column, updatedAt: this.clock().toISOString() } as Card;
-    if (input.question === null || input.need === null && input.question === undefined) { next.question = null; this.pendingQuestions.delete(id); }
+    if (input.question === null || input.need === null && input.question === undefined) { next.question = null; next.laterQuestions = []; this.pendingQuestions.delete(id); }
     await this.store.set({ ...next, need: input.need === undefined ? this.store.cards[id]?.need || null : next.need, needReason: input.needReason === undefined ? this.store.cards[id]?.needReason || '' : next.needReason, crosses: [] }); await this.refresh(); return this.card(id)!;
   }
   async note(title: string, work = '', boardId?: string) {
@@ -450,6 +450,9 @@ export class BoardService {
   async removeNote(id: string) { if (this.card(id)?.kind !== 'note') throw new Error('not a note'); await this.store.delete(id); await this.refresh(); }
   async ask(id: string, text: string, recommendation?: string) {
     const question: Question = { id: randomUUID(), text, recommendation, askedAt: this.clock().toISOString() };
+    // A second question waits behind the open one instead of replacing it; answering the open one shows the next.
+    const open = this.card(id)?.question;
+    if (open) { const card = this.card(id)!; await this.store.set({ ...card, laterQuestions: [...card.laterQuestions || [], question], updatedAt: question.askedAt }); await this.refresh(); return question; }
     await this.patch(id, { question, need: 'ask', needReason: '' }); return question;
   }
   async answer(id: string, questionId: string, text: string, affirm = false) {
@@ -468,7 +471,9 @@ export class BoardService {
     const advance = !board.routines && card.column === 0 && affirm === true;
     this.pendingQuestions.delete(id);
     this.answeredAt.set(id, Date.now());
-    const result = await this.patch(id, { question: null, need: card.need === 'ask' ? null : card.need, needReason: '', ...(advance ? { column: 1 } : {}) });
+    const [nextQuestion, ...later] = card.laterQuestions || [];
+    if (nextQuestion) { await this.store.set({ ...card, laterQuestions: later }); await this.refresh(); }
+    const result = await this.patch(id, nextQuestion ? { question: nextQuestion, need: 'ask', needReason: '' } : { question: null, need: card.need === 'ask' ? null : card.need, needReason: '', ...(advance ? { column: 1 } : {}) });
     if (this.config.hooks?.answerQuestion) hook(this.config.hooks.answerQuestion, [questionId, text]).catch(() => console.error('answerQuestion hook failed'));
     return result;
   }

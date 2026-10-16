@@ -10,7 +10,7 @@ export interface Card {
   sessionId?: string; sessionCreated?: string;
   title: string; work: string; touches: string[]; crosses: string[]; requestedBy: string | null;
   agent: string | null; model: string | null; account: string | null; agentState: AgentState;
-  need: Need; needReason: string; question: Question | null; cadence?: string; resultUrl?: string;
+  need: Need; needReason: string; question: Question | null; laterQuestions?: Question[]; cadence?: string; resultUrl?: string;
   summary: string; stalledMinutes: number | null; contextPct: number | null; lastRunAt?: string | null;
   runningSince?: string | null; lastStatus?: 'ok' | 'needs' | 'failed' | 'missed' | null; lastSummary?: string; dueAt?: string;
   delivery: { reason: string; result?: string; at: string } | null; closedAt: string | null;
