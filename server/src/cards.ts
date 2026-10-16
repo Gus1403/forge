@@ -313,7 +313,8 @@ export class BoardService {
     }
     if (card.question || card.need === 'ask') { card.quiet = null; return; }
     if (card.agentState === 'gone') {
-      const since = saved?.goneSince || stamp;
+      // The last activity before the program went away is when it closed; goneSince is only when the board noticed.
+      const since = [card.activityAt, saved?.goneSince || stamp].filter((value): value is string => !!value).sort()[0];
       card.quiet = { since, reason: 'gone' }; return;
     }
     if (card.agentState === 'idle') {
