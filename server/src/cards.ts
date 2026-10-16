@@ -317,7 +317,8 @@ export class BoardService {
       card.quiet = { since, reason: 'gone' }; return;
     }
     if (card.agentState === 'idle') {
-      const since = activityChanged || !this.idleSince.has(card.id) ? stamp : this.idleSince.get(card.id)!;
+      // First sight after a restart: the pane's own last activity says when it went quiet, not the restart.
+      const since = activityChanged ? stamp : this.idleSince.get(card.id) ?? (card.activityAt && Date.parse(card.activityAt) < now ? card.activityAt : stamp);
       if (activityChanged) card.quiet = null;
       this.idleSince.set(card.id, since);
       if (now - Date.parse(since) >= (this.config.quietAfterMinutes ?? 45) * 60000 && (!card.delivery || !card.activityAt || Date.parse(card.delivery.at) <= Date.parse(card.activityAt))) card.quiet = { since, reason: 'idle' };
