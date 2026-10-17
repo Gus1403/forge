@@ -1,0 +1,680 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ArrowUp, ChevronDown, ExternalLink, FileText, FileX2, Maximize2, Minimize2, Square, X } from 'lucide-react';
+import { api, ApiError, linkHref } from '../api';
+import { cx, framable, pageName, relative, whyText } from '../format';
+import { m } from '../messages';
+import { hide, href, isHiddenQuestion, useHiddenVersion, useNow } from '../store';
+import type { Card, GiveOption, InboxItem, Question, QuestionPage, ThreadEntry, Turn, Why } from '../types';
+
+/**
+ * What the owner must do about one session, the same in Para ti and in the open card
+ * (docs/ref-api.md, "Iteration 8"): its questions, its last state, the conversation with it.
+ */
+export interface Subject {
+  /** The card; null for an outside question whose session has no card. */
+  cardId: string | null;
+  /** The inbox row, when it comes from Para ti (cleared with Visto; a cardless question answers through it). */
+  item?: InboxItem;
+  /** How the owner calls the session ("Escribirle a <name>…"). */
+  name: string;
+  questions: Question[];
+  thread: ThreadEntry[];
+  awaitingReply: boolean;
+  why: Why | null;
+  line: string;
+  since: string | null;
+  url?: string;
+  turn?: Turn;
+  dot: boolean;
+  kind: Card['kind'] | 'outside';
+  canWake?: boolean;
+  old?: boolean;
+}
+
+const fresh = (qs: Question[]) => qs.filter((q) => !q.old);
+
+export function subjectFromItem(item: InboxItem, card: Card | undefined, name: string): Subject {
+  const questions = item.questions.filter((q) => !isHiddenQuestion(q.id));
+  const waitingOnly = item.awaitingReply && !fresh(questions).length && item.why !== 'replied' && item.why !== 'customer';
+  return {
+    cardId: item.cardId,
+    item,
+    name,
+    questions,
+    thread: item.thread,
+    awaitingReply: item.awaitingReply,
+    why: item.why,
+    line: item.line,
+    since: item.since,
+    // the row's link is a delivery or a routine result; a question's page (maybe expired) goes through its preview only
+    url: item.why === 'finished' || item.why === 'done' ? item.url : undefined,
+    turn: card?.turn,
+    dot: !item.old && !waitingOnly,
+    kind: card?.kind ?? 'outside',
+    canWake: card?.canWake,
+    old: item.old,
+  };
+}
+
+/** `openedWithDot`: the card was the owner's turn when he opened it; opening it was the Visto, it still says what happened. */
+export function subjectFromCard(card: Card, name: string, openedWithDot = false): Subject {
+  return {
+    cardId: card.id,
+    name,
+    questions: (card.questions ?? []).filter((q) => !isHiddenQuestion(q.id)),
+    thread: card.thread ?? [],
+    awaitingReply: !!card.awaitingReply,
+    why: card.why ?? null,
+    line: card.line ?? '',
+    since: card.since ?? null,
+    url: card.why === 'finished' && card.delivery?.result ? card.delivery.result : card.why === 'done' && card.resultUrl ? card.resultUrl : undefined,
+    turn: card.turn,
+    dot: !!card.dot || (openedWithDot && card.turn !== 'working'),
+    kind: card.kind,
+    canWake: card.canWake,
+  };
+}
+
+// ---------- actions ----------
+/** A question can be answered when it has a card, or when it is an outside ask (the server answers those through its hook). */
+export const answerable = (s: Subject) => !!s.cardId || !!s.item?.id.startsWith('x:');
+
+export interface Acts {
+  answer: (s: Subject, q: Question, text: string, affirm?: boolean) => Promise<boolean>;
+  dismiss: (s: Subject, q: Question) => Promise<boolean>;
+  message: (s: Subject, text: string, done?: string) => Promise<boolean>;
+  seen: (s: Subject) => Promise<boolean>;
+}
+
+const quiet401 = (err: unknown) => err instanceof ApiError && err.status === 401;
+
+/** Every action leaves the screen at once and comes back only if the server refused it. */
+export function makeActs(toast: (t: string) => void, upsert: (c: Card) => void): Acts {
+  return {
+    answer: async (s, q, text, affirm = false) => {
+      hide.question(q.id, true);
+      try {
+        if (s.cardId) {
+          const out = await api.answer(s.cardId, q.id, text, affirm);
+          if (out && typeof out === 'object' && 'id' in out) upsert(out);
+        } else if (s.item) await api.answerExternal(s.item.id, text);
+        toast(m.answered(text));
+        return true;
+      } catch (err) {
+        hide.question(q.id, false);
+        if (!quiet401(err)) toast(m.answerFailed);
+        return false;
+      }
+    },
+    dismiss: async (_s, q) => {
+      hide.question(q.id, true);
+      try {
+        await api.dismissQuestion(q.id);
+        toast(m.dismissed);
+        return true;
+      } catch (err) {
+        hide.question(q.id, false);
+        if (!quiet401(err)) toast(m.actionFailed);
+        return false;
+      }
+    },
+    message: async (s, text, done) => {
+      if (!s.cardId) return false;
+      try {
+        await api.message(s.cardId, text);
+        if (done) toast(done);
+        return true;
+      } catch (err) {
+        if (!quiet401(err)) toast(m.messageFailed);
+        return false;
+      }
+    },
+    seen: async (s) => {
+      if (!s.cardId) return false;
+      if (s.item) hide.item(s.item, true);
+      try {
+        await api.seen(s.cardId);
+        return true;
+      } catch (err) {
+        if (s.item) hide.item(s.item, false);
+        if (!quiet401(err)) toast(m.actionFailed);
+        return false;
+      }
+    },
+  };
+}
+
+// ---------- the block ----------
+interface TeTocaProps {
+  subject: Subject;
+  acts: Acts;
+  touch: boolean;
+  phone: boolean;
+  /** The open card already shows the last screen with its own Despertar, and opening it is Visto. */
+  inCard?: boolean;
+  /** The open card's delivery actions (Archivar). */
+  extra?: React.ReactNode;
+}
+
+const NOTICE_WHY = new Set<Why>(['replied', 'finished', 'stopped', 'closed', 'done', 'failed', 'missed', 'customer']);
+
+/** "Te toca" with what to do, "Trabajando" or "Nada pendiente"; then the questions or the last state, then the conversation. */
+export function TeToca({ subject: s, acts, touch, phone, inCard, extra }: TeTocaProps) {
+  useHiddenVersion();
+  const now = useNow();
+  const questions = s.questions.filter((q) => !isHiddenQuestion(q.id));
+  const open = fresh(questions);
+  const old = questions.filter((q) => q.old);
+  const [oldOpen, setOldOpen] = useState(open.length === 0);
+  const yours = open.length > 0 || s.dot || (s.kind === 'outside' && questions.length > 0);
+  const state = yours ? 'you' : s.turn === 'working' || s.awaitingReply ? 'working' : 'rest';
+  const said = whyText(s.why, s.line, s.since, now);
+  const notice = !open.length && s.why && NOTICE_WHY.has(s.why) && s.why !== 'question' ? said : null;
+  const canTalk = !!s.cardId && s.kind !== 'note';
+  const open_ = s.url && s.cardId ? linkHref(s.cardId, s.url) : null;
+  const showVisto = !inCard && s.dot && !open.length && s.why !== 'customer' && s.kind !== 'note';
+
+  const list = (qs: Question[], from: number) => (
+    <ol className="tq">
+      {qs.map((q, i) => (
+        <QuestionCard key={q.id} n={from + i + 1} q={q} subject={s} acts={acts} touch={touch} phone={phone} />
+      ))}
+    </ol>
+  );
+
+  return (
+    <div className={cx('tt', `t-${state}`)}>
+      <div className="ttl">
+        {state === 'working' && <span className="sig spin1" aria-hidden="true" />}
+        <span>{state === 'you' ? m.teToca : state === 'working' ? m.working : m.nothing}</span>
+      </div>
+      {state === 'working' && !open.length && !notice && !s.thread.length && <p className="ttw">{m.workingLong}</p>}
+      {open.length > 0 && list(open, 0)}
+      {notice && (
+        <div className="ttn">
+          <p className="w">
+            <b>{s.why ? m.why[s.why] : ''}</b>
+            {s.since && <span className="at"> · {relative(s.since, now)}</span>}
+          </p>
+          {/* a reply already reads in the conversation below */}
+          {(notice.quote || s.line) && s.why !== 'missed' && !(s.why === 'replied' && s.thread.some((e) => e.from === 'session' && e.text === s.line)) && <p className="said">{notice.quote || s.line}</p>}
+          {(showVisto || open_ || (!inCard && s.why === 'closed' && s.canWake) || extra) && (
+            <div className="acts">
+              {open_ && (
+                <a className="btn sm p" href={open_} target="_blank" rel="noreferrer">
+                  {s.why === 'done' ? m.viewResult : m.openDelivery}
+                  <ExternalLink size={13} />
+                </a>
+              )}
+              {!inCard && s.why === 'closed' && s.canWake && s.cardId && (
+                <a className="btn sm" href={href.card(s.cardId)}>
+                  {m.wake}
+                </a>
+              )}
+              {showVisto && (
+                <button className="btn sm" onClick={() => void acts.seen(s)}>
+                  {m.seenBtn}
+                </button>
+              )}
+              {extra}
+            </div>
+          )}
+        </div>
+      )}
+      {old.length > 0 && (
+        <div className="tqold">
+          <button className="tg" aria-expanded={oldOpen} onClick={() => setOldOpen((o) => !o)}>
+            <ChevronDown size={15} className={cx('chev', !oldOpen && 'shut')} aria-hidden="true" />
+            {m.oldQuestions(old.length)}
+          </button>
+          {oldOpen && list(old, open.length)}
+        </div>
+      )}
+      {canTalk && <Conversation subject={s} acts={acts} touch={touch} />}
+    </div>
+  );
+}
+
+/** One question, in full: what it asks, the recommendation, the context, its page, and the answers. */
+function QuestionCard({ n, q, subject, acts, touch, phone }: { n: number; q: Question; subject: Subject; acts: Acts; touch: boolean; phone: boolean }) {
+  const [box, setBox] = useState(false);
+  const page = q.page;
+  // a page question is answered on its page (or with words), not with a bare Sí / No
+  const onPage = !!page;
+  return (
+    <li className={cx('qc', q.old && 'old')} data-q={q.id}>
+      <div className="qch">
+        <span className="qn" aria-hidden="true">
+          {n}
+        </span>
+        <p className={cx('qq', q.text.length > 140 && 'long')}>{q.text}</p>
+      </div>
+      {q.recommendation && (
+        <p className="qr">
+          <b>{m.recommends}</b> {q.recommendation}
+        </p>
+      )}
+      {q.context && <Context text={q.context} />}
+      {page && <PagePreview q={q} page={page} subject={subject} acts={acts} phone={phone} />}
+      <div className="qca">
+        {!onPage && answerable(subject) && (
+          <>
+            <button className="btn sm yn" onClick={() => void acts.answer(subject, q, m.yes, true)}>
+              {m.yes}
+            </button>
+            <button className="btn sm yn" onClick={() => void acts.answer(subject, q, m.no)}>
+              {m.no}
+            </button>
+          </>
+        )}
+        {answerable(subject) && (
+          <button className={cx('btn sm', box && 'on')} aria-expanded={box} onClick={() => setBox(!box)}>
+            {m.answer}
+          </button>
+        )}
+        <button className="btn sm quiet end" onClick={() => void acts.dismiss(subject, q)}>
+          {m.notApplicable}
+        </button>
+      </div>
+      {box && <InlineBox touch={touch} placeholder={m.answerPlaceholder} onCancel={() => setBox(false)} onSend={(text) => acts.answer(subject, q, text)} />}
+    </li>
+  );
+}
+
+function Context({ text }: { text: string }) {
+  const long = text.length > 220;
+  const [open, setOpen] = useState(!long);
+  return (
+    <div className="qx">
+      {open && <p>{text}</p>}
+      {long && (
+        <button className="linkb more" onClick={() => setOpen((o) => !o)}>
+          {open ? m.contextLess : m.contextMore}
+        </button>
+      )}
+    </div>
+  );
+}
+
+// ---------- pages inside the board ----------
+interface PageProps {
+  q: Question;
+  page: QuestionPage;
+  subject: Subject;
+  acts: Acts;
+  phone: boolean;
+}
+
+/**
+ * A decision page: framed when it comes from the board itself (normal, large, open in a tab);
+ * expired with the way to ask for it again; a page from elsewhere opens in its own tab.
+ */
+export function PagePreview({ q, page, subject, acts, phone }: PageProps) {
+  const [size, setSize] = useState<'normal' | 'large'>('normal');
+  const [sheet, setSheet] = useState(false);
+  const [asked, setAsked] = useState(false);
+  const name = pageName(q);
+  const big = size === 'large' || sheet;
+  useEffect(() => {
+    if (!big) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      setSize('normal');
+      setSheet(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [big]);
+
+  if (page.state === 'expired') {
+    return (
+      <div className="pgx">
+        <FileX2 size={18} aria-hidden="true" />
+        <div className="t">
+          <b>{m.pageExpired}</b>
+          <span>{m.pageExpiredHint}</span>
+        </div>
+        {subject.cardId && (
+          <button
+            className="btn sm"
+            disabled={asked}
+            onClick={async () => {
+              setAsked(true);
+              if (!(await acts.message(subject, m.pageRepublishText(name), m.pageRepublishSent))) setAsked(false);
+            }}
+          >
+            {m.pageRepublish}
+          </button>
+        )}
+      </div>
+    );
+  }
+  if (!framable(page.url)) {
+    return (
+      <div className="pgx">
+        <FileText size={18} aria-hidden="true" />
+        <div className="t">
+          <b>{m.pageCannot}</b>
+          <span>{m.pageCannotHint}</span>
+        </div>
+        <a className="btn sm p" href={page.url} target="_blank" rel="noreferrer">
+          {m.open}
+          <ExternalLink size={13} />
+        </a>
+      </div>
+    );
+  }
+  const bar = (
+    <div className="pgbar">
+      <FileText size={15} aria-hidden="true" />
+      <span className="n">{m.pageFor}</span>
+      <span className="sp" />
+      {!phone && (
+        <>
+          <button className={cx('pgb', size === 'normal' && 'on')} aria-pressed={size === 'normal'} title={m.pageNormal} aria-label={m.pageNormal} onClick={() => setSize('normal')}>
+            <Square size={14} />
+          </button>
+          <button className={cx('pgb', size === 'large' && 'on')} aria-pressed={size === 'large'} title={m.pageLarge} aria-label={m.pageLarge} onClick={() => setSize('large')}>
+            <Maximize2 size={15} />
+          </button>
+        </>
+      )}
+      {phone && sheet && (
+        <button className="pgb" title={size === 'large' ? m.pageNormal : m.pageLarge} aria-label={size === 'large' ? m.pageNormal : m.pageLarge} onClick={() => setSize((x) => (x === 'large' ? 'normal' : 'large'))}>
+          {size === 'large' ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+        </button>
+      )}
+      <a className="pgb" href={page.url} target="_blank" rel="noreferrer" title={m.pageTab} aria-label={m.pageTab}>
+        <ExternalLink size={15} />
+      </a>
+      {(phone ? sheet : size === 'large') && (
+        <button
+          className="pgb"
+          title={m.pageClose}
+          aria-label={m.pageClose}
+          onClick={() => {
+            setSize('normal');
+            setSheet(false);
+          }}
+        >
+          <X size={16} />
+        </button>
+      )}
+    </div>
+  );
+  const frame = <iframe className="pgf" src={page.url} title={`${m.pageFor}: ${name}`} />;
+  if (phone) {
+    return (
+      <>
+        <button className="pgcard" onClick={() => setSheet(true)}>
+          <FileText size={18} aria-hidden="true" />
+          <span className="t">
+            <b>{m.pageFor}</b>
+            <span>{name}</span>
+          </span>
+          <span className="go">{m.viewPage}</span>
+        </button>
+        {sheet && (
+          <div className="sheetwrap" role="dialog" aria-label={m.pageFor} onClick={(e) => e.target === e.currentTarget && setSheet(false)}>
+            <div className={cx('pg', 'sheet', size === 'large' && 'max')}>
+              {bar}
+              {frame}
+            </div>
+          </div>
+        )}
+      </>
+    );
+  }
+  return (
+    <div className={cx('pg', size === 'large' && 'large')} data-size={size}>
+      {bar}
+      {frame}
+    </div>
+  );
+}
+
+// ---------- the conversation with the session ----------
+/** "Tú: …" / "Te contestó: …", one line each where space is short. */
+export function Thread({ entries, compact }: { entries: ThreadEntry[]; compact?: boolean }) {
+  if (!entries.length) return null;
+  return (
+    <ul className={cx('thr', compact && 'c')}>
+      {entries.map((e, i) => (
+        <li key={`${e.at}-${i}`} className={e.from}>
+          <b>{e.from === 'owner' ? m.you : m.why.replied}:</b> {e.text}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function Thinking() {
+  return (
+    <p className="think" role="status">
+      <span className="sig spin1" aria-hidden="true" />
+      {m.thinking}
+    </p>
+  );
+}
+
+function Conversation({ subject: s, acts, touch }: { subject: Subject; acts: Acts; touch: boolean }) {
+  return (
+    <div className="ttc">
+      <Thread entries={s.thread} />
+      {s.awaitingReply && <Thinking />}
+      <SayBox name={s.name} touch={touch} onSend={(text) => acts.message(s, text)} />
+    </div>
+  );
+}
+
+/** "Escribirle a <sesión>…": a message to the session that closes nothing. Enter sends on a desktop. */
+export function SayBox({ name, touch, onSend, autoFocus }: { name: string; touch: boolean; onSend: (text: string) => Promise<boolean>; autoFocus?: boolean }) {
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight + 2, 140)}px`;
+  }, [text]);
+  useLayoutEffect(() => {
+    if (autoFocus) ref.current?.focus();
+  }, [autoFocus]);
+  const send = async () => {
+    const v = text.trim();
+    if (!v || busy) return;
+    setBusy(true);
+    const ok = await onSend(v);
+    setBusy(false);
+    if (ok) setText('');
+  };
+  // a long name ("Buscador: arreglo enviado…") does not fit in the box; then it is just "la sesión"
+  const label = m.writeTo(name.length <= 20 ? name : m.theSession);
+  return (
+    <form
+      className="say"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void send();
+      }}
+    >
+      <textarea
+        ref={ref}
+        rows={1}
+        value={text}
+        placeholder={label}
+        aria-label={label}
+        readOnly={busy}
+        enterKeyHint="send"
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.shiftKey && !touch && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            void send();
+          }
+        }}
+      />
+      <button type="submit" className="sendb" disabled={busy || !text.trim()} title={m.send} aria-label={m.send}>
+        <ArrowUp size={16} />
+      </button>
+    </form>
+  );
+}
+
+/** A typed answer: Enter sends on a desktop, the button on a phone. */
+export function InlineBox({ touch, placeholder, onSend, onCancel }: { touch: boolean; placeholder: string; onSend: (text: string) => Promise<boolean>; onCancel: () => void }) {
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight + 2, 160)}px`;
+  }, [text]);
+  useLayoutEffect(() => ref.current?.focus(), []);
+  const send = async () => {
+    const v = text.trim();
+    if (!v || busy) return;
+    setBusy(true);
+    const ok = await onSend(v);
+    if (!ok) setBusy(false);
+  };
+  return (
+    <form
+      className="ie"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void send();
+      }}
+    >
+      <textarea
+        ref={ref}
+        rows={1}
+        value={text}
+        placeholder={placeholder}
+        aria-label={placeholder}
+        readOnly={busy}
+        enterKeyHint="send"
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            onCancel();
+          } else if (e.key === 'Enter' && !e.shiftKey && !touch && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            void send();
+          }
+        }}
+      />
+      <div className="iea">
+        <button type="button" className="btn sm quiet" onClick={onCancel}>
+          {m.cancel}
+        </button>
+        <button type="submit" className="btn sm p" disabled={busy || !text.trim()}>
+          {m.send}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+// ---------- notes ----------
+/** "Dársela a [sesión ▾]" (the session that wrote it first), "Sesión nueva", "Descartar". */
+export function GiveControl({ note, item, toast, onDone }: { note: Card; item?: InboxItem; toast: (t: string) => void; onDone?: () => void }) {
+  const [options, setOptions] = useState<GiveOption[] | null>(null);
+  const [target, setTarget] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let off = false;
+    api.giveOptions(note.id).then(
+      (o) => !off && setOptions(o),
+      () => !off && setOptions([]),
+    );
+    return () => {
+      off = true;
+    };
+  }, [note.id]);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: Event) => {
+      if (e instanceof KeyboardEvent ? e.key === 'Escape' : !ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener('pointerdown', close);
+    document.addEventListener('keydown', close);
+    return () => {
+      document.removeEventListener('pointerdown', close);
+      document.removeEventListener('keydown', close);
+    };
+  }, [open]);
+  // only the session that wrote the note is preselected; otherwise the owner chooses
+  const chosen = options?.find((o) => o.cardId === target) ?? options?.find((o) => o.creator);
+  const leave = async (action: () => Promise<unknown>, done: string) => {
+    setBusy(true);
+    if (item) hide.item(item, true);
+    try {
+      await action();
+      toast(done);
+      onDone?.();
+    } catch (err) {
+      if (item) hide.item(item, false);
+      setBusy(false);
+      if (!quiet401(err)) toast(m.actionFailed);
+    }
+  };
+  return (
+    <div className="give" ref={ref}>
+      <div className="split">
+        <button
+          className="btn sm p main"
+          disabled={busy || !options?.length}
+          aria-haspopup={chosen ? undefined : 'listbox'}
+          onClick={() => (chosen ? void leave(() => api.give(note.id, chosen.cardId), m.given(chosen.title)) : setOpen(true))}
+        >
+          {chosen ? (
+            <>
+              {m.giveTo}
+              <b>{chosen.title}</b>
+            </>
+          ) : options && !options.length ? (
+            m.giveNone
+          ) : (
+            m.giveToChoose
+          )}
+        </button>
+        <button className="btn sm p caret" disabled={busy || !options?.length} aria-expanded={open} aria-haspopup="listbox" title={m.giveChoose} aria-label={m.giveChoose} onClick={() => setOpen((o) => !o)}>
+          <ChevronDown size={15} />
+        </button>
+        {open && options && (
+          <ul className="menu" role="listbox" aria-label={m.giveChoose}>
+            {options.map((o) => (
+              <li key={o.cardId}>
+                <button
+                  role="option"
+                  aria-selected={o.cardId === chosen?.cardId}
+                  onClick={() => {
+                    setTarget(o.cardId);
+                    setOpen(false);
+                  }}
+                >
+                  <span className="t">{o.title}</span>
+                  {o.creator && <span className="s">{m.giveWrote}</span>}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <a className="btn sm" href={href.create(note.id)}>
+        {m.noteNewSession}
+      </a>
+      <button className="btn sm quiet" disabled={busy} onClick={() => void leave(() => api.deleteNote(note.id), m.noteDiscarded)}>
+        {m.noteDiscard}
+      </button>
+    </div>
+  );
+}

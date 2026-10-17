@@ -1,5 +1,5 @@
 import { m } from './messages';
-import type { AgentOption, Board, Card, Group, Why } from './types';
+import type { AgentOption, Board, Card, Group, Question, Why } from './types';
 
 /** "claude-opus-5-5" -> "Opus 5.5", "gpt-6-sol" -> "GPT-6 Sol". Labels that are already readable pass through. */
 export function modelName(model: string | null): string {
@@ -126,6 +126,8 @@ export function whyText(why: Why | null | undefined, line: string | undefined, s
   switch (why) {
     case 'question':
       return join(m.why.question);
+    case 'replied':
+      return join(m.why.replied);
     case 'finished':
       return join(m.why.finished);
     case 'stopped':
@@ -236,4 +238,21 @@ export function routineLine(c: Card, now: number): string {
   if (tone === 'none') return m.routineNever;
   const said = c.lastSummary || (tone === 'ok' ? m.routineQuiet : tone === 'needs' ? c.needReason || m.routineNeeds : c.needReason || m.routineFailed);
   return c.lastRunAt ? `${dayTime(c.lastRunAt, now)} · ${said}` : said;
+}
+
+// ---------- questions (docs/ref-api.md, "Iteration 8") ----------
+// The server sends a "name: link" question already as "Página para decidir: <name>" with the link as its `page`.
+
+/** The page's name, for the message that asks the session to publish it again. */
+export function pageName(q: Pick<Question, 'text'>): string {
+  return q.text.replace(/^Página para decidir:\s*/, '');
+}
+
+/** The board can show a page inside itself only when it comes from the board's own origin. */
+export function framable(url: string): boolean {
+  try {
+    return new URL(url, window.location.href).origin === window.location.origin;
+  } catch {
+    return false;
+  }
 }

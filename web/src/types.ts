@@ -21,18 +21,31 @@ export interface Board {
 export type Turn = 'working' | 'you' | 'rest';
 export type Why = 'question' | 'replied' | 'finished' | 'stopped' | 'closed' | 'customer' | 'failed' | 'missed' | 'done' | 'note';
 
+/** Iteration 8: a decision page attached to a question. `tablero` = stored by the board under /pages/<questionId>. */
+export interface QuestionPage {
+  url: string;
+  state: 'tablero' | 'live' | 'expired' | 'unknown';
+}
+
+/** Iteration 8: every open question to the owner, whatever asked it (one store: Forja). */
 export interface Question {
   id: string;
   text: string;
   recommendation?: string;
   context?: string;
   askedAt: string;
-  page?: { url: string; state: 'tablero' | 'live' | 'expired' | 'unknown' };
+  page?: QuestionPage;
+  /** Asked more than 7 days ago: shown under Antiguas, no dot. */
   old: boolean;
   via: 'board' | 'whatsapp';
 }
 
-export interface ThreadEntry { from: 'owner' | 'session'; text: string; at: string }
+/** Iteration 8: what the owner and the session said to each other about its questions. */
+export interface ThreadEntry {
+  from: 'owner' | 'session';
+  text: string;
+  at: string;
+}
 
 export interface Card {
   id: string;
@@ -57,9 +70,14 @@ export interface Card {
   contextPct?: number | null;
   need: Need;
   needReason: string;
+  /** Iteration 8: all open questions of the card, newest first (replaces `question`). */
   questions: Question[];
+  /** Iteration 8: the last 3 messages since the oldest open question (or the last 3 overall). */
   thread: ThreadEntry[];
+  /** Iteration 8: the owner wrote and the session has not answered yet ("Pensando…"). */
   awaitingReply: boolean;
+  /** Iteration 8, notes: the session the note was given to (the note is archived). */
+  givenTo?: string;
   cadence?: string;
   resultUrl?: string;
   lastRunAt?: string | null;
@@ -94,7 +112,6 @@ export interface Card {
   createdBy?: string;
   createdAt?: string;
   brief?: string;
-  givenTo?: string;
   activityAt: string | null;
   size: { cols: number; rows: number } | null;
   updatedAt: string;
@@ -129,12 +146,15 @@ export interface HistoryEntry {
   endedAt?: string | null;
 }
 
-/** Iteration 8: one item per card, with all its questions. */
+/** Iteration 8: Para ti orders by urgency: customers waiting, then decisions, then notices. */
+export type Priority = 'customer' | 'decision' | 'notice';
+
+/** Iteration 8: one item per card (and one per outside question with no card), grouped by session. */
 export interface InboxItem {
   id: string;
   cardId: string | null;
   title: string;
-  priority: 'customer' | 'decision' | 'notice';
+  priority: Priority;
   why: Why | null;
   line: string;
   questions: Question[];
@@ -142,7 +162,18 @@ export interface InboxItem {
   awaitingReply: boolean;
   since: string;
   url?: string;
+  /** Only old questions: Antiguas (collapsed, no dot, not counted). */
   old?: boolean;
+}
+
+/** A session a note can be given to (GET /api/cards/:noteId/give-options), the note's creator first. */
+export interface GiveOption {
+  cardId: string;
+  title: string;
+  session: string;
+  activityAt: string | null;
+  /** The session that wrote the note: the only one preselected. */
+  creator: boolean;
 }
 
 export interface State {

@@ -3,9 +3,11 @@ import { cx } from './format';
 import { m } from './messages';
 import { go, href, inboxCount, useForja, useMedia, useNeedNotifications, useRoute, useToast, useVisibleHeight } from './store';
 import { BoardView, InstallHint } from './components/Board';
-import { InboxList } from './components/Inbox';
+import { DetailPage, ParaTi } from './components/Inbox';
 import { OpenCard } from './components/OpenCard';
 import { NewSession } from './components/NewSession';
+
+const MAQUETA = import.meta.env.MODE === 'maqueta';
 
 export function App() {
   const { toast, show } = useToast();
@@ -16,6 +18,8 @@ export function App() {
   const touch = useMedia('(pointer: coarse)') || phone;
   // Under this width a terminal and the 250 px side panel do not both fit comfortably.
   const compact = useMedia('(max-width: 1099px)');
+  // Para ti shows its list and the selected session side by side from this width on.
+  const wide = !phone && !compact;
   useVisibleHeight();
 
   const boards = state?.boards ?? [];
@@ -41,7 +45,8 @@ export function App() {
   }, [waiting, toolName]);
   useNeedNotifications(cards, phase === 'ready');
 
-  const onList = route.name === 'board' || route.name === 'inbox';
+  const inboxPage = route.name === 'inbox' && !!route.item && !wide;
+  const onList = route.name === 'board' || (route.name === 'inbox' && !inboxPage);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || onList || e.defaultPrevented) return;
@@ -88,8 +93,9 @@ export function App() {
           inbox={route.name === 'inbox' || (route.name !== 'board' && fromInbox)}
           phone={phone}
         >
-          <InboxList inbox={inbox} cards={cards} touch={touch} hide={forja.hideInbox} toast={show} upsert={forja.upsert} />
+          <ParaTi inbox={inbox} cards={cards} touch={touch} phone={phone} wide={wide} selected={route.name === 'inbox' ? route.item : null} toast={show} upsert={forja.upsert} />
         </BoardView>
+        {inboxPage && route.name === 'inbox' && route.item && <DetailPage id={route.item} inbox={inbox} cards={cards} touch={touch} phone={phone} toast={show} upsert={forja.upsert} />}
         {route.name === 'card' && (
           <OpenCard
             key={route.id}
@@ -123,6 +129,11 @@ export function App() {
 
   return (
     <div className={cx('app', phone && 'phone', touch && 'touch')}>
+      {MAQUETA && (
+        <div className="maqueta" role="note">
+          {m.maqueta}
+        </div>
+      )}
       {offline && phase === 'ready' && (
         <div className="offline" role="status">
           {m.offline}

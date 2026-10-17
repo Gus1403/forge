@@ -1,0 +1,217 @@
+// The maqueta's API: the same exports as ../api.ts, answered in the browser by the shared mock engine
+// (mock/engine.mjs) over data generated at build time (maqueta-seed.json). Nothing leaves the page.
+import { createEngine, type Engine, type Result } from '../../mock/engine.mjs';
+import type { Card, GiveOption, KeyName, Options, State } from '../types';
+
+export class ApiError extends Error {
+  constructor(public status: number) {
+    super(`HTTP ${status}`);
+  }
+}
+
+export function setUnauthorizedHandler(_fn: () => void) {}
+export function sessionIdFor(_cardId: string): string | undefined {
+  return undefined;
+}
+/** A link a session made: https as it is; local files do not exist in the maqueta. */
+export function linkHref(_cardId: string, url: string): string | null {
+  try {
+    return ['http:', 'https:'].includes(new URL(url).protocol) ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+interface Seed {
+  now: string;
+  boards: State['boards'];
+  cards: Card[];
+  external: unknown[];
+  others: State['others'];
+  tool: State['tool'];
+}
+
+const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
+/** The snapshot was taken earlier today: every time in it moves forward so "hace 3 h" still reads true. */
+function shift<T>(value: T, by: number): T {
+  if (typeof value === 'string') return (ISO.test(value) ? new Date(Date.parse(value) + by).toISOString() : value) as T;
+  if (Array.isArray(value)) return value.map((v) => shift(v, by)) as T;
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, shift(v, by)])) as T;
+  return value;
+}
+
+const listeners = new Set<() => void>();
+let extra: { others: State['others']; tool: State['tool'] } = { others: [], tool: { name: 'Forja' } };
+let booted: Promise<Engine> | null = null;
+function boot(): Promise<Engine> {
+  booted ??= fetch(`${import.meta.env.BASE_URL}maqueta-seed.json`, { cache: 'no-store' })
+    .then((r) => {
+      if (!r.ok) throw new ApiError(r.status);
+      return r.json() as Promise<Seed>;
+    })
+    .then((raw) => {
+      const seed = shift(raw, Date.now() - Date.parse(raw.now));
+      extra = { others: seed.others, tool: seed.tool };
+      return createEngine({ boards: seed.boards, cards: seed.cards, external: seed.external, replyMs: 3000, onChange: () => listeners.forEach((fn) => fn()) });
+    });
+  return booted;
+}
+const snapshot = (e: Engine) => e.state(extra) as State;
+const changed = () => listeners.forEach((fn) => fn());
+function ok(r: Result): Card {
+  if (r.status !== 200) throw new ApiError(r.status);
+  return r.card as Card;
+}
+async function card(id: string): Promise<{ e: Engine; c: Card & Record<string, unknown> }> {
+  const e = await boot();
+  const c = e.find(id);
+  if (!c) throw new ApiError(404);
+  return { e, c };
+}
+const nowIso = () => new Date().toISOString();
+
+export const api = {
+  state: async () => snapshot(await boot()),
+  options: async (): Promise<Options> => ({
+    agents: [
+      { id: 'claude', label: 'Claude Code', models: ['claude-opus-5-5', 'claude-sonnet-5-5'], accounts: [1, 2, 3].map((n) => ({ id: `claude-${n}`, label: `cuenta ${n}` })) },
+      { id: 'codex', label: 'Codex', models: ['gpt-6-sol', 'gpt-6-astra'], accounts: [1, 2].map((n) => ({ id: `codex-${n}`, label: `cuenta ${n}` })) },
+    ],
+    boards: (await boot()).state().boards.filter((b: State['boards'][number]) => !b.routines).map((b: State['boards'][number]) => ({ id: b.id, name: b.name })),
+  }),
+  patchCard: async (id: string, patch: Partial<Pick<Card, 'work' | 'touches' | 'title'>>) => {
+    const { e, c } = await card(id);
+    Object.assign(c, patch);
+    e.touch(c);
+    changed();
+    return e.out(c) as Card;
+  },
+  createNote: async (body: { title: string; work?: string; board?: string }) => {
+    const e = await boot();
+    const c = { id: `note-${Date.now()}`, kind: 'note', session: null, board: body.board || 'programas', column: 0, title: body.title, work: body.work || '', brief: body.work || body.title, touches: [], crosses: [], requestedBy: null, agent: null, model: null, account: null, agentState: null, need: null, needReason: '', createdBy: 'owner', createdAt: nowIso(), since: nowIso(), seenAt: nowIso(), activityAt: null, size: null, updatedAt: nowIso(), turn: 'rest', why: null, line: '' };
+    e.cards.push(c);
+    changed();
+    return e.out(c) as Card;
+  },
+  deleteNote: async (id: string) => {
+    const { e, c } = await card(id);
+    e.cards.splice(e.cards.indexOf(c), 1);
+    changed();
+  },
+  key: async (_id: string, _key: KeyName) => ({ ok: true as const }),
+  answer: async (id: string, questionId: string, text: string, _affirm = false) => ok((await boot()).answer(id, questionId, text)),
+  close: async (id: string) => {
+    const { e, c } = await card(id);
+    c.closedAt = nowIso();
+    changed();
+    return e.out(c) as Card;
+  },
+  reopen: async (id: string) => {
+    const { e, c } = await card(id);
+    Object.assign(c, { closedAt: null, since: nowIso(), seenAt: nowIso() });
+    changed();
+    return e.out(c) as Card;
+  },
+  seen: async (id: string) => {
+    (await boot()).seen(id);
+    return { ok: true as const };
+  },
+  wake: async (id: string) => {
+    const { e, c } = await card(id);
+    if (!c.canWake) throw new ApiError(404);
+    setTimeout(() => {
+      Object.assign(c, { session: c.id, sessionId: `$m${c.id.length}`, size: { cols: 120, rows: 40 }, agentState: 'busy', turn: 'working', why: null, line: '', since: nowIso(), canWake: false, asleep: false, closedAt: null });
+      e.touch(c);
+      changed();
+    }, 1200);
+    return e.out(c) as Card;
+  },
+  screen: async (id: string) => {
+    const { c } = await card(id);
+    const said = String(c.lastSaid || c.line || '');
+    return { text: `${fakeScreen(String(c.title))}\n● ${said}\n\n❯ `, at: (c.activityAt as string | null) ?? null };
+  },
+  upload: async (_id: string, file: File) => ({ path: `/maqueta/${file.name}` }),
+  message: async (id: string, text: string) => ok((await boot()).message(id, text)),
+  dismissQuestion: async (questionId: string) => {
+    const r = (await boot()).dismissQuestion(questionId);
+    if (r.status !== 200) throw new ApiError(r.status);
+    return { ok: true };
+  },
+  give: async (noteId: string, cardId: string) => {
+    const r = (await boot()).give(noteId, cardId);
+    if (r.status !== 200) throw new ApiError(r.status);
+    return { ok: true };
+  },
+  giveOptions: async (noteId: string): Promise<GiveOption[]> => {
+    const r = (await boot()).giveOptions(noteId);
+    if (r.status !== 200) throw new ApiError(r.status);
+    return r.options ?? [];
+  },
+  answerExternal: async (id: string, text: string) => {
+    const r = (await boot()).answerOutside(id, text);
+    if (r.status !== 200) throw new ApiError(r.status);
+    return { ok: true };
+  },
+  dismissMany: async (ids: string[]) => {
+    const e = await boot();
+    for (const id of ids) e.dismissed.add(id);
+    changed();
+    return { ok: true };
+  },
+  createSession: async (body: { name: string; task: string; agent: string; model: string; account: string; board: string; fromNote?: string }) => {
+    const e = await boot();
+    const name = body.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48);
+    if (!name) throw new ApiError(400);
+    if (e.find(name)) throw new ApiError(409);
+    if (body.fromNote) {
+      const note = e.find(body.fromNote);
+      if (note) e.cards.splice(e.cards.indexOf(note), 1);
+    }
+    const c = { id: name, kind: 'session', session: name, sessionId: `$n${name.length}`, board: body.board, column: 0, title: name, work: body.task.split('\n')[0].slice(0, 120), touches: [], crosses: [], requestedBy: null, agent: body.agent, model: body.model, account: body.account, agentState: 'busy', need: null, needReason: '', questions: [], thread: [], activityAt: nowIso(), size: { cols: 120, rows: 40 }, updatedAt: nowIso(), turn: 'working', why: null, line: '', since: nowIso() };
+    e.cards.push(c);
+    changed();
+    return e.out(c) as Card;
+  },
+  pushKey: async (): Promise<{ publicKey: string }> => {
+    throw new ApiError(404);
+  },
+  pushSubscribe: async (_s: PushSubscriptionJSON) => {
+    throw new ApiError(404);
+  },
+  pushUnsubscribe: async (_endpoint: string) => {},
+  pushTest: async () => {
+    throw new ApiError(404);
+  },
+};
+
+/** The state stream: the first state at once, then one on every change, until the page leaves. */
+export async function events(signal: AbortSignal, onState: (state: State) => void, onAlive: () => void): Promise<void> {
+  const e = await boot();
+  onAlive();
+  onState(snapshot(e));
+  const push = () => onState(snapshot(e));
+  listeners.add(push);
+  const alive = window.setInterval(onAlive, 15000);
+  await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+  window.clearInterval(alive);
+  listeners.delete(push);
+}
+
+export function fakeScreen(title: string): string {
+  return [
+    `❯ ${title}`,
+    '',
+    '● Leo el tablero antes de empezar.',
+    '  Nadie más declaró estas partes.',
+    '',
+    '● Plan',
+    '  1. Leer el flujo completo',
+    '  2. Cambiar lo mínimo',
+    '  3. Prueba que lo habría detectado',
+    '',
+    '● Bash(npm test)',
+    '  ⎿  41 passed in 12.4s',
+    '',
+  ].join('\n');
+}
