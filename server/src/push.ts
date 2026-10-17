@@ -17,15 +17,17 @@ function validEndpoint(value: string) {
   return ['push.apple.com', 'fcm.googleapis.com', 'mozilla.com', 'windows.com'].some(host => url.hostname === host || url.hostname.endsWith(`.${host}`));
 }
 
-function payload(item: State['inbox'][number]) {
-  return JSON.stringify({ title: item.title, body: item.line, cardId: item.cardId, tag: item.id });
+function payload(item: State['inbox'][number], question?: State['inbox'][number]['questions'][number]) {
+  return JSON.stringify({ title: item.title, body: question?.text || item.line, cardId: item.cardId, tag: question?.id || item.id });
 }
 
 export class PushService {
   private keys!: webpush.VapidKeys;
   private previous: State;
+  private pushedQuestions: Set<string>;
+  private primed: boolean;
   private unsubscribe: (() => void) | undefined;
-  constructor(private board: BoardService) { this.previous = board.state; }
+  constructor(private board: BoardService) { this.previous = board.state; this.primed = board.state.cards.length > 0; this.pushedQuestions = new Set(board.state.inbox.flatMap(item => item.questions.map(q => q.id))); }
   async init() {
     const file = expand(this.board.config.push?.vapidFile || '~/.config/forja/vapid.json');
     await mkdir(dirname(file), { recursive: true });
@@ -62,15 +64,19 @@ export class PushService {
     await Promise.all(this.board.store.subscriptions.filter(item => item.owner === owner).map(item => this.deliver(item, JSON.stringify({ title: 'Avisos activados', body: '', tag: 'forja-test' }), false)));
   }
   private onSnapshot(next: State) {
+    if (!this.primed) { this.previous = next; this.primed = true; for (const item of next.inbox) for (const q of item.questions) this.pushedQuestions.add(q.id); return; }
     // The phone rings for what the owner must decide or look at; a session that merely stopped waits on the board.
     const pushed = (item: State['inbox'][number]) => !!item.cardId && !item.old && ['question', 'finished', 'failed', 'missed', 'done'].includes(String(item.why));
     const old = new Set(this.previous.inbox.filter(pushed).map(item => item.id));
     this.previous = next;
-    for (const item of next.inbox.filter(pushed)) {
-      if (old.has(item.id)) continue;
-      const message = payload(item);
-      const urgent = item.why === 'question';
-      for (const item of [...this.board.store.subscriptions]) void this.deliver(item, message, urgent);
+    for (const item of next.inbox) {
+      const freshQuestions = item.questions.filter(q => !q.old && !this.pushedQuestions.has(q.id));
+      for (const q of freshQuestions) {
+        this.pushedQuestions.add(q.id);
+        for (const subscription of [...this.board.store.subscriptions]) void this.deliver(subscription, payload(item, q), true);
+      }
+      if (!pushed(item) || old.has(item.id) || freshQuestions.length) continue;
+      for (const subscription of [...this.board.store.subscriptions]) void this.deliver(subscription, payload(item), false);
     }
   }
   private async deliver(item: PushSubscriptionRecord, message: string, urgent: boolean) {
