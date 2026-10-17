@@ -65,6 +65,8 @@ function mergePass(base: StoredCard | undefined, ours: StoredCard, latest: Store
   const out: Record<string, unknown> = { ...latest };
   const a = base as Record<string, unknown>, b = ours as Record<string, unknown>;
   for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) if (JSON.stringify(b[key]) !== JSON.stringify(a[key])) out[key] = b[key];
+  // An automatic archive decided before the owner opened the card does not apply.
+  if (!base.closedAt && ours.closedAt && latest.seenAt !== base.seenAt) out.closedAt = latest.closedAt ?? null;
   if (JSON.stringify(ours.links) !== JSON.stringify(base.links) && JSON.stringify(latest.links) !== JSON.stringify(base.links)) out.links = [...(latest.links || []), ...(ours.links || []).filter(link => !(latest.links || []).some(item => item.url === link.url))];
   return out as StoredCard;
 }
@@ -249,7 +251,8 @@ export class BoardService {
       } else if (!agent?.home) card.lastSaid = this.paneHints.get(card.id)?.said || card.lastSaid;
       // Pane activity is the measured work time. Refreshing the same screen must not count as activity after a close.
       // Only seen work counts as work; the pane's activity alone (a status line redraw) does not.
-      card.workedAt = screen.working ? card.activityAt : saved?.workedAt ?? null;
+      // The last moment the working line was on screen: a long silent tool call is still work (and still advances it).
+      card.workedAt = screen.working ? this.clock().toISOString() : saved?.workedAt ?? null;
       this.deriveCustomer(card);
       this.archive(card);
       this.placeCard(card, { running: true, screenWorking: screen.working, background: agent?.kind === 'claude' && agent.state === 'busy' && !screen.working, terminalWaiting: agent?.state === 'waiting', goneAt: null });
@@ -444,7 +447,7 @@ export class BoardService {
       const old = now - Date.parse(ask.since) > (this.config.externalMaxAgeDays ?? 7) * 86400000;
       // A fresh ask of a session that has a card is that card's question (the oldest shows, the rest wait behind it,
       // like questions asked on the board); asks without a card, or old ones, stand on their own.
-      if (card && !old) continue;
+      if (card && !old && card.externalAsk) continue;
       items.push({ id: `x:${ask.id}`, kind: 'external', cardId: card?.id || null, title: ask.label, why: 'question', line: ask.text, recommendation: ask.recommendation, questionId: `x:${ask.id}`, since: ask.since, url: ask.url, old });
     }
     return items.sort((a, b) => Date.parse(a.since) - Date.parse(b.since) || a.id.localeCompare(b.id));
@@ -614,7 +617,8 @@ export class BoardService {
   async ask(id: string, text: string, recommendation?: string) {
     const question: Question = { id: randomUUID(), text, recommendation, askedAt: this.clock().toISOString() };
     // A second question waits behind the open one instead of replacing it; answering the open one shows the next.
-    const open = this.card(id)?.question;
+    // Decided from the store, not the published snapshot: two asks in a row both land, the second waits behind.
+    const open = (this.store.cards[id] ?? this.card(id))?.question;
     if (open) { const card = this.store.cards[id] || this.card(id)!; await this.store.set({ ...card, laterQuestions: [...card.laterQuestions || [], question], updatedAt: question.askedAt }); await this.refresh(); return question; }
     await this.patch(id, { question, need: 'ask', needReason: '' }); return question;
   }
