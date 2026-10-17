@@ -564,9 +564,10 @@ export class BoardService {
     // The owner names a card by its customer, what the session works on, or its title (same rule as the web's cardName).
     const name = (card: Card) => (card.customer?.name || (card.kind === 'session' ? card.work || card.summary : '') || card.title).split('\n')[0].slice(0, 120);
     for (const card of cards) {
-      const old = !card.dot && card.questions.length > 0 && card.questions.every(q => q.old);
-      if (!card.dot && !old) continue;
-      const priority = this.config.boards.find(board => board.id === card.board)?.customers && (card.why === 'customer' || card.questions.some(q => !q.old)) ? 'customer' : card.questions.some(q => !q.old) || card.why === 'replied' ? 'decision' : 'notice';
+      // After the owner writes, the row stays (it reads "Pensando…") until the session answers.
+      const old = !card.dot && !card.awaitingReply && card.questions.length > 0 && card.questions.every(q => q.old);
+      if (!card.dot && !old && !card.awaitingReply) continue;
+      const priority = this.config.boards.find(board => board.id === card.board)?.customers && (card.why === 'customer' || card.questions.some(q => !q.old)) ? 'customer' : card.questions.some(q => !q.old) || card.why === 'replied' || card.awaitingReply ? 'decision' : 'notice';
       const waitingSince = card.questions.filter(q => !q.old).at(-1)?.askedAt;
       items.push({ id: `c:${card.id}`, cardId: card.id, title: name(card), priority, why: old ? 'question' : card.why, line: old ? card.questions[0].text : card.line, questions: card.questions, thread: card.thread, awaitingReply: card.awaitingReply, since: old ? card.questions.at(-1)!.askedAt : waitingSince || card.since || card.updatedAt, ...(old ? { old: true } : {}), url: card.why === 'finished' ? card.delivery?.result : card.questions[0]?.page?.url || (card.kind === 'routine' ? card.resultUrl || undefined : undefined) });
     }
@@ -855,7 +856,7 @@ export class BoardService {
   }
   giveOptions(id: string) {
     const note = this.card(id); if (note?.kind !== 'note') throw new Error('not a note');
-    return this.state.cards.filter(card => card.kind === 'session').sort((a, b) => Number(b.id === note.createdBy) - Number(a.id === note.createdBy) || Number(crosses(b.touches, note.touches)) - Number(crosses(a.touches, note.touches)) || Date.parse(b.activityAt || b.updatedAt) - Date.parse(a.activityAt || a.updatedAt)).map(card => ({ id: card.id, title: card.title, activityAt: card.activityAt }));
+    return this.state.cards.filter(card => card.kind === 'session').sort((a, b) => Number(b.id === note.createdBy) - Number(a.id === note.createdBy) || Number(crosses(b.touches, note.touches)) - Number(crosses(a.touches, note.touches)) || Date.parse(b.activityAt || b.updatedAt) - Date.parse(a.activityAt || a.updatedAt)).map(card => ({ cardId: card.id, title: (card.work || card.summary || card.title).split('\n')[0].slice(0, 120), session: card.session, activityAt: card.activityAt, creator: card.id === note.createdBy }));
   }
   async give(id: string, target: unknown) {
     const note = this.card(id); if (note?.kind !== 'note') throw new Error('not a note');
