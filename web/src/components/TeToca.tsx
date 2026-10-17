@@ -583,7 +583,7 @@ export function InlineBox({ touch, placeholder, onSend, onCancel }: { touch: boo
 
 // ---------- notes ----------
 /** "Dársela a [sesión ▾]" (the session that wrote it first), "Sesión nueva", "Descartar". */
-export function GiveControl({ note, item, toast }: { note: Card; item?: InboxItem; toast: (t: string) => void }) {
+export function GiveControl({ note, item, toast, onDone }: { note: Card; item?: InboxItem; toast: (t: string) => void; onDone?: () => void }) {
   const [options, setOptions] = useState<GiveOption[] | null>(null);
   const [target, setTarget] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
@@ -619,6 +619,7 @@ export function GiveControl({ note, item, toast }: { note: Card; item?: InboxIte
     try {
       await action();
       toast(done);
+      onDone?.();
     } catch (err) {
       if (item) hide.item(item, false);
       setBusy(false);

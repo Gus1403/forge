@@ -413,7 +413,11 @@ a.tag:hover { color: var(--tx); }
 .ps { margin-bottom: 22px; }
 .ps h3 { margin: 0 4px 8px; font-size: 11.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--tx2); display: flex; gap: 8px; align-items: baseline; }
 .ps h3 span { color: var(--tx3); font-weight: 500; letter-spacing: 0; font-variant-numeric: tabular-nums; }
-.srl { list-style: none; margin: 0; padding: 0; border: 1px solid var(--bd); border-radius: 12px; background: var(--sf); overflow: hidden; }
+.srl { list-style: none; margin: 0; padding: 0; border: 1px solid var(--bd); border-radius: 12px; background: var(--sf); }
+/* no overflow clipping on the list: a row's "Dársela a" menu must open over the rows below; the rows round themselves */
+.sr:first-child { border-radius: 11px 11px 0 0; }
+.sr:last-child { border-radius: 0 0 11px 11px; }
+.sr:only-child { border-radius: 11px; }
 .sr { padding: 11px 12px 12px 14px; border-top: 1px solid var(--bd); cursor: pointer; transition: background .1s; }
 .sr:first-child { border-top: 0; }
 .sr:hover { background: var(--bg2); }

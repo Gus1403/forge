@@ -8,7 +8,8 @@ export class ApiError extends Error {
 
 let onUnauthorized: () => void = () => {};
 const sessionIds = new Map<string, string>();
-function rememberSessions(state: State) { for (const card of state.cards) if (card.sessionId) sessionIds.set(card.id, card.sessionId); }
+// A card without a session forgets its old identity, so a woken session never attaches with the one that ended.
+function rememberSessions(state: State) { for (const card of state.cards) { if (card.sessionId) sessionIds.set(card.id, card.sessionId); else sessionIds.delete(card.id); } }
 export function sessionIdFor(cardId: string) { return sessionIds.get(cardId); }
 export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn;
@@ -69,7 +70,11 @@ async function request<T>(method: string, path: string, body?: unknown, raw?: { 
   if (res.status === 204) return undefined as T;
   // some actions answer with an empty body
   const text = await res.text();
-  return (text ? JSON.parse(text) : undefined) as T;
+  const out = text ? JSON.parse(text) : undefined;
+  // A card in an answer (wake, answer, message…) may carry a new session identity before the next state event does:
+  // the terminal must attach with it, or the server refuses the old one (409).
+  if (out && typeof out === 'object' && typeof out.id === 'string' && typeof out.sessionId === 'string') sessionIds.set(out.id, out.sessionId);
+  return out as T;
 }
 
 const card = (id: string) => `/api/cards/${encodeURIComponent(id)}`;
@@ -110,7 +115,8 @@ export const api = {
   /** Iteration 8: writes to the session without closing any question; the card shows "Pensando…" until it answers. */
   message: (id: string, text: string) => request<unknown>('POST', `${card(id)}/message`, { text }),
   /** "Ya no aplica": closes a question without sending anything to the session. */
-  dismissQuestion: (questionId: string) => request<unknown>('POST', `/api/questions/${encodeURIComponent(questionId)}/dismiss`, {}),
+  // the colon of an outside ask ("x:<id>") stays literal: the server matches /api/questions/[\w:-]+/dismiss
+  dismissQuestion: (questionId: string) => request<unknown>('POST', `/api/questions/${encodeURIComponent(questionId).replace(/%3A/gi, ':')}/dismiss`, {}),
   /** Gives a note's brief to an existing session as a message; the note is archived. */
   give: (noteId: string, cardId: string) => request<unknown>('POST', `${card(noteId)}/give`, { cardId }),
   giveOptions: async (noteId: string): Promise<GiveOption[]> => {

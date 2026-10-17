@@ -3,7 +3,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink, FileCo
 import { api, ApiError, linkHref } from '../api';
 import { absolute, agentLine, cardName, cx, dayLabel, dueLocal, humanTitle, modelTag, relative, signalOf, whyText, type Signal } from '../format';
 import { m } from '../messages';
-import { href, stored, useNow } from '../store';
+import { go, href, stored, useNow } from '../store';
 import type { AgentOption, Card, CardLink, KeyName } from '../types';
 import { Ago } from './Ago';
 import { SignalMark } from './Board';
@@ -194,7 +194,7 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
                 <Editable value={c.title} label={m.noteTitle} required onSave={(title) => patch({ title })} />
               </h2>
               <Editable className="body" value={c.work} label={m.noteText} placeholder={m.noteTextEmpty} multiline onSave={(work) => patch({ work })} />
-              {c.closedAt ? null : <GiveControl note={c} toast={toast} />}
+              {c.closedAt ? null : <GiveControl note={c} toast={toast} onDone={() => go(backHref)} />}
             </div>
           ) : c.canWake || waking ? (
             <WakeView card={c} waking={waking} setWaking={setWaking} upsert={upsert} />
