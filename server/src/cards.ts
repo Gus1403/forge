@@ -496,7 +496,8 @@ export class BoardService {
       let text = ''; try { text = await paneText(this.config, pane.id); } catch { continue; }
       const working = new RegExp(agent.workingPattern).test(text);
       const worked = card.workedAt ?? card.activityAt; const still = worked ? now - Date.parse(worked) : Infinity;
-      if (working && card.turn !== 'working') found.push({ cardId: card.id, expected: 'working', actual: card.turn, detail: 'the screen shows the agent working' });
+      // An open question wins over work by rule: that card is the owner's turn even while its session works.
+      if (working && card.turn !== 'working' && card.why !== 'question') found.push({ cardId: card.id, expected: 'working', actual: card.turn, detail: 'the screen shows the agent working' });
       if (!working && card.turn === 'working' && still > 60000) found.push({ cardId: card.id, expected: 'you or rest', actual: 'working', detail: `the screen has been still for ${Math.round(still / 60000)} min` });
     }
     for (const ask of this.externalAsks) {
