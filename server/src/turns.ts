@@ -64,7 +64,8 @@ export function place(kind: Card['kind'], board: BoardConfig, f: Facts): Placeme
   if (board.customers) {
     if (f.question) return you('question', f.question.text, f.question.at, true);
     const c = f.customer;
-    const waiting = c?.lastFrom === 'customer' ? c.waitingSince || c.lastAt : null;
+    // Waiting needs a recent unanswered message (the hook gives waitingSince only within its window).
+    const waiting = c?.lastFrom === 'customer' ? c.waitingSince || null : null;
     // Waiting means nobody acted on it: a session that worked after the message read it and chose ("Gracias" needs no reply).
     if (waiting && f.now - Date.parse(waiting) >= REPLY_AFTER && (!f.workedAt || Date.parse(f.workedAt) < Date.parse(waiting))) return you('customer', c!.lastText, waiting, true);
     if (f.running && f.screenWorking) return working(null, c?.lastText || '', f.workedAt);

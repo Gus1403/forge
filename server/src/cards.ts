@@ -29,7 +29,7 @@ function titleSummary(title: string, session: string) {
   const generic = new Set([session.toLowerCase(), hostname().toLowerCase(), hostname().split('.')[0].toLowerCase(), 'claude code', 'claude', 'codex', 'sh', 'bash', 'zsh', 'fish', 'dash', 'ksh', 'nu', 'pwsh', 'powershell']);
   return generic.has(value.toLowerCase()) ? '' : value;
 }
-function paneHints(text: string, agent: string | null) {
+export function paneHints(text: string, agent: string | null) {
   const lines = text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').split('\n');
   const status = [...lines].reverse().find(line => /ctx:\s*[\d.]+[kKmM]?\s*\/\s*[\d.]+[kKmM]?\s*\(\d+%\)/.test(line));
   const percent = status?.match(/ctx:\s*[\d.]+[kKmM]?\s*\/\s*[\d.]+[kKmM]?\s*\((\d+)%\)/)?.[1];
@@ -43,7 +43,9 @@ function paneHints(text: string, agent: string | null) {
   summary = cleanSummary(summary);
   if (/^(?:Ask Codex to do anything|Try ")/.test(summary)) summary = '';
   // The session's last sentence on screen: its last "●" line that is prose, not a tool call.
-  const said = [...lines].reverse().map(line => line.match(/^\s*●\s+(.+?)\s*$/u)?.[1]).find(text => !!text && !/^[A-Z][A-Za-z]*\(/.test(text)) || '';
+  const prompt = lines.map(line => /^\s*❯/.test(line)).lastIndexOf(true);
+  const notice = /^(?:Compacted |How is Claude doing|Remote Control |Update installed|Conversation compacted|\d+ background )/;
+  const said = lines.slice(0, prompt >= 0 ? prompt : lines.length).reverse().map(line => line.match(/^\s*●\s+(.+?)\s*$/u)?.[1]).find(text => !!text && !/^[A-Z][A-Za-z]*\(/.test(text) && !notice.test(text)) || '';
   return { summary, said: firstSentence(cleanSummary(said)), contextPct: percent === undefined ? null : Math.min(100, Number(percent)) };
 }
 export function crosses(a: string[], b: string[]) { return a.some(one => b.some(two => { const x = normalized(one), y = normalized(two); return !!x && !!y && (x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`)); })); }
@@ -257,11 +259,15 @@ export class BoardService {
       card.workedAt = screen.working ? this.clock().toISOString() : saved?.workedAt ?? null;
       this.deriveCustomer(card);
       this.archive(card);
-      const live = { running: true, screenWorking: screen.working, background: agent?.kind === 'claude' && agent.state === 'busy' && !screen.working, terminalWaiting: agent?.state === 'waiting', goneAt: null };
+      // The program exited but its tmux pane stays (a shell prompt): it is closed, with its last sentence.
+      const agentGone = !agent && !!card.agent;
+      const goneSince = agentGone ? saved?.goneSince || this.clock().toISOString() : undefined;
+      if (agentGone && !saved?.goneSince && saved?.resumeId && saved.resumeHome) { const last = await transcriptById(this.config, saved.resumeHome, saved.resumeId); if (last.lastText) card.lastSaid = last.lastText; }
+      const live = { running: !agentGone, goneNoticedAt: goneSince, screenWorking: screen.working, background: agent?.kind === 'claude' && agent.state === 'busy' && !screen.working, terminalWaiting: agent?.state === 'waiting', goneAt: agentGone ? [card.workedAt || card.activityAt, goneSince!].filter((value): value is string => !!value).sort()[0] : null };
       this.placeCard(card, live);
       card.canWake = false; card.asleep = false;
       const resume = this.resume.get(card.id);
-      const persisted = { ...card, crosses: [], lastSeenAt: saved?.lastSeenAt, resumeId: resume?.id || saved?.resumeId, resumeHome: resume?.home || saved?.resumeHome, resumeCwd: resume?.cwd || saved?.resumeCwd, goneSince: undefined };
+      const persisted = { ...card, crosses: [], lastSeenAt: saved?.lastSeenAt, resumeId: resume?.id || saved?.resumeId, resumeHome: resume?.home || saved?.resumeHome, resumeCwd: resume?.cwd || saved?.resumeCwd, goneSince };
       if (!saved || stored(saved) !== stored(persisted) || !saved.lastSeenAt || this.clock().getTime() - Date.parse(saved.lastSeenAt) > 60000) {
         this.store.cards[card.id] = mergePass(saved, { ...persisted, lastSeenAt: this.clock().toISOString() } as StoredCard, this.store.cards[card.id]); dirty = true;
         // What the owner did meanwhile (opened it, archived it) is what the board shows now, not the pass's older view.
@@ -377,7 +383,7 @@ export class BoardService {
     const seen = this.screenSeen.get(card.id);
     if (seen && seen.activity === pane.activity && seen.at >= (pane.activity + 1) * 1000 && !periodic) return { working: seen.working, captured: false };
     const text = await this.capture(card, pane);
-    const working = new RegExp(agent.workingPattern).test(text.split('\n').filter(line => line.trim()).slice(-12).join('\n'));
+    const working = new RegExp(agent.workingPattern).test(text);
     this.screenSeen.set(card.id, { activity: pane.activity, at: Date.now(), working });
     return { working, captured: periodic };
   }
@@ -401,9 +407,9 @@ export class BoardService {
     try { const saved = JSON.parse(await readFile(this.screenFile(id), 'utf8')); if (typeof saved.text === 'string' && typeof saved.at === 'string') return saved as { text: string; at: string }; } catch { /* no screen kept */ }
     return { text: '', at: null };
   }
+  // Any open outside question of a session is that card's question, however old: the session still waits on it.
   private freshAsk(session: string) {
-    const now = this.clock().getTime();
-    return this.externalAsks.filter(item => this.resolveSession(item.session) === session && !this.store.dismissed.includes(item.id) && now - Date.parse(item.since) <= (this.config.externalMaxAgeDays ?? 7) * 86400000).sort((a, b) => Date.parse(a.since) - Date.parse(b.since))[0] || null;
+    return this.externalAsks.filter(item => this.resolveSession(item.session) === session && !this.store.dismissed.includes(item.id)).sort((a, b) => Date.parse(a.since) - Date.parse(b.since))[0] || null;
   }
   // Programs archive themselves after a week still and come back when they work again or ask something.
   private archive(card: Card) {
@@ -453,7 +459,7 @@ export class BoardService {
       const old = now - Date.parse(ask.since) > (this.config.externalMaxAgeDays ?? 7) * 86400000;
       // A fresh ask of a session that has a card is that card's question (the oldest shows, the rest wait behind it,
       // like questions asked on the board); asks without a card, or old ones, stand on their own.
-      if (card && !old && card.externalAsk) continue;
+      if (card && card.externalAsk) continue;
       items.push({ id: `x:${ask.id}`, kind: 'external', cardId: card?.id || null, title: ask.label, why: 'question', line: ask.text, recommendation: ask.recommendation, questionId: `x:${ask.id}`, since: ask.since, url: ask.url, old });
     }
     return items.sort((a, b) => Date.parse(a.since) - Date.parse(b.since) || a.id.localeCompare(b.id));
@@ -469,7 +475,7 @@ export class BoardService {
       const pane = this.pane(card.id); const agent = card.agent ? this.config.agents[card.agent] : undefined;
       if (!pane || !agent?.workingPattern) continue;
       let text = ''; try { text = await paneText(this.config, pane.id); } catch { continue; }
-      const working = new RegExp(agent.workingPattern).test(text.split('\n').filter(line => line.trim()).slice(-12).join('\n'));
+      const working = new RegExp(agent.workingPattern).test(text);
       const worked = card.workedAt ?? card.activityAt; const still = worked ? now - Date.parse(worked) : Infinity;
       if (working && card.turn !== 'working') found.push({ cardId: card.id, expected: 'working', actual: card.turn, detail: 'the screen shows the agent working' });
       if (!working && card.turn === 'working' && card.why !== 'background' && still > 5 * 60000) found.push({ cardId: card.id, expected: 'you or rest', actual: 'working', detail: `the screen has been still for ${Math.round(still / 60000)} min` });

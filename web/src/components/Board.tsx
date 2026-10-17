@@ -349,7 +349,8 @@ const CardTile = memo(function CardTile({ card: c, from }: TileProps) {
         {c.asleep && <Moon className="asleep" size={13} role="img" aria-label={m.signal.asleep} />}
         <SignalMark signal={signal} />
       </div>
-      {text && <div className="why">{text}</div>}
+      {/* a resting customer's line is its last text, which the chat line already shows with who and when */}
+      {text && !(chat && c.customer?.lastText && text.includes(c.customer.lastText)) && <div className="why">{text}</div>}
       {why.quote && <div className="quote">«{why.quote}»</div>}
       {chat && <ChatLine card={c} />}
       {(from || when || resultUrl) && (

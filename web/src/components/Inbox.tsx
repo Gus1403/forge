@@ -96,7 +96,8 @@ function Row({ item, card, touch, act }: RowProps) {
   const recommendation = item.url && /p[aá]gina/i.test(item.recommendation ?? '') ? '' : readable(item.recommendation ?? '', item.title);
   // who asks, when the row's title does not already say it
   const owner = card ? cardName(card) : '';
-  const from = owner && owner !== item.title ? owner : '';
+  // A card row is already titled with the card's name; only an outside question names the card it belongs to.
+  const from = item.kind === 'external' && owner && owner !== item.title ? owner : '';
   const page = item.url ? linkHref(cardId ?? '', item.url) : null;
   const one = [item];
 
