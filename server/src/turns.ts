@@ -40,7 +40,10 @@ export function place(kind: Card['kind'], board: BoardConfig, f: Facts): Placeme
   // A "you" card that was already seen rests, keeping why and line so the card still says what happened.
   const settle = (p: Placement): Placement => p.turn === 'you' && !p.dot ? { ...p, turn: 'rest', group: 'rest' } : p;
 
-  if (kind === 'note' && f.note) return settle({ ...you('note', f.note.title, f.note.createdAt), group: after(f.note.createdAt, f.seenAt) ? 'you' : 'todo' });
+  if (kind === 'note' && f.note) {
+    const fresh = after(f.note.createdAt, f.seenAt);
+    return fresh ? you('note', f.note.title, f.note.createdAt) : { ...rest('note', f.note.title, f.note.createdAt), group: 'todo' };
+  }
 
   if (kind === 'routine' && f.routine) {
     const r = f.routine;

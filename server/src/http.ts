@@ -190,7 +190,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       catch { file = resolve(dist, 'index.html'); }
       try { const content = await readFile(file); res.writeHead(200, { 'Content-Type': mime[extname(file)] || 'application/octet-stream', 'Cache-Control': /[\\/]assets[\\/]/.test(file) ? 'public, max-age=31536000, immutable' : 'no-cache', 'X-Content-Type-Options': 'nosniff' }); res.end(req.method === 'HEAD' ? undefined : content); }
       catch { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(req.method === 'HEAD' ? undefined : 'Forja server running'); }
-    } catch (error) { if (!res.headersSent) json(res, badRequest(error), { error: 'request failed' }); else res.end(); }
+    } catch (error) { if (!res.headersSent) json(res, badRequest(error), { error: error instanceof Error && error.message === 'derived board' ? 'derived board' : 'request failed' }); else res.end(); }
   });
   server.on('upgrade', async (req, socket, head) => {
     try {
