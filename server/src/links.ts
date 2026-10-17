@@ -1,6 +1,6 @@
 import { readdir, open, realpath, stat, type FileHandle } from 'node:fs/promises';
 import { basename, extname, isAbsolute, join, relative, resolve } from 'node:path';
-import type { Config } from './config.js';
+import { homes, type Config } from './config.js';
 import type { Card } from './types.js';
 
 const fileExt = new Set(['.html', '.pdf', '.md', '.png', '.jpg']);
@@ -27,11 +27,17 @@ async function verified(handle: FileHandle, root: string) {
   if (!details.isFile() || !within(target, root)) return null;
   return details;
 }
-async function homeSubdir(home: string, name: 'sessions' | 'projects') {
+async function homeSubdir(config: Config, home: string, name: 'sessions' | 'projects') {
   const expected = join(await realpath(home), name);
   const actual = await realpath(join(home, name));
-  if (!within(actual, expected)) throw new Error('agent directory outside home');
-  return actual;
+  if (within(actual, expected)) return actual;
+  // Fleet homes share one conversations folder through a symlink (~/.claude-3/projects -> ~/.claude/projects):
+  // accept it only when it is that same, real folder of another configured agent home.
+  for (const agent of Object.values(config.agents)) for (const other of await homes(agent.homesGlob)) {
+    const own = join(await realpath(other).catch(() => other), name);
+    if (actual === own && await realpath(join(other, name)).catch(() => null) === own) return actual;
+  }
+  throw new Error('agent directory outside home');
 }
 async function readBounded(handle: FileHandle, length: number, start = 0) {
   const buffer = Buffer.alloc(length);
@@ -56,10 +62,10 @@ export async function linkedFile(config: Config, card: Card, path: string) {
   } catch { return null; }
   finally { await handle?.close(); }
 }
-async function sessionId(home: string, pid: number) {
+async function sessionId(config: Config, home: string, pid: number) {
   let handle: FileHandle | undefined;
   try {
-    const root = await homeSubdir(home, 'sessions');
+    const root = await homeSubdir(config, home, 'sessions');
     handle = await open(join(home, 'sessions', `${pid}.json`), 'r');
     const details = await verified(handle, root);
     if (!details || details.size > 1024 * 1024) return null;
@@ -85,8 +91,8 @@ async function projectIndex(home: string, force = false) {
   projectIndexes.set(home, { at: Date.now(), paths });
   return paths;
 }
-async function transcriptHandle(home: string, id: string) {
-  const root = await homeSubdir(home, 'projects');
+async function transcriptHandle(config: Config, home: string, id: string) {
+  const root = await homeSubdir(config, home, 'projects');
   const key = `${home}\0${id}`;
   for (let attempt = 0; attempt < 2; attempt++) {
     const cached = pathCache.get(key);
@@ -109,7 +115,7 @@ export async function scanTranscript(config: Config, home: string, pid: number):
 // One bounded read of the agent's transcript tail: its conversation id (to resume it later), the links and files it
 // named, and the first sentence of its last message (what the card says when the session stops).
 export async function transcriptFacts(config: Config, home: string, pid: number): Promise<{ id: string | null; links: { title: string; url: string }[]; lastText: string }> {
-  const id = await sessionId(home, pid).catch(() => null);
+  const id = await sessionId(config, home, pid).catch(() => null);
   return id ? transcriptById(config, home, id) : { id: null, links: [], lastText: '' };
 }
 // The same read for a conversation that is no longer running (its id was saved while it ran).
@@ -117,7 +123,7 @@ export async function transcriptById(config: Config, home: string, id: string): 
   const empty = { id: null, links: [], lastText: '' };
   try {
     if (!/^[\w-]+$/.test(id)) return empty;
-    const transcript = await transcriptHandle(home, id);
+    const transcript = await transcriptHandle(config, home, id);
     if (!transcript) return { ...empty, id };
     let raw = '';
     try { const length = Math.min(transcript.size, TRANSCRIPT_LIMIT); raw = (await readBounded(transcript.handle, length, transcript.size - length)).toString('utf8'); }

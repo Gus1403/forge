@@ -1,6 +1,6 @@
-import { readFile } from 'node:fs/promises';
+import { glob, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
 
 export type Group = 'you' | 'working' | 'rest' | 'todo' | 'archived';
 export const GROUPS: Group[] = ['you', 'working', 'rest', 'todo', 'archived'];
@@ -27,6 +27,12 @@ export interface Config {
   maxSseClients?: number;
 }
 export const expand = (path: string) => path === '~' ? homedir() : path.startsWith('~/') ? resolve(homedir(), path.slice(2)) : path;
+// The agent account homes a glob names (~/.claude, ~/.claude-3, …): directories only.
+export async function homes(pattern: string) {
+  const found: string[] = [];
+  for await (const path of glob(expand(pattern))) if (/^\.?[a-z]+(-\d+)?$/i.test(basename(path)) && (await stat(path)).isDirectory()) found.push(path);
+  return found.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+}
 export const statePath = () => expand(process.env.FORJA_STATE || '~/.local/state/forja/state.json');
 export const socketPath = (config: Config) => expand(config.agentSocket || '~/.local/state/forja/agent.sock');
 export const tmuxArgs = (config: Config) => process.env.FORJA_TMUX_SOCKET ? ['-L', process.env.FORJA_TMUX_SOCKET] : config.tmuxArgs || [];
