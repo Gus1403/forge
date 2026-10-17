@@ -116,43 +116,79 @@ export function useForja() {
 
   const reloadOptions = useCallback(() => api.options().then(setOptions), []);
 
-  // Para ti: a row the owner just acted on leaves at once; it comes back only if the action failed.
-  // Keyed with `since`, so a new question from the same card is never hidden by an old answer.
-  const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
-  const hideInbox = useCallback((items: InboxItem[], hide: boolean) => {
-    setHidden((prev) => {
-      const next = new Set(prev);
-      for (const item of items) {
-        if (hide) next.add(inboxKey(item));
-        else next.delete(inboxKey(item));
-      }
-      return next;
-    });
-  }, []);
-  const inbox = useMemo(() => (state?.inbox ?? []).filter((item) => !hidden.has(inboxKey(item))), [state, hidden]);
+  const version = useHiddenVersion();
+  // `version` changes whenever the owner acts on a row, so the list leaves out what he just did
+  const inbox = useMemo(() => visibleInbox(state?.inbox ?? [], version), [state, version]);
 
-  return { state, cards, inbox, hideInbox, phase, offline, options, reloadOptions, upsert };
+  return { state, cards, inbox, phase, offline, options, reloadOptions, upsert };
 }
 const EMPTY: Card[] = [];
+
+// ---------- what the owner just acted on ----------
+// A question the owner answered (or a row he cleared) leaves at once; it comes back only if the action failed. Rows are
+// keyed with `since`, so a new turn of the same card is never hidden by an old action. One store for Para ti and the open card.
+const hiddenQuestions = new Set<string>();
+const hiddenItems = new Set<string>();
+let hiddenVersion = 0;
+const hiddenListeners = new Set<() => void>();
+function bump() {
+  hiddenVersion++;
+  for (const fn of hiddenListeners) fn();
+}
+export const hide = {
+  question: (id: string, on: boolean) => {
+    if (on) hiddenQuestions.add(id);
+    else hiddenQuestions.delete(id);
+    bump();
+  },
+  item: (item: InboxItem, on: boolean) => {
+    if (on) hiddenItems.add(inboxKey(item));
+    else hiddenItems.delete(inboxKey(item));
+    bump();
+  },
+};
+export const isHiddenQuestion = (id: string) => hiddenQuestions.has(id);
+export function useHiddenVersion(): number {
+  return useSyncExternalStore(
+    (fn) => {
+      hiddenListeners.add(fn);
+      return () => hiddenListeners.delete(fn);
+    },
+    () => hiddenVersion,
+  );
+}
+/** The inbox without what the owner just acted on: answered questions leave their row; a row left with nothing to do leaves. */
+function visibleInbox(items: InboxItem[], _version: number): InboxItem[] {
+  const out: InboxItem[] = [];
+  for (const item of items) {
+    if (hiddenItems.has(inboxKey(item))) continue;
+    const questions = item.questions.filter((q) => !hiddenQuestions.has(q.id));
+    const emptied = item.questions.length > 0 && questions.length === 0;
+    if (emptied && !item.awaitingReply && item.why === 'question') continue;
+    out.push(questions.length === item.questions.length ? item : { ...item, questions });
+  }
+  return out;
+}
 
 export const inboxKey = (item: InboxItem) => `${item.id}@${item.since}`;
 /** What the "Para ti" tab and the bell count: every item that is not old. */
 export const inboxCount = (inbox: InboxItem[]) => inbox.filter((i) => !i.old).length;
 
 // ---------- routing (hash) ----------
-export type Route = { name: 'inbox' } | { name: 'board'; board: string } | { name: 'card'; id: string } | { name: 'new'; note: string | null };
+export type Route = { name: 'inbox'; item: string | null } | { name: 'board'; board: string } | { name: 'card'; id: string } | { name: 'new'; note: string | null };
 
 function parse(hash: string): Route {
   const [, a, b] = hash.replace(/^#/, '').split('/');
   if (a === 'card' && b) return { name: 'card', id: decodeURIComponent(b) };
   if (a === 'new') return { name: 'new', note: b ? decodeURIComponent(b) : null };
   if (a === 'b' && b) return { name: 'board', board: decodeURIComponent(b) };
-  // "/" and "#/inbox" land on Para ti
-  return { name: 'inbox' };
+  // "/" and "#/inbox" land on Para ti; "#/inbox/<item id>" selects one of its sessions
+  return { name: 'inbox', item: a === 'inbox' && b ? decodeURIComponent(b) : null };
 }
 
 export const href = {
   inbox: '#/inbox',
+  item: (id: string) => `#/inbox/${encodeURIComponent(id)}`,
   board: (id: string | null) => (id ? `#/b/${encodeURIComponent(id)}` : '#/inbox'),
   card: (id: string) => `#/card/${encodeURIComponent(id)}`,
   create: (note?: string | null) => (note ? `#/new/${encodeURIComponent(note)}` : '#/new'),
@@ -321,7 +357,7 @@ export const notifications = {
   /** Where a blocked permission is undone: the system settings for an installed iPhone app, the site settings elsewhere. */
   installedIOS: (): boolean => isIOS() && isStandalone(),
   show: async (card: Card) => {
-    const body = card.question?.text || card.line || '';
+    const body = card.questions?.[0]?.text || card.line || '';
     const reg = worker ? await worker : null;
     if (reg) {
       try {

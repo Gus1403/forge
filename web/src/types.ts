@@ -19,13 +19,32 @@ export interface Board {
 
 /** Iteration 7: whose turn it is. Only three signals on a card: spinner (working), blue dot (`dot`), nothing. */
 export type Turn = 'working' | 'you' | 'rest';
-export type Why = 'question' | 'finished' | 'stopped' | 'closed' | 'customer' | 'failed' | 'missed' | 'done' | 'note';
+export type Why = 'question' | 'replied' | 'finished' | 'stopped' | 'closed' | 'customer' | 'failed' | 'missed' | 'done' | 'note';
 
+/** Iteration 8: a decision page attached to a question. `tablero` = stored by the board under /pages/<questionId>. */
+export interface QuestionPage {
+  url: string;
+  state: 'tablero' | 'live' | 'expired' | 'unknown';
+}
+
+/** Iteration 8: every open question to the owner, whatever asked it (one store: Forja). */
 export interface Question {
   id: string;
   text: string;
   recommendation?: string;
+  context?: string;
   askedAt: string;
+  page?: QuestionPage;
+  /** Asked more than 7 days ago: shown under Antiguas, no dot. */
+  old: boolean;
+  via: 'board' | 'whatsapp';
+}
+
+/** Iteration 8: what the owner and the session said to each other about its questions. */
+export interface ThreadEntry {
+  from: 'owner' | 'session';
+  text: string;
+  at: string;
 }
 
 export interface Card {
@@ -51,7 +70,14 @@ export interface Card {
   contextPct?: number | null;
   need: Need;
   needReason: string;
-  question: Question | null;
+  /** Iteration 8: all open questions of the card, newest first (replaces `question`). */
+  questions?: Question[];
+  /** Iteration 8: the last 3 messages since the oldest open question (or the last 3 overall). */
+  thread?: ThreadEntry[];
+  /** Iteration 8: the owner wrote and the session has not answered yet ("Pensando…"). */
+  awaitingReply?: boolean;
+  /** Iteration 8, notes: the session the note was given to (the note is archived). */
+  givenTo?: string | null;
   cadence?: string;
   resultUrl?: string;
   lastRunAt?: string | null;
@@ -120,20 +146,30 @@ export interface HistoryEntry {
   endedAt?: string | null;
 }
 
-/** Iteration 7: one item per card with a dot, plus asks that live outside Forja. */
+/** Iteration 8: Para ti orders by urgency: customers waiting, then decisions, then notices. */
+export type Priority = 'customer' | 'decision' | 'notice';
+
+/** Iteration 8: one item per card (and one per outside question with no card), grouped by session. */
 export interface InboxItem {
   id: string;
-  kind: 'card' | 'external';
   cardId: string | null;
   title: string;
+  priority: Priority;
   why: Why | null;
   line: string;
-  recommendation?: string;
-  /** Card questions: answered through /api/cards/:id/answer with this id. */
-  questionId?: string;
+  questions: Question[];
+  thread: ThreadEntry[];
+  awaitingReply: boolean;
   since: string;
   url?: string;
+  /** Only old questions: Antiguas (collapsed, no dot, not counted). */
   old?: boolean;
+}
+
+/** A session a note can be given to (GET /api/cards/:noteId/give-options), the note's creator first. */
+export interface GiveOption {
+  cardId: string;
+  title: string;
 }
 
 export interface State {

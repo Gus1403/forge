@@ -1,4 +1,4 @@
-import type { Card, KeyName, Options, State } from './types';
+import type { Card, GiveOption, KeyName, Options, State } from './types';
 
 export class ApiError extends Error {
   constructor(public status: number) {
@@ -109,6 +109,17 @@ export const api = {
   /** Saves the file next to the session and types its path into the pane (no Enter). */
   upload: (id: string, file: File) =>
     request<{ path: string }>('POST', `${card(id)}/upload`, undefined, { blob: file, headers: { 'X-Filename': encodeURIComponent(file.name || 'archivo') } }),
+  /** Iteration 8: writes to the session without closing any question; the card shows "Pensando…" until it answers. */
+  message: (id: string, text: string) => request<unknown>('POST', `${card(id)}/message`, { text }),
+  /** "Ya no aplica": closes a question without sending anything to the session. */
+  dismissQuestion: (questionId: string) => request<unknown>('POST', `/api/questions/${encodeURIComponent(questionId)}/dismiss`, {}),
+  /** Gives a note's brief to an existing session as a message; the note is archived. */
+  give: (noteId: string, cardId: string) => request<unknown>('POST', `${card(noteId)}/give`, { cardId }),
+  giveOptions: async (noteId: string): Promise<GiveOption[]> => {
+    const out = await request<GiveOption[] | { options: GiveOption[] }>('GET', `${card(noteId)}/give-options`);
+    return Array.isArray(out) ? out : (out?.options ?? []);
+  },
+  /** An outside question with no card (it has no session to write to). */
   answerExternal: (id: string, text: string) => request<unknown>('POST', `${inbox(id)}/answer`, { text }),
   dismiss: (id: string) => request<unknown>('POST', `${inbox(id)}/dismiss`, {}),
   dismissMany: (ids: string[]) => request<unknown>('POST', '/api/inbox/dismiss', { ids }),

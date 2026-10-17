@@ -1,5 +1,5 @@
 import { m } from './messages';
-import type { AgentOption, Board, Card, Group, Why } from './types';
+import type { AgentOption, Board, Card, Group, Question, Why } from './types';
 
 /** "claude-opus-5-5" -> "Opus 5.5", "gpt-6-sol" -> "GPT-6 Sol". Labels that are already readable pass through. */
 export function modelName(model: string | null): string {
@@ -126,6 +126,8 @@ export function whyText(why: Why | null | undefined, line: string | undefined, s
   switch (why) {
     case 'question':
       return join(m.why.question);
+    case 'replied':
+      return join(m.why.replied);
     case 'finished':
       return join(m.why.finished);
     case 'stopped':
@@ -236,4 +238,34 @@ export function routineLine(c: Card, now: number): string {
   if (tone === 'none') return m.routineNever;
   const said = c.lastSummary || (tone === 'ok' ? m.routineQuiet : tone === 'needs' ? c.needReason || m.routineNeeds : c.needReason || m.routineFailed);
   return c.lastRunAt ? `${dayTime(c.lastRunAt, now)} · ${said}` : said;
+}
+
+// ---------- questions (docs/ref-api.md, "Iteration 8") ----------
+const PAGE_ONLY = /^\s*(.+?)\s*:\s*(https?:\/\/\S+)\s*$/;
+
+/** A question that is only `name: link` reads "Página para decidir: <name>". */
+export function questionText(q: Pick<Question, 'text'>): string {
+  const only = PAGE_ONLY.exec(q.text);
+  return only ? `${m.pageFor}: ${only[1]}` : q.text.replace(/\s+/g, ' ').trim();
+}
+
+/** The page's name: what precedes the link in a `name: link` question, else the question itself. */
+export function pageName(q: Pick<Question, 'text'>): string {
+  return PAGE_ONLY.exec(q.text)?.[1] ?? q.text;
+}
+
+/** The question's page link: its `page`, or the link of a `name: link` question. */
+export function pageOf(q: Question): { url: string; state: NonNullable<Question['page']>['state'] } | null {
+  if (q.page) return q.page;
+  const only = PAGE_ONLY.exec(q.text);
+  return only ? { url: only[2], state: 'unknown' } : null;
+}
+
+/** The board can show a page inside itself only when it comes from the board's own origin. */
+export function framable(url: string): boolean {
+  try {
+    return new URL(url, window.location.href).origin === window.location.origin;
+  } catch {
+    return false;
+  }
 }

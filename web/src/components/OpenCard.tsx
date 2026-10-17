@@ -1,13 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink, FileCode2, FileText, Globe, Image, LoaderCircle, Maximize2, Monitor, Moon, PackageCheck, Pencil, RotateCcw } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink, FileCode2, FileText, Globe, Image, LoaderCircle, Maximize2, Monitor, Moon, PackageCheck, Pencil, RotateCcw } from 'lucide-react';
 import { api, ApiError, linkHref } from '../api';
 import { absolute, agentLine, cardName, cx, dayLabel, dueLocal, humanTitle, modelTag, relative, signalOf, whyText, type Signal } from '../format';
 import { m } from '../messages';
-import { go, href, stored, useNow } from '../store';
+import { href, stored, useNow } from '../store';
 import type { AgentOption, Card, CardLink, KeyName } from '../types';
 import { Ago } from './Ago';
 import { SignalMark } from './Board';
-import { InlineBox } from './Inbox';
+import { GiveControl, InlineBox, makeActs, subjectFromCard, TeToca } from './TeToca';
 import { RoutineLine } from './RoutineLine';
 import { TerminalView } from './TerminalView';
 
@@ -33,15 +33,15 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
   const [hintOff, setHintOff] = useState(() => !!stored.get(FIT_HINT));
   const [openDetails, setOpenDetails] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
-  const [answered, setAnswered] = useState<string | null>(null);
-  const answeredTimer = useRef<number>();
   // Filled by the terminal in fit mode: tells the server the owner is at this screen.
   const claimRef = useRef<(() => void) | null>(null);
-  useEffect(() => () => window.clearTimeout(answeredTimer.current), []);
   // Iteration 7: opening a card is what "seen" means (its dot goes, unless a question or a customer waits).
   // Once per card: the view is keyed by the card id.
   const seenId = useRef<string | null>(null);
   const cardId = c?.id;
+  // what the card said when it was opened stays in "Te toca" for this visit, though opening it cleared the dot
+  const openedWithDot = useRef<boolean | null>(null);
+  if (openedWithDot.current === null && c) openedWithDot.current = !!c.dot;
   useEffect(() => {
     if (!cardId || seenId.current === cardId) return;
     seenId.current = cardId;
@@ -106,11 +106,6 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
     setFit(!fit);
     if (fit) setHintOff(true);
   };
-  const onAnswered = (text: string) => {
-    setAnswered(text);
-    window.clearTimeout(answeredTimer.current);
-    answeredTimer.current = window.setTimeout(() => setAnswered(null), 1800);
-  };
   // A file dropped or pasted on the terminal: saved next to the session, its path typed in the pane.
   const upload = async (files: File[]) => {
     for (const file of files) {
@@ -132,32 +127,40 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
   // The terminal on the left, everything attached to the session on the right (the question first).
   // In a narrow window and on the phone the right side folds into one row under the terminal.
   const wide = !phone && !compact;
-  const asking = !!c.question || answered !== null;
-  const question = asking ? <QuestionBox card={c} answered={answered} toast={toast} upsert={upsert} onAnswered={onAnswered} /> : null;
+  const questions = c.questions?.filter((q) => !q.old) ?? [];
+  // Iteration 8: the card starts with what the owner must do ("Te toca"), the same block as in Para ti.
+  // On the phone and in a narrow window it sits above the terminal; on a wide screen it heads the side panel.
+  const ttTop = c.kind !== 'note' && (phone || (compact && hasTerminal));
+  const delivered = deliveryState(c) === 'review';
+  const tt =
+    c.kind === 'note' ? null : (
+      <TeToca
+        subject={subjectFromCard(c, cardName(c), !!openedWithDot.current)}
+        acts={makeActs(toast, upsert)}
+        touch={touch}
+        phone={phone}
+        inCard
+        extra={delivered ? <ArchiveButton card={c} toast={toast} upsert={upsert} /> : undefined}
+      />
+    );
   const details = <Panel card={c} cards={cards} agents={agents} patch={patch} />;
   const attached = (folded: boolean) => (
     <>
-      {question}
-      <DeliveryBox card={c} touch={touch} toast={toast} upsert={upsert} />
+      {!ttTop && tt}
+      {!delivered && <DeliveryBox card={c} touch={touch} toast={toast} upsert={upsert} />}
       <LinksBox card={c} />
       {c.kind === 'routine' && <HistoryBox card={c} resultUrl={resultUrl} />}
       {folded ? <DetailsFold>{details}</DetailsFold> : <div className="sec quiet">{details}</div>}
     </>
   );
-  // The header tag: bring the question into view and put the cursor in its answer field.
+  // The header tag: bring the questions into view.
   const toQuestion = () => {
-    setOpenDetails(true);
-    requestAnimationFrame(() => {
-      const box = rootRef.current?.querySelector<HTMLElement>('.oi .qb');
-      box?.scrollIntoView({ block: 'nearest' });
-      box?.querySelector<HTMLInputElement>('input')?.focus();
-    });
+    requestAnimationFrame(() => rootRef.current?.querySelector<HTMLElement>('.tt')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
   };
-  const delivered = deliveryState(c) === 'review';
 
   return (
     <div className="open" ref={rootRef}>
-      <Header backHref={backHref} title={c.customer?.name || c.title} human={c.customer ? '' : humanTitle(c)} signal={signalOf(c)} asleep={!!c.asleep} tag={phone ? '' : tag} onAsk={hasTerminal && c.question ? toQuestion : undefined}>
+      <Header backHref={backHref} title={c.customer?.name || c.title} human={c.customer ? '' : humanTitle(c)} signal={signalOf(c)} asleep={!!c.asleep} tag={phone ? '' : tag} onAsk={hasTerminal && questions.length ? toQuestion : undefined}>
         {hasTerminal && (
           <button className={cx('fitb', !phone && compact && 'ico')} title={fit ? m.fitOff : m.fitOn} aria-label={fit ? m.fitOff : m.fitOn} onClick={toggleFit}>
             {fit ? <Monitor size={17} /> : <Maximize2 size={17} />}
@@ -167,7 +170,7 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
       </Header>
       <div className={cx('ob', wide && c.kind !== 'note' && 'side', !phone && compact && hasTerminal && 'stack')}>
         <div className={cx('om', hasTerminal && 'live')}>
-          {!hasTerminal && c.kind === 'note' && question}
+          {ttTop && <div className="ttop">{tt}</div>}
           {hasTerminal ? (
             <>
               <TerminalView key={`${c.sessionId ?? ''}:${fit ? 1 : 0}`} cardId={c.id} title={c.title} touch={touch} fitHeight={!phone} fit={fit} fontSize={phone ? 13 : 14} claimRef={claimRef} hint={hint} onHintOk={() => setHintOff(true)} onFiles={(files) => void upload(files)} toast={toast} />
@@ -191,20 +194,7 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
                 <Editable value={c.title} label={m.noteTitle} required onSave={(title) => patch({ title })} />
               </h2>
               <Editable className="body" value={c.work} label={m.noteText} placeholder={m.noteTextEmpty} multiline onSave={(work) => patch({ work })} />
-              <div className="nact">
-                <a className="btn p" href={href.create(c.id)}>
-                  {m.startSession}
-                </a>
-                <button
-                  className="linkb"
-                  onClick={() => {
-                    if (!window.confirm(m.deleteNoteConfirm)) return;
-                    void api.deleteNote(c.id).then(() => go(backHref)).catch(() => toast(m.deleteNoteFailed));
-                  }}
-                >
-                  {m.deleteNote}
-                </button>
-              </div>
+              {c.closedAt ? null : <GiveControl note={c} cards={cards} toast={toast} />}
             </div>
           ) : c.canWake || waking ? (
             <WakeView card={c} waking={waking} setWaking={setWaking} upsert={upsert} />
@@ -245,22 +235,14 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
         ) : wide || !hasTerminal ? (
           <aside className="oi rich">{attached(true)}</aside>
         ) : (
-          <div className={cx('odet', c.question && 'asks', !c.question && delivered && 'dlv')}>
-            {/* the answer just given stays for a moment where the question was */}
-            {!c.question && answered !== null && !openDetails && question}
-            {c.question ? (
-              <AskRow card={c} open={openDetails} onToggle={() => setOpenDetails((d) => !d)} toast={toast} upsert={upsert} onAnswered={onAnswered} />
-            ) : delivered && c.delivery ? (
-              <DeliveryRow card={c} open={openDetails} onToggle={() => setOpenDetails((d) => !d)} />
-            ) : (
-              <button className="osum" aria-expanded={openDetails} onClick={() => setOpenDetails((d) => !d)}>
-                <span className="l">
-                  <Summary card={c} tag={tag} />
-                </span>
-                <span className="more">{m.details}</span>
-                {openDetails ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-              </button>
-            )}
+          <div className="odet">
+            <button className="osum" aria-expanded={openDetails} onClick={() => setOpenDetails((d) => !d)}>
+              <span className="l">
+                <Summary card={c} tag={tag} />
+              </span>
+              <span className="more">{m.details}</span>
+              {openDetails ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+            </button>
             {openDetails && <aside className="oi rich">{attached(false)}</aside>}
           </div>
         )}
@@ -443,6 +425,8 @@ function Panel({ card: c, cards, agents, patch }: PanelProps) {
   const line = agentLine(c, agents);
   const requester = c.requestedBy ? cards.find((x) => x.id === c.requestedBy) : undefined;
   const pct = typeof c.contextPct === 'number' ? Math.max(0, Math.min(100, Math.round(c.contextPct))) : null;
+  // an agent that wrote "none" declared nothing
+  const touches = c.touches.filter((t) => t && !/^(none|ninguno|-)$/i.test(t.trim()));
   return (
     <>
       {c.kind !== 'note' && (
@@ -473,11 +457,11 @@ function Panel({ card: c, cards, agents, patch }: PanelProps) {
           </div>
         </>
       )}
-      {c.touches.length > 0 && (
+      {touches.length > 0 && (
         <>
           <div className="lab">{m.touches}</div>
           <div className="v files">
-            {c.touches.map((t) => (
+            {touches.map((t) => (
               <span key={t} className="tag">
                 {t}
               </span>
@@ -620,110 +604,6 @@ function Editable({ value, label, placeholder, className, multiline, required, o
   );
 }
 
-interface QuestionProps {
-  card: Card;
-  answered: string | null;
-  toast: (t: string) => void;
-  upsert: (c: Card) => void;
-  onAnswered: (text: string) => void;
-}
-
-function QuestionBox({ card: c, answered, toast, upsert, onAnswered }: QuestionProps) {
-  const q = c.question;
-  const [text, setText] = useState('');
-  const [busy, setBusy] = useState(false);
-  if (answered !== null || !q) {
-    // Stays in place for a moment after the answer left, so the owner sees it was taken.
-    return (
-      <div className="qb sent" role="status">
-        <Check size={16} aria-hidden="true" />
-        {m.answered(answered ?? '')}
-      </div>
-    );
-  }
-  const answer = async (value: string, affirm = false) => {
-    const v = value.trim();
-    if (!v || busy) return;
-    setBusy(true);
-    try {
-      const card = await api.answer(c.id, q.id, v, affirm);
-      onAnswered(v);
-      upsert(card);
-    } catch (err) {
-      setBusy(false);
-      if (!(err instanceof ApiError && err.status === 401)) toast(m.answerFailed);
-    }
-  };
-  return (
-    <div className="qb">
-      <div className="ql">{m.asksYou}</div>
-      <div className="qq">{q.text}</div>
-      {q.recommendation && <div className="qr">{q.recommendation}</div>}
-      <form
-        className="qa"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void answer(text);
-        }}
-      >
-        <button type="button" className="btn sm" disabled={busy} onClick={() => void answer(m.yes, true)}>
-          {m.yes}
-        </button>
-        <button type="button" className="btn sm" disabled={busy} onClick={() => void answer(m.no)}>
-          {m.no}
-        </button>
-        <input className="inp" value={text} placeholder={m.otherAnswer} aria-label={m.otherAnswer} disabled={busy} onChange={(e) => setText(e.target.value)} />
-        <button type="submit" className="btn p sm" disabled={busy || !text.trim()}>
-          {m.answer}
-        </button>
-      </form>
-    </div>
-  );
-}
-
-/**
- * The folded right side while a question waits: the question itself, Sí / No where they fit, and
- * the way to the rest. With the details open the full question is right below, so the row only names it.
- */
-function AskRow({ card: c, open, onToggle, toast, upsert, onAnswered }: { card: Card; open: boolean; onToggle: () => void; toast: (t: string) => void; upsert: (c: Card) => void; onAnswered: (text: string) => void }) {
-  const q = c.question!;
-  const [busy, setBusy] = useState(false);
-  const answer = async (value: string, affirm: boolean) => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      const card = await api.answer(c.id, q.id, value, affirm);
-      onAnswered(value);
-      upsert(card);
-    } catch (err) {
-      setBusy(false);
-      if (!(err instanceof ApiError && err.status === 401)) toast(m.answerFailed);
-    }
-  };
-  return (
-    <div className="osum ask">
-      <button className="oq" aria-expanded={open} onClick={onToggle}>
-        <span className="ql">{m.asksYou}</span>
-        {!open && <span className="qt">{q.text}</span>}
-      </button>
-      {!open && (
-        <>
-          <button className="btn sm yn" disabled={busy} onClick={() => void answer(m.yes, true)}>
-            {m.yes}
-          </button>
-          <button className="btn sm yn" disabled={busy} onClick={() => void answer(m.no, false)}>
-            {m.no}
-          </button>
-        </>
-      )}
-      <button className="more" aria-expanded={open} aria-label={m.details} title={m.details} onClick={onToggle}>
-        <span>{m.details}</span>
-        {open ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-      </button>
-    </div>
-  );
-}
-
 // ---------- iteration 6: delivery, files and links, history ----------
 
 /**
@@ -821,32 +701,32 @@ function DeliveryBox({ card: c, touch, toast, upsert }: DeliveryProps) {
   );
 }
 
+/** Archivar a finished delivery from the "Te toca" block. */
+function ArchiveButton({ card: c, toast, upsert }: { card: Card; toast: (t: string) => void; upsert: (c: Card) => void }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <button
+      className="btn sm"
+      disabled={busy}
+      onClick={async () => {
+        setBusy(true);
+        try {
+          upsert(await api.close(c.id));
+        } catch (err) {
+          setBusy(false);
+          if (!(err instanceof ApiError && err.status === 401)) toast(m.actionFailed);
+        }
+      }}
+    >
+      {m.archive}
+    </button>
+  );
+}
+
 const absoluteDay = (iso: string) => {
   const t = Date.parse(iso);
   return Number.isNaN(t) ? '' : new Date(t).toLocaleDateString('es-MX', { day: 'numeric', month: 'short', year: 'numeric' }).replace('.', '');
 };
-
-/** The folded right side while a delivery waits: its reason and the way to open it. */
-function DeliveryRow({ card: c, open, onToggle }: { card: Card; open: boolean; onToggle: () => void }) {
-  const url = c.delivery?.result ? linkHref(c.id, c.delivery.result) : null;
-  return (
-    <div className="osum ask dl">
-      <button className="oq" aria-expanded={open} onClick={onToggle}>
-        <span className="ql">{m.delivery}</span>
-        {!open && <span className="qt">{c.delivery?.reason}</span>}
-      </button>
-      {!open && url && (
-        <a className="btn sm yn" href={url} target="_blank" rel="noreferrer">
-          {m.open}
-        </a>
-      )}
-      <button className="more" aria-expanded={open} aria-label={m.details} title={m.details} onClick={onToggle}>
-        <span>{m.details}</span>
-        {open ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-      </button>
-    </div>
-  );
-}
 
 const LINKS_SHOWN = 5;
 
