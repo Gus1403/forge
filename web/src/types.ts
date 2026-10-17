@@ -48,7 +48,6 @@ export interface Card {
   account: string | null;
   agentState: AgentState;
   /** Minutes without output while the agent says it is busy; not a `need`. */
-  stalledMinutes?: number | null;
   contextPct?: number | null;
   need: Need;
   needReason: string;

@@ -109,10 +109,14 @@ export async function scanTranscript(config: Config, home: string, pid: number):
 // One bounded read of the agent's transcript tail: its conversation id (to resume it later), the links and files it
 // named, and the first sentence of its last message (what the card says when the session stops).
 export async function transcriptFacts(config: Config, home: string, pid: number): Promise<{ id: string | null; links: { title: string; url: string }[]; lastText: string }> {
+  const id = await sessionId(home, pid).catch(() => null);
+  return id ? transcriptById(config, home, id) : { id: null, links: [], lastText: '' };
+}
+// The same read for a conversation that is no longer running (its id was saved while it ran).
+export async function transcriptById(config: Config, home: string, id: string): Promise<{ id: string | null; links: { title: string; url: string }[]; lastText: string }> {
   const empty = { id: null, links: [], lastText: '' };
   try {
-    const id = await sessionId(home, pid);
-    if (!id) return empty;
+    if (!/^[\w-]+$/.test(id)) return empty;
     const transcript = await transcriptHandle(home, id);
     if (!transcript) return { ...empty, id };
     let raw = '';

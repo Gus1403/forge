@@ -113,7 +113,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         else await board.dismissExternal([id]);
         json(res, 200, { ok: true }); return;
       }
-      const match = path.match(/^\/api\/cards\/([^/]+)(?:\/(send|key|answer|close|reopen|missing|nudge|history|file|upload|seen|wake|screen))?$/);
+      const match = path.match(/^\/api\/cards\/([^/]+)(?:\/(send|key|answer|close|reopen|missing|history|file|upload|seen|wake|screen))?$/);
       if (match) {
         const id = decodeURIComponent(match[1]);
         // A full pass costs hundreds of ms with many sessions; the poll keeps the snapshot current and sends target the exact pane id.
@@ -164,7 +164,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         }
         if (req.method === 'DELETE' && !match[2]) { await board.removeNote(id); res.writeHead(204); res.end(); return; }
         if (req.method === 'POST' && match[2]) {
-          // An action without fields (close, reopen, nudge) may come with an empty body.
+          // An action without fields (seen, wake, close, reopen) may come with an empty body.
           const raw = (await body(req)).toString();
           const input = raw.trim() ? JSON.parse(raw) : {};
           sessionMatches(board, id, input.sessionId);
@@ -174,7 +174,6 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           if (match[2] === 'close') { json(res, 200, await board.closeCard(id)); return; }
           if (match[2] === 'reopen') { json(res, 200, await board.reopenCard(id)); return; }
           if (match[2] === 'missing') { json(res, 200, await board.missingCard(id, input.text)); return; }
-          if (match[2] === 'nudge') { json(res, 200, await board.nudgeCard(id)); return; }
           const pane = board.pane(id); if (!pane) throw new Error('session not running');
           if (match[2] === 'send') { if (typeof input.text !== 'string') throw new Error('text required'); await send(board.config, pane.id, input.text); }
           else { if (typeof input.key !== 'string') throw new Error('key required'); await key(board.config, pane.id, input.key); }

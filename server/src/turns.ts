@@ -19,6 +19,8 @@ export interface Facts {
   workObserved: boolean;
   running: boolean;
   goneAt: string | null;
+  // When the board noticed the program was gone: the moment it became the owner's turn.
+  goneNoticedAt?: string | null;
   delivery: { reason: string; at: string } | null;
   seenAt: string | null;
   lastSaid: string;
@@ -36,7 +38,9 @@ const DORMANT_AFTER = 3 * 24 * 60 * MIN;
 const after = (time: string | null, seen: string | null) => !!time && (!seen || Date.parse(time) > Date.parse(seen));
 
 export function place(kind: Card['kind'], board: BoardConfig, f: Facts): Placement {
-  const you = (why: Why, line: string, since: string | null, sticky = false): Placement => ({ turn: 'you', dot: sticky || after(since, f.seenAt), why, line, since, group: 'you' });
+  // The dot compares the owner's last look with the moment the card became his turn (eventAt), not with when the work
+  // happened: opening a card while it works must not swallow the stop that comes after.
+  const you = (why: Why, line: string, since: string | null, sticky = false, eventAt: string | null = since): Placement => ({ turn: 'you', dot: sticky || after(eventAt, f.seenAt), why, line, since, group: 'you' });
   const working = (why: Why, line: string, since: string | null): Placement => ({ turn: 'working', dot: false, why, line, since, group: 'working' });
   const rest = (why: Why, line: string, since: string | null, group: Group = 'rest'): Placement => ({ turn: 'rest', dot: false, why, line, since, group });
   // A "you" card that was already seen rests, keeping why and line so the card still says what happened.
@@ -77,10 +81,11 @@ export function place(kind: Card['kind'], board: BoardConfig, f: Facts): Placeme
   const stillFor = f.workedAt ? f.now - Date.parse(f.workedAt) : Infinity;
   if (f.running && f.background && f.workObserved && stillFor < BACKGROUND_LIMIT) return working('background', f.lastSaid, f.workedAt);
   if (f.delivery && (!f.workedAt || Date.parse(f.delivery.at) >= Date.parse(f.workedAt))) return settle(you('finished', f.delivery.reason, f.delivery.at));
-  if (!f.running) return settle(you('closed', f.lastSaid, f.goneAt || f.workedAt));
+  if (!f.running) return settle(you('closed', f.lastSaid, f.goneAt || f.workedAt, false, f.goneNoticedAt || f.goneAt || f.workedAt));
   // A turn boundary is not a stop, but only after real work: an idle new or woken session is not "working".
   if (stillFor < STOP_AFTER && f.workObserved) return working(null, '', f.workedAt);
-  return settle(you('stopped', f.lastSaid, f.workedAt));
+  const stoppedAt = f.workedAt && f.workObserved ? new Date(Date.parse(f.workedAt) + STOP_AFTER).toISOString() : f.workedAt;
+  return settle(you('stopped', f.lastSaid, f.workedAt, false, stoppedAt));
 }
 
 export function column(board: BoardConfig, group: Group) {
