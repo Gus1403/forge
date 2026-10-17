@@ -15,6 +15,8 @@ export interface Facts {
   background: boolean;
   // The last moment the board saw the session working (or its pane's last activity when it never saw it work).
   workedAt: string | null;
+  // The board saw the screen working (workedAt is that moment), not just the pane's first or last activity.
+  workObserved: boolean;
   running: boolean;
   goneAt: string | null;
   delivery: { reason: string; at: string } | null;
@@ -73,10 +75,11 @@ export function place(kind: Card['kind'], board: BoardConfig, f: Facts): Placeme
   if (f.running && f.terminalWaiting) return you('question', f.lastSaid, f.workedAt, true);
   if (f.running && f.screenWorking) return working(null, '', f.workedAt);
   const stillFor = f.workedAt ? f.now - Date.parse(f.workedAt) : Infinity;
-  if (f.running && f.background && stillFor < BACKGROUND_LIMIT) return working('background', f.lastSaid, f.workedAt);
+  if (f.running && f.background && f.workObserved && stillFor < BACKGROUND_LIMIT) return working('background', f.lastSaid, f.workedAt);
   if (f.delivery && (!f.workedAt || Date.parse(f.delivery.at) >= Date.parse(f.workedAt))) return settle(you('finished', f.delivery.reason, f.delivery.at));
   if (!f.running) return settle(you('closed', f.lastSaid, f.goneAt || f.workedAt));
-  if (stillFor < STOP_AFTER) return working(null, '', f.workedAt);
+  // A turn boundary is not a stop, but only after real work: an idle new or woken session is not "working".
+  if (stillFor < STOP_AFTER && f.workObserved) return working(null, '', f.workedAt);
   return settle(you('stopped', f.lastSaid, f.workedAt));
 }
 

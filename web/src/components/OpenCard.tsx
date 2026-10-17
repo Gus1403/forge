@@ -47,6 +47,14 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
     seenId.current = cardId;
     void api.seen(cardId).catch(() => undefined);
   }, [cardId]);
+  // Something new while the owner is looking at the card (it finished, it stopped) is seen too; a question or a waiting
+  // customer keeps its dot on the server whatever this says.
+  const dot = !!c?.dot;
+  const since = c?.since;
+  useEffect(() => {
+    if (!cardId || !dot || document.visibilityState !== 'visible') return;
+    void api.seen(cardId).catch(() => undefined);
+  }, [cardId, dot, since]);
 
   const hasTerminal = !!c && c.kind !== 'note' && !!c.session;
   // Despertar was pressed: the card keeps saying so until the state stream brings its session.

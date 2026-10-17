@@ -237,7 +237,9 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
     finally { polling = false; }
   }, 5000);
   const questions = setInterval(() => { void board.pollQuestions(); }, 30000);
-  const audit = setInterval(() => { void board.audit().catch(() => console.error('audit failed')); }, 5 * 60000);
-  server.on('close', () => { clearInterval(heartbeat); clearInterval(poll); clearInterval(questions); clearInterval(audit); unsubscribe(); push?.close(); wss.close(); });
+  const runAudit = () => { void board.audit().catch(() => console.error('audit failed')); };
+  const firstAudit = setTimeout(runAudit, 60000);
+  const audit = setInterval(runAudit, 5 * 60000);
+  server.on('close', () => { clearInterval(heartbeat); clearInterval(poll); clearInterval(questions); clearInterval(audit); clearTimeout(firstAudit); unsubscribe(); push?.close(); wss.close(); });
   return server;
 }
