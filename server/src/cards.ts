@@ -236,7 +236,9 @@ export class BoardService {
       card.activityAt = paneActivity || this.activity.get(card.id) || card.activityAt || iso();
       this.activity.set(card.id, card.activityAt);
       card.agentState = !agent ? (saved?.agent ? 'gone' : null) : agent.kind === 'claude' ? agent.state : this.clock().getTime() - Date.parse(card.activityAt) < 60000 ? 'busy' : 'idle';
-      const screen = await this.readScreen(card, pane, capturesRemaining > 0);
+      const read = await this.readScreen(card, pane, capturesRemaining > 0);
+      // A working line left on screen by an agent that already exited is history, not work.
+      const screen = { ...read, working: read.working && !!agent };
       if (screen.captured) capturesRemaining--;
       card.summary = card.work ? '' : titleSummary(pane.title, pane.session) || this.paneHints.get(card.id)?.summary || '';
       card.contextPct = this.paneHints.get(card.id)?.contextPct ?? null;
@@ -255,12 +257,16 @@ export class BoardService {
       card.workedAt = screen.working ? this.clock().toISOString() : saved?.workedAt ?? null;
       this.deriveCustomer(card);
       this.archive(card);
-      this.placeCard(card, { running: true, screenWorking: screen.working, background: agent?.kind === 'claude' && agent.state === 'busy' && !screen.working, terminalWaiting: agent?.state === 'waiting', goneAt: null });
+      const live = { running: true, screenWorking: screen.working, background: agent?.kind === 'claude' && agent.state === 'busy' && !screen.working, terminalWaiting: agent?.state === 'waiting', goneAt: null };
+      this.placeCard(card, live);
       card.canWake = false; card.asleep = false;
       const resume = this.resume.get(card.id);
       const persisted = { ...card, crosses: [], lastSeenAt: saved?.lastSeenAt, resumeId: resume?.id || saved?.resumeId, resumeHome: resume?.home || saved?.resumeHome, resumeCwd: resume?.cwd || saved?.resumeCwd, goneSince: undefined };
       if (!saved || stored(saved) !== stored(persisted) || !saved.lastSeenAt || this.clock().getTime() - Date.parse(saved.lastSeenAt) > 60000) {
         this.store.cards[card.id] = mergePass(saved, { ...persisted, lastSeenAt: this.clock().toISOString() } as StoredCard, this.store.cards[card.id]); dirty = true;
+        // What the owner did meanwhile (opened it, archived it) is what the board shows now, not the pass's older view.
+        const latest = this.store.cards[card.id];
+        if ((latest.closedAt ?? null) !== (card.closedAt ?? null) || (latest.seenAt ?? null) !== (card.seenAt ?? null)) { card.closedAt = latest.closedAt ?? null; card.seenAt = latest.seenAt ?? null; this.placeCard(card, live); }
       }
       cards.push(card);
     }
