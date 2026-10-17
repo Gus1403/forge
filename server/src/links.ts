@@ -145,11 +145,15 @@ export async function transcriptById(config: Config, home: string, id: string): 
 // Where a message ends is what the owner needs (its question or its next step): the last paragraph, or its last
 // sentence when that paragraph is long. Tables and separators are skipped.
 export function lastSentence(text: string) {
-  const paragraphs = text.replace(/[*_`#>]+/g, '').split(/\n\s*\n|\n(?=\s*(?:[-•]|\d+[.)])\s)/)
+  const prose = text.replace(/```[\s\S]*?(?:```|$)/g, '\n\n');
+  const paragraphs = prose.replace(/[*_`#>]+/g, '').split(/\n\s*\n|\n(?=\s*(?:[-•]|\d+[.)])\s)/)
     .map(part => part.replace(/\s*\n\s*/g, ' ').replace(/^\s*(?:[-•]|\d+[.)])\s+/, '').replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim())
     .filter(part => part && !part.startsWith('|') && !/^[-|:=\s]+$/.test(part));
-  const last = paragraphs.at(-1) || '';
+  // A message that is only a table still says something: its last row.
+  const row = text.split('\n').map(line => line.trim()).filter(line => line.startsWith('|') && !/^[-|:=\s]+$/.test(line)).at(-1);
+  const last = paragraphs.at(-1) || (row ? row.split('|').map(cell => cell.trim()).filter(Boolean).join(' · ') : '');
   if (last.length <= 200) return last;
-  const end = (last.match(/[^.!?]+[.!?]+(?=\s|$)|[^.!?]+$/gu) || [last]).at(-1)!.trim();
+  // Sentences end at . ! ? … followed by a space, so a URL or a decimal is never cut.
+  const end = last.split(/(?<=[.!?…])\s+/u).at(-1)!.trim();
   return end.length > 200 ? `…${end.slice(-199)}` : end;
 }

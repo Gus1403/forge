@@ -116,7 +116,7 @@ function Row({ item, card, touch, act }: RowProps) {
   );
   const title = (
     <span className="it">
-      <span className="sig bdot" aria-hidden="true" />
+      {!item.old && <span className="sig bdot" aria-hidden="true" />}
       {cardId ? (
         <a className="ih" href={href.card(cardId)}>
           {head}
@@ -136,7 +136,7 @@ function Row({ item, card, touch, act }: RowProps) {
       <li className={cx('ir', 'open-row', item.old && 'old')} data-id={item.id}>
         <a className="rowlink" href={cardId ? href.card(cardId) : (page ?? '#/inbox')} {...(!cardId && page ? { target: '_blank', rel: 'noreferrer' } : {})}>
           <span className="it">
-            <span className="sig bdot" aria-hidden="true" />
+            {!item.old && <span className="sig bdot" aria-hidden="true" />}
             <span className="ih">{head}</span>
             <time className="when" dateTime={item.since}>
               {since(item.since, now)}

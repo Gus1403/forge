@@ -51,10 +51,12 @@ export function paneHints(text: string, agent: string | null) {
   return { summary, said: hideSecrets(lastSentence(block.join('\n'))), contextPct: percent === undefined ? null : Math.min(100, Number(percent)) };
 }
 // A question that is only "name: link" (a page to decide on) reads as what it is, and its link becomes the page button.
+// An ask is a question to the owner, so a link that is its whole content is the page to decide on.
 export function pageAsk(text: string): { text: string; url?: string } {
-  const page = text.trim().match(/^([^\n:]{1,80}):\s*(https?:\/\/\S+)$/);
-  if (!page) return { text };
-  return { text: `Página para decidir: ${page[1].trim().replace(/(?<=\p{L})-(?=\p{L})/gu, ' ')}`, url: page[2] };
+  const page = text.trim().match(/^([^\n]{1,120}?):\s*(https?:\/\/\S+)$/);
+  if (!page || /https?:\/\//.test(page[1])) return { text };
+  const name = page[1].trim();
+  return { text: `Página para decidir: ${/\s/.test(name) ? name : name.replace(/(?<=\p{L})-(?=\p{L})/gu, ' ')}`, url: page[2] };
 }
 function questionUrl(card: Card) { return card.question ? pageAsk(card.question.text).url : card.externalAsk ? card.externalAsk.url || pageAsk(card.externalAsk.text).url : undefined; }
 export function crosses(a: string[], b: string[]) { return a.some(one => b.some(two => { const x = normalized(one), y = normalized(two); return !!x && !!y && (x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`)); })); }
@@ -519,6 +521,9 @@ export class BoardService {
   auditSummary() { return { checkedAt: this.auditReport.checkedAt, mismatches: this.auditReport.mismatches, counted24h: this.auditReport.counted.reduce((sum, item) => sum + item.count, 0) }; }
   async seen(id: string) {
     const card = this.card(id); if (!card) throw new Error('card not found');
+    // A working card has no dot to clear, and the owner has not seen the stop that may come before the next pass:
+    // opening it marks nothing (otherwise a stop right after the click would never reach Para ti).
+    if (card.turn === 'working') { await this.refresh(); return this.card(id)!; }
     const saved = this.store.cards[id];
     const at = this.clock().toISOString();
     if (saved) await this.store.set({ ...saved, seenAt: at }); else await this.store.set({ ...card, seenAt: at });
