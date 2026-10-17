@@ -63,7 +63,7 @@ export class PushService {
   }
   private onSnapshot(next: State) {
     // The phone rings for what the owner must decide or look at; a session that merely stopped waits on the board.
-    const pushed = (item: State['inbox'][number]) => item.kind === 'card' && ['question', 'finished', 'failed', 'missed', 'done'].includes(String(item.why));
+    const pushed = (item: State['inbox'][number]) => !!item.cardId && !item.old && ['question', 'finished', 'failed', 'missed', 'done'].includes(String(item.why));
     const old = new Set(this.previous.inbox.filter(pushed).map(item => item.id));
     this.previous = next;
     for (const item of next.inbox.filter(pushed)) {

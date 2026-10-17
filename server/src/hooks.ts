@@ -1,9 +1,9 @@
 import { spawn } from 'node:child_process';
 
 // Configured hooks are executable paths. Arguments are passed directly, never through a shell.
-export function runHook(file: string, args: string[], timeout: number): Promise<string> {
+export function runHook(file: string, args: string[], timeout: number, signal?: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn(file, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(file, args, { stdio: ['ignore', 'pipe', 'pipe'], signal });
     let stdout = '', stderr = '', done = false;
     const fail = (error: Error) => { if (!done) { done = true; clearTimeout(timer); reject(error); } };
     const timer = setTimeout(() => { child.kill('SIGKILL'); fail(new Error('hook timeout')); }, timeout);

@@ -1,10 +1,12 @@
 export type Need = 'ask' | 'stuck' | null;
 export type AgentState = 'busy' | 'idle' | 'waiting' | 'gone' | null;
 export type Turn = 'working' | 'you' | 'rest';
-export type Why = 'question' | 'finished' | 'stopped' | 'closed' | 'customer' | 'failed' | 'missed' | 'done' | 'note' | null;
-export interface Question { id: string; text: string; recommendation?: string; askedAt: string }
+export type Why = 'question' | 'replied' | 'finished' | 'stopped' | 'closed' | 'customer' | 'failed' | 'missed' | 'done' | 'note' | null;
+export interface Question { id: string; text: string; recommendation?: string; context?: string; askedAt: string; page?: { url: string; state: 'tablero' | 'live' | 'expired' | 'unknown' }; old: boolean; via: 'board' | 'whatsapp' }
+export interface StoredQuestion { id: string; cardId: string | null; session: string; label?: string; text: string; recommendation?: string; context?: string; askedAt: string; url?: string; storedPage?: boolean; via: 'board' | 'whatsapp'; notifyId?: string; notifyAttempts?: number; notifyLastAttemptAt?: string; notifyError?: string; externalId?: string; closedAt?: string; closeReason?: string }
+export interface ThreadEntry { from: 'owner' | 'session'; text: string; at: string }
 export interface HistoryEntry { date: string; status: 'ok' | 'needs' | 'failed' | 'missed'; summary: string; result: string; startedAt: string | null; endedAt: string }
-export interface InboxItem { id: string; kind: 'card' | 'external'; cardId: string | null; title: string; why: Why; line: string; recommendation?: string; questionId?: string; since: string; url?: string; old?: boolean }
+export interface InboxItem { id: string; cardId: string | null; title: string; priority: 'customer' | 'decision' | 'notice'; why: Why; line: string; questions: Question[]; thread: ThreadEntry[]; awaitingReply: boolean; since: string; url?: string; old?: boolean }
 export interface ExternalAsk { id: string; session: string; label: string; text: string; recommendation?: string; context?: string; since: string; url?: string }
 export interface CustomerStatus { name: string; lastFrom: 'customer' | 'us'; lastAt: string; lastText: string; waitingSince?: string }
 export interface Card {
@@ -12,7 +14,7 @@ export interface Card {
   sessionId?: string; sessionCreated?: string;
   title: string; work: string; touches: string[]; crosses: string[]; requestedBy: string | null;
   agent: string | null; model: string | null; account: string | null; agentState: AgentState;
-  need: Need; needReason: string; question: Question | null; laterQuestions?: Question[]; cadence?: string; resultUrl?: string;
+  need: Need; needReason: string; questions: Question[]; thread: ThreadEntry[]; awaitingReply: boolean; cadence?: string; resultUrl?: string;
   summary: string; contextPct: number | null; lastRunAt?: string | null;
   runningSince?: string | null; lastStatus?: 'ok' | 'needs' | 'failed' | 'missed' | null; lastSummary?: string; dueAt?: string;
   delivery: { reason: string; result?: string; at: string } | null; closedAt: string | null;
@@ -20,7 +22,7 @@ export interface Card {
   links: { title: string; url: string; at: string }[]; history?: HistoryEntry[];
   activityAt: string | null; size: { cols: number; rows: number } | null; updatedAt: string;
   turn: Turn; dot: boolean; why: Why; line: string; since: string | null; lastSaid: string; asleep: boolean; canWake: boolean; seenAt: string | null;
-  workedAt?: string | null; createdBy?: string; createdAt?: string; brief?: string; externalAsk?: { id: string; text: string; recommendation?: string; since: string; url?: string } | null;
+  workedAt?: string | null; createdBy?: string; createdAt?: string; brief?: string; givenTo?: string; repliedAt?: string; replyWorkSeen?: boolean; replyBaselineHash?: string;
 }
 export interface State { boards: { id: string; name: string; columns: string[]; groups: string[]; customers?: boolean; routines?: boolean }[]; cards: Card[]; inbox: InboxItem[]; others: { session: string }[]; tool: { name: string }; now: string }
-export type StoredCard = Partial<Card> & { id: string; kind: Card['kind']; updatedAt: string; lastSeenAt?: string; lastStartedAt?: string; goneSince?: string; resumeId?: string; resumeHome?: string; resumeCwd?: string };
+export type StoredCard = Partial<Card> & { id: string; kind: Card['kind']; updatedAt: string; lastSeenAt?: string; lastStartedAt?: string; goneSince?: string; resumeId?: string; resumeHome?: string; resumeCwd?: string; question?: { id: string; text: string; recommendation?: string; askedAt: string } | null; laterQuestions?: { id: string; text: string; recommendation?: string; askedAt: string }[] };

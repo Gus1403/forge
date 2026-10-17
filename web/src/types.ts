@@ -71,13 +71,13 @@ export interface Card {
   need: Need;
   needReason: string;
   /** Iteration 8: all open questions of the card, newest first (replaces `question`). */
-  questions?: Question[];
+  questions: Question[];
   /** Iteration 8: the last 3 messages since the oldest open question (or the last 3 overall). */
-  thread?: ThreadEntry[];
+  thread: ThreadEntry[];
   /** Iteration 8: the owner wrote and the session has not answered yet ("Pensando…"). */
-  awaitingReply?: boolean;
+  awaitingReply: boolean;
   /** Iteration 8, notes: the session the note was given to (the note is archived). */
-  givenTo?: string | null;
+  givenTo?: string;
   cadence?: string;
   resultUrl?: string;
   lastRunAt?: string | null;
@@ -170,6 +170,10 @@ export interface InboxItem {
 export interface GiveOption {
   cardId: string;
   title: string;
+  session: string;
+  activityAt: string | null;
+  /** The session that wrote the note: the only one preselected. */
+  creator: boolean;
 }
 
 export interface State {
