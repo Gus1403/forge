@@ -47,7 +47,8 @@ export function paneHints(text: string, agent: string | null) {
   let start = -1;
   body.forEach((line, index) => { const text = line.match(/^\s*●\s+(.+?)\s*$/u)?.[1]; if (text && !/^[A-Z][A-Za-z]*\(/.test(text) && !notice.test(text)) start = index; });
   const block: string[] = [];
-  if (start >= 0) for (const line of body.slice(start)) { if (block.length && /^\s*(?:●|✻|✶|✢|⎿|─)/.test(line)) break; block.push(line.replace(/^\s*●\s+/, '').replace(/^ {2}/, '')); }
+  // The message ends at the next line that starts with a symbol: a spinner or status line (· ✻ ✶ ⎿ ●), a rule.
+  if (start >= 0) for (const line of body.slice(start)) { if (block.length && /^\s*[^\p{L}\p{N}\s"'“‘¿¡(\[*•|-]/u.test(line)) break; block.push(line.replace(/^\s*●\s+/, '').replace(/^ {2}/, '')); }
   return { summary, said: hideSecrets(lastSentence(block.join('\n'))), contextPct: percent === undefined ? null : Math.min(100, Number(percent)) };
 }
 // A question that is only "name: link" (a page to decide on) reads as what it is, and its link becomes the page button.
@@ -257,7 +258,9 @@ export class BoardService {
       card.contextPct = this.paneHints.get(card.id)?.contextPct ?? null;
       const hookQuestion = this.pendingQuestions.get(card.id);
       if (hookQuestion && !this.answeredIds.has(hookQuestion.id) && (!card.question || card.question.id !== hookQuestion.id)) card.question = hookQuestion;
-      if (agent?.home && this.clock().getTime() - (this.linkAt.get(card.id) || -Infinity) >= 120000) {
+      // The pass that sees a session stop reads its transcript at once: the card must say where it just ended.
+      const justStopped = !screen.working && saved?.turn === 'working';
+      if (agent?.home && (justStopped || this.clock().getTime() - (this.linkAt.get(card.id) || -Infinity) >= 120000)) {
         this.linkAt.set(card.id, this.clock().getTime());
         const facts = await transcriptFacts(this.config, agent.home, agent.pid);
         for (const link of facts.links) if (!card.links.some(saved => saved.url === link.url)) addLink(card, link.title, link.url, this.clock().toISOString());
