@@ -76,8 +76,8 @@ export function subjectFromCard(card: Card, name: string, openedWithDot = false)
 }
 
 // ---------- actions ----------
-/** A question can be answered when it has a card, or when it is an outside ask (the server answers those through its hook). */
-export const answerable = (s: Subject) => !!s.cardId || !!s.item?.id.startsWith('x:');
+/** The server marks each question answerable when delivery to its session is available. */
+export const answerable = (s: Subject, q?: Question) => q ? q.answerable : s.questions.some(question => question.answerable);
 
 export interface Acts {
   answer: (s: Subject, q: Question, text: string, affirm?: boolean) => Promise<boolean>;
@@ -97,7 +97,7 @@ export function makeActs(toast: (t: string) => void, upsert: (c: Card) => void):
         if (s.cardId) {
           const out = await api.answer(s.cardId, q.id, text, affirm);
           if (out && typeof out === 'object' && 'id' in out) upsert(out);
-        } else if (s.item) await api.answerExternal(s.item.id, text);
+        } else await api.answerQuestion(q.id, text);
         toast(m.answered(text));
         return true;
       } catch (err) {
@@ -257,7 +257,7 @@ function QuestionCard({ n, q, subject, acts, touch, phone }: { n: number; q: Que
       {q.context && <Context text={q.context} />}
       {page && <PagePreview q={q} page={page} subject={subject} acts={acts} phone={phone} />}
       <div className="qca">
-        {!onPage && answerable(subject) && (
+        {!onPage && answerable(subject, q) && (
           <>
             <button className="btn sm yn" onClick={() => void acts.answer(subject, q, m.yes, true)}>
               {m.yes}
@@ -267,7 +267,7 @@ function QuestionCard({ n, q, subject, acts, touch, phone }: { n: number; q: Que
             </button>
           </>
         )}
-        {answerable(subject) && (
+        {answerable(subject, q) && (
           <button className={cx('btn sm', box && 'on')} aria-expanded={box} onClick={() => setBox(!box)}>
             {m.answer}
           </button>
@@ -350,6 +350,7 @@ export function PagePreview({ q, page, subject, acts, phone }: PageProps) {
       </div>
     );
   }
+  if (!page.url) return null;
   if (!framable(page.url)) {
     return (
       <div className="pgx">

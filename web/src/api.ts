@@ -79,7 +79,6 @@ async function request<T>(method: string, path: string, body?: unknown, raw?: { 
 
 const card = (id: string) => `/api/cards/${encodeURIComponent(id)}`;
 // the colon in "x:<id>" stays literal: the server matches the raw path against /api/inbox/x:<id>/…
-const inbox = (id: string) => `/api/inbox/${encodeURIComponent(id).replace(/%3A/gi, ':')}`;
 
 /** A link a session made: an https URL as it is, an absolute path through the card's file endpoint. */
 export function linkHref(cardId: string, url: string): string | null {
@@ -117,6 +116,7 @@ export const api = {
   /** "Ya no aplica": closes a question without sending anything to the session. */
   // the colon of an outside ask ("x:<id>") stays literal: the server matches /api/questions/[\w:-]+/dismiss
   dismissQuestion: (questionId: string) => request<unknown>('POST', `/api/questions/${encodeURIComponent(questionId).replace(/%3A/gi, ':')}/dismiss`, {}),
+  answerQuestion: (questionId: string, text: string) => request<unknown>('POST', `/api/questions/${encodeURIComponent(questionId).replace(/%3A/gi, ':')}/answer`, { text }),
   /** Gives a note's brief to an existing session as a message; the note is archived. */
   give: (noteId: string, cardId: string) => request<unknown>('POST', `${card(noteId)}/give`, { cardId }),
   giveOptions: async (noteId: string): Promise<GiveOption[]> => {
@@ -124,7 +124,6 @@ export const api = {
     return Array.isArray(out) ? out : (out?.options ?? []);
   },
   /** An outside question with no card (it has no session to write to). */
-  answerExternal: (id: string, text: string) => request<unknown>('POST', `${inbox(id)}/answer`, { text }),
   dismissMany: (ids: string[]) => request<unknown>('POST', '/api/inbox/dismiss', { ids }),
   createSession: (body: { name: string; task: string; agent: string; model: string; account: string; board: string; fromNote?: string }) =>
     request<Card>('POST', '/api/sessions', body),

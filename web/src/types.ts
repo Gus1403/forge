@@ -23,7 +23,7 @@ export type Why = 'question' | 'replied' | 'finished' | 'stopped' | 'closed' | '
 
 /** Iteration 8: a decision page attached to a question. `tablero` = stored by the board under /pages/<questionId>. */
 export interface QuestionPage {
-  url: string;
+  url?: string;
   state: 'tablero' | 'live' | 'expired' | 'unknown';
 }
 
@@ -38,6 +38,7 @@ export interface Question {
   /** Asked more than 7 days ago: shown under Antiguas, no dot. */
   old: boolean;
   via: 'board' | 'whatsapp';
+  answerable: boolean;
 }
 
 /** Iteration 8: what the owner and the session said to each other about its questions. */

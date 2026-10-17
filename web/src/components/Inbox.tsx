@@ -243,7 +243,7 @@ function RowQuestion({ n, q, subject, acts, onSelect }: { n: number; q: Question
         )}
       </div>
       <div className="rqa">
-        {page || !answerable(subject) ? (
+        {page || !answerable(subject, q) ? (
           <button className="btn sm" onClick={onSelect}>
             {page ? m.viewPage : m.open}
           </button>
