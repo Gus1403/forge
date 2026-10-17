@@ -1,7 +1,7 @@
 export type Need = 'ask' | 'stuck' | null;
 export type AgentState = 'busy' | 'idle' | 'waiting' | 'gone' | null;
 export type Turn = 'working' | 'you' | 'rest';
-export type Why = 'question' | 'finished' | 'stopped' | 'closed' | 'customer' | 'failed' | 'missed' | 'done' | 'note' | 'background' | null;
+export type Why = 'question' | 'finished' | 'stopped' | 'closed' | 'customer' | 'failed' | 'missed' | 'done' | 'note' | null;
 export interface Question { id: string; text: string; recommendation?: string; askedAt: string }
 export interface HistoryEntry { date: string; status: 'ok' | 'needs' | 'failed' | 'missed'; summary: string; result: string; startedAt: string | null; endedAt: string }
 export interface InboxItem { id: string; kind: 'card' | 'external'; cardId: string | null; title: string; why: Why; line: string; recommendation?: string; questionId?: string; since: string; url?: string; old?: boolean }
@@ -20,7 +20,7 @@ export interface Card {
   links: { title: string; url: string; at: string }[]; history?: HistoryEntry[];
   activityAt: string | null; size: { cols: number; rows: number } | null; updatedAt: string;
   turn: Turn; dot: boolean; why: Why; line: string; since: string | null; lastSaid: string; asleep: boolean; canWake: boolean; seenAt: string | null;
-  workedAt?: string | null; createdBy?: string; createdAt?: string; brief?: string; externalAsk?: { id: string; text: string; recommendation?: string; since: string } | null;
+  workedAt?: string | null; createdBy?: string; createdAt?: string; brief?: string; externalAsk?: { id: string; text: string; recommendation?: string; since: string; url?: string } | null;
 }
 export interface State { boards: { id: string; name: string; columns: string[]; groups: string[]; customers?: boolean; routines?: boolean }[]; cards: Card[]; inbox: InboxItem[]; others: { session: string }[]; tool: { name: string }; now: string }
 export type StoredCard = Partial<Card> & { id: string; kind: Card['kind']; updatedAt: string; lastSeenAt?: string; lastStartedAt?: string; goneSince?: string; resumeId?: string; resumeHome?: string; resumeCwd?: string };

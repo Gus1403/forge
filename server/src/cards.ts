@@ -9,7 +9,7 @@ import type { Card, Question, State, StoredCard } from './types.js';
 import type { ExternalAsk, CustomerStatus, InboxItem, HistoryEntry } from './types.js';
 import { Store } from './store.js';
 import { runHook } from './hooks.js';
-import { addLink, firstSentence, transcriptById, transcriptFacts, validManualLink } from './links.js';
+import { addLink, lastSentence, transcriptById, transcriptFacts, validManualLink } from './links.js';
 import { column, place, type Facts } from './turns.js';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -19,11 +19,8 @@ const iso = () => new Date().toISOString();
 const archivedColumn = (config: Config, card: Card) => config.boards.find(item => item.id === card.board)?.groups[card.column] === 'archived';
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 const normalized = (path: string) => path.trim().toLowerCase().replace(/\/+$/, '');
-function cleanSummary(value: string) {
-  const summary = value.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim().slice(0, 140);
-  if (/(?:sk-|Bearer\s|password|token=|[a-f0-9]{32,}|[A-Za-z0-9+/=_-]{48,})/i.test(summary)) return '';
-  return summary;
-}
+function hideSecrets(value: string) { return /(?:sk-|Bearer\s|password|token=|[a-f0-9]{32,}|[A-Za-z0-9+/=_-]{48,})/i.test(value) ? '' : value; }
+function cleanSummary(value: string) { return hideSecrets(value.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim().slice(0, 140)); }
 function titleSummary(title: string, session: string) {
   const value = cleanSummary(title.replace(/^[\s\p{S}\u2800-\u28ff]+/u, ''));
   const generic = new Set([session.toLowerCase(), hostname().toLowerCase(), hostname().split('.')[0].toLowerCase(), 'claude code', 'claude', 'codex', 'sh', 'bash', 'zsh', 'fish', 'dash', 'ksh', 'nu', 'pwsh', 'powershell']);
@@ -42,12 +39,24 @@ export function paneHints(text: string, agent: string | null) {
   }
   summary = cleanSummary(summary);
   if (/^(?:Ask Codex to do anything|Try ")/.test(summary)) summary = '';
-  // The session's last sentence on screen: its last "●" line that is prose, not a tool call.
+  // The session's last message on screen (its last "●" prose block above the prompt, not a tool call or a notice),
+  // read from where it ends: that is where it asks or says what comes next.
   const prompt = lines.map(line => /^\s*❯/.test(line)).lastIndexOf(true);
+  const body = lines.slice(0, prompt >= 0 ? prompt : lines.length);
   const notice = /^(?:Compacted |How is Claude doing|Remote Control |Update installed|Conversation compacted|\d+ background )/;
-  const said = lines.slice(0, prompt >= 0 ? prompt : lines.length).reverse().map(line => line.match(/^\s*●\s+(.+?)\s*$/u)?.[1]).find(text => !!text && !/^[A-Z][A-Za-z]*\(/.test(text) && !notice.test(text)) || '';
-  return { summary, said: firstSentence(cleanSummary(said)), contextPct: percent === undefined ? null : Math.min(100, Number(percent)) };
+  let start = -1;
+  body.forEach((line, index) => { const text = line.match(/^\s*●\s+(.+?)\s*$/u)?.[1]; if (text && !/^[A-Z][A-Za-z]*\(/.test(text) && !notice.test(text)) start = index; });
+  const block: string[] = [];
+  if (start >= 0) for (const line of body.slice(start)) { if (block.length && /^\s*(?:●|✻|✶|✢|⎿|─)/.test(line)) break; block.push(line.replace(/^\s*●\s+/, '').replace(/^ {2}/, '')); }
+  return { summary, said: hideSecrets(lastSentence(block.join('\n'))), contextPct: percent === undefined ? null : Math.min(100, Number(percent)) };
 }
+// A question that is only "name: link" (a page to decide on) reads as what it is, and its link becomes the page button.
+export function pageAsk(text: string): { text: string; url?: string } {
+  const page = text.trim().match(/^([^\n:]{1,80}):\s*(https?:\/\/\S+)$/);
+  if (!page) return { text };
+  return { text: `Página para decidir: ${page[1].trim().replace(/(?<=\p{L})-(?=\p{L})/gu, ' ')}`, url: page[2] };
+}
+function questionUrl(card: Card) { return card.question ? pageAsk(card.question.text).url : card.externalAsk ? card.externalAsk.url || pageAsk(card.externalAsk.text).url : undefined; }
 export function crosses(a: string[], b: string[]) { return a.some(one => b.some(two => { const x = normalized(one), y = normalized(two); return !!x && !!y && (x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`)); })); }
 function boardFor(config: Config, name: string, customers?: Set<string>): BoardConfig {
   // The customer registry says who is a customer; the name pattern is only the fallback for a session it does not list.
@@ -263,7 +272,7 @@ export class BoardService {
       const agentGone = !agent && !!card.agent;
       const goneSince = agentGone ? saved?.goneSince || this.clock().toISOString() : undefined;
       if (agentGone && !saved?.goneSince && saved?.resumeId && saved.resumeHome) { const last = await transcriptById(this.config, saved.resumeHome, saved.resumeId); if (last.lastText) card.lastSaid = last.lastText; }
-      const live = { running: !agentGone, goneNoticedAt: goneSince, screenWorking: screen.working, background: agent?.kind === 'claude' && agent.state === 'busy' && !screen.working, terminalWaiting: agent?.state === 'waiting', goneAt: agentGone ? [card.workedAt || card.activityAt, goneSince!].filter((value): value is string => !!value).sort()[0] : null };
+      const live = { running: !agentGone, goneNoticedAt: goneSince, screenWorking: screen.working, terminalWaiting: agent?.state === 'waiting', goneAt: agentGone ? [card.workedAt || card.activityAt, goneSince!].filter((value): value is string => !!value).sort()[0] : null };
       this.placeCard(card, live);
       card.canWake = false; card.asleep = false;
       const resume = this.resume.get(card.id);
@@ -322,7 +331,7 @@ export class BoardService {
         this.recordHistory(card, this.historyEntry(card, 'missed', card.needReason, '', now.toISOString()));
         routineChanged = true;
       }
-      this.placeCard(card, { running: !!pane, screenWorking: false, background: false, terminalWaiting: false, goneAt: null });
+      this.placeCard(card, { running: !!pane, screenWorking: false, terminalWaiting: false, goneAt: null });
       cards.push(card);
       if (!saved || routineChanged || pane && (saved.sessionId !== card.sessionId || saved.activityAt !== card.activityAt || saved.question !== card.question) || !pane && saved?.session) { this.store.cards[id] = mergePass(saved, { ...card, lastStartedAt: saved?.lastStartedAt } as StoredCard, this.store.cards[id]); dirty = true; }
     }
@@ -336,7 +345,7 @@ export class BoardService {
         const board = this.config.boards.find(b => b.id === saved.board && !b.routines && !b.customers) || this.config.boards.find(b => b.default) || this.config.boards[0];
         const card = { ...baseCard(saved.id, 'note', board, saved.title || ''), ...saved, board: board.id } as Card;
         card.brief = noteBrief(card);
-        this.placeCard(card, { running: false, screenWorking: false, background: false, terminalWaiting: false, goneAt: null });
+        this.placeCard(card, { running: false, screenWorking: false, terminalWaiting: false, goneAt: null });
         cards.push(card);
       }
       if (saved.kind === 'session' && !this.hiddenSessions.has(saved.id) && !this.config.routines?.some(routine => routine.session === saved.id) && !cards.some(card => card.id === saved.id)) {
@@ -351,7 +360,7 @@ export class BoardService {
         const goneAt = [card.workedAt || card.activityAt, goneSince].filter((value): value is string => !!value).sort()[0];
         this.deriveCustomer(card);
         this.archive(card);
-        this.placeCard(card, { running: false, screenWorking: false, background: false, terminalWaiting: false, goneAt, goneNoticedAt: goneSince });
+        this.placeCard(card, { running: false, screenWorking: false, terminalWaiting: false, goneAt, goneNoticedAt: goneSince });
         card.asleep = board.customers === true;
         card.canWake = board.customers ? !!this.config.hooks?.wakeCustomer : !!(resumeId && card.agent && this.config.agents[card.agent]?.resume);
         const persisted = { ...card, crosses: [], goneSince, lastSeenAt: saved.lastSeenAt, resumeId: saved.resumeId, resumeHome: saved.resumeHome, resumeCwd: saved.resumeCwd };
@@ -409,8 +418,11 @@ export class BoardService {
     return { text: '', at: null };
   }
   // Any open outside question of a session is that card's question, however old: the session still waits on it.
+  private oldAsk(ask: { since: string }) { return this.clock().getTime() - Date.parse(ask.since) > (this.config.externalMaxAgeDays ?? 7) * 86400000; }
+  // A session's newest open outside question of the last week is that card's question; older ones go to the inbox's
+  // Antiguas group (no dot), where the owner closes or answers them.
   private freshAsk(session: string) {
-    return this.externalAsks.filter(item => this.resolveSession(item.session) === session && !this.store.dismissed.includes(item.id)).sort((a, b) => Date.parse(a.since) - Date.parse(b.since))[0] || null;
+    return this.externalAsks.filter(item => this.resolveSession(item.session) === session && !this.store.dismissed.includes(item.id) && !this.oldAsk(item)).sort((a, b) => Date.parse(b.since) - Date.parse(a.since))[0] || null;
   }
   // Programs archive themselves after a week still and come back when they work again or ask something.
   private archive(card: Card) {
@@ -423,11 +435,11 @@ export class BoardService {
     const last = [card.workedAt ?? card.activityAt, card.delivery?.at, card.seenAt].filter((value): value is string => !!value).sort().at(-1);
     if (last && this.clock().getTime() - Date.parse(last) >= (this.config.autoCloseIdleDays ?? 7) * 86400000 && !card.question && !this.freshAsk(card.session || card.id)) card.closedAt = this.clock().toISOString();
   }
-  private placeCard(card: Card, live: Pick<Facts, 'running' | 'screenWorking' | 'background' | 'terminalWaiting' | 'goneAt' | 'goneNoticedAt'>) {
+  private placeCard(card: Card, live: Pick<Facts, 'running' | 'screenWorking' | 'terminalWaiting' | 'goneAt' | 'goneNoticedAt'>) {
     const board = this.config.boards.find(item => item.id === card.board)!;
     const external = card.kind === 'session' ? this.freshAsk(card.session || card.id) : null;
-    card.externalAsk = external ? { id: `x:${external.id}`, text: external.text, recommendation: external.recommendation, since: external.since } : null;
-    const question = card.question ? { text: card.question.text, at: card.question.askedAt } : external ? { text: external.text, at: external.since } : null;
+    card.externalAsk = external ? { id: `x:${external.id}`, text: external.text, recommendation: external.recommendation, since: external.since, url: external.url } : null;
+    const question = card.question ? { text: pageAsk(card.question.text).text, at: card.question.askedAt } : external ? { text: pageAsk(external.text).text, at: external.since } : null;
     const routineAt = card.lastStatus === 'failed' || card.lastStatus === 'missed'
       ? card.history?.find(entry => entry.status === card.lastStatus)?.endedAt || card.lastRunAt
       : card.lastRunAt;
@@ -452,16 +464,17 @@ export class BoardService {
     const bySession = new Map(cards.flatMap(card => card.session ? [[card.session, card] as const] : card.kind === 'session' ? [[card.id, card] as const] : []));
     // The owner names a card by its customer, what the session works on, or its title (same rule as the web's cardName).
     const name = (card: Card) => (card.customer?.name || (card.kind === 'session' ? card.work || card.summary : '') || card.title).split('\n')[0].slice(0, 120);
-    for (const card of cards) if (card.dot) items.push({ id: `c:${card.id}`, kind: 'card', cardId: card.id, title: name(card), why: card.why, line: card.line, recommendation: card.question?.recommendation ?? card.externalAsk?.recommendation, questionId: card.question?.id ?? card.externalAsk?.id, since: card.since || card.updatedAt, url: card.why === 'finished' ? card.delivery?.result : card.kind === 'routine' ? card.resultUrl || undefined : undefined });
+    for (const card of cards) if (card.dot) items.push({ id: `c:${card.id}`, kind: 'card', cardId: card.id, title: name(card), why: card.why, line: card.line, recommendation: card.question?.recommendation ?? card.externalAsk?.recommendation, questionId: card.question?.id ?? card.externalAsk?.id, since: card.since || card.updatedAt, url: card.why === 'finished' ? card.delivery?.result : card.why === 'question' ? questionUrl(card) : card.kind === 'routine' ? card.resultUrl || undefined : undefined });
     const now = this.clock().getTime();
     for (const ask of this.externalAsks) {
       if (this.store.dismissed.includes(ask.id)) continue;
       const card = bySession.get(ask.session) || bySession.get(this.resolveSession(ask.session));
       const old = now - Date.parse(ask.since) > (this.config.externalMaxAgeDays ?? 7) * 86400000;
-      // A fresh ask of a session that has a card is that card's question (the oldest shows, the rest wait behind it,
-      // like questions asked on the board); asks without a card, or old ones, stand on their own.
-      if (card && card.externalAsk) continue;
-      items.push({ id: `x:${ask.id}`, kind: 'external', cardId: card?.id || null, title: ask.label, why: 'question', line: ask.text, recommendation: ask.recommendation, questionId: `x:${ask.id}`, since: ask.since, url: ask.url, old });
+      // A fresh ask of a session that has a card is that card's question (the newest shows, the rest wait behind it);
+      // asks without a card, and every ask older than a week, stand on their own (old ones in Antiguas, no dot).
+      if (card && !old && card.externalAsk) continue;
+      const page = pageAsk(ask.text);
+      items.push({ id: `x:${ask.id}`, kind: 'external', cardId: card?.id || null, title: ask.label, why: 'question', line: page.text, recommendation: ask.recommendation, questionId: `x:${ask.id}`, since: ask.since, url: ask.url || page.url, old });
     }
     return items.sort((a, b) => Date.parse(a.since) - Date.parse(b.since) || a.id.localeCompare(b.id));
   }
@@ -479,7 +492,7 @@ export class BoardService {
       const working = new RegExp(agent.workingPattern).test(text);
       const worked = card.workedAt ?? card.activityAt; const still = worked ? now - Date.parse(worked) : Infinity;
       if (working && card.turn !== 'working') found.push({ cardId: card.id, expected: 'working', actual: card.turn, detail: 'the screen shows the agent working' });
-      if (!working && card.turn === 'working' && card.why !== 'background' && still > 5 * 60000) found.push({ cardId: card.id, expected: 'you or rest', actual: 'working', detail: `the screen has been still for ${Math.round(still / 60000)} min` });
+      if (!working && card.turn === 'working' && still > 60000) found.push({ cardId: card.id, expected: 'you or rest', actual: 'working', detail: `the screen has been still for ${Math.round(still / 60000)} min` });
     }
     for (const ask of this.externalAsks) {
       if (this.store.dismissed.includes(ask.id) || now - Date.parse(ask.since) > (this.config.externalMaxAgeDays ?? 7) * 86400000) continue;

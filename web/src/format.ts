@@ -144,8 +144,6 @@ export function whyText(why: Why | null | undefined, line: string | undefined, s
       return { text: m.why.missed, quote: '' };
     case 'note':
       return { text: m.why.note, quote: '' };
-    case 'background':
-      return { text: m.why.background, quote: '' };
     default:
       return { text: said, quote: '' };
   }

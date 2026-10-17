@@ -19,7 +19,7 @@ export interface Board {
 
 /** Iteration 7: whose turn it is. Only three signals on a card: spinner (working), blue dot (`dot`), nothing. */
 export type Turn = 'working' | 'you' | 'rest';
-export type Why = 'question' | 'finished' | 'stopped' | 'closed' | 'customer' | 'failed' | 'missed' | 'done' | 'note' | 'background';
+export type Why = 'question' | 'finished' | 'stopped' | 'closed' | 'customer' | 'failed' | 'missed' | 'done' | 'note';
 
 export interface Question {
   id: string;

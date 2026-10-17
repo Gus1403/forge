@@ -11,8 +11,6 @@ export interface Facts {
   terminalWaiting: boolean;
   // The pane shows the agent working right now.
   screenWorking: boolean;
-  // The agent reports busy while the pane does not show it working: a task it left running in the background.
-  background: boolean;
   // The last moment the board saw the session working (or its pane's last activity when it never saw it work).
   workedAt: string | null;
   // The board saw the screen working (workedAt is that moment), not just the pane's first or last activity.
@@ -31,8 +29,6 @@ export interface Facts {
 export interface Placement { turn: Turn; dot: boolean; why: Why; line: string; since: string | null; group: Group }
 
 const MIN = 60000;
-const STOP_AFTER = 3 * MIN;
-const BACKGROUND_LIMIT = 120 * MIN;
 const REPLY_AFTER = 10 * MIN;
 const DORMANT_AFTER = 3 * 24 * 60 * MIN;
 const after = (time: string | null, seen: string | null) => !!time && (!seen || Date.parse(time) > Date.parse(seen));
@@ -78,14 +74,14 @@ export function place(kind: Card['kind'], board: BoardConfig, f: Facts): Placeme
   if (f.archived && !f.question) return rest('closed', f.lastSaid, f.goneAt || f.workedAt, 'archived');
   if (f.question) return you('question', f.question.text, f.question.at, true);
   if (f.running && f.terminalWaiting) return you('question', f.lastSaid, f.workedAt, true);
+  // Like a chat: it spins only while the working line is on its screen, and it is the owner's turn the moment it goes
+  // (no grace period, and a task left running in the background is not the session working).
   if (f.running && f.screenWorking) return working(null, '', f.workedAt);
-  const stillFor = f.workedAt ? f.now - Date.parse(f.workedAt) : Infinity;
-  if (f.running && f.background && f.workObserved && stillFor < BACKGROUND_LIMIT) return working('background', f.lastSaid, f.workedAt);
   if (f.delivery && (!f.workedAt || Date.parse(f.delivery.at) >= Date.parse(f.workedAt))) return settle(you('finished', f.delivery.reason, f.delivery.at));
   if (!f.running) return settle(you('closed', f.lastSaid, f.goneAt || f.workedAt, false, f.goneNoticedAt || f.goneAt || f.workedAt));
-  // A turn boundary is not a stop, but only after real work: an idle new or woken session is not "working".
-  if (stillFor < STOP_AFTER && f.workObserved) return working(null, '', f.workedAt);
-  const stoppedAt = f.workedAt && f.workObserved ? new Date(Date.parse(f.workedAt) + STOP_AFTER).toISOString() : f.workedAt;
+  // The dot needs work the owner has not seen. A session never seen working has only its pane's activity, which a
+  // status line redraw moves, so once opened it stays seen until the board sees it work again.
+  const stoppedAt = f.workObserved || !f.seenAt ? f.workedAt : null;
   return settle(you('stopped', f.lastSaid, f.workedAt, false, stoppedAt));
 }
 

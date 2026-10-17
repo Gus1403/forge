@@ -138,13 +138,18 @@ export async function transcriptById(config: Config, home: string, id: string): 
         }
       }
     }
-    return { id, links: [...found].map(([url, title]) => ({ title, url })), lastText: firstSentence(lastText) };
+    return { id, links: [...found].map(([url, title]) => ({ title, url })), lastText: lastSentence(lastText) };
   } catch { return empty; }
 }
 // The first sentence (or line) of a message, plain, at most 200 characters.
-export function firstSentence(text: string) {
-  const line = text.replace(/[*_`#>]+/g, '').split('\n').map(part => part.trim()).find(Boolean) || '';
-  const sentence = line.match(/^.+?[.!?](?=\s|$)/u)?.[0] || line;
-  const clean = sentence.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim();
-  return clean.length > 200 ? `${clean.slice(0, 199)}…` : clean;
+// Where a message ends is what the owner needs (its question or its next step): the last paragraph, or its last
+// sentence when that paragraph is long. Tables and separators are skipped.
+export function lastSentence(text: string) {
+  const paragraphs = text.replace(/[*_`#>]+/g, '').split(/\n\s*\n|\n(?=\s*(?:[-•]|\d+[.)])\s)/)
+    .map(part => part.replace(/\s*\n\s*/g, ' ').replace(/^\s*(?:[-•]|\d+[.)])\s+/, '').replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim())
+    .filter(part => part && !part.startsWith('|') && !/^[-|:=\s]+$/.test(part));
+  const last = paragraphs.at(-1) || '';
+  if (last.length <= 200) return last;
+  const end = (last.match(/[^.!?]+[.!?]+(?=\s|$)|[^.!?]+$/gu) || [last]).at(-1)!.trim();
+  return end.length > 200 ? `…${end.slice(-199)}` : end;
 }

@@ -22,7 +22,6 @@ export const m = {
     missed: 'No corrió hoy',
     done: 'Hecha',
     note: 'Nueva nota',
-    background: 'Esperando una tarea que dejó corriendo',
   },
   signal: { working: 'Trabajando', dot: 'Te toca', asleep: 'Dormida' },
   noteFrom: (who: string) => `De ${who}`,
@@ -80,7 +79,7 @@ export const m = {
   // Para ti (docs/ref-api.md, "Iteration 7")
   inbox: 'Para ti',
   inboxEmpty: 'Nada te espera.',
-  oldGroup: (n: number) => `Viejas (${n})`,
+  oldGroup: (n: number) => `Antiguas (${n})`,
   dismissAll: 'Descartar todas',
   dismiss: 'Descartar',
   suggests: (text: string) => `Sugiere: ${text}`,
