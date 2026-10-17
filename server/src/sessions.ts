@@ -4,6 +4,7 @@ import { basename } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { BoardService } from './cards.js';
+import { noteBrief } from './cards.js';
 import { accountLabel } from './agents.js';
 import { expand, normalizeSessionName } from './config.js';
 import { exactSessionTarget, paneText, send, tmux } from './tmux.js';
@@ -16,18 +17,19 @@ async function homes(pattern: string) {
   return found.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
 }
 export async function options(board: BoardService) {
-  return { agents: await Promise.all(Object.entries(board.config.agents).map(async ([id, agent]) => ({ id, label: agent.label, models: agent.models, accounts: (await homes(agent.homesGlob)).map(path => ({ id: basename(path), label: accountLabel(path)! })) }))), boards: board.config.boards.filter(item => !item.routines).map(({ id, name }) => ({ id, name })) };
+  return { agents: await Promise.all(Object.entries(board.config.agents).map(async ([id, agent]) => ({ id, label: agent.label, models: agent.models, accounts: (await homes(agent.homesGlob)).map(path => ({ id: basename(path), label: accountLabel(path)! })) }))) };
 }
 export async function createSession(board: BoardService, input: Record<string, unknown>, routineCardId?: string) {
-  const name = normalizeSessionName(String(input.name || '')), task = String(input.task || ''), kind = String(input.agent || ''), model = String(input.model || '');
+  const name = normalizeSessionName(String(input.name || '')), kind = String(input.agent || ''), model = String(input.model || '');
+  const sourceNote = input.fromNote === undefined ? null : board.card(String(input.fromNote));
+  if (input.fromNote !== undefined && (!sourceNote || sourceNote.kind !== 'note')) throw new Error('invalid source note');
+  // A session started from a note receives the whole note unless the owner wrote the task himself.
+  const task = String(input.task || '') || (sourceNote ? noteBrief(sourceNote) : '');
   if (!name) throw new Error('invalid name');
   const binding = board.config.routines?.find(routine => routine.session === name);
   if (binding && routineCardId !== `routine-${binding.id}` || routineCardId && !binding) throw new Error('session exists');
   const agent = board.config.agents[kind];
   if (!agent || !agent.models.includes(model) || !task || task.length > 60000) throw new Error('invalid session options');
-  if (input.board !== undefined && !board.config.boards.some(item => item.id === input.board && !item.routines)) throw new Error('invalid board');
-  const sourceNote = input.fromNote === undefined ? null : board.card(String(input.fromNote));
-  if (input.fromNote !== undefined && (!sourceNote || sourceNote.kind !== 'note')) throw new Error('invalid source note');
   if (board.state.cards.some(card => card.id === name && card.kind !== 'routine') || board.state.others.some(other => other.session === name)) throw new Error('session exists');
   let home: string | undefined;
   const account = String(input.account || 'auto');
@@ -70,12 +72,7 @@ export async function createSession(board: BoardService, input: Record<string, u
     }
     if (!card || !board.pane(routineCardId || name) || card.agent !== kind || (readyPattern ? !readyPattern.test(lastOutput) : !quietSince || Date.now() - quietSince < 1500)) throw new Error('agent did not start');
     await send(board.config, board.pane(routineCardId || name)!.id, task);
-    if (input.board !== undefined || input.fromNote !== undefined) {
-      const updates: Record<string, unknown> = {};
-      if (input.board !== undefined) { updates.board = input.board; updates.column = board.config.boards.find(item => item.id === input.board)!.defaultColumn || 0; }
-      if (sourceNote) { updates.work = sourceNote.work; updates.touches = sourceNote.touches; updates.requestedBy = sourceNote.requestedBy; }
-      if (Object.keys(updates).length) card = await board.patch(name, updates);
-    }
+    if (sourceNote) card = await board.patch(name, { work: sourceNote.work, touches: sourceNote.touches, requestedBy: sourceNote.createdBy || sourceNote.requestedBy });
     if (sourceNote) await board.removeNote(sourceNote.id);
     return card;
   } catch (error) {

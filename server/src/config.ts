@@ -2,8 +2,10 @@ import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 
-export interface BoardConfig { id: string; name: string; columns: string[]; default?: boolean; defaultColumn?: number; reviewColumn?: number; closedColumn?: number; derived?: 'chat'; replyAfterMinutes?: number; dormantDays?: number; match?: string[]; routines?: boolean }
-export interface AgentConfig { label: string; process: string; models: string[]; homesGlob: string; homeEnv: string; launch: string; readyPattern?: string }
+export type Group = 'you' | 'working' | 'rest' | 'todo' | 'archived';
+export const GROUPS: Group[] = ['you', 'working', 'rest', 'todo', 'archived'];
+export interface BoardConfig { id: string; name: string; columns: string[]; groups: Group[]; default?: boolean; customers?: boolean; match?: string[]; routines?: boolean }
+export interface AgentConfig { label: string; process: string; models: string[]; homesGlob: string; homeEnv: string; launch: string; readyPattern?: string; workingPattern?: string; resume?: string }
 export interface Config {
   listen: { host: string; port: number };
   auth: { mode: 'none' | 'cloudflare-access'; teamDomain?: string; audience?: string; allowEmails?: string[]; allowServiceTokens?: string[]; certsUrl?: string; publicOrigin?: string };
@@ -12,9 +14,9 @@ export interface Config {
   routines?: { id: string; name: string; cadence: string; days?: string[]; dueAt?: string; graceMinutes?: number; maxMinutes?: number; session?: string; agent?: string; model?: string; prompt?: string }[];
   agents: Record<string, AgentConfig>;
   stuckAfterMinutes?: number;
-  quietAfterMinutes?: number; autoCloseReviewHours?: number; autoCloseIdleDays?: number; externalMaxAgeDays?: number;
+  autoCloseIdleDays?: number; externalMaxAgeDays?: number;
   linkHosts?: string[]; fileRoots?: string[];
-  hooks?: { pendingQuestions?: string; answerQuestion?: string; pickAccount?: string; externalAsks?: string; answerExternalAsk?: string; customerStatus?: string };
+  hooks?: { pendingQuestions?: string; answerQuestion?: string; pickAccount?: string; externalAsks?: string; answerExternalAsk?: string; customerStatus?: string; wakeCustomer?: string };
   timezone?: string;
   sessionCwd?: string;
   webDist?: string;
@@ -36,13 +38,11 @@ export function validate(config: Config): Config {
   if (!config.boards?.length || !config.agents) throw new Error('Missing boards or agents');
   for (const board of config.boards) {
     if (!Array.isArray(board.columns) || !board.columns.length) throw new Error(`Invalid columns for ${board.id}`);
-    for (const key of ['defaultColumn', 'reviewColumn', 'closedColumn'] as const) if (board[key] !== undefined && (!Number.isInteger(board[key]) || board[key]! < 0 || board[key]! >= board.columns.length)) throw new Error(`Invalid ${key} for ${board.id}`);
-    if (board.reviewColumn !== undefined && board.reviewColumn === board.closedColumn) throw new Error(`Invalid lifecycle columns for ${board.id}`);
-    if (board.derived !== undefined && board.derived !== 'chat') throw new Error(`Invalid derived board ${board.id}`);
-    if (board.derived === 'chat' && board.columns.length !== 4) throw new Error(`Invalid chat columns for ${board.id}`);
-    for (const key of ['replyAfterMinutes', 'dormantDays'] as const) if (board[key] !== undefined && (!Number.isFinite(board[key]) || board[key]! < 0)) throw new Error(`Invalid ${key} for ${board.id}`);
+    // Every column is derived: groups name what each column holds, one column per group.
+    if (!Array.isArray(board.groups) || board.groups.length !== board.columns.length || new Set(board.groups).size !== board.groups.length || !board.groups.every(group => GROUPS.includes(group)) || !(['you', 'working', 'rest'] as const).every(group => board.groups.includes(group))) throw new Error(`Invalid groups for ${board.id}`);
+    if (board.routines && board.customers) throw new Error(`Invalid board kind for ${board.id}`);
   }
-  for (const key of ['quietAfterMinutes', 'autoCloseReviewHours', 'autoCloseIdleDays', 'externalMaxAgeDays'] as const) if (config[key] !== undefined && (!Number.isFinite(config[key]) || config[key]! < 0)) throw new Error(`Invalid ${key}`);
+  for (const key of ['autoCloseIdleDays', 'externalMaxAgeDays'] as const) if (config[key] !== undefined && (!Number.isFinite(config[key]) || config[key]! < 0)) throw new Error(`Invalid ${key}`);
   const bound = new Set<string>();
   for (const routine of config.routines || []) {
     if (routine.session !== undefined) {
@@ -59,6 +59,7 @@ export function validate(config: Config): Config {
     if (routine.dueAt !== undefined && (typeof routine.dueAt !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(routine.dueAt))) throw new Error(`Invalid dueAt for routine ${routine.id}`);
     for (const key of ['graceMinutes', 'maxMinutes'] as const) if (routine[key] !== undefined && (!Number.isInteger(routine[key]) || routine[key]! < 0)) throw new Error(`Invalid ${key} for routine ${routine.id}`);
   }
+  for (const [kind, agent] of Object.entries(config.agents)) if (agent.workingPattern !== undefined) { try { new RegExp(agent.workingPattern); } catch { throw new Error(`Invalid workingPattern for ${kind}`); } }
   if (config.auth.mode === 'cloudflare-access' && (!config.auth.teamDomain || !config.auth.audience || (!config.auth.allowEmails?.length && !config.auth.allowServiceTokens?.length))) throw new Error('Incomplete Cloudflare Access configuration');
   return config;
 }

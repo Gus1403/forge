@@ -19,7 +19,7 @@ async function body(req: IncomingMessage, max = 64 * 1024): Promise<Buffer> {
   for await (const chunk of req) { length += chunk.length; if (length > max) throw new Error('body too large'); chunks.push(chunk); }
   return Buffer.concat(chunks);
 }
-function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /upload quota/.test(message) ? 507 : /body too large/.test(message) ? 413 : /not found|not running|not a note/.test(message) ? 404 : /exists|already answered|stale session/.test(message) ? 409 : /hook unavailable|did not start|hook failed/.test(message) ? 502 : 400; }
+function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /upload quota/.test(message) ? 507 : /body too large/.test(message) ? 413 : /not found|not running|not a note|cannot wake/.test(message) ? 404 : /exists|already answered|stale session|session running/.test(message) ? 409 : /hook unavailable|did not start|hook failed/.test(message) ? 502 : 400; }
 function originAllowed(req: IncomingMessage, websocket = false, publicOrigin?: string) {
   try {
     if (!req.headers.origin) return !websocket && (!req.headers['sec-fetch-site'] || ['same-origin', 'none'].includes(String(req.headers['sec-fetch-site'])));
@@ -84,6 +84,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       if (forbidden) { json(res, 403, { error: 'forbidden' }); return; }
       if (req.method === 'GET' && path === '/api/me') { json(res, 200, { email: identity.email }); return; }
       if (req.method === 'GET' && path === '/api/state') { json(res, 200, board.state); return; }
+      if (req.method === 'GET' && path === '/api/audit') { json(res, 200, board.auditSummary()); return; }
       if (req.method === 'GET' && path === '/api/events') {
         if (clients.size >= (board.config.maxSseClients || 20)) { json(res, 503, { error: 'unavailable' }); return; }
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
@@ -112,7 +113,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         else await board.dismissExternal([id]);
         json(res, 200, { ok: true }); return;
       }
-      const match = path.match(/^\/api\/cards\/([^/]+)(?:\/(send|key|answer|close|reopen|missing|nudge|history|file|upload))?$/);
+      const match = path.match(/^\/api\/cards\/([^/]+)(?:\/(send|key|answer|close|reopen|missing|nudge|history|file|upload|seen|wake|screen))?$/);
       if (match) {
         const id = decodeURIComponent(match[1]);
         // A full pass costs hundreds of ms with many sessions; the poll keeps the snapshot current and sends target the exact pane id.
@@ -120,6 +121,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         if (!board.card(id)) { json(res, 404, { error: 'card not found' }); return; }
         sessionMatches(board, id, req.headers['x-forja-session-id']);
         if (req.method === 'GET' && match[2] === 'history') { json(res, 200, board.history(id)); return; }
+        if (req.method === 'GET' && match[2] === 'screen') { json(res, 200, await board.screen(id)); return; }
         if (req.method === 'GET' && match[2] === 'file') {
           const target = await linkedFile(board.config, board.card(id)!, new URL(req.url || '/', 'http://localhost').searchParams.get('path') || '');
           if (!target) { json(res, 404, { error: 'not found' }); return; }
@@ -167,6 +169,8 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           const input = raw.trim() ? JSON.parse(raw) : {};
           sessionMatches(board, id, input.sessionId);
           if (match[2] === 'answer') { if (typeof input.questionId !== 'string' || typeof input.text !== 'string' || (input.affirm !== undefined && typeof input.affirm !== 'boolean')) throw new Error('questionId and text required'); json(res, 200, await board.answer(id, input.questionId, input.text, input.affirm === true)); return; }
+          if (match[2] === 'seen') { await board.seen(id); json(res, 200, { ok: true }); return; }
+          if (match[2] === 'wake') { json(res, 200, await board.wake(id)); return; }
           if (match[2] === 'close') { json(res, 200, await board.closeCard(id)); return; }
           if (match[2] === 'reopen') { json(res, 200, await board.reopenCard(id)); return; }
           if (match[2] === 'missing') { json(res, 200, await board.missingCard(id, input.text)); return; }
@@ -233,6 +237,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
     finally { polling = false; }
   }, 5000);
   const questions = setInterval(() => { void board.pollQuestions(); }, 30000);
-  server.on('close', () => { clearInterval(heartbeat); clearInterval(poll); clearInterval(questions); unsubscribe(); push?.close(); wss.close(); });
+  const audit = setInterval(() => { void board.audit().catch(() => console.error('audit failed')); }, 5 * 60000);
+  server.on('close', () => { clearInterval(heartbeat); clearInterval(poll); clearInterval(questions); clearInterval(audit); unsubscribe(); push?.close(); wss.close(); });
   return server;
 }

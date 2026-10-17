@@ -18,7 +18,7 @@ function validEndpoint(value: string) {
 }
 
 function payload(item: State['inbox'][number]) {
-  return JSON.stringify({ title: item.title, body: item.text, cardId: item.cardId, tag: item.id });
+  return JSON.stringify({ title: item.title, body: item.line, cardId: item.cardId, tag: item.id });
 }
 
 export class PushService {
@@ -62,12 +62,14 @@ export class PushService {
     await Promise.all(this.board.store.subscriptions.filter(item => item.owner === owner).map(item => this.deliver(item, JSON.stringify({ title: 'Avisos activados', body: '', tag: 'forja-test' }), false)));
   }
   private onSnapshot(next: State) {
-    const old = new Set(this.previous.inbox.filter(item => ['question', 'review', 'routine'].includes(item.kind)).map(item => item.id));
+    // The phone rings for what the owner must decide or look at; a session that merely stopped waits on the board.
+    const pushed = (item: State['inbox'][number]) => item.kind === 'card' && ['question', 'finished', 'failed', 'missed', 'done'].includes(String(item.why));
+    const old = new Set(this.previous.inbox.filter(pushed).map(item => item.id));
     this.previous = next;
-    for (const item of next.inbox.filter(item => ['question', 'review', 'routine'].includes(item.kind))) {
+    for (const item of next.inbox.filter(pushed)) {
       if (old.has(item.id)) continue;
       const message = payload(item);
-      const urgent = item.kind === 'question';
+      const urgent = item.why === 'question';
       for (const item of [...this.board.store.subscriptions]) void this.deliver(item, message, urgent);
     }
   }

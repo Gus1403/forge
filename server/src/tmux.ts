@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import type { Config } from './config.js';
 import { tmuxArgs } from './config.js';
 
-export interface Pane { session: string; sessionId: string; sessionCreated: string; id: string; pid: number; command: string; title: string; cols: number; rows: number; activity: number; windowActive: boolean; paneActive: boolean }
+export interface Pane { session: string; sessionId: string; sessionCreated: string; id: string; pid: number; command: string; title: string; cols: number; rows: number; activity: number; windowActive: boolean; paneActive: boolean; path: string }
 export const exactSessionTarget = (name: string) => `=${name}:`;
 export async function tmux(config: Config, args: string[], input?: string | Buffer, timeout = 10000): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -18,9 +18,9 @@ export async function tmux(config: Config, args: string[], input?: string | Buff
 }
 export async function panes(config: Config): Promise<Pane[]> {
   let raw: string;
-  try { raw = await tmux(config, ['list-panes', '-a', '-F', '#{session_name}\t#{session_id}\t#{session_created}\t#{pane_id}\t#{pane_pid}\t#{pane_current_command}\t#{pane_title}\t#{window_width}\t#{window_height}\t#{window_activity}\t#{window_active}\t#{pane_active}']); }
+  try { raw = await tmux(config, ['list-panes', '-a', '-F', '#{session_name}\t#{session_id}\t#{session_created}\t#{pane_id}\t#{pane_pid}\t#{pane_current_command}\t#{pane_title}\t#{window_width}\t#{window_height}\t#{window_activity}\t#{window_active}\t#{pane_active}\t#{pane_current_path}']); }
   catch (error) { if (String(error).includes('no server running') || String(error).includes('error connecting')) return []; throw error; }
-  return raw.trim().split('\n').filter(Boolean).map(row => { const [session, sessionId, sessionCreated, id, pid, command, title, cols, rows, activity, windowActive, paneActive] = row.split('\t'); return { session, sessionId, sessionCreated, id, pid: Number(pid), command, title, cols: Number(cols), rows: Number(rows), activity: Number(activity), windowActive: windowActive === '1', paneActive: paneActive === '1' }; });
+  return raw.trim().split('\n').filter(Boolean).map(row => { const [session, sessionId, sessionCreated, id, pid, command, title, cols, rows, activity, windowActive, paneActive, path] = row.split('\t'); return { session, sessionId, sessionCreated, id, pid: Number(pid), command, title, cols: Number(cols), rows: Number(rows), activity: Number(activity), windowActive: windowActive === '1', paneActive: paneActive === '1', path: path || '' }; });
 }
 export async function paneText(config: Config, pane: string) { return tmux(config, ['capture-pane', '-p', '-t', pane]); }
 const queues = new Map<string, Promise<void>>();

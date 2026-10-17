@@ -105,29 +105,42 @@ async function transcriptHandle(home: string, id: string) {
   }
   return null;
 }
-export async function scanTranscript(config: Config, home: string, pid: number): Promise<{ title: string; url: string }[]> {
+export async function scanTranscript(config: Config, home: string, pid: number): Promise<{ title: string; url: string }[]> { return (await transcriptFacts(config, home, pid)).links; }
+// One bounded read of the agent's transcript tail: its conversation id (to resume it later), the links and files it
+// named, and the first sentence of its last message (what the card says when the session stops).
+export async function transcriptFacts(config: Config, home: string, pid: number): Promise<{ id: string | null; links: { title: string; url: string }[]; lastText: string }> {
+  const empty = { id: null, links: [], lastText: '' };
   try {
     const id = await sessionId(home, pid);
-    if (!id) return [];
+    if (!id) return empty;
     const transcript = await transcriptHandle(home, id);
-    if (!transcript) return [];
+    if (!transcript) return { ...empty, id };
     let raw = '';
     try { const length = Math.min(transcript.size, TRANSCRIPT_LIMIT); raw = (await readBounded(transcript.handle, length, transcript.size - length)).toString('utf8'); }
     finally { await transcript.handle.close(); }
     if (raw && !raw.startsWith('{')) raw = raw.slice(raw.indexOf('\n') + 1);
     const found = new Map<string, string>();
+    let lastText = '';
     for (const line of raw.split('\n')) {
       let item: any; try { item = JSON.parse(line); } catch { continue; }
       if (item?.type !== 'assistant') continue;
       const blocks = item.message?.content;
       if (!Array.isArray(blocks)) continue;
       for (const block of blocks) if (block?.type === 'text' && typeof block.text === 'string') {
+        if (block.text.trim()) lastText = block.text;
         for (const match of block.text.matchAll(/https:\/\/[^\s<>"'`]+|\/(?:[^\s<>"'`]+\/)*[^\s<>"'`]+\.(?:html|pdf|md|png|jpg)/g)) {
           const value = match[0].replace(/[),.;]+$/, '');
           if (validLink(config, value)) found.set(value, isAbsolute(value) ? basename(value) : new URL(value).pathname.split('/').filter(Boolean).at(-1) || new URL(value).hostname);
         }
       }
     }
-    return [...found].map(([url, title]) => ({ title, url }));
-  } catch { return []; }
+    return { id, links: [...found].map(([url, title]) => ({ title, url })), lastText: firstSentence(lastText) };
+  } catch { return empty; }
+}
+// The first sentence (or line) of a message, plain, at most 200 characters.
+export function firstSentence(text: string) {
+  const line = text.replace(/[*_`#>]+/g, '').split('\n').map(part => part.trim()).find(Boolean) || '';
+  const sentence = line.match(/^.+?[.!?](?=\s|$)/u)?.[0] || line;
+  const clean = sentence.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim();
+  return clean.length > 200 ? `${clean.slice(0, 199)}…` : clean;
 }
