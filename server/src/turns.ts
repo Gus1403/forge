@@ -56,7 +56,8 @@ export function place(kind: Card['kind'], board: BoardConfig, f: Facts): Placeme
     if (f.question) return you('question', f.question.text, f.question.at, true);
     const c = f.customer;
     const waiting = c?.lastFrom === 'customer' ? c.waitingSince || c.lastAt : null;
-    if (waiting && f.now - Date.parse(waiting) >= REPLY_AFTER) return you('customer', c!.lastText, waiting, true);
+    // Waiting means nobody acted on it: a session that worked after the message read it and chose ("Gracias" needs no reply).
+    if (waiting && f.now - Date.parse(waiting) >= REPLY_AFTER && (!f.workedAt || Date.parse(f.workedAt) < Date.parse(waiting))) return you('customer', c!.lastText, waiting, true);
     if (f.running && f.screenWorking) return working(null, c?.lastText || '', f.workedAt);
     const last = c?.lastAt || f.workedAt;
     if (!last || f.now - Date.parse(last) >= DORMANT_AFTER) return rest(null, c?.lastText || '', last, 'archived');
