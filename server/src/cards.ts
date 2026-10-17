@@ -51,7 +51,8 @@ export function paneHints(text: string, agent: string | null) {
   const block: string[] = [];
   // The message ends at the next line that starts with a symbol: a spinner or status line (· ✻ ✶ ⎿ ●), a rule.
   if (start >= 0) for (const line of body.slice(start)) { if (block.length && /^\s*[^\p{L}\p{N}\s"'“‘¿¡(\[*•|-]/u.test(line)) break; block.push(line.replace(/^\s*●\s+/, '').replace(/^ {2}/, '')); }
-  return { summary, said: hideSecrets(lastSentence(block.join('\n'))), contextPct: percent === undefined ? null : Math.min(100, Number(percent)) };
+  const said = hideSecrets(lastSentence(block.join('\n')));
+  return { summary, said, saidKey: said ? `p:${replyHash(block.join('\n') + '\n' + body.join('\n'))}` : undefined, contextPct: percent === undefined ? null : Math.min(100, Number(percent)) };
 }
 // A question that is only "name: link" (a page to decide on) reads as what it is, and its link becomes the page button.
 // An ask is a question to the owner, so a link that is its whole content is the page to decide on.
@@ -72,7 +73,7 @@ function baseCard(id: string, kind: Card['kind'], board: BoardConfig, title: str
   return { id, kind, session: kind === 'session' ? id : null, board: board.id, column: column(board, 'rest'), title, work: '', touches: [], crosses: [], requestedBy: null, agent: null, model: null, account: null, agentState: null, need: null, needReason: '', questions: [], thread: [], awaitingReply: false, summary: '', contextPct: null, activityAt: null, size: null, updatedAt: iso(), delivery: null, closedAt: null, customer: null, links: [], turn: 'rest', dot: false, why: null, line: '', since: null, lastSaid: '', asleep: false, canWake: false, seenAt: null };
 }
 // The persisted part of a card, compared to decide whether the store needs a write.
-const STORED = ['board', 'title', 'work', 'touches', 'requestedBy', 'delivery', 'closedAt', 'customer', 'links', 'workedAt', 'lastSaid', 'seenAt', 'resumeId', 'resumeHome', 'resumeCwd', 'need', 'needReason', 'agent', 'model', 'account', 'sessionId', 'sessionCreated', 'createdBy', 'createdAt', 'thread', 'awaitingReply', 'replyWorkSeen', 'replyBaselineHash', 'repliedAt', 'givenTo'] as const;
+const STORED = ['board', 'title', 'work', 'touches', 'requestedBy', 'delivery', 'closedAt', 'customer', 'links', 'workedAt', 'lastSaid', 'replyKey', 'seenAt', 'resumeId', 'resumeHome', 'resumeCwd', 'need', 'needReason', 'agent', 'model', 'account', 'sessionId', 'sessionCreated', 'createdBy', 'createdAt', 'thread', 'awaitingReply', 'replyWorkSeen', 'replyBaselineHash', 'replyBaselineKey', 'repliedAt', 'givenTo'] as const;
 // A refresh pass awaits tmux and transcripts between reading a stored card and writing it back; meanwhile an action
 // (seen, ask, answer, done, PATCH, wake) may have written. The pass writes only the fields it changed itself, onto the
 // latest stored card; links it found are added to the links already there.
@@ -113,7 +114,7 @@ export class BoardService {
   state: State;
   private paneByCard = new Map<string, Pane>();
   private activity = new Map<string, string>();
-  private paneHints = new Map<string, { at: number; summary: string; said?: string; contextPct: number | null }>();
+  private paneHints = new Map<string, { at: number; summary: string; said?: string; saidKey?: string; contextPct: number | null }>();
   private listeners = new Set<(state: State) => void>();
   private answering = new Set<string>();
   private questionPoll: Promise<void> | null = null;
@@ -122,6 +123,7 @@ export class BoardService {
   private customerMembers = new Set<string>();
   private hiddenSessions = new Set<string>();
   private screens = new Map<string, { text: string; at: string }>();
+  private screenVersion = new Map<string, number>();
   private resume = new Map<string, { id: string; home: string; cwd: string }>();
   private screenSeen = new Map<string, { activity: number; at: number; working: boolean }>();
   private resumeLooked = new Map<string, { activity: number; at: number }>();
@@ -131,9 +133,13 @@ export class BoardService {
   private pageQueue: string[] = [];
   private pageRunning = 0;
   private notifying = new Set<string>();
+  private notifyQueue: StoredQuestion[] = [];
+  private notifyRunning = 0;
   private notifyAborts = new Map<string, AbortController>();
+  private legacyQuestions: Set<string>;
   private refreshPromise: Promise<State> | null = null;
   constructor(public config: Config, public store: Store, private clock: () => Date = () => new Date(), private pageFetch: typeof fetch = fetch) {
+    this.legacyQuestions = new Set(Object.values(store.questions).filter(q => q.via === 'board' && !q.notifyId && !q.notifyError && !q.notifyAttempts).map(q => q.id));
     this.state = { boards: config.boards.map(({ id, name, columns, groups, routines, customers }) => ({ id, name, columns, groups, ...(routines ? { routines } : {}), ...(customers ? { customers } : {}) })), cards: [], inbox: [], others: [], tool: { name: config.toolName || 'Forja' }, now: this.clock().toISOString() };
   }
   pane(id: string) { return this.paneByCard.get(id); }
@@ -197,10 +203,12 @@ export class BoardService {
     // One-time migration of stored board questions and the old queue.
     for (const card of Object.values(this.store.cards)) {
       for (const q of [card.question, ...(card.laterQuestions || [])]) if (q?.id && !this.store.questions[q.id] && !this.store.answers.some(answer => answer.questionId === q.id)) {
-        this.store.questions[q.id] = { id: q.id, cardId: card.id, session: card.session || card.id, text: q.text, recommendation: q.recommendation, askedAt: q.askedAt, via: 'board' }; changed = true;
+        this.store.questions[q.id] = { id: q.id, cardId: card.id, session: card.session || card.id, text: q.text, recommendation: q.recommendation, askedAt: q.askedAt, via: 'board', notifyError: 'silent migration' }; changed = true;
       }
       if ('question' in card || 'laterQuestions' in card) { delete card.question; delete card.laterQuestions; changed = true; }
     }
+    for (const id of this.legacyQuestions) { const q = this.store.questions[id]; if (q && !q.notifyId && !q.notifyAttempts && !q.notifyError) { q.notifyError = 'silent migration'; changed = true; } }
+    this.legacyQuestions.clear();
     for (const ask of this.externalAsks) {
       if (this.store.dismissed.includes(ask.id) || this.store.questions[`x:${ask.id}`] || this.store.answers.some(answer => answer.questionId === `x:${ask.id}`)) continue;
       this.store.questions[`x:${ask.id}`] = { id: `x:${ask.id}`, cardId: this.store.cards[this.resolveSession(ask.session)] ? this.resolveSession(ask.session) : null, session: ask.session, label: ask.label, text: ask.text, recommendation: ask.recommendation, context: ask.context, askedAt: ask.since, url: ask.url, via: 'whatsapp', externalId: ask.id }; changed = true;
@@ -328,8 +336,10 @@ export class BoardService {
         const facts = await transcriptFacts(this.config, agent.home, agent.pid);
         for (const link of facts.links) if (!card.links.some(saved => saved.url === link.url)) addLink(card, link.title, link.url, this.clock().toISOString());
         card.lastSaid = facts.lastText || this.paneHints.get(card.id)?.said || card.lastSaid;
+        if (facts.lastMessageKey) card.replyKey = facts.lastMessageKey;
+        else if (this.paneHints.get(card.id)?.saidKey) card.replyKey = this.paneHints.get(card.id)!.saidKey;
         if (facts.id) this.resume.set(card.id, { id: facts.id, home: agent.home, cwd: pane.path });
-      } else if (!agent?.home) card.lastSaid = this.paneHints.get(card.id)?.said || card.lastSaid;
+      } else if (!agent?.home) { card.lastSaid = this.paneHints.get(card.id)?.said || card.lastSaid; if (this.paneHints.get(card.id)?.saidKey) card.replyKey = this.paneHints.get(card.id)!.saidKey; }
       // Pane activity is the measured work time. Refreshing the same screen must not count as activity after a close.
       // Only seen work counts as work; the pane's activity alone (a status line redraw) does not.
       // The last moment the working line was on screen: a long silent tool call is still work (and still advances it).
@@ -441,7 +451,7 @@ export class BoardService {
         const goneSince = saved.goneSince || this.clock().toISOString();
         // The pass that notices the program is gone reads its conversation one last time: its final sentence may have
         // come after the last periodic read.
-        if (!saved.goneSince && saved.resumeId && saved.resumeHome) { const last = await transcriptById(this.config, saved.resumeHome, saved.resumeId); if (last.lastText) card.lastSaid = last.lastText; }
+        if (!saved.goneSince && saved.resumeId && saved.resumeHome) { const last = await transcriptById(this.config, saved.resumeHome, saved.resumeId); if (last.lastText) { card.lastSaid = last.lastText; card.replyKey = last.lastMessageKey || card.replyKey; } }
         // The last activity before the program went away is when it closed; goneSince is only when the board noticed.
         const goneAt = [card.workedAt || card.activityAt, goneSince].filter((value): value is string => !!value).sort()[0];
         this.deriveCustomer(card);
@@ -479,7 +489,7 @@ export class BoardService {
     }
     // tmux stamps activity in whole seconds: a read taken within that same second may predate a later change in it.
     const seen = this.screenSeen.get(card.id);
-    if (seen && seen.activity === pane.activity && seen.at >= (pane.activity + 1) * 1000 && !periodic) return { working: seen.working, captured: false };
+    if (seen && seen.activity === pane.activity && seen.at >= (pane.activity + 1) * 1000 && !periodic && !card.awaitingReply) return { working: seen.working, captured: false };
     const text = await this.capture(card, pane);
     const working = new RegExp(agent.workingPattern).test(text);
     this.screenSeen.set(card.id, { activity: pane.activity, at: Date.now(), working });
@@ -488,8 +498,12 @@ export class BoardService {
   private async capture(card: Card, pane: Pane) {
     try {
       const text = await paneText(this.config, pane.id);
-      this.paneHints.set(card.id, { at: Date.now(), ...paneHints(text, card.agent) });
-      this.screens.set(card.id, { text: text.replace(/\s+$/, ''), at: this.clock().toISOString() });
+      const screenText = text.replace(/\s+$/, '');
+      if (screenText !== this.screens.get(card.id)?.text) this.screenVersion.set(card.id, (this.screenVersion.get(card.id) || 0) + 1);
+      const hints = paneHints(text, card.agent);
+      const working = !!(card.agent && this.config.agents[card.agent]?.workingPattern && new RegExp(this.config.agents[card.agent].workingPattern!).test(text));
+      this.paneHints.set(card.id, { at: Date.now(), ...hints, saidKey: hints.saidKey && !working ? `${hints.saidKey}:${this.screenVersion.get(card.id)}` : undefined });
+      this.screens.set(card.id, { text: screenText, at: this.clock().toISOString() });
       return text;
     } catch { this.paneHints.set(card.id, { at: Date.now(), summary: '', contextPct: null }); return ''; }
   }
@@ -513,7 +527,9 @@ export class BoardService {
     if (!sentAt) return;
     if (working) card.replyWorkSeen = true;
     // A pane can echo the owner's own line before the agent replies. That echo is not a session answer.
-    const newReply = !!card.lastSaid && (card.replyBaselineHash ? replyHash(card.lastSaid) !== card.replyBaselineHash : card.lastSaid !== previousSaid) && !card.lastSaid.includes('[OWNER]');
+    const identityChanged = !!card.replyKey && !!card.replyBaselineKey && card.replyKey !== card.replyBaselineKey;
+    const textChanged = card.replyBaselineHash ? replyHash(card.lastSaid) !== card.replyBaselineHash : card.lastSaid !== previousSaid;
+    const newReply = !!card.lastSaid && (identityChanged && (card.replyWorkSeen || card.replyKey?.startsWith('t:')) || textChanged) && !card.lastSaid.includes('[OWNER]');
     if (!working && newReply) {
       card.thread = [...(card.thread || []), { from: 'session' as const, text: card.lastSaid || '', at: this.clock().toISOString() }].slice(-20);
       card.awaitingReply = false; card.replyWorkSeen = false; card.repliedAt = this.clock().toISOString();
@@ -688,7 +704,6 @@ export class BoardService {
     if (input.need === 'stuck' && current.kind === 'session') throw new Error('invalid need');
     if (input.touches !== undefined && (!Array.isArray(input.touches) || input.touches.length > 100 || !input.touches.every(value => typeof value === 'string' && value.length <= 500))) throw new Error('invalid touches');
     const next = { ...current, ...this.store.cards[id], ...input, updatedAt: this.clock().toISOString() } as Card;
-    if (input.need === null) for (const q of this.questionsFor(id)) q.closedAt = this.clock().toISOString();
     await this.store.set({ ...next, need: input.need === undefined ? this.store.cards[id]?.need || null : next.need, needReason: input.needReason === undefined ? this.store.cards[id]?.needReason || '' : next.needReason, crosses: [] }); await this.refresh(); return this.card(id)!;
   }
   async note(title: string, work = '', boardId?: string, createdBy = 'owner') {
@@ -746,21 +761,33 @@ export class BoardService {
     return this.card(id)!;
   }
   async removeNote(id: string) { if (this.card(id)?.kind !== 'note') throw new Error('not a note'); await this.store.delete(id); await this.refresh(); }
-  private async notifyQuestion(q: StoredQuestion) {
+  private notifyQuestion(q: StoredQuestion) {
     if (!this.config.hooks?.notifyQuestion || q.closedAt || q.notifyId || this.notifying.has(q.id) || (q.notifyAttempts || 0) >= 3 || q.notifyLastAttemptAt && this.clock().getTime() - Date.parse(q.notifyLastAttemptAt) < 600000) return;
     this.notifying.add(q.id);
+    this.notifyQueue.push(q);
+    this.drainNotices();
+  }
+  private drainNotices() {
+    while (this.notifyRunning < 2 && this.notifyQueue.length) {
+      const q = this.notifyQueue.shift()!;
+      this.notifyRunning++;
+      void this.runNotice(q).finally(() => { this.notifyRunning--; this.notifying.delete(q.id); this.drainNotices(); });
+    }
+  }
+  private async runNotice(q: StoredQuestion) {
+    if (q.closedAt) return;
     const controller = new AbortController(); this.notifyAborts.set(q.id, controller);
     try {
       q.notifyAttempts = (q.notifyAttempts || 0) + 1; q.notifyLastAttemptAt = this.clock().toISOString(); q.notifyError = 'pending';
       await this.store.save();
       if (q.closedAt) return;
       const payload = { ...q, question: this.publicQuestion(q), boardUrl: `${this.config.auth.publicOrigin || ''}/#/card/${q.cardId || q.session}` };
-      const receipt = JSON.parse(await runHook(this.config.hooks.notifyQuestion, [JSON.stringify(payload)], 15000, controller.signal));
+      const receipt = JSON.parse(await runHook(this.config.hooks!.notifyQuestion!, [JSON.stringify(payload)], 15000, controller.signal));
       if (q.closedAt) return;
       if (typeof receipt?.notifyId !== 'string' || !receipt.notifyId) throw new Error('missing notifyId');
       q.notifyId = receipt.notifyId; delete q.notifyError; await this.store.save();
     } catch { if (!q.closedAt) { q.notifyError = 'notify failed'; await this.store.save(); console.error('notifyQuestion hook failed'); } }
-    finally { this.notifying.delete(q.id); this.notifyAborts.delete(q.id); }
+    finally { this.notifyAborts.delete(q.id); }
   }
   // `askedAt` and `silent` serve the one-time move of open ask-owner questions: they keep their original time and
   // send no WhatsApp notice (the owner already got one when they were asked).
@@ -851,7 +878,7 @@ export class BoardService {
     if (typeof value !== 'string' || !value.trim() || value.length > 10000) throw new Error('text required');
     const text = value.trim(); await this.messageToSession(id, `[OWNER] ${text}`);
     const card = this.store.cards[id] || this.card(id)!;
-    await this.store.set({ ...card, thread: [...(card.thread || []), { from: 'owner' as const, text, at: this.clock().toISOString() }].slice(-20), awaitingReply: true, replyWorkSeen: false, replyBaselineHash: replyHash(card.lastSaid || ''), repliedAt: undefined });
+    await this.store.set({ ...card, thread: [...(card.thread || []), { from: 'owner' as const, text, at: this.clock().toISOString() }].slice(-20), awaitingReply: true, replyWorkSeen: false, replyBaselineHash: replyHash(card.lastSaid || ''), replyBaselineKey: card.replyKey, repliedAt: undefined });
     await this.refresh(); return this.card(id)!;
   }
   giveOptions(id: string) {
@@ -870,7 +897,7 @@ export class BoardService {
     if (!this.config.hooks?.pendingQuestions) return;
     try {
       const lines = (await hook(this.config.hooks.pendingQuestions, [], 10000)).split('\n').filter(Boolean);
-      for (const line of lines) { const item = JSON.parse(line); if (typeof item.id === 'string' && !this.store.questions[item.id] && !this.store.answers.some(answer => answer.questionId === item.id) && typeof item.session === 'string' && typeof item.text === 'string') this.store.questions[item.id] = { id: item.id, cardId: this.cardForSession(item.session), session: item.session, text: item.text, recommendation: item.recommendation, askedAt: item.askedAt || iso(), via: 'board' }; }
+      for (const line of lines) { const item = JSON.parse(line); if (typeof item.id === 'string' && !this.store.questions[item.id] && !this.store.answers.some(answer => answer.questionId === item.id) && typeof item.session === 'string' && typeof item.text === 'string') this.store.questions[item.id] = { id: item.id, cardId: this.cardForSession(item.session), session: item.session, text: item.text, recommendation: item.recommendation, askedAt: item.askedAt || iso(), via: 'board', notifyError: 'silent migration' }; }
       await this.store.save();
       await this.refresh();
     } catch { console.error('pendingQuestions hook failed'); }

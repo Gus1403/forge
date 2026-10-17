@@ -115,12 +115,12 @@ async function transcriptHandle(config: Config, home: string, id: string) {
 export async function scanTranscript(config: Config, home: string, pid: number): Promise<{ title: string; url: string }[]> { return (await transcriptFacts(config, home, pid)).links; }
 // One bounded read of the agent's transcript tail: its conversation id (to resume it later), the links and files it
 // named, and the first sentence of its last message (what the card says when the session stops).
-export async function transcriptFacts(config: Config, home: string, pid: number): Promise<{ id: string | null; links: { title: string; url: string }[]; lastText: string }> {
+export async function transcriptFacts(config: Config, home: string, pid: number): Promise<{ id: string | null; links: { title: string; url: string }[]; lastText: string; lastMessageKey?: string }> {
   const id = await sessionId(config, home, pid).catch(() => null);
   return id ? transcriptById(config, home, id) : { id: null, links: [], lastText: '' };
 }
 // The same read for a conversation that is no longer running (its id was saved while it ran).
-export async function transcriptById(config: Config, home: string, id: string): Promise<{ id: string | null; links: { title: string; url: string }[]; lastText: string }> {
+export async function transcriptById(config: Config, home: string, id: string): Promise<{ id: string | null; links: { title: string; url: string }[]; lastText: string; lastMessageKey?: string }> {
   const empty = { id: null, links: [], lastText: '' };
   try {
     if (!/^[\w-]+$/.test(id)) return empty;
@@ -132,20 +132,21 @@ export async function transcriptById(config: Config, home: string, id: string): 
     if (raw && !raw.startsWith('{')) raw = raw.slice(raw.indexOf('\n') + 1);
     const found = new Map<string, string>();
     let lastText = '';
-    for (const line of raw.split('\n')) {
+    let lastMessageKey: string | undefined;
+    for (const [index, line] of raw.split('\n').entries()) {
       let item: any; try { item = JSON.parse(line); } catch { continue; }
       if (item?.type !== 'assistant') continue;
       const blocks = item.message?.content;
       if (!Array.isArray(blocks)) continue;
       for (const block of blocks) if (block?.type === 'text' && typeof block.text === 'string') {
-        if (block.text.trim()) lastText = block.text;
+        if (block.text.trim()) { lastText = block.text; lastMessageKey = `t:${id}:${typeof item.uuid === 'string' ? item.uuid : `${transcript.size - Buffer.byteLength(raw) + index}:${line.length}`}`; }
         for (const match of block.text.matchAll(/https:\/\/[^\s<>"'`]+|\/(?:[^\s<>"'`]+\/)*[^\s<>"'`]+\.(?:html|pdf|md|png|jpg)/g)) {
           const value = match[0].replace(/[),.;]+$/, '');
           if (validLink(config, value)) found.set(value, isAbsolute(value) ? basename(value) : new URL(value).pathname.split('/').filter(Boolean).at(-1) || new URL(value).hostname);
         }
       }
     }
-    return { id, links: [...found].map(([url, title]) => ({ title, url })), lastText: lastSentence(lastText) };
+    return { id, links: [...found].map(([url, title]) => ({ title, url })), lastText: lastSentence(lastText), lastMessageKey };
   } catch { return empty; }
 }
 // The first sentence (or line) of a message, plain, at most 200 characters.
