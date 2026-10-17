@@ -7,7 +7,7 @@ import { href, stored, useNow } from '../store';
 import type { AgentOption, Card, CardLink, KeyName } from '../types';
 import { Ago } from './Ago';
 import { SignalMark } from './Board';
-import { GiveControl, InlineBox, makeActs, subjectFromCard, TeToca } from './TeToca';
+import { GiveControl, makeActs, subjectFromCard, TeToca } from './TeToca';
 import { RoutineLine } from './RoutineLine';
 import { TerminalView } from './TerminalView';
 
@@ -147,7 +147,7 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
   const attached = (folded: boolean) => (
     <>
       {!ttTop && tt}
-      {!delivered && <DeliveryBox card={c} touch={touch} toast={toast} upsert={upsert} />}
+      <DeliveryBox card={c} toast={toast} upsert={upsert} />
       <LinksBox card={c} />
       {c.kind === 'routine' && <HistoryBox card={c} resultUrl={resultUrl} />}
       {folded ? <DetailsFold>{details}</DetailsFold> : <div className="sec quiet">{details}</div>}
@@ -194,7 +194,7 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
                 <Editable value={c.title} label={m.noteTitle} required onSave={(title) => patch({ title })} />
               </h2>
               <Editable className="body" value={c.work} label={m.noteText} placeholder={m.noteTextEmpty} multiline onSave={(work) => patch({ work })} />
-              {c.closedAt ? null : <GiveControl note={c} cards={cards} toast={toast} />}
+              {c.closedAt ? null : <GiveControl note={c} toast={toast} />}
             </div>
           ) : c.canWake || waking ? (
             <WakeView card={c} waking={waking} setWaking={setWaking} upsert={upsert} />
@@ -619,29 +619,19 @@ function deliveryState(c: Card): 'closed' | 'review' | 'previous' | null {
   return Number.isNaN(act) || at >= act ? 'review' : 'previous';
 }
 
-interface DeliveryProps {
-  card: Card;
-  touch: boolean;
-  toast: (t: string) => void;
-  upsert: (c: Card) => void;
-}
-
-function DeliveryBox({ card: c, touch, toast, upsert }: DeliveryProps) {
-  const [missing, setMissing] = useState(false);
+/** The delivery when it is not the news any more: a previous one (the card went back to work) or the archived card. */
+function DeliveryBox({ card: c, toast, upsert }: { card: Card; toast: (t: string) => void; upsert: (c: Card) => void }) {
   const [busy, setBusy] = useState(false);
   const state = deliveryState(c);
-  if (!state) return null;
+  if (state !== 'previous' && state !== 'closed') return null;
   const d = c.delivery;
   const open = d?.result ? linkHref(c.id, d.result) : null;
-  const run = async (action: () => Promise<Card>, done?: string) => {
+  const reopen = async () => {
     setBusy(true);
     try {
-      upsert(await action());
-      if (done) toast(done);
-      return true;
+      upsert(await api.reopen(c.id));
     } catch (err) {
       if (!(err instanceof ApiError && err.status === 401)) toast(m.actionFailed);
-      return false;
     } finally {
       setBusy(false);
     }
@@ -663,40 +653,18 @@ function DeliveryBox({ card: c, touch, toast, upsert }: DeliveryProps) {
       )}
       <div className="acts">
         {open && (
-          <a className={cx('btn sm', state === 'review' && 'p')} href={open} target="_blank" rel="noreferrer">
+          <a className="btn sm" href={open} target="_blank" rel="noreferrer">
             {m.openDelivery}
             <ExternalLink size={13} />
           </a>
         )}
-        {state === 'review' && (
-          <>
-            <button className="btn sm" disabled={busy} onClick={() => void run(() => api.close(c.id))}>
-              {m.archive}
-            </button>
-            <button className={cx('btn sm', missing && 'on')} aria-expanded={missing} disabled={busy} onClick={() => setMissing((x) => !x)}>
-              {m.missing}
-            </button>
-          </>
-        )}
         {state === 'closed' && (
-          <button className="btn sm" disabled={busy} onClick={() => void run(() => api.reopen(c.id))}>
+          <button className="btn sm" disabled={busy} onClick={() => void reopen()}>
             <RotateCcw size={14} />
             {m.reopen}
           </button>
         )}
       </div>
-      {missing && state === 'review' && (
-        <InlineBox
-          touch={touch}
-          placeholder={m.missingPlaceholder}
-          onCancel={() => setMissing(false)}
-          onSend={async (text) => {
-            const ok = await run(() => api.missing(c.id, text), m.missingSent);
-            if (ok) setMissing(false);
-            return ok;
-          }}
-        />
-      )}
     </div>
   );
 }

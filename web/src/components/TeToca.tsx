@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUp, ChevronDown, ExternalLink, FileText, FileX2, Maximize2, Minimize2, Square, X } from 'lucide-react';
-import { api, ApiError } from '../api';
-import { cx, framable, pageName, pageOf, questionText, relative, whyText } from '../format';
+import { api, ApiError, linkHref } from '../api';
+import { cx, framable, pageName, relative, whyText } from '../format';
 import { m } from '../messages';
 import { hide, href, isHiddenQuestion, useHiddenVersion, useNow } from '../store';
-import type { Card, GiveOption, InboxItem, Question, ThreadEntry, Turn, Why } from '../types';
+import type { Card, GiveOption, InboxItem, Question, QuestionPage, ThreadEntry, Turn, Why } from '../types';
 
 /**
  * What the owner must do about one session, the same in Para ti and in the open card
@@ -46,7 +46,8 @@ export function subjectFromItem(item: InboxItem, card: Card | undefined, name: s
     why: item.why,
     line: item.line,
     since: item.since,
-    url: item.url,
+    // the row's link is a delivery or a routine result; a question's page (maybe expired) goes through its preview only
+    url: item.why === 'finished' || item.why === 'done' ? item.url : undefined,
     turn: card?.turn,
     dot: !item.old && !waitingOnly,
     kind: card?.kind ?? 'outside',
@@ -66,7 +67,7 @@ export function subjectFromCard(card: Card, name: string, openedWithDot = false)
     why: card.why ?? null,
     line: card.line ?? '',
     since: card.since ?? null,
-    url: card.why === 'finished' && card.delivery?.result ? card.delivery.result : undefined,
+    url: card.why === 'finished' && card.delivery?.result ? card.delivery.result : card.why === 'done' && card.resultUrl ? card.resultUrl : undefined,
     turn: card.turn,
     dot: !!card.dot || (openedWithDot && card.turn !== 'working'),
     kind: card.kind,
@@ -75,6 +76,9 @@ export function subjectFromCard(card: Card, name: string, openedWithDot = false)
 }
 
 // ---------- actions ----------
+/** A question can be answered when it has a card, or when it is an outside ask (the server answers those through its hook). */
+export const answerable = (s: Subject) => !!s.cardId || !!s.item?.id.startsWith('x:');
+
 export interface Acts {
   answer: (s: Subject, q: Question, text: string, affirm?: boolean) => Promise<boolean>;
   dismiss: (s: Subject, q: Question) => Promise<boolean>;
@@ -167,6 +171,7 @@ export function TeToca({ subject: s, acts, touch, phone, inCard, extra }: TeToca
   const said = whyText(s.why, s.line, s.since, now);
   const notice = !open.length && s.why && NOTICE_WHY.has(s.why) && s.why !== 'question' ? said : null;
   const canTalk = !!s.cardId && s.kind !== 'note';
+  const open_ = s.url && s.cardId ? linkHref(s.cardId, s.url) : null;
   const showVisto = !inCard && s.dot && !open.length && s.why !== 'customer' && s.kind !== 'note';
 
   const list = (qs: Question[], from: number) => (
@@ -193,11 +198,11 @@ export function TeToca({ subject: s, acts, touch, phone, inCard, extra }: TeToca
           </p>
           {/* a reply already reads in the conversation below */}
           {(notice.quote || s.line) && s.why !== 'missed' && !(s.why === 'replied' && s.thread.some((e) => e.from === 'session' && e.text === s.line)) && <p className="said">{notice.quote || s.line}</p>}
-          {(showVisto || s.url || (!inCard && s.why === 'closed' && s.canWake) || extra) && (
+          {(showVisto || open_ || (!inCard && s.why === 'closed' && s.canWake) || extra) && (
             <div className="acts">
-              {s.url && (
-                <a className="btn sm p" href={s.url} target="_blank" rel="noreferrer">
-                  {m.openDelivery}
+              {open_ && (
+                <a className="btn sm p" href={open_} target="_blank" rel="noreferrer">
+                  {s.why === 'done' ? m.viewResult : m.openDelivery}
                   <ExternalLink size={13} />
                 </a>
               )}
@@ -233,7 +238,7 @@ export function TeToca({ subject: s, acts, touch, phone, inCard, extra }: TeToca
 /** One question, in full: what it asks, the recommendation, the context, its page, and the answers. */
 function QuestionCard({ n, q, subject, acts, touch, phone }: { n: number; q: Question; subject: Subject; acts: Acts; touch: boolean; phone: boolean }) {
   const [box, setBox] = useState(false);
-  const page = pageOf(q);
+  const page = q.page;
   // a page question is answered on its page (or with words), not with a bare Sí / No
   const onPage = !!page;
   return (
@@ -242,7 +247,7 @@ function QuestionCard({ n, q, subject, acts, touch, phone }: { n: number; q: Que
         <span className="qn" aria-hidden="true">
           {n}
         </span>
-        <p className={cx('qq', questionText(q).length > 140 && 'long')}>{questionText(q)}</p>
+        <p className={cx('qq', q.text.length > 140 && 'long')}>{q.text}</p>
       </div>
       {q.recommendation && (
         <p className="qr">
@@ -252,7 +257,7 @@ function QuestionCard({ n, q, subject, acts, touch, phone }: { n: number; q: Que
       {q.context && <Context text={q.context} />}
       {page && <PagePreview q={q} page={page} subject={subject} acts={acts} phone={phone} />}
       <div className="qca">
-        {!onPage && (
+        {!onPage && answerable(subject) && (
           <>
             <button className="btn sm yn" onClick={() => void acts.answer(subject, q, m.yes, true)}>
               {m.yes}
@@ -262,9 +267,11 @@ function QuestionCard({ n, q, subject, acts, touch, phone }: { n: number; q: Que
             </button>
           </>
         )}
-        <button className={cx('btn sm', box && 'on')} aria-expanded={box} onClick={() => setBox(!box)}>
-          {m.answer}
-        </button>
+        {answerable(subject) && (
+          <button className={cx('btn sm', box && 'on')} aria-expanded={box} onClick={() => setBox(!box)}>
+            {m.answer}
+          </button>
+        )}
         <button className="btn sm quiet end" onClick={() => void acts.dismiss(subject, q)}>
           {m.notApplicable}
         </button>
@@ -292,7 +299,7 @@ function Context({ text }: { text: string }) {
 // ---------- pages inside the board ----------
 interface PageProps {
   q: Question;
-  page: NonNullable<ReturnType<typeof pageOf>>;
+  page: QuestionPage;
   subject: Subject;
   acts: Acts;
   phone: boolean;
@@ -576,7 +583,7 @@ export function InlineBox({ touch, placeholder, onSend, onCancel }: { touch: boo
 
 // ---------- notes ----------
 /** "Dársela a [sesión ▾]" (the session that wrote it first), "Sesión nueva", "Descartar". */
-export function GiveControl({ note, item, cards, toast }: { note: Card; item?: InboxItem; cards: Card[]; toast: (t: string) => void }) {
+export function GiveControl({ note, item, toast }: { note: Card; item?: InboxItem; toast: (t: string) => void }) {
   const [options, setOptions] = useState<GiveOption[] | null>(null);
   const [target, setTarget] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
@@ -604,8 +611,8 @@ export function GiveControl({ note, item, cards, toast }: { note: Card; item?: I
       document.removeEventListener('keydown', close);
     };
   }, [open]);
-  const creator = note.createdBy ? cards.find((c) => c.session === note.createdBy || c.id === note.createdBy || c.title === note.createdBy) : undefined;
-  const chosen = options?.find((o) => o.cardId === target) ?? options?.[0];
+  // only the session that wrote the note is preselected; otherwise the owner chooses
+  const chosen = options?.find((o) => o.cardId === target) ?? options?.find((o) => o.creator);
   const leave = async (action: () => Promise<unknown>, done: string) => {
     setBusy(true);
     if (item) hide.item(item, true);
@@ -621,9 +628,22 @@ export function GiveControl({ note, item, cards, toast }: { note: Card; item?: I
   return (
     <div className="give" ref={ref}>
       <div className="split">
-        <button className="btn sm p main" disabled={busy || !chosen} onClick={() => chosen && void leave(() => api.give(note.id, chosen.cardId), m.given(chosen.title))}>
-          {m.giveTo}
-          <b>{chosen ? chosen.title : options ? m.giveNone : '…'}</b>
+        <button
+          className="btn sm p main"
+          disabled={busy || !options?.length}
+          aria-haspopup={chosen ? undefined : 'listbox'}
+          onClick={() => (chosen ? void leave(() => api.give(note.id, chosen.cardId), m.given(chosen.title)) : setOpen(true))}
+        >
+          {chosen ? (
+            <>
+              {m.giveTo}
+              <b>{chosen.title}</b>
+            </>
+          ) : options && !options.length ? (
+            m.giveNone
+          ) : (
+            m.giveToChoose
+          )}
         </button>
         <button className="btn sm p caret" disabled={busy || !options?.length} aria-expanded={open} aria-haspopup="listbox" title={m.giveChoose} aria-label={m.giveChoose} onClick={() => setOpen((o) => !o)}>
           <ChevronDown size={15} />
@@ -641,7 +661,7 @@ export function GiveControl({ note, item, cards, toast }: { note: Card; item?: I
                   }}
                 >
                   <span className="t">{o.title}</span>
-                  {creator?.id === o.cardId && <span className="s">{m.giveWrote}</span>}
+                  {o.creator && <span className="s">{m.giveWrote}</span>}
                 </button>
               </li>
             ))}

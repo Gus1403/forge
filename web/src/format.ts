@@ -241,24 +241,11 @@ export function routineLine(c: Card, now: number): string {
 }
 
 // ---------- questions (docs/ref-api.md, "Iteration 8") ----------
-const PAGE_ONLY = /^\s*(.+?)\s*:\s*(https?:\/\/\S+)\s*$/;
+// The server sends a "name: link" question already as "Página para decidir: <name>" with the link as its `page`.
 
-/** A question that is only `name: link` reads "Página para decidir: <name>". */
-export function questionText(q: Pick<Question, 'text'>): string {
-  const only = PAGE_ONLY.exec(q.text);
-  return only ? `${m.pageFor}: ${only[1]}` : q.text.replace(/\s+/g, ' ').trim();
-}
-
-/** The page's name: what precedes the link in a `name: link` question, else the question itself. */
+/** The page's name, for the message that asks the session to publish it again. */
 export function pageName(q: Pick<Question, 'text'>): string {
-  return PAGE_ONLY.exec(q.text)?.[1] ?? q.text;
-}
-
-/** The question's page link: its `page`, or the link of a `name: link` question. */
-export function pageOf(q: Question): { url: string; state: NonNullable<Question['page']>['state'] } | null {
-  if (q.page) return q.page;
-  const only = PAGE_ONLY.exec(q.text);
-  return only ? { url: only[2], state: 'unknown' } : null;
+  return q.text.replace(/^Página para decidir:\s*/, '');
 }
 
 /** The board can show a page inside itself only when it comes from the board's own origin. */

@@ -98,7 +98,6 @@ export const api = {
     e.cards.splice(e.cards.indexOf(c), 1);
     changed();
   },
-  send: async (_id: string, _text: string) => ({ ok: true as const }),
   key: async (_id: string, _key: KeyName) => ({ ok: true as const }),
   answer: async (id: string, questionId: string, text: string, _affirm = false) => ok((await boot()).answer(id, questionId, text)),
   close: async (id: string) => {
@@ -113,7 +112,6 @@ export const api = {
     changed();
     return e.out(c) as Card;
   },
-  missing: async (id: string, text: string) => ok((await boot()).message(id, text)),
   seen: async (id: string) => {
     (await boot()).seen(id);
     return { ok: true as const };
@@ -153,11 +151,6 @@ export const api = {
   answerExternal: async (id: string, text: string) => {
     const r = (await boot()).answerOutside(id, text);
     if (r.status !== 200) throw new ApiError(r.status);
-    return { ok: true };
-  },
-  dismiss: async (id: string) => {
-    (await boot()).dismissed.add(id);
-    changed();
     return { ok: true };
   },
   dismissMany: async (ids: string[]) => {

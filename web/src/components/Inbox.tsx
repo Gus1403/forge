@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
 import { api } from '../api';
-import { cardName, cx, pageOf, questionText, since, whyText } from '../format';
+import { cardName, cx, since, whyText } from '../format';
 import { m } from '../messages';
 import { go, hide, href, inboxKey, stored, useNow } from '../store';
 import type { Card, InboxItem, Priority, Question } from '../types';
 import { Ago } from './Ago';
 import { SignalMark } from './Board';
-import { GiveControl, makeActs, SayBox, subjectFromItem, TeToca, Thinking, Thread, type Acts, type Subject } from './TeToca';
+import { answerable, GiveControl, makeActs, SayBox, subjectFromItem, TeToca, Thinking, Thread, type Acts, type Subject } from './TeToca';
 import { TerminalView } from './TerminalView';
 
 interface Props {
@@ -202,7 +202,7 @@ function SessionRow({ item, card, cards, selected, acts, touch, phone, toast }: 
       )}
       {s.thread.length > 0 && <Thread entries={s.thread} compact />}
       {s.awaitingReply && <Thinking />}
-      {note && <GiveControl note={note} item={item} cards={cards} toast={toast} />}
+      {note && <GiveControl note={note} item={item} toast={toast} />}
       {!note && !item.old && (
         <div className="sra">
           {canTalk && !phone && (!notice || say || item.why === 'replied' || item.why === 'customer') ? (
@@ -228,14 +228,14 @@ function SessionRow({ item, card, cards, selected, acts, touch, phone, toast }: 
 
 /** A question in a row: what it asks, the recommendation in one line, Sí / No (a page opens the detail). */
 function RowQuestion({ n, q, subject, acts, onSelect }: { n: number; q: Question; subject: Subject; acts: Acts; onSelect: () => void }) {
-  const page = pageOf(q);
+  const page = q.page;
   return (
     <li className="rq" data-q={q.id}>
       <span className="qn" aria-hidden="true">
         {n}
       </span>
       <div className="rqt">
-        <p className="t">{questionText(q)}</p>
+        <p className="t">{q.text}</p>
         {q.recommendation && (
           <p className="r">
             {m.recommends} {q.recommendation}
@@ -243,9 +243,9 @@ function RowQuestion({ n, q, subject, acts, onSelect }: { n: number; q: Question
         )}
       </div>
       <div className="rqa">
-        {page ? (
+        {page || !answerable(subject) ? (
           <button className="btn sm" onClick={onSelect}>
-            {m.viewPage}
+            {page ? m.viewPage : m.open}
           </button>
         ) : (
           <>
@@ -356,7 +356,7 @@ function NoteBlock({ note, item, cards, toast }: { note: Card; item: InboxItem; 
         </p>
         {(note.brief || note.work) && <p className="said">{note.brief || note.work}</p>}
       </div>
-      <GiveControl note={note} item={item} cards={cards} toast={toast} />
+      <GiveControl note={note} item={item} toast={toast} />
     </div>
   );
 }

@@ -94,12 +94,10 @@ export const api = {
     request<Card>('PATCH', card(id), patch),
   createNote: (body: { title: string; work?: string; board?: string }) => request<Card>('POST', '/api/cards', body),
   deleteNote: (id: string) => request<void>('DELETE', card(id)),
-  send: (id: string, text: string) => request<{ ok: true }>('POST', `${card(id)}/send`, { text }),
   key: (id: string, key: KeyName) => request<{ ok: true }>('POST', `${card(id)}/key`, { key }),
   answer: (id: string, questionId: string, text: string, affirm = false) => request<Card>('POST', `${card(id)}/answer`, { questionId, text, affirm }),
   close: (id: string) => request<Card>('POST', `${card(id)}/close`, {}),
   reopen: (id: string) => request<Card>('POST', `${card(id)}/reopen`, {}),
-  missing: (id: string, text: string) => request<Card>('POST', `${card(id)}/missing`, { text }),
   /** Iteration 7: the owner opened the card (clears its dot unless a question or a customer waits). */
   seen: (id: string) => request<{ ok: true }>('POST', `${card(id)}/seen`, {}),
   /** Starts the card's session again; 409 when it is running, 404 when it cannot be woken. */
@@ -121,7 +119,6 @@ export const api = {
   },
   /** An outside question with no card (it has no session to write to). */
   answerExternal: (id: string, text: string) => request<unknown>('POST', `${inbox(id)}/answer`, { text }),
-  dismiss: (id: string) => request<unknown>('POST', `${inbox(id)}/dismiss`, {}),
   dismissMany: (ids: string[]) => request<unknown>('POST', '/api/inbox/dismiss', { ids }),
   createSession: (body: { name: string; task: string; agent: string; model: string; account: string; board: string; fromNote?: string }) =>
     request<Card>('POST', '/api/sessions', body),
