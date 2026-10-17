@@ -26,7 +26,13 @@ export class Store {
     });
     return this.pending;
   }
-  set(card: StoredCard) { this.cards[card.id] = card; return this.save(); }
+  // Callers write the public card; the server-only stamps (when a routine last started, when a session was last seen or
+  // went away) are not on it, so a card that leaves them out keeps the stored ones instead of losing them.
+  set(card: StoredCard) {
+    const previous = this.cards[card.id];
+    const kept = previous ? Object.fromEntries((['lastStartedAt', 'lastSeenAt', 'goneSince'] as const).filter(key => !(key in card) && previous[key] !== undefined).map(key => [key, previous[key]])) : {};
+    this.cards[card.id] = { ...card, ...kept }; return this.save();
+  }
   delete(id: string) { delete this.cards[id]; return this.save(); }
   recordAnswer(card: string, questionId: string, value: string) { this.answers.push({ card, questionId, text: value, answeredAt: new Date().toISOString() }); this.answers = this.answers.slice(-500); return this.save(); }
 }
