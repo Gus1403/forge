@@ -106,6 +106,9 @@ export async function bridge(board: BoardService, id: string, ws: WebSocket, fit
       const own = clients.split('\n').map(line => line.split('\t')).find(([pid]) => Number(pid) === attached.pid)?.[1];
       if (own) await tmux(board.config, ['refresh-client', '-t', own]).catch(() => {});
     }
+    // A layout change made while the window was not yet ours was only recorded; once tmux shows the size we asked
+    // for, the window is ours again and the recorded size lands.
+    if (fit && !closed && !resizeTimer && size === asked && `${desired.cols}x${desired.rows}` !== size) { ask(); lastResize = Date.now(); attached.resize(desired.cols, desired.rows); }
     } catch { /* The session may have ended between polls. */ }
     finally { checking = false; }
   }, 500);

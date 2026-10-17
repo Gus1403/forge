@@ -4,8 +4,10 @@ import '@xterm/xterm/css/xterm.css';
 import './styles.css';
 import { App } from './App';
 import { registerWorker } from './store';
+import { watchForNewBuild } from './fresh';
 
 registerWorker();
+watchForNewBuild();
 // The terminal face is asked for with the app, not when the first card opens.
 void document.fonts?.load?.('13px "Geist Mono"').catch(() => {});
 
