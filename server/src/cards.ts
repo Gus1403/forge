@@ -375,9 +375,10 @@ export class BoardService {
     const agent = card.agent ? this.config.agents[card.agent] : undefined;
     const hints = this.paneHints.get(card.id);
     const periodic = mayCapture && (!hints || Date.now() - hints.at >= 60000);
+    // Without a working line to look for there is no seen work: pane activity alone never counts (ref-api rule 1).
     if (!agent?.workingPattern) {
       if (periodic) await this.capture(card, pane);
-      return { working: pane.activity > 0 && this.clock().getTime() - pane.activity * 1000 < 60000, captured: periodic };
+      return { working: false, captured: periodic };
     }
     // tmux stamps activity in whole seconds: a read taken within that same second may predate a later change in it.
     const seen = this.screenSeen.get(card.id);
