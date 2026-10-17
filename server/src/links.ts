@@ -76,7 +76,8 @@ async function sessionId(config: Config, home: string, pid: number) {
 }
 async function projectIndex(home: string, force = false) {
   const cached = projectIndexes.get(home);
-  if (!force && cached && Date.now() - cached.at < INDEX_TTL) return cached.paths;
+  // A forced rebuild (an id the index does not know yet: a new or resumed conversation) is still at most every 10 s.
+  if (cached && Date.now() - cached.at < (force ? 10000 : INDEX_TTL)) return cached.paths;
   const root = join(home, 'projects');
   const projects = await readdir(root, { withFileTypes: true });
   const paths = new Map<string, string>();
@@ -97,7 +98,7 @@ async function transcriptHandle(config: Config, home: string, id: string) {
   for (let attempt = 0; attempt < 2; attempt++) {
     const cached = pathCache.get(key);
     const path = cached?.path || (await projectIndex(home, attempt > 0)).get(id);
-    if (!path) return null;
+    if (!path) { if (attempt === 0) continue; return null; }
     let handle: FileHandle | undefined;
     try {
       handle = await open(path, 'r');

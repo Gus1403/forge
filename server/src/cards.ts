@@ -13,7 +13,7 @@ import { addLink, lastSentence, transcriptById, transcriptFacts, validManualLink
 import { column, place, type Facts } from './turns.js';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { expand } from './config.js';
+import { expand, homes } from './config.js';
 
 const iso = () => new Date().toISOString();
 const archivedColumn = (config: Config, card: Card) => config.boards.find(item => item.id === card.board)?.groups[card.column] === 'archived';
@@ -124,6 +124,7 @@ export class BoardService {
   private screens = new Map<string, { text: string; at: string }>();
   private resume = new Map<string, { id: string; home: string; cwd: string }>();
   private screenSeen = new Map<string, { activity: number; at: number; working: boolean }>();
+  private resumeLooked = new Map<string, { activity: number; at: number }>();
   private hookAt = { external: -Infinity, customer: -Infinity };
   private linkAt = new Map<string, number>();
   private refreshPromise: Promise<State> | null = null;
@@ -237,7 +238,7 @@ export class BoardService {
         this.activity.delete(pane.session);
         this.paneHints.delete(pane.session);
         // A reused name is a new conversation: never resume or read the old one for it.
-        this.resume.delete(pane.session); this.linkAt.delete(pane.session); this.screenSeen.delete(pane.session);
+        this.resume.delete(pane.session); this.linkAt.delete(pane.session); this.screenSeen.delete(pane.session); this.resumeLooked.delete(pane.session);
         dirty = true;
       }
       if (this.hiddenSessions.has(pane.session)) continue;
@@ -277,10 +278,25 @@ export class BoardService {
       const agentGone = !agent && !!card.agent;
       const goneSince = agentGone ? saved?.goneSince || this.clock().toISOString() : undefined;
       if (agentGone && !saved?.goneSince && saved?.resumeId && saved.resumeHome) { const last = await transcriptById(this.config, saved.resumeHome, saved.resumeId); if (last.lastText) card.lastSaid = last.lastText; }
+      // A program that exited before the board knew its conversation prints how to resume it ("claude --resume <id>"):
+      // read that once from its screen, find the conversation in the agent's homes, and keep it for Despertar.
+      if (!agentGone) this.resumeLooked.delete(card.id);
+      // Read again only when that screen changed (the exit text may land after the pass that noticed the exit).
+      const looked = this.resumeLooked.get(card.id);
+      if (agentGone && !saved?.resumeId && !this.resume.has(card.id) && (!looked || looked.activity !== pane.activity || Date.now() - looked.at > 60000)) {
+        this.resumeLooked.set(card.id, { activity: pane.activity, at: Date.now() });
+        const id = (await paneText(this.config, pane.id).catch(() => '')).match(/--resume\s+([\w-]{8,})/)?.[1];
+        const kind = card.agent ? this.config.agents[card.agent] : undefined;
+        if (id && kind) for (const home of await homes(kind.homesGlob)) {
+          const last = await transcriptById(this.config, home, id);
+          if (last.lastText) { card.lastSaid = last.lastText; this.resume.set(card.id, { id, home, cwd: pane.path }); break; }
+        }
+      }
       const live = { running: !agentGone, goneNoticedAt: goneSince, screenWorking: screen.working, terminalWaiting: agent?.state === 'waiting', goneAt: agentGone ? [card.workedAt || card.activityAt, goneSince!].filter((value): value is string => !!value).sort()[0] : null };
       this.placeCard(card, live);
-      card.canWake = false; card.asleep = false;
       const resume = this.resume.get(card.id);
+      // Exited but its pane is still open: Despertar resumes it in that same pane.
+      card.canWake = agentGone && !!(resume?.id || saved?.resumeId) && !!(card.agent && this.config.agents[card.agent]?.resume); card.asleep = false;
       const persisted = { ...card, crosses: [], lastSeenAt: saved?.lastSeenAt, resumeId: resume?.id || saved?.resumeId, resumeHome: resume?.home || saved?.resumeHome, resumeCwd: resume?.cwd || saved?.resumeCwd, goneSince };
       if (!saved || stored(saved) !== stored(persisted) || !saved.lastSeenAt || this.clock().getTime() - Date.parse(saved.lastSeenAt) > 60000) {
         this.store.cards[card.id] = mergePass(saved, { ...persisted, lastSeenAt: this.clock().toISOString() } as StoredCard, this.store.cards[card.id]); dirty = true;
@@ -535,7 +551,8 @@ export class BoardService {
   }
   async wake(id: string) {
     const card = this.card(id); if (!card) throw new Error('card not found');
-    if (card.session && this.pane(id)) throw new Error('session running');
+    const pane = card.session ? this.pane(id) : undefined;
+    if (pane && card.agentState !== 'gone') throw new Error('session running');
     const board = this.config.boards.find(item => item.id === card.board)!;
     if (board.customers) {
       if (!this.config.hooks?.wakeCustomer) throw new Error('cannot wake');
@@ -547,6 +564,8 @@ export class BoardService {
       const model = card.model && agent.models.includes(card.model) ? card.model : agent.models[0];
       const command = agent.resume.replaceAll('{id}', quote(saved.resumeId)).replaceAll('{model}', quote(model));
       const cwd = saved.resumeCwd || expand(this.config.sessionCwd || '~');
+      // The program exited in a pane that is still open (a shell prompt): resume it there, as the owner would type it.
+      if (pane) { await send(this.config, pane.id, `cd ${quote(cwd)} && exec env ${agent.homeEnv}=${quote(saved.resumeHome)} ${command}`); await this.store.set({ ...saved, closedAt: null, goneSince: undefined }); await this.refresh(); return this.card(id)!; }
       try { await tmux(this.config, ['new-session', '-d', '-s', card.id, '-c', cwd, `exec env ${agent.homeEnv}=${quote(saved.resumeHome)} ${command}`]); }
       catch (error) { throw new Error(/duplicate session|already exists/i.test(String(error)) ? 'session running' : 'agent did not start'); }
       // The new tmux session has a new identity; the card keeps its history and follows it.
