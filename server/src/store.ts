@@ -2,11 +2,12 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { statePath } from './config.js';
-import type { StoredCard } from './types.js';
+import type { StoredCard, StoredQuestion } from './types.js';
 import type { PushSubscriptionRecord } from './push.js';
 
 export class Store {
   cards: Record<string, StoredCard> = Object.create(null);
+  questions: Record<string, StoredQuestion> = Object.create(null);
   answers: { card: string; questionId: string; text: string; answeredAt: string }[] = [];
   subscriptions: PushSubscriptionRecord[] = [];
   routineDay = '';
@@ -15,9 +16,10 @@ export class Store {
   readonly path: string;
   private pending: Promise<void> = Promise.resolve();
   constructor(path = statePath()) { this.path = path; }
-  async load() { try { const data = JSON.parse(await readFile(this.path, 'utf8')); this.cards = Object.assign(Object.create(null), data.cards || {}); this.answers = data.answers || []; this.subscriptions = Array.isArray(data.subscriptions) ? data.subscriptions.slice(-20) : []; this.routineDay = data.routineDay || ''; this.dismissed = Array.isArray(data.dismissed) ? data.dismissed : []; this.sessionAliases = Object.assign(Object.create(null), data.sessionAliases || {}); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } }
+  async load() { try { const data = JSON.parse(await readFile(this.path, 'utf8')); this.cards = Object.assign(Object.create(null), data.cards || {}); this.questions = Object.assign(Object.create(null), data.questions || {}); this.answers = data.answers || []; this.subscriptions = Array.isArray(data.subscriptions) ? data.subscriptions.slice(-20) : []; this.routineDay = data.routineDay || ''; this.dismissed = Array.isArray(data.dismissed) ? data.dismissed : []; this.sessionAliases = Object.assign(Object.create(null), data.sessionAliases || {}); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } }
   save() {
-    const data = JSON.stringify({ cards: this.cards, answers: this.answers, subscriptions: this.subscriptions, routineDay: this.routineDay, dismissed: this.dismissed, sessionAliases: this.sessionAliases });
+    const cards = Object.fromEntries(Object.entries(this.cards).map(([id, card]) => { const { questions: _derived, ...saved } = card; return [id, saved]; }));
+    const data = JSON.stringify({ cards, questions: this.questions, answers: this.answers, subscriptions: this.subscriptions, routineDay: this.routineDay, dismissed: this.dismissed, sessionAliases: this.sessionAliases });
     this.pending = this.pending.catch(() => {}).then(async () => {
       await mkdir(dirname(this.path), { recursive: true });
       const tmp = `${this.path}.${randomUUID()}.tmp`;
@@ -31,7 +33,8 @@ export class Store {
   set(card: StoredCard) {
     const previous = this.cards[card.id];
     const kept = previous ? Object.fromEntries((['lastStartedAt', 'lastSeenAt', 'goneSince'] as const).filter(key => !(key in card) && previous[key] !== undefined).map(key => [key, previous[key]])) : {};
-    this.cards[card.id] = { ...card, ...kept }; return this.save();
+    const { questions: _derived, ...saved } = card;
+    this.cards[card.id] = { ...saved, ...kept }; return this.save();
   }
   delete(id: string) { delete this.cards[id]; return this.save(); }
   recordAnswer(card: string, questionId: string, value: string) { this.answers.push({ card, questionId, text: value, answeredAt: new Date().toISOString() }); this.answers = this.answers.slice(-500); return this.save(); }

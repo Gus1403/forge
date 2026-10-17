@@ -16,18 +16,21 @@ for (let i = 0; i < argv.length; i++) {
 }
 const [head, action, value] = positionals;
 let cmd, args = { ...flags };
+if (args['question-id'] !== undefined) { args.questionId = args['question-id']; delete args['question-id']; }
+if (args['notify-id'] !== undefined) { args.notifyId = args['notify-id']; delete args['notify-id']; }
 if (head === 'card' && ['note', 'done', 'clear', 'link'].includes(action)) {
   cmd = action;
   if (action === 'note' && !['work', 'touches', 'requested-by'].some(key => Object.hasOwn(flags, key))) { fail('card note needs an update'); process.exit(); }
   if (action === 'done' && !flags.reason) { fail('card done needs --reason'); process.exit(); }
   if (action === 'link' && (!flags.title || !flags.url)) { fail('card link needs --title and --url'); process.exit(); }
   if (args['requested-by'] !== undefined) { args.requestedBy = args['requested-by']; delete args['requested-by']; }
-} else if (head === 'ask') { cmd = 'ask'; args.text = positionals.slice(1).join(' '); }
+} else if (head === 'ask') { cmd = flags.close ? 'ask-close' : 'ask'; if (flags.close) { args.questionId = flags.close; delete args.close; } else args.text = positionals.slice(1).join(' '); }
+else if (head === 'answer') { cmd = 'answer'; args.text = positionals.slice(1).join(' '); }
 else if (head === 'board') cmd = 'board';
 else if (head === 'whoami') cmd = 'whoami';
 else if (head === 'routine' && ['start', 'done', 'run'].includes(action)) { cmd = 'routine'; args.action = action; args.id = value; }
 else if (head === 'note' && action === 'add') { cmd = 'note-add'; }
-else { fail('usage: forja card note|clear, card done --reason text [--result url-or-path], card link --title text --url url-or-path, ask, board, whoami, routine start <id>, routine run <id> [--context text], routine done [id] [--status ok|needs|failed] [--summary text] [--result url-or-path], note add --title text [--work text] [--board id] [--from routine-id]'); process.exit(); }
+else { fail('usage: forja card note|clear, card done --reason text [--result url-or-path], card link --title text --url url-or-path, ask [--recommendation text] [--context text] [--page file.html] [--label text] [--session name] question, ask --close id --reason text, answer --question-id id|--notify-id id text, board, whoami, routine start|run|done, note add'); process.exit(); }
 
 const socketPath = process.env.FORJA_AGENT_SOCKET || path.join(os.homedir(), '.local/state/forja/agent.sock');
 const socket = net.createConnection(socketPath);

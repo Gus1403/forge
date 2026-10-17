@@ -19,14 +19,20 @@ export interface Board {
 
 /** Iteration 7: whose turn it is. Only three signals on a card: spinner (working), blue dot (`dot`), nothing. */
 export type Turn = 'working' | 'you' | 'rest';
-export type Why = 'question' | 'finished' | 'stopped' | 'closed' | 'customer' | 'failed' | 'missed' | 'done' | 'note';
+export type Why = 'question' | 'replied' | 'finished' | 'stopped' | 'closed' | 'customer' | 'failed' | 'missed' | 'done' | 'note';
 
 export interface Question {
   id: string;
   text: string;
   recommendation?: string;
+  context?: string;
   askedAt: string;
+  page?: { url: string; state: 'tablero' | 'live' | 'expired' | 'unknown' };
+  old: boolean;
+  via: 'board' | 'whatsapp';
 }
+
+export interface ThreadEntry { from: 'owner' | 'session'; text: string; at: string }
 
 export interface Card {
   id: string;
@@ -51,7 +57,9 @@ export interface Card {
   contextPct?: number | null;
   need: Need;
   needReason: string;
-  question: Question | null;
+  questions: Question[];
+  thread: ThreadEntry[];
+  awaitingReply: boolean;
   cadence?: string;
   resultUrl?: string;
   lastRunAt?: string | null;
@@ -86,6 +94,7 @@ export interface Card {
   createdBy?: string;
   createdAt?: string;
   brief?: string;
+  givenTo?: string;
   activityAt: string | null;
   size: { cols: number; rows: number } | null;
   updatedAt: string;
@@ -120,17 +129,17 @@ export interface HistoryEntry {
   endedAt?: string | null;
 }
 
-/** Iteration 7: one item per card with a dot, plus asks that live outside Forja. */
+/** Iteration 8: one item per card, with all its questions. */
 export interface InboxItem {
   id: string;
-  kind: 'card' | 'external';
   cardId: string | null;
   title: string;
+  priority: 'customer' | 'decision' | 'notice';
   why: Why | null;
   line: string;
-  recommendation?: string;
-  /** Card questions: answered through /api/cards/:id/answer with this id. */
-  questionId?: string;
+  questions: Question[];
+  thread: ThreadEntry[];
+  awaitingReply: boolean;
   since: string;
   url?: string;
   old?: boolean;

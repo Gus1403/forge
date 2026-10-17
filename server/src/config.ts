@@ -15,11 +15,10 @@ export interface Config {
   agents: Record<string, AgentConfig>;
   autoCloseIdleDays?: number; externalMaxAgeDays?: number;
   linkHosts?: string[]; fileRoots?: string[];
-  hooks?: { pendingQuestions?: string; answerQuestion?: string; pickAccount?: string; externalAsks?: string; answerExternalAsk?: string; customerStatus?: string; wakeCustomer?: string };
+  hooks?: { pendingQuestions?: string; answerQuestion?: string; pickAccount?: string; externalAsks?: string; answerExternalAsk?: string; customerStatus?: string; wakeCustomer?: string; messageSession?: string; notifyQuestion?: string };
   timezone?: string;
   sessionCwd?: string;
   webDist?: string;
-  answerPrefix?: string;
   toolName?: string;
   tmuxArgs?: string[];
   agentSocket?: string;
@@ -65,6 +64,7 @@ export function validate(config: Config): Config {
     for (const key of ['graceMinutes', 'maxMinutes'] as const) if (routine[key] !== undefined && (!Number.isInteger(routine[key]) || routine[key]! < 0)) throw new Error(`Invalid ${key} for routine ${routine.id}`);
   }
   for (const [kind, agent] of Object.entries(config.agents)) if (agent.workingPattern !== undefined) { try { new RegExp(agent.workingPattern); } catch { throw new Error(`Invalid workingPattern for ${kind}`); } }
+  for (const key of ['messageSession', 'notifyQuestion'] as const) if (config.hooks?.[key] !== undefined && (typeof config.hooks[key] !== 'string' || !config.hooks[key]!.trim())) throw new Error(`Invalid ${key} hook`);
   if (config.auth.mode === 'cloudflare-access' && (!config.auth.teamDomain || !config.auth.audience || (!config.auth.allowEmails?.length && !config.auth.allowServiceTokens?.length))) throw new Error('Incomplete Cloudflare Access configuration');
   return config;
 }

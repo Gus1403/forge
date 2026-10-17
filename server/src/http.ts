@@ -105,6 +105,19 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         json(res, 201, await board.note(input.title, input.work === undefined ? '' : input.work, input.board)); return;
       }
       if (req.method === 'POST' && path === '/api/sessions') { json(res, 201, await createSession(board, JSON.parse((await body(req)).toString()))); return; }
+      const page = path.match(/^\/pages\/([\w-]+)$/);
+      if (req.method === 'GET' && page) {
+        const content = await board.page(page[1]);
+        res.setHeader('Content-Security-Policy', "default-src 'self' 'unsafe-inline' data: blob:; frame-ancestors 'self'");
+        res.removeHeader('X-Frame-Options');
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(content); return;
+      }
+      const pageAnswer = path.match(/^\/api\/pages\/([\w-]+)\/answers$/);
+      if (req.method === 'POST' && pageAnswer) { await board.answerPage(pageAnswer[1], JSON.parse((await body(req)).toString()).text); json(res, 200, { ok: true }); return; }
+      const pageAnswerSameOrigin = path.match(/^\/pages\/([\w-]+)\/answers$/);
+      if (req.method === 'POST' && pageAnswerSameOrigin) { await board.answerPage(pageAnswerSameOrigin[1], JSON.parse((await body(req)).toString()).text); json(res, 200, { ok: true }); return; }
+      const dismissQuestion = path.match(/^\/api\/questions\/([\w:-]+)\/dismiss$/);
+      if (req.method === 'POST' && dismissQuestion) { await board.closeQuestion(dismissQuestion[1], 'dismissed'); json(res, 200, { ok: true }); return; }
       if (req.method === 'POST' && path === '/api/inbox/dismiss') { await board.dismissExternal(JSON.parse((await body(req)).toString()).ids); json(res, 200, { ok: true }); return; }
       const inbox = path.match(/^\/api\/inbox\/(x(?::|%3[Aa])[^/]+)\/(answer|dismiss)$/);
       if (req.method === 'POST' && inbox) {
@@ -113,7 +126,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         else await board.dismissExternal([id]);
         json(res, 200, { ok: true }); return;
       }
-      const match = path.match(/^\/api\/cards\/([^/]+)(?:\/(send|key|answer|close|reopen|missing|history|file|upload|seen|wake|screen))?$/);
+      const match = path.match(/^\/api\/cards\/([^/]+)(?:\/(send|key|answer|message|close|reopen|missing|history|file|upload|seen|wake|screen|give|give-options))?$/);
       if (match) {
         const id = decodeURIComponent(match[1]);
         // A full pass costs hundreds of ms with many sessions; the poll keeps the snapshot current and sends target the exact pane id.
@@ -122,6 +135,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         sessionMatches(board, id, req.headers['x-forja-session-id']);
         if (req.method === 'GET' && match[2] === 'history') { json(res, 200, board.history(id)); return; }
         if (req.method === 'GET' && match[2] === 'screen') { json(res, 200, await board.screen(id)); return; }
+        if (req.method === 'GET' && match[2] === 'give-options') { json(res, 200, board.giveOptions(id)); return; }
         if (req.method === 'GET' && match[2] === 'file') {
           const target = await linkedFile(board.config, board.card(id)!, new URL(req.url || '/', 'http://localhost').searchParams.get('path') || '');
           if (!target) { json(res, 404, { error: 'not found' }); return; }
@@ -169,6 +183,8 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           const input = raw.trim() ? JSON.parse(raw) : {};
           sessionMatches(board, id, input.sessionId);
           if (match[2] === 'answer') { if (typeof input.questionId !== 'string' || typeof input.text !== 'string' || (input.affirm !== undefined && typeof input.affirm !== 'boolean')) throw new Error('questionId and text required'); json(res, 200, await board.answer(id, input.questionId, input.text, input.affirm === true)); return; }
+          if (match[2] === 'message') { json(res, 200, await board.message(id, input.text)); return; }
+          if (match[2] === 'give') { json(res, 200, await board.give(id, input.cardId)); return; }
           if (match[2] === 'seen') { await board.seen(id); json(res, 200, { ok: true }); return; }
           if (match[2] === 'wake') { json(res, 200, await board.wake(id)); return; }
           if (match[2] === 'close') { json(res, 200, await board.closeCard(id)); return; }
