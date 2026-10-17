@@ -226,7 +226,8 @@ export class BoardService {
         if (facts.lastText) card.lastSaid = facts.lastText;
         if (facts.id) this.resume.set(card.id, { id: facts.id, home: agent.home, cwd: pane.path });
       }
-      card.workedAt = screen.working ? this.clock().toISOString() : saved?.workedAt || card.activityAt;
+      // Pane activity is the measured work time. Refreshing the same screen must not count as activity after a close.
+      card.workedAt = screen.working ? card.activityAt : saved?.workedAt || card.activityAt;
       this.deriveCustomer(card);
       this.archive(card);
       this.placeCard(card, { running: true, screenWorking: screen.working, background: agent?.kind === 'claude' && agent.state === 'busy' && !screen.working, terminalWaiting: agent?.state === 'waiting', goneAt: null });
@@ -289,7 +290,7 @@ export class BoardService {
       if (!saved || routineChanged || pane && (saved.sessionId !== card.sessionId || saved.activityAt !== card.activityAt || saved.question !== card.question) || !pane && saved?.session) { this.store.cards[id] = { ...card, lastStartedAt: saved?.lastStartedAt }; dirty = true; }
     }
     // Registry customers the board has never seen running get a card too: asleep, placed by their chat.
-    for (const session of this.customerMembers) if (!this.hiddenSessions.has(session) && !this.store.cards[session] && !cards.some(card => card.id === session) && !this.config.routines?.some(routine => routine.session === session)) {
+    for (const session of this.customerMembers) if (!this.hiddenSessions.has(session) && !this.store.cards[session] && !this.store.cards[this.resolveSession(session)] && !cards.some(card => card.id === this.resolveSession(session)) && !this.config.routines?.some(routine => routine.session === session)) {
       const board = boardFor(this.config, session, this.customerMembers);
       this.store.cards[session] = { ...baseCard(session, 'session', board, session), session: null, agentState: 'gone', goneSince: this.clock().toISOString() }; dirty = true;
     }
@@ -383,11 +384,14 @@ export class BoardService {
     const external = card.kind === 'session' ? this.freshAsk(card.session || card.id) : null;
     card.externalAsk = external ? { id: `x:${external.id}`, text: external.text, recommendation: external.recommendation, since: external.since } : null;
     const question = card.question ? { text: card.question.text, at: card.question.askedAt } : external ? { text: external.text, at: external.since } : null;
+    const routineAt = card.lastStatus === 'failed' || card.lastStatus === 'missed'
+      ? card.history?.find(entry => entry.status === card.lastStatus)?.endedAt || card.lastRunAt
+      : card.lastRunAt;
     const placed = place(card.kind, board, {
       ...live, now: this.clock().getTime(), archived: !!card.closedAt, question, workedAt: card.workedAt ?? null,
       delivery: card.delivery ? { reason: card.delivery.reason, at: card.delivery.at } : null, seenAt: card.seenAt ?? null,
       lastSaid: card.lastSaid || card.summary || '', customer: card.customer,
-      routine: card.kind === 'routine' ? { running: !!card.runningSince, status: card.lastStatus ?? null, today: !!card.lastRunAt && this.dayOf(card.lastRunAt) === this.day(), at: card.runningSince || card.lastRunAt || null, summary: card.lastSummary || card.needReason || '' } : null,
+      routine: card.kind === 'routine' ? { running: !!card.runningSince, status: card.lastStatus ?? null, today: !!routineAt && this.dayOf(routineAt) === this.day(), at: card.runningSince || routineAt || null, summary: card.lastSummary || card.needReason || '' } : null,
       note: card.kind === 'note' ? { title: card.title, createdAt: card.createdAt || card.updatedAt } : null,
     });
     card.turn = placed.turn; card.dot = placed.dot; card.why = placed.why; card.line = placed.line; card.since = placed.since; card.column = column(board, placed.group);
