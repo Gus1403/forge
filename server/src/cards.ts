@@ -53,7 +53,7 @@ export function paneHints(text: string, agent: string | null) {
 // A question that is only "name: link" (a page to decide on) reads as what it is, and its link becomes the page button.
 // An ask is a question to the owner, so a link that is its whole content is the page to decide on.
 export function pageAsk(text: string): { text: string; url?: string } {
-  const page = text.trim().match(/^([^\n]{1,120}?):\s*(https?:\/\/\S+)$/);
+  const page = text.trim().match(/^([^\n]{1,400}?):\s*(https?:\/\/\S+)$/);
   if (!page || /https?:\/\//.test(page[1])) return { text };
   const name = page[1].trim();
   return { text: `Página para decidir: ${/\s/.test(name) ? name : name.replace(/(?<=\p{L})-(?=\p{L})/gu, ' ')}`, url: page[2] };
