@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, ExternalLink } from 'lucide-react';
 import { api, ApiError, linkHref } from '../api';
-import { cx, relative, since } from '../format';
+import { cx, since, whyText } from '../format';
 import { m } from '../messages';
 import { href, inboxKey, useNow } from '../store';
 import type { Card, InboxItem } from '../types';
@@ -19,19 +19,13 @@ interface Props {
 type Act = (items: InboxItem[], action: () => Promise<unknown>, opts?: { done?: string; failed?: string; typed?: boolean }) => Promise<boolean>;
 
 /**
- * Para ti (docs/ref-api.md, "Iteration 6"): everything that waits for the owner, as a list in fixed
- * groups, the one waiting longest first. A row leaves the moment it is acted on and comes back only
- * when the action failed.
+ * Para ti (docs/ref-api.md, "Iteration 7"): one row per card whose turn it is, plus the asks that
+ * live outside Forja, the one waiting longest first. Questions are answered here; every other row
+ * opens its card. A row leaves the moment it is acted on and comes back only when the action failed.
  */
 export function InboxList({ inbox, cards, touch, hide, toast, upsert }: Props) {
   const [oldOpen, setOldOpen] = useState(false);
-  const asks = inbox.filter((i) => (i.kind === 'question' || i.kind === 'external') && !i.old);
-  const groups: [string, string, InboxItem[]][] = [
-    ['asks', m.group.asks, asks],
-    ['review', m.group.review, inbox.filter((i) => i.kind === 'review' && !i.old)],
-    ['routine', m.group.routine, inbox.filter((i) => i.kind === 'routine' && !i.old)],
-    ['quiet', m.group.quiet, inbox.filter((i) => i.kind === 'quiet' && !i.old)],
-  ];
+  const fresh = inbox.filter((i) => !i.old);
   const old = inbox.filter((i) => i.old);
   const byId = new Map(cards.map((c) => [c.id, c]));
 
@@ -58,21 +52,10 @@ export function InboxList({ inbox, cards, touch, hide, toast, upsert }: Props) {
     </ul>
   );
 
-  const any = groups.some(([, , items]) => items.length > 0);
   return (
     <div className="inbox">
-      {!any && <p className="empty">{m.inboxEmpty}</p>}
-      {groups.map(([key, label, items]) =>
-        items.length ? (
-          <section key={key} className={cx('ig', `g-${key}`)} aria-label={label}>
-            <h3>
-              {label}
-              <span>{items.length}</span>
-            </h3>
-            {rows(items)}
-          </section>
-        ) : null,
-      )}
+      {fresh.length === 0 && <p className="empty">{m.inboxEmpty}</p>}
+      {fresh.length > 0 && rows(fresh)}
       {old.length > 0 && (
         <section className="ig g-old" aria-label={m.oldGroup(old.length)}>
           <div className="oldh">
@@ -80,9 +63,11 @@ export function InboxList({ inbox, cards, touch, hide, toast, upsert }: Props) {
               {oldOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
               {m.oldGroup(old.length)}
             </button>
-            <button className="btn sm quiet" onClick={() => void act(old, () => api.dismissMany(old.map((i) => i.id)))}>
-              {m.dismissAll}
-            </button>
+            {old.every((i) => i.kind === 'external') && (
+              <button className="btn sm quiet" onClick={() => void act(old, () => api.dismissMany(old.map((i) => i.id)))}>
+                {m.dismissAll}
+              </button>
+            )}
           </div>
           {oldOpen && rows(old)}
         </section>
@@ -100,111 +85,27 @@ interface RowProps {
 
 function Row({ item, card, touch, act }: RowProps) {
   const now = useNow();
-  const [box, setBox] = useState<'answer' | 'missing' | null>(null);
+  const [box, setBox] = useState(false);
   const cardId = item.cardId;
-  const question = item.kind === 'question' ? card?.question : null;
-  const url = item.url ? linkHref(cardId ?? '', item.url) : null;
-  const one = [item];
-  // a quiet card says how long it has been quiet, in words, from the card itself
-  const text = item.kind === 'quiet' && card?.quiet ? (card.quiet.reason === 'gone' ? m.quietGone : m.quietSince(relative(card.quiet.since, now))) : readable(item.text, item.title);
+  const external = item.kind === 'external';
+  // A card question is answered with its id; an external ask through its own endpoint.
+  const questionId = item.questionId ?? (item.why === 'question' ? card?.question?.id : undefined);
+  const asks = external || (item.why === 'question' && !!cardId && !!questionId);
+  const why = whyText(item.why, readable(item.line, item.title), item.since, now);
   // "answer on the page" only repeats what the Abrir página button already says
   const recommendation = item.url && /p[aá]gina/i.test(item.recommendation ?? '') ? '' : readable(item.recommendation ?? '', item.title);
   // who asks, when the row's title does not already say it
   const owner = card ? card.customer?.name || card.title : '';
   const from = owner && owner !== item.title ? owner : '';
-  // a page to read and answer there, not a yes/no question
-  const page = (item.kind === 'external' || item.kind === 'question') && item.url ? linkHref(cardId ?? '', item.url) : null;
+  const page = item.url ? linkHref(cardId ?? '', item.url) : null;
+  const one = [item];
 
   const answer = (text: string, affirm = false, typed = false) => {
     const opts = { done: m.answered(text), failed: m.answerFailed, typed };
-    if (item.kind === 'external') return act(one, () => api.answerExternal(item.id, text), opts);
-    if (!cardId || !question) return Promise.resolve(false);
-    return act(one, () => api.answer(cardId, question.id, text, affirm), opts);
+    if (external) return act(one, () => api.answerExternal(item.id, text), opts);
+    if (!cardId || !questionId) return Promise.resolve(false);
+    return act(one, () => api.answer(cardId, questionId, text, affirm), opts);
   };
-
-  let actions: React.ReactNode = null;
-  if (page) {
-    actions = (
-      <>
-        <a className="btn sm p" href={page} target="_blank" rel="noreferrer">
-          {m.openPage}
-          <ExternalLink size={13} />
-        </a>
-        {(item.kind === 'external' || question) && (
-          <button className={cx('btn sm', box === 'answer' && 'on')} aria-expanded={box === 'answer'} onClick={() => setBox(box === 'answer' ? null : 'answer')}>
-            {m.answer}
-          </button>
-        )}
-        {item.kind === 'external' && (
-          <button className="btn sm quiet end" onClick={() => void act(one, () => api.dismiss(item.id))}>
-            {m.dismiss}
-          </button>
-        )}
-      </>
-    );
-  } else if (item.kind === 'external' || question) {
-    actions = (
-      <>
-        <button className="btn sm yn" onClick={() => void answer(m.yes, true)}>
-          {m.yes}
-        </button>
-        <button className="btn sm yn" onClick={() => void answer(m.no)}>
-          {m.no}
-        </button>
-        <button className={cx('btn sm', box === 'answer' && 'on')} aria-expanded={box === 'answer'} onClick={() => setBox(box === 'answer' ? null : 'answer')}>
-          {m.answer}
-        </button>
-        {item.kind === 'external' && (
-          <button className="btn sm quiet end" onClick={() => void act(one, () => api.dismiss(item.id))}>
-            {m.dismiss}
-          </button>
-        )}
-      </>
-    );
-  } else if (item.kind === 'review' && cardId) {
-    actions = (
-      <>
-        {url && (
-          <a className="btn sm p" href={url} target="_blank" rel="noreferrer">
-            {m.openDelivery}
-            <ExternalLink size={13} />
-          </a>
-        )}
-        <button className="btn sm" onClick={() => void act(one, () => api.close(cardId))}>
-          {m.close}
-        </button>
-        <button className={cx('btn sm', box === 'missing' && 'on')} aria-expanded={box === 'missing'} onClick={() => setBox(box === 'missing' ? null : 'missing')}>
-          {m.missing}
-        </button>
-      </>
-    );
-  } else if (item.kind === 'quiet' && cardId) {
-    actions = (
-      <>
-        {/* a program that closed cannot be asked anything */}
-        {card?.quiet?.reason !== 'gone' && (
-          <button className="btn sm" onClick={() => void act(one, () => api.nudge(cardId), { done: m.nudged })}>
-            {m.nudge}
-          </button>
-        )}
-        <button className="btn sm" onClick={() => void act(one, () => api.close(cardId))}>
-          {m.archive}
-        </button>
-      </>
-    );
-  } else if (url || cardId) {
-    // a routine's decision, or a question that has no answer box: open what it points to
-    actions = url ? (
-      <a className="btn sm" href={url} target="_blank" rel="noreferrer">
-        {m.open}
-        <ExternalLink size={13} />
-      </a>
-    ) : (
-      <a className="btn sm" href={href.card(cardId!)}>
-        {m.open}
-      </a>
-    );
-  }
 
   const head = (
     <>
@@ -212,37 +113,74 @@ function Row({ item, card, touch, act }: RowProps) {
       {from && <span className="from">{m.from(from)}</span>}
     </>
   );
+  const title = (
+    <span className="it">
+      <span className="sig bdot" aria-hidden="true" />
+      {cardId ? (
+        <a className="ih" href={href.card(cardId)}>
+          {head}
+        </a>
+      ) : (
+        <span className="ih">{head}</span>
+      )}
+      <time className="when" dateTime={item.since}>
+        {since(item.since, now)}
+      </time>
+    </span>
+  );
+
+  // Not a question: the whole row opens the card.
+  if (!asks) {
+    return (
+      <li className={cx('ir', 'open-row', item.old && 'old')} data-id={item.id}>
+        <a className="rowlink" href={cardId ? href.card(cardId) : (page ?? '#/inbox')} {...(!cardId && page ? { target: '_blank', rel: 'noreferrer' } : {})}>
+          <span className="it">
+            <span className="sig bdot" aria-hidden="true" />
+            <span className="ih">{head}</span>
+            <time className="when" dateTime={item.since}>
+              {since(item.since, now)}
+            </time>
+            <ChevronRight className="go" size={16} aria-hidden="true" />
+          </span>
+          {why.text && <span className="ix">{why.text}</span>}
+          {why.quote && <span className="irc">«{why.quote}»</span>}
+        </a>
+      </li>
+    );
+  }
 
   return (
-    <li className={cx('ir', `k-${item.kind}`)} data-id={item.id}>
+    <li className={cx('ir', 'k-ask', item.old && 'old')} data-id={item.id}>
       <div className="ib">
-        <span className="it">
-          <span className="dot" />
-          {/* the title opens the card; the text below opens up when it was cut */}
-          {cardId ? (
-            <a className="ih" href={href.card(cardId)}>
-              {head}
-            </a>
-          ) : (
-            <span className="ih">{head}</span>
-          )}
-          <time className="when" dateTime={item.since}>
-            {since(item.since, now)}
-          </time>
-        </span>
-        <Clamped text={text} recommendation={recommendation ? m.suggests(recommendation) : ''} />
+        {title}
+        <Clamped text={why.text} recommendation={recommendation ? m.suggests(recommendation) : ''} />
       </div>
-      {actions && <div className="ia">{actions}</div>}
-      {box && (
-        <InlineBox
-          touch={touch}
-          placeholder={box === 'answer' ? m.answerPlaceholder : m.missingPlaceholder}
-          onCancel={() => setBox(null)}
-          onSend={async (text) => {
-            return box === 'answer' ? answer(text, false, true) : act(one, () => api.missing(cardId!, text), { done: m.missingSent, typed: true });
-          }}
-        />
-      )}
+      <div className="ia">
+        {page ? (
+          <a className="btn sm p" href={page} target="_blank" rel="noreferrer">
+            {m.openPage}
+            <ExternalLink size={13} />
+          </a>
+        ) : (
+          <>
+            <button className="btn sm yn" onClick={() => void answer(m.yes, true)}>
+              {m.yes}
+            </button>
+            <button className="btn sm yn" onClick={() => void answer(m.no)}>
+              {m.no}
+            </button>
+          </>
+        )}
+        <button className={cx('btn sm', box && 'on')} aria-expanded={box} onClick={() => setBox(!box)}>
+          {m.answer}
+        </button>
+        {external && (
+          <button className="btn sm quiet end" onClick={() => void act(one, () => api.dismiss(item.id))}>
+            {m.dismiss}
+          </button>
+        )}
+      </div>
+      {box && <InlineBox touch={touch} placeholder={m.answerPlaceholder} onCancel={() => setBox(false)} onSend={(text) => answer(text, false, true)} />}
     </li>
   );
 }

@@ -89,7 +89,8 @@ export function linkHref(cardId: string, url: string): string | null {
 export const api = {
   state: async () => { const state = await request<State>('GET', '/api/state'); rememberSessions(state); return state; },
   options: () => request<Options>('GET', '/api/options'),
-  patchCard: (id: string, patch: Partial<Pick<Card, 'board' | 'column' | 'work' | 'touches' | 'need' | 'needReason' | 'title'>>) =>
+  // Iteration 7: board and column are derived (the server answers 400 "derived board").
+  patchCard: (id: string, patch: Partial<Pick<Card, 'work' | 'touches' | 'title'>>) =>
     request<Card>('PATCH', card(id), patch),
   createNote: (body: { title: string; work?: string; board?: string }) => request<Card>('POST', '/api/cards', body),
   deleteNote: (id: string) => request<void>('DELETE', card(id)),
@@ -99,7 +100,12 @@ export const api = {
   close: (id: string) => request<Card>('POST', `${card(id)}/close`, {}),
   reopen: (id: string) => request<Card>('POST', `${card(id)}/reopen`, {}),
   missing: (id: string, text: string) => request<Card>('POST', `${card(id)}/missing`, { text }),
-  nudge: (id: string) => request<Card>('POST', `${card(id)}/nudge`, {}),
+  /** Iteration 7: the owner opened the card (clears its dot unless a question or a customer waits). */
+  seen: (id: string) => request<{ ok: true }>('POST', `${card(id)}/seen`, {}),
+  /** Starts the card's session again; 409 when it is running, 404 when it cannot be woken. */
+  wake: (id: string) => request<Card>('POST', `${card(id)}/wake`, {}),
+  /** The last screen the board saw for the session, kept after it closed. */
+  screen: (id: string) => request<{ text: string; at: string | null }>('GET', `${card(id)}/screen`),
   /** Saves the file next to the session and types its path into the pane (no Enter). */
   upload: (id: string, file: File) =>
     request<{ path: string }>('POST', `${card(id)}/upload`, undefined, { blob: file, headers: { 'X-Filename': encodeURIComponent(file.name || 'archivo') } }),

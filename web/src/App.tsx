@@ -9,7 +9,7 @@ import { NewSession } from './components/NewSession';
 
 export function App() {
   const { toast, show } = useToast();
-  const forja = useForja(show);
+  const forja = useForja();
   const { state, cards, inbox, phase, offline, options } = forja;
   const route = useRoute();
   const phone = useMedia('(max-width: 699px)');
@@ -86,11 +86,7 @@ export function App() {
           waiting={waiting}
           board={board}
           inbox={route.name === 'inbox' || (route.name !== 'board' && fromInbox)}
-          agents={options?.agents ?? []}
           phone={phone}
-          onMove={forja.moveCard}
-          toast={show}
-          upsert={forja.upsert}
         >
           <InboxList inbox={inbox} cards={cards} touch={touch} hide={forja.hideInbox} toast={show} upsert={forja.upsert} />
         </BoardView>
@@ -99,7 +95,6 @@ export function App() {
             key={route.id}
             card={openCard}
             cards={cards}
-            boards={boards}
             agents={options?.agents ?? []}
             phone={phone}
             compact={compact}
@@ -107,7 +102,6 @@ export function App() {
             backHref={listHref}
             toast={show}
             upsert={forja.upsert}
-            onMove={forja.moveCard}
           />
         )}
         {route.name === 'new' && (

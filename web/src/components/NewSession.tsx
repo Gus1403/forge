@@ -24,7 +24,8 @@ const PREFIX_OTHER = 'customer-';
 const STEP_AT_MS = [1500, 4500];
 
 export function NewSession({ options, reloadOptions, boards, defaultBoard, note, backHref, toast, upsert }: Props) {
-  const [task, setTask] = useState(() => note?.work ?? '');
+  // A note carries the full text a new session receives (`brief`); an older server only has `work`.
+  const [task, setTask] = useState(() => note?.brief ?? note?.work ?? '');
   // Until the owner types a name, it follows the first words of the task.
   const [name, setName] = useState(() => (note ? normalizeName(note.title) : ''));
   const [named, setNamed] = useState(!!note);
@@ -55,7 +56,9 @@ export function NewSession({ options, reloadOptions, boards, defaultBoard, note,
   const ac = account === 'auto' || ag?.accounts.some((a) => a.id === account) ? account : 'auto';
   const bo = choices.some((b) => b.id === board) ? board : (choices[0]?.id ?? board);
   const target = boards.find((b) => b.id === bo);
-  const startColumn = target?.columns[target.defaultColumn ?? 0] ?? target?.columns[0] ?? '';
+  // a new session starts working: its card appears in the board's working column
+  const working = target?.groups?.indexOf('working') ?? -1;
+  const startColumn = target?.columns[working >= 0 ? working : 0] ?? '';
   const accountLabel = ac === 'auto' ? m.accountAuto : (ag?.accounts.find((a) => a.id === ac)?.label ?? '');
   const shown = named ? name : proposeName(task, bo === choices[0]?.id ? PREFIX_DEFAULT : PREFIX_OTHER);
   const finalName = shown.replace(/-+$/, '');
