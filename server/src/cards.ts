@@ -357,11 +357,11 @@ export class BoardService {
     const screen = this.screens.get(id); if (!screen) return;
     try { await mkdir(dirname(this.screenFile(id)), { recursive: true, mode: 0o700 }); await writeFile(this.screenFile(id), JSON.stringify(screen), { mode: 0o600 }); } catch { console.error('keep screen failed'); }
   }
-  async screen(id: string) {
+  async screen(id: string): Promise<{ text: string; at: string | null }> {
     if (!this.card(id)) throw new Error('card not found');
     const live = this.screens.get(id); if (live) return live;
     try { const saved = JSON.parse(await readFile(this.screenFile(id), 'utf8')); if (typeof saved.text === 'string' && typeof saved.at === 'string') return saved as { text: string; at: string }; } catch { /* no screen kept */ }
-    throw new Error('screen not found');
+    return { text: '', at: null };
   }
   private freshAsk(session: string) {
     const now = this.clock().getTime();
@@ -402,7 +402,9 @@ export class BoardService {
   private makeInbox(cards: Card[]): InboxItem[] {
     const items: InboxItem[] = [];
     const bySession = new Map(cards.flatMap(card => card.session ? [[card.session, card] as const] : card.kind === 'session' ? [[card.id, card] as const] : []));
-    for (const card of cards) if (card.dot) items.push({ id: `c:${card.id}`, kind: 'card', cardId: card.id, title: card.title, why: card.why, line: card.line, recommendation: card.question?.recommendation ?? card.externalAsk?.recommendation, questionId: card.question?.id ?? card.externalAsk?.id, since: card.since || card.updatedAt, url: card.why === 'finished' ? card.delivery?.result : card.kind === 'routine' ? card.resultUrl || undefined : undefined });
+    // The owner names a card by its customer, what the session works on, or its title (same rule as the web's cardName).
+    const name = (card: Card) => (card.customer?.name || (card.kind === 'session' ? card.work || card.summary : '') || card.title).split('\n')[0].slice(0, 120);
+    for (const card of cards) if (card.dot) items.push({ id: `c:${card.id}`, kind: 'card', cardId: card.id, title: name(card), why: card.why, line: card.line, recommendation: card.question?.recommendation ?? card.externalAsk?.recommendation, questionId: card.question?.id ?? card.externalAsk?.id, since: card.since || card.updatedAt, url: card.why === 'finished' ? card.delivery?.result : card.kind === 'routine' ? card.resultUrl || undefined : undefined });
     const now = this.clock().getTime();
     for (const ask of this.externalAsks) {
       if (this.store.dismissed.includes(ask.id)) continue;
