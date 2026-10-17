@@ -76,7 +76,7 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
   if (request.cmd === 'done') return { ok: true, card: await board.deliver(id, args.reason, args.result) };
   if (request.cmd === 'link') return { ok: true, card: await board.addCardLink(id, args.title, args.url) };
   if (request.cmd === 'clear') return { ok: true, card: await board.patch(id, { need: null, needReason: '' }) };
-  if (request.cmd === 'ask') { const question = await board.ask(id, String(args.text || ''), args.recommendation as string | undefined, args.context as string | undefined, args.page as string | undefined, args.label as string | undefined, { askedAt: args.askedAt as string | undefined, silent: args.silent === true, notifyId: args.notifyId }); return { ok: true, questionId: question.id }; }
+  if (request.cmd === 'ask') { const question = await board.ask(id, String(args.text || ''), args.recommendation as string | undefined, args.context as string | undefined, args.page as string | undefined, args.label as string | undefined, { askedAt: args.askedAt as string | undefined, silent: args.silent === true, notifyId: args.notifyId, legacyId: args.legacyId }); return { ok: true, questionId: question.id }; }
   throw new Error('unknown command');
 }
 export async function startAgentSocket(board: BoardService): Promise<NetServer> {
@@ -96,6 +96,8 @@ export async function startAgentSocket(board: BoardService): Promise<NetServer> 
     // a client that ends without a whole line gets no answer, and its socket must not stay open
     socket.on('end', () => { if (!answering) socket.end(); });
     socket.on('data', data => {
+      // one request, one response: anything after the first whole line is ignored
+      if (answering) return;
       buffer += data.toString();
       if (buffer.length > 1024 * 1024) { socket.destroy(); return; }
       const end = buffer.indexOf('\n');

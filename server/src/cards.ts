@@ -69,6 +69,8 @@ function boardFor(config: Config, name: string, customers?: Set<string>): BoardC
   const registry = customers?.has(name) ? config.boards.find(board => board.customers) : undefined;
   return registry || config.boards.find(board => board.match?.some(pattern => new RegExp(pattern).test(name))) || config.boards.find(board => board.default) || config.boards[0];
 }
+// The owner names a card by its customer, what the session works on, or its title (same rule as the web's cardName).
+const name = (card: Card) => (card.customer?.name || (card.kind === 'session' ? card.work || card.summary : '') || card.title).split('\n')[0].slice(0, 120);
 function baseCard(id: string, kind: Card['kind'], board: BoardConfig, title: string): Card {
   return { id, kind, session: kind === 'session' ? id : null, board: board.id, column: column(board, 'rest'), title, work: '', touches: [], crosses: [], requestedBy: null, agent: null, model: null, account: null, agentState: null, need: null, needReason: '', questions: [], thread: [], awaitingReply: false, summary: '', contextPct: null, activityAt: null, size: null, updatedAt: iso(), delivery: null, closedAt: null, customer: null, links: [], turn: 'rest', dot: false, why: null, line: '', since: null, lastSaid: '', asleep: false, canWake: false, seenAt: null };
 }
@@ -593,8 +595,6 @@ export class BoardService {
   }
   private makeInbox(cards: Card[]): InboxItem[] {
     const items: InboxItem[] = [];
-    // The owner names a card by its customer, what the session works on, or its title (same rule as the web's cardName).
-    const name = (card: Card) => (card.customer?.name || (card.kind === 'session' ? card.work || card.summary : '') || card.title).split('\n')[0].slice(0, 120);
     for (const card of cards) {
       // After the owner writes, the row stays (it reads "Pensando…") until the session answers.
       const old = !card.dot && !card.awaitingReply && card.questions.length > 0 && card.questions.every(q => q.old);
@@ -797,7 +797,9 @@ export class BoardService {
       q.notifyAttempts = (q.notifyAttempts || 0) + 1; q.notifyLastAttemptAt = this.clock().toISOString(); q.notifyError = 'pending';
       await this.store.save();
       if (q.closedAt) return;
-      const payload = { ...q, question: this.publicQuestion(q), boardUrl: `${this.config.auth.publicOrigin || ''}/#/card/${q.cardId || q.session}` };
+      // the notice always names who asks: the question's label, else the card's name, else the session name
+      const asker = this.card(this.questionCard(q.id) || '');
+      const payload = { ...q, label: q.label || (asker ? name(asker) : '') || q.session, question: this.publicQuestion(q), boardUrl: `${this.config.auth.publicOrigin || ''}/#/card/${q.cardId || q.session}` };
       const receipt = JSON.parse(await runHook(this.config.hooks!.notifyQuestion!, [JSON.stringify(payload)], 15000, controller.signal));
       if (q.closedAt) return;
       if (typeof receipt?.notifyId !== 'string' || !receipt.notifyId) throw new Error('missing notifyId');
@@ -805,13 +807,21 @@ export class BoardService {
     } catch { if (!q.closedAt) { q.notifyError = 'notify failed'; await this.store.save(); console.error('notifyQuestion hook failed'); } }
     finally { this.notifyAborts.delete(q.id); }
   }
-  // `askedAt`, `silent` and `notifyId` serve the one-time move of open ask-owner questions: they keep their original
-  // time, send no WhatsApp notice (the owner already got one when they were asked), and keep that notice's id so a
-  // reply quoting it closes the moved question.
-  async ask(id: string, text: string, recommendation?: string, context?: string, page?: string, label?: string, options: { askedAt?: string; silent?: boolean; notifyId?: unknown } = {}) {
+  // `askedAt`, `silent`, `notifyId` and `legacyId` serve the one-time move of open ask-owner questions: they keep
+  // their original time, send no WhatsApp notice (the owner already got one when they were asked), keep that notice's
+  // id so a reply quoting it closes the moved question, and make a rerun return the question already moved.
+  async ask(id: string, text: string, recommendation?: string, context?: string, page?: string, label?: string, options: { askedAt?: string; silent?: boolean; notifyId?: unknown; legacyId?: unknown } = {}) {
     if (!this.card(id)) throw new Error('card not found');
-    if (options.notifyId !== undefined && !options.silent) throw new Error('notifyId requires silent');
-    if (options.notifyId !== undefined && (typeof options.notifyId !== 'string' || !options.notifyId.trim() || options.notifyId.length > 200)) throw new Error('invalid notifyId');
+    for (const field of ['notifyId', 'legacyId'] as const) {
+      const value = options[field];
+      if (value === undefined) continue;
+      if (!options.silent) throw new Error(`${field} requires silent`);
+      if (typeof value !== 'string' || !value.trim() || value.length > 200) throw new Error(`invalid ${field}`);
+    }
+    const legacyId = options.legacyId as string | undefined;
+    const moved = legacyId === undefined ? undefined : Object.values(this.store.questions).find(q => q.legacyId === legacyId);
+    if (moved) return this.publicQuestion(moved);
+    if (options.notifyId !== undefined && Object.values(this.store.questions).some(q => !q.closedAt && q.notifyId === options.notifyId)) throw new Error('notifyId in use');
     const askedAt = options.askedAt === undefined ? this.clock().toISOString() : options.askedAt;
     if (typeof askedAt !== 'string' || !Number.isFinite(Date.parse(askedAt)) || Date.parse(askedAt) > this.clock().getTime() + 60000) throw new Error('invalid question');
     if (typeof text !== 'string' || !text.trim() || text.length > 10000 || [recommendation, context, label].some(value => value !== undefined && (typeof value !== 'string' || value.length > 10000))) throw new Error('invalid question');
@@ -827,7 +837,10 @@ export class BoardService {
         if (pageBody.length > 5 * 1024 * 1024) throw new Error('invalid page');
       } finally { await source.close(); }
     }
-    const question: StoredQuestion = { id: randomUUID(), cardId: id, session: this.card(id)!.session || id, text: text.trim(), recommendation, context, askedAt: new Date(askedAt).toISOString(), ...(page ? { storedPage: true } : {}), ...(label ? { label } : {}), ...(options.silent ? { notifyError: 'silent migration' } : {}), ...(typeof options.notifyId === 'string' ? { notifyId: options.notifyId } : {}), via: 'board' };
+    const question: StoredQuestion = { id: randomUUID(), cardId: id, session: this.card(id)!.session || id, text: text.trim(), recommendation, context, askedAt: new Date(askedAt).toISOString(), ...(page ? { storedPage: true } : {}), ...(label ? { label } : {}), ...(options.silent ? { notifyError: 'silent migration' } : {}), ...(typeof options.notifyId === 'string' ? { notifyId: options.notifyId } : {}), ...(legacyId ? { legacyId } : {}), via: 'board' };
+    // reading a page awaited: a concurrent rerun with the same legacyId may have landed meanwhile
+    const landed = legacyId === undefined ? undefined : Object.values(this.store.questions).find(q => q.legacyId === legacyId);
+    if (landed) return this.publicQuestion(landed);
     if (page) {
       await mkdir(dirname(this.pagePath(question.id)), { recursive: true, mode: 0o700 });
       await writeFile(this.pagePath(question.id), pageBody!, { flag: 'wx', mode: 0o600 });
@@ -887,6 +900,8 @@ export class BoardService {
     if (!this.store.questions[id]?.storedPage) throw new Error('page not found');
     return this.answerQuestion(id, text);
   }
+  /** A question the owner was already told about on WhatsApp (an imported outside ask, or a silent move): no Web Push. */
+  quietQuestion(id: string) { const q = this.store.questions[id]; return !!q && (q.via === 'whatsapp' || !!q.notifyError?.startsWith('silent')); }
   async closeQuestion(id: string, reason: unknown) {
     const q = this.store.questions[id]; if (!q || q.closedAt) throw new Error('question not found');
     if (typeof reason !== 'string' || !reason.trim() || reason.length > 10000) throw new Error('reason required');

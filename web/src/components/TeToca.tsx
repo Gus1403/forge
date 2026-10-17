@@ -350,8 +350,9 @@ export function PagePreview({ q, page, subject, acts, phone }: PageProps) {
       setSize('normal');
       setSheet(false);
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    // capture: it runs before the app's own Escape (back to the list), which then sees defaultPrevented
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [big]);
 
   if (page.state === 'expired') {
