@@ -1,12 +1,11 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bell, ChevronDown, ChevronRight, ExternalLink, PackageCheck, Plus, RotateCcw, Search, Share, TriangleAlert, X } from 'lucide-react';
-import { api, ApiError, linkHref } from '../api';
-import { chatTime, cx, hasLiveSession, humanTitle, isStalled, matchCard, modelTag, relative, routineTone, sortCards, stateWord } from '../format';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { Bell, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, Moon, Plus, Search, Share, X } from 'lucide-react';
+import { linkHref } from '../api';
+import { cardName, chatTime, cx, humanTitle, isArchived, matchCard, signalOf, sortCards, whyText, type Signal } from '../format';
 import { m } from '../messages';
 import { href, notifications, push, stored, useNow, usePushState } from '../store';
-import type { AgentOption, Board, Card, State } from '../types';
+import type { Board, Card, State } from '../types';
 import { Ago } from './Ago';
-import { RoutineLine } from './RoutineLine';
 
 interface Props {
   hidden: boolean;
@@ -17,42 +16,54 @@ interface Props {
   board: Board;
   /** Show Para ti (the children) instead of the board. */
   inbox: boolean;
-  agents: AgentOption[];
   phone: boolean;
-  onMove: (id: string, column: number) => void;
-  toast: (text: string) => void;
-  upsert: (card: Card) => void;
   children: React.ReactNode;
 }
 
-export function BoardView({ hidden, state, cards, waiting, board, inbox, agents, phone, onMove, toast, upsert, children }: Props) {
+/**
+ * A board (docs/ref-api.md, "Iteration 7"): the server places every card in its column; nobody
+ * drags. The archived column stays folded until it is opened.
+ */
+export function BoardView({ hidden, state, cards, waiting, board, inbox, phone, children }: Props) {
   const [pcol, setPcol] = useState(-1);
-  const [over, setOver] = useState<number | null>(null);
-  const [dragging, setDragging] = useState<string | null>(null);
+  const [archivedOpen, setArchivedOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
-  useEffect(() => setPcol(-1), [board.id]);
+  useEffect(() => {
+    setPcol(-1);
+    setArchivedOpen(false);
+  }, [board.id]);
 
-  const now = Date.parse(state.now) || Date.now();
-  // Closed cards stay in state; the board shows them only behind the "Cerradas" toggle.
-  const closedCol = board.closedColumn;
   const onBoard = useMemo(() => cards.filter((c) => c.board === board.id), [cards, board.id]);
-  const all = useMemo(() => onBoard.filter((c) => c.column !== closedCol), [onBoard, closedCol]);
-  const closed = useMemo(() => (closedCol === undefined ? [] : onBoard.filter((c) => c.column === closedCol).sort((a, b) => Date.parse(b.closedAt ?? b.updatedAt) - Date.parse(a.closedAt ?? a.updatedAt))), [onBoard, closedCol]);
   const q = query.trim();
-  const mine = useMemo(() => sortCards(q ? all.filter((c) => matchCard(c, q)) : all, now), [all, q, now]);
-  // the columns the board shows, by their index in the board config
-  const shown = board.columns.map((_, i) => i).filter((i) => i !== closedCol);
-  const counts = board.columns.map((_, i) => mine.filter((c) => c.column === i).length);
+  const mine = useMemo(() => sortCards(q ? onBoard.filter((c) => matchCard(c, q)) : onBoard), [onBoard, q]);
+  const archivedCol = board.groups?.indexOf('archived') ?? -1;
+  // a card the owner archived sits in the archived column even while the server has not moved it yet
+  const colOf = (c: Card) => (archivedCol >= 0 && isArchived(c, board) ? archivedCol : c.column);
+  const columns = board.columns.map((_, i) => mine.filter((c) => colOf(c) === i));
+  // Sized from the whole board so the columns do not jump while a search narrows them.
+  const sizes = board.columns.map((_, i) => onBoard.filter((c) => colOf(c) === i).length);
+  const live = board.columns.map((_, i) => i).filter((i) => i !== archivedCol);
+  const archived = archivedCol >= 0 ? columns[archivedCol] : [];
+  const anyLive = live.some((i) => sizes[i] > 0);
   // A column that emptied (or was filtered out) cannot stay selected: its pill is gone.
-  const col = pcol >= 0 && counts[pcol] ? pcol : -1;
-  // Columns computed from the customers' chats: nobody moves those cards by hand.
-  const fixed = !!board.derived;
+  const col = pcol >= 0 && columns[pcol]?.length ? pcol : -1;
+  // Who wrote a note: the card of that session when there is one ("Tratos al día"), else its name.
+  const names = useMemo(() => {
+    const out = new Map<string, string>();
+    for (const c of cards) {
+      const name = cardName(c);
+      out.set(c.id, name);
+      if (c.session) out.set(c.session, name);
+    }
+    return out;
+  }, [cards]);
+  const noteFrom = (c: Card) => (c.kind !== 'note' || !c.createdBy ? '' : c.createdBy === 'owner' ? m.noteFromOwner : m.noteFrom(names.get(c.createdBy) ?? c.createdBy));
 
   const orchestrator = cards.find((c) => /orchestrator|orquestador/i.test(c.title));
   const isDefault = state.boards[0]?.id === board.id;
-  const openCount = (b: Board) => cards.filter((c) => c.board === b.id && c.column !== b.closedColumn).length;
+  const openCount = (b: Board) => cards.filter((c) => c.board === b.id && !isArchived(c, b)).length;
 
   // "/" jumps to the search from anywhere on the board that is not a text field.
   useEffect(() => {
@@ -73,30 +84,14 @@ export function BoardView({ hidden, state, cards, waiting, board, inbox, agents,
     setSearching(false);
   };
 
-  // Stable handlers: a memoized tile must not re-render because its column did.
-  const onDragStart = useCallback((e: React.DragEvent, id: string) => {
-    e.dataTransfer.setData('text/plain', id);
-    e.dataTransfer.effectAllowed = 'move';
-    setDragging(id);
-  }, []);
-  const onDragEnd = useCallback(() => {
-    setDragging(null);
-    setOver(null);
-  }, []);
-
-  const columns = board.columns.map((_, i) => mine.filter((c) => c.column === i));
   // An empty column is a slim rail; a crowded one gets more room and lays its cards side by side.
-  // Sized from the whole board so the columns do not jump while a search narrows them. A rail opens
-  // over its neighbours while a card is dragged over it, so nothing on the board moves under the card.
-  const sizes = board.columns.map((_, i) => all.filter((c) => c.column === i).length);
-  const tracks = shown.map((i) => (sizes[i] ? `minmax(0,${Math.min(4, Math.ceil(sizes[i] / 6))}fr)` : '40px')).join(' ');
-  // An open rail is 110 px wider than its track: it grows to the right when a column with cards or
-  // three more rails (50 px each with the gap) are there to take it, else to the left.
-  const roomRight = (i: number) => {
-    const after = shown.slice(shown.indexOf(i) + 1);
-    return after.some((j) => sizes[j] > 0) || after.length >= 3;
+  // The archived column is a rail until it is opened.
+  const track = (i: number) => {
+    if (i === archivedCol ? !archivedOpen || !sizes[i] : !sizes[i]) return '40px';
+    return `minmax(0,${Math.min(4, Math.ceil(sizes[i] / 6))}fr)`;
   };
-  const from = dragging ? all.find((c) => c.id === dragging)?.column : undefined;
+  const tracks = board.columns.map((_, i) => track(i)).join(' ');
+  const tile = (c: Card) => <CardTile key={c.id} card={c} from={noteFrom(c)} />;
 
   const search = (
     <div className="search">
@@ -162,6 +157,13 @@ export function BoardView({ hidden, state, cards, waiting, board, inbox, agents,
     </nav>
   );
 
+  const archivedToggle = (
+    <button className="tg arch" aria-expanded={archivedOpen} onClick={() => setArchivedOpen((o) => !o)}>
+      {m.archived(archived.length)}
+      {archivedOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+    </button>
+  );
+
   return (
     <div className="boardview" hidden={hidden}>
       <div className="tb">
@@ -204,15 +206,15 @@ export function BoardView({ hidden, state, cards, waiting, board, inbox, agents,
       </div>
       {phone && tabs}
 
-      {!inbox && phone && all.length > 0 && (
+      {!inbox && phone && anyLive && (
         <div className="pcols" role="group" aria-label={m.columns}>
           <button className={cx(col < 0 && 'on')} aria-pressed={col < 0} onClick={() => setPcol(-1)}>
-            {m.all} {mine.length}
+            {m.all} {live.reduce((n, i) => n + columns[i].length, 0)}
           </button>
-          {board.columns.map((name, i) =>
-            counts[i] && i !== closedCol ? (
+          {live.map((i) =>
+            columns[i].length ? (
               <button key={i} className={cx(col === i && 'on')} aria-pressed={col === i} onClick={() => setPcol(i)}>
-                {name} {counts[i]}
+                {board.columns[i]} {columns[i].length}
               </button>
             ) : null,
           )}
@@ -222,71 +224,76 @@ export function BoardView({ hidden, state, cards, waiting, board, inbox, agents,
       <div className="scroll">
         {inbox ? (
           children
-        ) : all.length === 0 && closed.length === 0 ? (
+        ) : onBoard.length === 0 ? (
           <p className="empty">{m.emptyBoard}</p>
-        ) : all.length === 0 ? null : phone ? (
+        ) : phone ? (
+          // stacked: one section per column, in the board's order; the archived ones folded at the end
           <div className="plist">
-            {(col < 0 ? (fixed ? shown.flatMap((i) => columns[i]) : mine) : columns[col]).map((c) => (
-              <CardTile key={c.id} card={c} agents={agents} reviewCol={board.reviewColumn} />
-            ))}
+            {(col < 0 ? live : [col]).map((i) =>
+              columns[i].length ? (
+                <section key={i} className="psec" aria-label={board.columns[i]}>
+                  {col < 0 && (
+                    <h4>
+                      {board.columns[i]}
+                      <span>{columns[i].length}</span>
+                    </h4>
+                  )}
+                  {columns[i].map(tile)}
+                </section>
+              ) : null,
+            )}
             {q && mine.length === 0 && <p className="empty small">{m.searchNone(q)}</p>}
+            {col < 0 && archived.length > 0 && (
+              <section className="psec parch" aria-label={m.archived(archived.length)}>
+                {archivedToggle}
+                {archivedOpen && archived.map(tile)}
+              </section>
+            )}
           </div>
         ) : (
           <>
             {q && mine.length === 0 && <p className="empty small found">{m.searchNone(q)}</p>}
-            <div className={cx('cols', dragging && 'drag')} style={{ gridTemplateColumns: tracks }}>
-              {shown.map((i) => {
-                const name = board.columns[i];
+            <div className="cols" style={{ gridTemplateColumns: tracks }}>
+              {board.columns.map((name, i) => {
                 const inCol = columns[i];
-                const open = sizes[i] === 0 && over === i && from !== i;
-                const rail = sizes[i] === 0 && !open;
-                // entering counts too: a card held still over a rail must open it
-                const enter = (e: React.DragEvent) => {
-                  if (!dragging) return;
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = 'move';
-                  if (over !== i) setOver(i);
-                };
+                if (i === archivedCol) {
+                  const open = archivedOpen && sizes[i] > 0;
+                  return (
+                    <section key={i} className={cx('col', 'archcol', !open && 'rail none')} data-col={i} aria-label={name}>
+                      {open ? (
+                        <>
+                          <h4>
+                            <button className="colbtn" aria-expanded="true" title={m.archivedHide} onClick={() => setArchivedOpen(false)}>
+                              {name}
+                              <span>{inCol.length}</span>
+                              <ChevronLeft size={14} aria-hidden="true" />
+                            </button>
+                          </h4>
+                          <div className="stack">{inCol.map(tile)}</div>
+                        </>
+                      ) : (
+                        <button className="railbtn" aria-expanded="false" disabled={!sizes[i]} title={`${name} (${sizes[i]})`} onClick={() => setArchivedOpen(true)}>
+                          <ChevronRight size={14} aria-hidden="true" />
+                          <span>{`${name} (${sizes[i]})`}</span>
+                        </button>
+                      )}
+                    </section>
+                  );
+                }
+                const rail = sizes[i] === 0;
                 return (
-                  <section
-                    key={i}
-                    className={cx('col', sizes[i] === 0 && 'none', rail && 'rail', open && (roomRight(i) ? 'open to-r' : 'open to-l'), from === i && 'src', over === i && from !== i && 'over')}
-                    data-col={i}
-                    aria-label={name}
-                    onDragEnter={enter}
-                    onDragOver={enter}
-                    onDragLeave={(e) => {
-                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver((o) => (o === i ? null : o));
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      const id = e.dataTransfer.getData('text/plain') || dragging;
-                      setOver(null);
-                      setDragging(null);
-                      if (id) onMove(id, i);
-                    }}
-                  >
+                  <section key={i} className={cx('col', rail && 'none rail')} data-col={i} aria-label={name}>
                     <h4>
                       {name}
                       {!rail && <span>{inCol.length}</span>}
                     </h4>
-                    {rail ? null : inCol.length > 0 ? (
-                      <div className="stack">
-                        {inCol.map((c) => (
-                          <CardTile key={c.id} card={c} agents={agents} reviewCol={board.reviewColumn} dragging={dragging === c.id} onDragStart={fixed ? undefined : onDragStart} onDragEnd={fixed ? undefined : onDragEnd} />
-                        ))}
-                      </div>
-                    ) : (
-                      // while a search is on, a column with cards is not empty, only filtered
-                      sizes[i] === 0 && <p className="vac">{m.emptyColumn}</p>
-                    )}
+                    {!rail && inCol.length > 0 && <div className="stack">{inCol.map(tile)}</div>}
                   </section>
                 );
               })}
             </div>
           </>
         )}
-        {!inbox && closed.length > 0 && !q && <Closed cards={closed} agents={agents} toast={toast} upsert={upsert} />}
         {!inbox && isDefault && state.others.length > 0 && !q && <Others sessions={state.others.map((o) => o.session)} />}
         {phone && <div className="fabroom" />}
       </div>
@@ -300,90 +307,60 @@ export function BoardView({ hidden, state, cards, waiting, board, inbox, agents,
   );
 }
 
+/** The one signal a card carries: a calm spinner while it works, the blue dot while it is the owner's turn, nothing at rest. */
+export function SignalMark({ signal }: { signal: Signal }) {
+  if (signal === 'working') return <span className="sig spin1" role="img" aria-label={m.signal.working} title={m.signal.working} />;
+  if (signal === 'dot') return <span className="sig bdot" role="img" aria-label={m.signal.dot} title={m.signal.dot} />;
+  return null;
+}
+
 interface TileProps {
   card: Card;
-  agents: AgentOption[];
-  /** The board's review column: a card there says what it delivered. */
-  reviewCol?: number;
-  dragging?: boolean;
-  onDragStart?: (e: React.DragEvent, id: string) => void;
-  onDragEnd?: () => void;
+  /** Notes: who wrote it, already in words ("De Tratos al día"). */
+  from: string;
 }
 
 /** Memoized: the store keeps the same card object until its content changes (store.share). */
-const CardTile = memo(function CardTile({ card: c, agents, reviewCol, dragging, onDragStart, onDragEnd }: TileProps) {
+const CardTile = memo(function CardTile({ card: c, from }: TileProps) {
+  const now = useNow();
   // Render counter for verify.mjs (only counts when the check asks for it).
   const perf = (window as { __forjaPerf?: { tiles: number } }).__forjaPerf;
   if (perf) perf.tiles++;
-  // A customer is known by name; what matters is who wrote last and when.
-  if (c.customer) {
-    return (
-      <a className={cx('card', 'cust', c.need && `st-${c.need}`)} href={href.card(c.id)} data-id={c.id}>
-        <div className="nm2">
-          <span className="dot" />
-          {c.customer.name || c.title}
-        </div>
-        <ChatLine card={c} />
-        {c.need && <div className="why">{c.question?.text || c.needReason || m.need[c.need]}</div>}
-      </a>
-    );
-  }
+  const signal = signalOf(c);
   // A session is known by what it works on; its tmux name becomes the quiet label above.
-  const human = humanTitle(c);
-  const body = human || c.work;
-  const tag = c.kind === 'note' ? '' : modelTag(c, agents);
-  const word = c.kind === 'note' ? '' : stateWord(c);
-  const live = hasLiveSession(c);
-  // One quiet line: what it is doing and since when. A routine nobody started says when it last ran.
-  const meta = isStalled(c) ? (
-    <span className="meta stalled">{m.stalled(c.stalledMinutes!)}</span>
-  ) : live && (word || c.activityAt) ? (
-    <span className="meta">
-      {word}
-      {word && c.activityAt && ' · '}
-      <Ago at={c.activityAt} />
-    </span>
-  ) : c.kind === 'routine' && c.lastRunAt ? (
-    <span className="meta">
-      {m.lastRun} <Ago at={c.lastRunAt} />
-    </span>
-  ) : word ? (
-    <span className="meta">{word}</span>
-  ) : null;
-  // A routine that reports its runs is its own kind of card: name, how the last run went, the result.
-  const routine = routineTone(c);
-  const resultUrl = routine && c.resultUrl ? linkHref(c.id, c.resultUrl) : null;
-  const hasFooter = routine ? !!c.cadence || !!resultUrl : c.kind === 'note' || !!meta || !!tag || !!c.cadence;
-  // A routine that is a session (iteration 5) also says what that session is doing right now.
-  const bound = !!routine && live;
+  const human = c.customer ? '' : humanTitle(c);
+  const main = c.customer?.name || human || c.title;
+  const why = whyText(c.why, c.line, c.since, now);
+  // working with nothing new to say: the title already says what it works on
+  const text = why.text && why.text !== main ? why.text : '';
+  const chat = c.customer && !c.why;
+  const resultUrl = c.kind === 'routine' && c.resultUrl ? linkHref(c.id, c.resultUrl) : null;
+  // A quiet time where it helps: not while it works (the spinner says it), not twice for a customer.
+  const when = c.kind === 'note' ? c.createdAt : signal === 'working' || c.why === 'customer' || chat ? null : (c.since ?? c.activityAt);
   return (
-    <a
-      className={cx('card', c.need && `st-${c.need}`, c.quiet && !c.need && 'quiet', dragging && 'dragging')}
-      href={href.card(c.id)}
-      data-id={c.id}
-      draggable={!!onDragStart}
-      onDragStart={onDragStart && ((e) => onDragStart(e, c.id))}
-      onDragEnd={onDragEnd}
-    >
-      <div className={cx('nm2', human && 'sub')}>
-        <span className={cx('dot', routine && `r-${routine}`)} />
-        {human ? <span title={c.title}>{c.title}</span> : c.title}
-      </div>
-      {routine ? <RoutineLine card={c} /> : body && <div className={cx('w', human && 'main', !c.work && 'sum')}>{body}</div>}
-      {!routine && c.need && <div className="why">{c.needReason || m.need[c.need]}</div>}
-      {c.quiet && !c.need && <QuietLine card={c} />}
-      {c.delivery && reviewCol !== undefined && c.column === reviewCol && (
-        <div className="dl">
-          <PackageCheck size={13} aria-hidden="true" />
-          <span>{c.delivery.reason}</span>
+    <a className={cx('card', signal && `s-${signal}`)} href={href.card(c.id)} data-id={c.id} data-signal={signal ?? 'none'}>
+      {human && (
+        <div className="sub" title={c.title}>
+          {c.title}
         </div>
       )}
-      {hasFooter && (
+      <div className="top">
+        <span className="nm">{main}</span>
+        {c.asleep && <Moon className="asleep" size={13} role="img" aria-label={m.signal.asleep} />}
+        <SignalMark signal={signal} />
+      </div>
+      {text && <div className="why">{text}</div>}
+      {why.quote && <div className="quote">«{why.quote}»</div>}
+      {chat && <ChatLine card={c} />}
+      {(from || when || resultUrl) && (
         <div className="ft">
-          {c.kind === 'note' && <span className="tag">{m.notStarted}</span>}
-          {!routine && meta}
-          {c.cadence && <span className="tag">{c.cadence}</span>}
-          {!routine && tag && <span className="tag mdl">{tag}</span>}
+          {(from || when) && (
+            <span className="meta">
+              {from}
+              {from && when && ' · '}
+              <Ago at={when} />
+            </span>
+          )}
           {resultUrl && (
             // the card itself is a link: this one opens the result without opening the card
             <span
@@ -408,20 +385,6 @@ const CardTile = memo(function CardTile({ card: c, agents, reviewCol, dragging, 
           )}
         </div>
       )}
-      {bound && (
-        <div className="ft now">
-          {meta}
-          {tag && <span className="tag mdl">{tag}</span>}
-        </div>
-      )}
-      {c.crosses.length > 0 && (
-        <div className="ft">
-          <span className="tag x">
-            <TriangleAlert size={11} />
-            {m.crossesWith(c.crosses.join(', '))}
-          </span>
-        </div>
-      )}
     </a>
   );
 });
@@ -432,64 +395,10 @@ function ChatLine({ card }: { card: Card }) {
   const cu = card.customer;
   if (!cu?.lastAt) return null;
   return (
-    <div className={cx('w', 'chat', cu.lastFrom === 'customer' && 'them')}>
-      <b>{m.customerFrom[cu.lastFrom] ?? m.customerFrom.us}</b>
+    <div className="why chat">
+      {m.customerFrom[cu.lastFrom] ?? m.customerFrom.us}
       {` · ${chatTime(cu.lastAt, now)}`}
       {cu.lastText && ` · «${cu.lastText}»`}
-    </div>
-  );
-}
-
-function QuietLine({ card }: { card: Card }) {
-  const now = useNow();
-  if (!card.quiet) return null;
-  return <div className="why soft">{card.quiet.reason === 'gone' ? m.quietGone : m.quietSince(relative(card.quiet.since, now))}</div>;
-}
-
-/** Cards the owner closed (or that closed themselves): folded under the board, each with Reabrir. */
-function Closed({ cards, agents, toast, upsert }: { cards: Card[]; agents: AgentOption[]; toast: (text: string) => void; upsert: (card: Card) => void }) {
-  const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState<string | null>(null);
-  const reopen = async (id: string) => {
-    setBusy(id);
-    try {
-      upsert(await api.reopen(id));
-    } catch (err) {
-      if (!(err instanceof ApiError && err.status === 401)) toast(m.actionFailed);
-    } finally {
-      setBusy(null);
-    }
-  };
-  return (
-    <div className="cerradas">
-      <button className="tg" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
-        {open ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-        {m.closedCards(cards.length)}
-      </button>
-      {open && (
-        <ul>
-          {cards.map((c) => (
-            <li key={c.id} data-id={c.id}>
-              <a href={href.card(c.id)} className="cb">
-                <span className="t">{humanTitle(c) || c.title}</span>
-                <span className="s">
-                  {[c.delivery?.reason, modelTag(c, agents)].filter(Boolean).join(' · ')}
-                  {c.closedAt && (
-                    <>
-                      {c.delivery?.reason || modelTag(c, agents) ? ' · ' : ''}
-                      <Ago at={c.closedAt} />
-                    </>
-                  )}
-                </span>
-              </a>
-              <button className="btn sm" disabled={busy === c.id} onClick={() => void reopen(c.id)}>
-                <RotateCcw size={14} />
-                {m.reopen}
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
     </div>
   );
 }

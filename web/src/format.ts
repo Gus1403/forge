@@ -1,5 +1,5 @@
 import { m } from './messages';
-import type { AgentOption, Board, Card } from './types';
+import type { AgentOption, Board, Card, Group, Why } from './types';
 
 /** "claude-opus-5-5" -> "Opus 5.5", "gpt-6-sol" -> "GPT-6 Sol". Labels that are already readable pass through. */
 export function modelName(model: string | null): string {
@@ -42,15 +42,14 @@ export function cx(...parts: (string | false | null | undefined)[]): string {
 // ---------- time ----------
 const clockTime = (d: Date) => d.toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 
-/** "ahora", "hace 2 min", "hace 3 h", "ayer", "hace 4 días". */
+/** "ahora", "hace 2 min", "hace 31 h" (hours for two days: "ayer" would hide how long), "hace 4 días". */
 export function relative(iso: string | null | undefined, now: number): string {
   const t = iso ? Date.parse(iso) : NaN;
   if (Number.isNaN(t)) return '';
   const s = Math.max(0, now - t) / 1000;
   if (s < 60) return m.ago.now;
   if (s < 3600) return m.ago.min(Math.floor(s / 60));
-  if (s < 86400) return m.ago.hours(Math.floor(s / 3600));
-  if (s < 172800) return m.ago.yesterday;
+  if (s < 172800) return m.ago.hours(Math.floor(s / 3600));
   return m.ago.days(Math.floor(s / 86400));
 }
 
@@ -97,8 +96,11 @@ export function absolute(iso: string | null | undefined): string {
 
 // ---------- card state, order, search ----------
 export const hasLiveSession = (c: Card) => !!c.session && c.agentState !== 'gone';
-export const isStalled = (c: Card) => typeof c.stalledMinutes === 'number';
-export const isClosed = (c: Card, board: Board | undefined) => board?.closedColumn !== undefined && c.column === board.closedColumn;
+
+/** What a column holds (iteration 7 `groups`); null for a server that does not say. */
+export const groupOf = (board: Board | undefined, column: number): Group | null => board?.groups?.[column] ?? null;
+/** Archived: the server placed it in the archived column, or the owner archived it. */
+export const isArchived = (c: Card, board: Board | undefined) => groupOf(board, c.column) === 'archived' || !!c.closedAt;
 
 /**
  * What the owner calls a session: what it works on, or the title its agent gave the terminal. ""
@@ -107,42 +109,59 @@ export const isClosed = (c: Card, board: Board | undefined) => board?.closedColu
  */
 export const humanTitle = (c: Card) => (c.kind === 'session' ? c.work || c.summary || '' : '');
 
-/** One word for what the session is doing; "" when there is nothing to say (a routine nobody started). */
-export function stateWord(c: Card): string {
-  if (c.kind === 'note') return m.notStarted;
-  if (!hasLiveSession(c)) return c.kind === 'routine' ? '' : m.gone;
-  if (c.agentState === 'busy') return m.state.busy;
-  if (c.agentState === 'idle' || c.agentState === 'waiting') return m.state.waiting;
-  return '';
+/** How the owner names a card: the customer, the routine or note title, what a session works on, else its session name. */
+export const cardName = (c: Card) => c.customer?.name || humanTitle(c) || c.title;
+
+/** The signal on a card: a spinner while the session works, the blue dot while it is the owner's turn, nothing at rest. */
+export type Signal = 'working' | 'dot' | null;
+export const signalOf = (c: Pick<Card, 'turn' | 'dot'>): Signal => (c.dot ? 'dot' : c.turn === 'working' ? 'working' : null);
+
+/**
+ * The line under the title, from `why` and `line` (docs/ref-api.md, "Iteration 7"). `quote` is a
+ * second line in the customer's own words. Empty when the card has nothing to say beyond its title.
+ */
+export function whyText(why: Why | null | undefined, line: string | undefined, since: string | null | undefined, now: number): { text: string; quote: string } {
+  const said = (line ?? '').replace(/\s+/g, ' ').trim();
+  const join = (prefix: string) => ({ text: said ? `${prefix}: ${said}` : prefix, quote: '' });
+  switch (why) {
+    case 'question':
+      return join(m.why.question);
+    case 'finished':
+      return join(m.why.finished);
+    case 'stopped':
+      return join(m.why.stopped);
+    case 'closed':
+      return join(m.why.closed);
+    case 'failed':
+      return join(m.why.failed);
+    case 'done':
+      return join(m.why.done);
+    case 'customer': {
+      const ago = relative(since, now);
+      return { text: ago ? `${m.why.customer} · ${ago}` : m.why.customer, quote: said };
+    }
+    case 'missed':
+      return { text: m.why.missed, quote: '' };
+    case 'note':
+      return { text: m.why.note, quote: '' };
+    case 'background':
+      return { text: m.why.background, quote: '' };
+    default:
+      return { text: said, quote: '' };
+  }
 }
 
-const LIVE_MS = 120000;
-const asks = (c: Card) => !!c.question || c.need === 'ask';
-/**
- * Cards with a question first, the one waiting longest on top; then the most recently active.
- * Sessions active in the last two minutes count as equally recent (by name), so a busy column does
- * not reshuffle on every snapshot.
- */
-export function sortCards(cards: Card[], now: number): Card[] {
-  const asked = (c: Card) => {
-    const t = Date.parse(c.question?.askedAt ?? c.updatedAt);
-    return Number.isNaN(t) ? Infinity : t;
-  };
-  const at = (c: Card) => {
-    // a customer's activity is the chat, not the session
-    const iso = c.customer?.lastAt ?? c.activityAt;
-    const t = iso ? Date.parse(iso) : NaN;
-    if (Number.isNaN(t)) return -Infinity;
-    return t >= now - LIVE_MS ? Infinity : t;
-  };
+/** The time a card's order uses: when its turn started, else its last activity. */
+const at = (c: Card) => {
+  const t = Date.parse(c.since ?? c.customer?.lastAt ?? c.activityAt ?? c.createdAt ?? c.updatedAt);
+  return Number.isNaN(t) ? 0 : t;
+};
+/** Cards with the blue dot first, the one waiting longest on top; then the rest, newest first. */
+export function sortCards(cards: Card[]): Card[] {
   return cards.slice().sort((a, b) => {
-    const qa = asks(a);
-    if (qa !== asks(b)) return qa ? -1 : 1;
-    if (qa && asked(a) !== asked(b)) return asked(a) - asked(b);
-    const ta = at(a);
-    const tb = at(b);
-    if (ta !== tb) return tb > ta ? 1 : -1;
-    return a.title.localeCompare(b.title, 'es');
+    if (!!a.dot !== !!b.dot) return a.dot ? -1 : 1;
+    const d = a.dot ? at(a) - at(b) : at(b) - at(a);
+    return d || a.title.localeCompare(b.title, 'es');
   });
 }
 

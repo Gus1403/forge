@@ -3,19 +3,23 @@ export type AgentKind = string;
 export type Need = 'ask' | 'stuck' | null;
 export type AgentState = 'busy' | 'idle' | 'waiting' | 'gone' | null;
 
+/** Iteration 7: what each column holds. Every column is derived by the server; nobody moves cards. */
+export type Group = 'you' | 'working' | 'rest' | 'todo' | 'archived';
+
 export interface Board {
   id: string;
   name: string;
   columns: string[];
+  /** Parallel to `columns`. */
+  groups?: Group[];
+  /** The customer board (replaces iteration 6's `derived: "chat"`). */
+  customers?: boolean;
   routines?: boolean;
-  /** Column where a new session card starts (server config); 0 when absent. */
-  defaultColumn?: number;
-  /** Iteration 6: where a delivered card waits for the owner, and where closed cards go (hidden behind a toggle). */
-  reviewColumn?: number;
-  closedColumn?: number;
-  /** "chat": columns computed by the server from the customer's chat; cards cannot be moved by hand. */
-  derived?: 'chat';
 }
+
+/** Iteration 7: whose turn it is. Only three signals on a card: spinner (working), blue dot (`dot`), nothing. */
+export type Turn = 'working' | 'you' | 'rest';
+export type Why = 'question' | 'finished' | 'stopped' | 'closed' | 'customer' | 'failed' | 'missed' | 'done' | 'note' | 'background';
 
 export interface Question {
   id: string;
@@ -61,11 +65,28 @@ export interface Card {
   /** Iteration 6: the work the session handed over for review. */
   delivery?: Delivery | null;
   closedAt?: string | null;
-  quiet?: Quiet | null;
   customer?: Customer | null;
   links?: CardLink[];
   /** Routines: one entry per day, newest first. */
   history?: HistoryEntry[];
+  /** Iteration 7, derived by the server. */
+  turn?: Turn;
+  dot?: boolean;
+  why?: Why | null;
+  /** The one line under the title; the prefix words ("Terminó: ") are the web's. */
+  line?: string;
+  /** When the current turn started. */
+  since?: string | null;
+  lastSaid?: string;
+  /** A customer card whose session process is not running (an icon only). */
+  asleep?: boolean;
+  /** No running session, and the board knows how to start it again (POST /wake). */
+  canWake?: boolean;
+  seenAt?: string | null;
+  /** Notes: who wrote it (a session name or "owner"), when, and the full text a new session receives. */
+  createdBy?: string;
+  createdAt?: string;
+  brief?: string;
   activityAt: string | null;
   size: { cols: number; rows: number } | null;
   updatedAt: string;
@@ -75,11 +96,6 @@ export interface Delivery {
   reason: string;
   result?: string | null;
   at: string;
-}
-
-export interface Quiet {
-  since: string;
-  reason: 'idle' | 'gone';
 }
 
 export interface Customer {
@@ -105,15 +121,17 @@ export interface HistoryEntry {
   endedAt?: string | null;
 }
 
-export type InboxKind = 'question' | 'external' | 'routine' | 'review' | 'quiet';
-
+/** Iteration 7: one item per card with a dot, plus asks that live outside Forja. */
 export interface InboxItem {
   id: string;
-  kind: InboxKind;
+  kind: 'card' | 'external';
   cardId: string | null;
   title: string;
-  text: string;
+  why: Why | null;
+  line: string;
   recommendation?: string;
+  /** Card questions: answered through /api/cards/:id/answer with this id. */
+  questionId?: string;
   since: string;
   url?: string;
   old?: boolean;

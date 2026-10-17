@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { api, ApiError, events, setUnauthorizedHandler } from './api';
-import { m } from './messages';
+import { api, events, setUnauthorizedHandler } from './api';
 import type { Card, InboxItem, Options, State } from './types';
 
 export type Phase = 'loading' | 'ready' | 'unauthorized' | 'error';
@@ -19,13 +18,12 @@ function share(prev: State | null, next: State): State {
   return { ...next, cards };
 }
 
-/** Live board state: initial fetch, SSE with reconnect + refetch, optimistic column moves. */
-export function useForja(toast: (text: string) => void) {
+/** Live board state: initial fetch, SSE with reconnect + refetch. The server places every card. */
+export function useForja() {
   const [state, setState] = useState<State | null>(null);
   const [phase, setPhase] = useState<Phase>('loading');
   const [offline, setOffline] = useState(false);
   const [options, setOptions] = useState<Options | null>(null);
-  const [moves, setMoves] = useState<Record<string, number>>({});
 
   useEffect(() => {
     let closed = false;
@@ -114,39 +112,7 @@ export function useForja(toast: (text: string) => void) {
     });
   }, []);
 
-  const stateRef = useRef(state);
-  stateRef.current = state;
-
-  const moveCard = useCallback(
-    async (id: string, column: number) => {
-      const s = stateRef.current;
-      const card = s?.cards.find((c) => c.id === id);
-      if (!s || !card || card.column === column) return;
-      const columnName = s.boards.find((b) => b.id === card.board)?.columns[column] ?? '';
-      const clear = () =>
-        setMoves((mv) => {
-          const { [id]: _gone, ...rest } = mv;
-          return rest;
-        });
-      setMoves((mv) => ({ ...mv, [id]: column }));
-      try {
-        upsert(await api.patchCard(id, { column }));
-        clear();
-        toast(m.movedTo(card.title, columnName));
-      } catch (err) {
-        clear();
-        if (!(err instanceof ApiError && err.status === 401)) toast(m.moveFailed);
-      }
-    },
-    [toast, upsert],
-  );
-
-  // A move in flight wins over whatever the stream says until the server answers.
-  const cards = useMemo(() => {
-    const list = state?.cards ?? [];
-    if (!Object.keys(moves).length) return list;
-    return list.map((c) => (c.id in moves ? { ...c, column: moves[c.id] } : c));
-  }, [state, moves]);
+  const cards = state?.cards ?? EMPTY;
 
   const reloadOptions = useCallback(() => api.options().then(setOptions), []);
 
@@ -165,12 +131,13 @@ export function useForja(toast: (text: string) => void) {
   }, []);
   const inbox = useMemo(() => (state?.inbox ?? []).filter((item) => !hidden.has(inboxKey(item))), [state, hidden]);
 
-  return { state, cards, inbox, hideInbox, phase, offline, options, reloadOptions, upsert, moveCard };
+  return { state, cards, inbox, hideInbox, phase, offline, options, reloadOptions, upsert };
 }
+const EMPTY: Card[] = [];
 
 export const inboxKey = (item: InboxItem) => `${item.id}@${item.since}`;
-/** What the "Para ti" tab and the bell count: everything except old items and quiet cards. */
-export const inboxCount = (inbox: InboxItem[]) => inbox.filter((i) => !i.old && i.kind !== 'quiet').length;
+/** What the "Para ti" tab and the bell count: every item that is not old. */
+export const inboxCount = (inbox: InboxItem[]) => inbox.filter((i) => !i.old).length;
 
 // ---------- routing (hash) ----------
 export type Route = { name: 'inbox' } | { name: 'board'; board: string } | { name: 'card'; id: string } | { name: 'new'; note: string | null };
@@ -354,7 +321,7 @@ export const notifications = {
   /** Where a blocked permission is undone: the system settings for an installed iPhone app, the site settings elsewhere. */
   installedIOS: (): boolean => isIOS() && isStandalone(),
   show: async (card: Card) => {
-    const body = card.question?.text || card.needReason || (card.need ? m.need[card.need] : '');
+    const body = card.question?.text || card.line || '';
     const reg = worker ? await worker : null;
     if (reg) {
       try {
@@ -457,20 +424,20 @@ export function usePushState(): PushState {
 }
 
 /**
- * Notifies when a card starts needing the owner (null -> ask/stuck) while the tab is hidden. Only
+ * Notifies when a card gets the blue dot (the owner's turn) while the tab is hidden. Only
  * where the server cannot push to this browser: with push, the service worker shows the server's
  * notification and a second one from the page would be a duplicate.
  */
 export function useNeedNotifications(cards: Card[], ready: boolean) {
-  const prev = useRef<Map<string, Card['need']> | null>(null);
+  const prev = useRef<Map<string, boolean> | null>(null);
   useEffect(() => {
     if (!ready) return;
     const before = prev.current;
-    prev.current = new Map(cards.map((c) => [c.id, c.need]));
+    prev.current = new Map(cards.map((c) => [c.id, !!c.dot]));
     if (!before || !document.hidden || notifications.permission() !== 'granted') return;
     if (push.supported() && pushState !== 'failed') return;
     for (const c of cards) {
-      if ((c.need === 'ask' || c.need === 'stuck') && before.has(c.id) && before.get(c.id) === null) void notifications.show(c);
+      if (c.dot && before.get(c.id) === false) void notifications.show(c);
     }
   }, [cards, ready]);
 }
