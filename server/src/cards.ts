@@ -732,15 +732,19 @@ export class BoardService {
       if (typeof receipt?.notifyId === 'string' && receipt.notifyId) { q.notifyId = receipt.notifyId; await this.store.save(); }
     } catch { console.error('notifyQuestion hook failed'); }
   }
-  async ask(id: string, text: string, recommendation?: string, context?: string, page?: string, label?: string) {
+  // `askedAt` and `silent` serve the one-time move of open ask-owner questions: they keep their original time and
+  // send no WhatsApp notice (the owner already got one when they were asked).
+  async ask(id: string, text: string, recommendation?: string, context?: string, page?: string, label?: string, options: { askedAt?: string; silent?: boolean } = {}) {
     if (!this.card(id)) throw new Error('card not found');
+    const askedAt = options.askedAt === undefined ? this.clock().toISOString() : options.askedAt;
+    if (typeof askedAt !== 'string' || !Number.isFinite(Date.parse(askedAt)) || Date.parse(askedAt) > this.clock().getTime() + 60000) throw new Error('invalid question');
     if (typeof text !== 'string' || !text.trim() || text.length > 10000 || [recommendation, context, label].some(value => value !== undefined && (typeof value !== 'string' || value.length > 10000))) throw new Error('invalid question');
     if (page !== undefined) {
       if (typeof page !== 'string' || !isAbsolute(page) || !page.toLowerCase().endsWith('.html')) throw new Error('invalid page');
       const file = await lstat(page).catch(() => null);
       if (!file?.isFile() || file.size > 5 * 1024 * 1024) throw new Error('invalid page');
     }
-    const question: StoredQuestion = { id: randomUUID(), cardId: id, session: this.card(id)!.session || id, text: text.trim(), recommendation, context, askedAt: this.clock().toISOString(), ...(page ? { storedPage: true } : {}), ...(label ? { label } : {}), via: 'board' };
+    const question: StoredQuestion = { id: randomUUID(), cardId: id, session: this.card(id)!.session || id, text: text.trim(), recommendation, context, askedAt: new Date(askedAt).toISOString(), ...(page ? { storedPage: true } : {}), ...(label ? { label } : {}), via: 'board' };
     if (page) {
       await mkdir(dirname(this.pagePath(question.id)), { recursive: true, mode: 0o700 });
       await copyFile(page, this.pagePath(question.id));
@@ -748,7 +752,7 @@ export class BoardService {
     }
     this.store.questions[question.id] = question;
     await this.store.save(); await this.refresh();
-    void this.notifyQuestion(question);
+    if (!options.silent) void this.notifyQuestion(question);
     return this.publicQuestion(question);
   }
   private async deliverLine(q: StoredQuestion, line: string, text: string) {
