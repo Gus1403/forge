@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, Moon, Plus, Search, Share, X } from 'lucide-react';
 import { linkHref } from '../api';
-import { chatTime, cx, humanTitle, isArchived, matchCard, signalOf, sortCards, whyText, type Signal } from '../format';
+import { cardName, chatTime, cx, humanTitle, isArchived, matchCard, signalOf, sortCards, whyText, type Signal } from '../format';
 import { m } from '../messages';
 import { href, notifications, push, stored, useNow, usePushState } from '../store';
 import type { Board, Card, State } from '../types';
@@ -53,7 +53,7 @@ export function BoardView({ hidden, state, cards, waiting, board, inbox, phone, 
   const names = useMemo(() => {
     const out = new Map<string, string>();
     for (const c of cards) {
-      const name = c.customer?.name || (c.kind === 'routine' ? c.title : humanTitle(c) || c.title);
+      const name = cardName(c);
       out.set(c.id, name);
       if (c.session) out.set(c.session, name);
     }

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink, FileCode2, FileText, Globe, Image, LoaderCircle, Maximize2, Monitor, Moon, PackageCheck, Pencil, RotateCcw } from 'lucide-react';
 import { api, ApiError, linkHref } from '../api';
-import { absolute, agentLine, cx, dayLabel, dueLocal, humanTitle, modelTag, relative, signalOf, whyText, type Signal } from '../format';
+import { absolute, agentLine, cardName, cx, dayLabel, dueLocal, humanTitle, modelTag, relative, signalOf, whyText, type Signal } from '../format';
 import { m } from '../messages';
 import { go, href, stored, useNow } from '../store';
 import type { AgentOption, Card, CardLink, KeyName } from '../types';
@@ -178,6 +178,7 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
           ) : c.kind === 'note' ? (
             <div className="note">
               <span className="tag">{m.notStarted}</span>
+              <NoteFrom card={c} cards={cards} />
               <h2>
                 <Editable value={c.title} label={m.noteTitle} required onSave={(title) => patch({ title })} />
               </h2>
@@ -352,6 +353,20 @@ function WakeView({ card: c, waking, setWaking, upsert }: { card: Card; waking: 
         )}
       </div>
     </div>
+  );
+}
+
+/** "De Tratos al día · hace 2 días": who wrote a note (the card of that session when there is one) and when. */
+function NoteFrom({ card: c, cards }: { card: Card; cards: Card[] }) {
+  if (!c.createdBy && !c.createdAt) return null;
+  const by = c.createdBy ? cards.find((x) => x.session === c.createdBy || x.id === c.createdBy) : undefined;
+  const who = !c.createdBy ? '' : c.createdBy === 'owner' ? m.noteFromOwner : m.noteFrom(by ? cardName(by) : c.createdBy);
+  return (
+    <p className="small nfrom">
+      {who}
+      {who && c.createdAt && ' · '}
+      <Ago at={c.createdAt} />
+    </p>
   );
 }
 

@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, ExternalLink } from 'lucide-react';
 import { api, ApiError, linkHref } from '../api';
-import { cx, since, whyText } from '../format';
+import { cardName, cx, since, whyText } from '../format';
 import { m } from '../messages';
 import { href, inboxKey, useNow } from '../store';
 import type { Card, InboxItem } from '../types';
@@ -95,7 +95,7 @@ function Row({ item, card, touch, act }: RowProps) {
   // "answer on the page" only repeats what the Abrir página button already says
   const recommendation = item.url && /p[aá]gina/i.test(item.recommendation ?? '') ? '' : readable(item.recommendation ?? '', item.title);
   // who asks, when the row's title does not already say it
-  const owner = card ? card.customer?.name || card.title : '';
+  const owner = card ? cardName(card) : '';
   const from = owner && owner !== item.title ? owner : '';
   const page = item.url ? linkHref(cardId ?? '', item.url) : null;
   const one = [item];

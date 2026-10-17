@@ -42,15 +42,14 @@ export function cx(...parts: (string | false | null | undefined)[]): string {
 // ---------- time ----------
 const clockTime = (d: Date) => d.toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 
-/** "ahora", "hace 2 min", "hace 3 h", "ayer", "hace 4 días". */
+/** "ahora", "hace 2 min", "hace 31 h" (hours for two days: "ayer" would hide how long), "hace 4 días". */
 export function relative(iso: string | null | undefined, now: number): string {
   const t = iso ? Date.parse(iso) : NaN;
   if (Number.isNaN(t)) return '';
   const s = Math.max(0, now - t) / 1000;
   if (s < 60) return m.ago.now;
   if (s < 3600) return m.ago.min(Math.floor(s / 60));
-  if (s < 86400) return m.ago.hours(Math.floor(s / 3600));
-  if (s < 172800) return m.ago.yesterday;
+  if (s < 172800) return m.ago.hours(Math.floor(s / 3600));
   return m.ago.days(Math.floor(s / 86400));
 }
 
@@ -109,6 +108,9 @@ export const isArchived = (c: Card, board: Board | undefined) => groupOf(board, 
  * title a person wrote.
  */
 export const humanTitle = (c: Card) => (c.kind === 'session' ? c.work || c.summary || '' : '');
+
+/** How the owner names a card: the customer, the routine or note title, what a session works on, else its session name. */
+export const cardName = (c: Card) => c.customer?.name || humanTitle(c) || c.title;
 
 /** The signal on a card: a spinner while the session works, the blue dot while it is the owner's turn, nothing at rest. */
 export type Signal = 'working' | 'dot' | null;
