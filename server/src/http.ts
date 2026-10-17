@@ -118,6 +118,12 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       if (req.method === 'POST' && pageAnswerSameOrigin) { await board.answerPage(pageAnswerSameOrigin[1], JSON.parse((await body(req)).toString()).text); json(res, 200, { ok: true }); return; }
       const dismissQuestion = path.match(/^\/api\/questions\/([\w:-]+)\/dismiss$/);
       if (req.method === 'POST' && dismissQuestion) { await board.closeQuestion(dismissQuestion[1], 'dismissed'); json(res, 200, { ok: true }); return; }
+      const answerQuestion = path.match(/^\/api\/questions\/([\w:-]+)\/answer$/);
+      if (req.method === 'POST' && answerQuestion) {
+        try { await board.answerQuestion(answerQuestion[1], JSON.parse((await body(req)).toString()).text); }
+        catch (error) { if (error instanceof Error && error.message === 'session not running') { json(res, 409, { error: 'session not running' }); return; } throw error; }
+        json(res, 200, { ok: true }); return;
+      }
       if (req.method === 'POST' && path === '/api/inbox/dismiss') { await board.dismissExternal(JSON.parse((await body(req)).toString()).ids); json(res, 200, { ok: true }); return; }
       const inbox = path.match(/^\/api\/inbox\/(x(?::|%3[Aa])[^/]+)\/(answer|dismiss)$/);
       if (req.method === 'POST' && inbox) {

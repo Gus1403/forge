@@ -15,6 +15,7 @@ export interface Config {
   agents: Record<string, AgentConfig>;
   autoCloseIdleDays?: number; externalMaxAgeDays?: number;
   linkHosts?: string[]; fileRoots?: string[];
+  pageCheck?: { pattern: string };
   hooks?: { pendingQuestions?: string; answerQuestion?: string; pickAccount?: string; externalAsks?: string; answerExternalAsk?: string; customerStatus?: string; wakeCustomer?: string; messageSession?: string; notifyQuestion?: string };
   timezone?: string;
   sessionCwd?: string;
@@ -47,6 +48,10 @@ export function validate(config: Config): Config {
     if (board.routines && board.customers) throw new Error(`Invalid board kind for ${board.id}`);
   }
   for (const key of ['autoCloseIdleDays', 'externalMaxAgeDays'] as const) if (config[key] !== undefined && (!Number.isFinite(config[key]) || config[key]! < 0)) throw new Error(`Invalid ${key}`);
+  if (config.pageCheck !== undefined) {
+    if (typeof config.pageCheck?.pattern !== 'string' || !config.pageCheck.pattern.trim()) throw new Error('Invalid pageCheck.pattern');
+    try { new RegExp(config.pageCheck.pattern, 'i'); } catch { throw new Error('Invalid pageCheck.pattern'); }
+  }
   const bound = new Set<string>();
   for (const routine of config.routines || []) {
     if (routine.session !== undefined) {
