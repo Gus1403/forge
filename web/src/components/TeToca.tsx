@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUp, ChevronDown, ExternalLink, FileText, FileX2, Maximize2, Minimize2, Square, X } from 'lucide-react';
+import { ArrowLeft, ArrowUp, Check, ChevronDown, ExternalLink, FileText, FileX2, Maximize2, Minimize2, Square, X } from 'lucide-react';
 import { api, ApiError, linkHref } from '../api';
 import { cx, framable, pageName, relative, whyText } from '../format';
 import { m } from '../messages';
@@ -84,6 +84,8 @@ export interface Acts {
   dismiss: (s: Subject, q: Question) => Promise<boolean>;
   message: (s: Subject, text: string, done?: string) => Promise<boolean>;
   seen: (s: Subject) => Promise<boolean>;
+  /** A stored page's own answer, relayed by the board (the page runs sandboxed and cannot call the API). */
+  page: (q: Question, text: string) => Promise<boolean>;
 }
 
 const quiet401 = (err: unknown) => err instanceof ApiError && err.status === 401;
@@ -126,6 +128,17 @@ export function makeActs(toast: (t: string) => void, upsert: (c: Card) => void):
         return true;
       } catch (err) {
         if (!quiet401(err)) toast(m.messageFailed);
+        return false;
+      }
+    },
+    // the question leaves the screen only after the page heard back (PageFrame), so its frame is still there to tell it
+    page: async (q, text) => {
+      try {
+        await api.answerPage(q.id, text);
+        toast(m.answered(text));
+        return true;
+      } catch (err) {
+        if (!quiet401(err)) toast(m.answerFailed);
         return false;
       }
     },
@@ -184,10 +197,13 @@ export function TeToca({ subject: s, acts, touch, phone, inCard, extra }: TeToca
 
   return (
     <div className={cx('tt', `t-${state}`)}>
-      <div className="ttl">
-        {state === 'working' && <span className="sig spin1" aria-hidden="true" />}
-        <span>{state === 'you' ? m.teToca : state === 'working' ? m.working : m.nothing}</span>
-      </div>
+      {/* old questions are still open: their own heading (Antiguas) says so, never "Nada pendiente" above them */}
+      {!(state === 'rest' && old.length > 0) && (
+        <div className="ttl">
+          {state === 'working' && <span className="sig spin1" aria-hidden="true" />}
+          <span>{state === 'you' ? m.teToca : state === 'working' ? m.working : m.nothing}</span>
+        </div>
+      )}
       {state === 'working' && !open.length && !notice && !s.thread.length && <p className="ttw">{m.workingLong}</p>}
       {open.length > 0 && list(open, 0)}
       {notice && (
@@ -315,6 +331,17 @@ export function PagePreview({ q, page, subject, acts, phone }: PageProps) {
   const [asked, setAsked] = useState(false);
   const name = pageName(q);
   const big = size === 'large' || sheet;
+  const trigger = useRef<HTMLButtonElement>(null);
+  const closer = useRef<HTMLButtonElement>(null);
+  const sheetBox = useRef<HTMLDivElement>(null);
+  // the phone sheet is modal: focus goes to its close button and comes back to "Ver página" when it closes
+  useEffect(() => {
+    if (!sheet) return;
+    closer.current?.focus();
+    const back = trigger.current;
+    return () => back?.focus();
+  }, [sheet]);
+  const inSheet = () => [...(sheetBox.current?.querySelectorAll<HTMLElement>('button, a[href], iframe') ?? [])];
   useEffect(() => {
     if (!big) return;
     const onKey = (e: KeyboardEvent) => {
@@ -386,11 +413,12 @@ export function PagePreview({ q, page, subject, acts, phone }: PageProps) {
           {size === 'large' ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
         </button>
       )}
-      <a className="pgb" href={page.url} target="_blank" rel="noreferrer" title={m.pageTab} aria-label={m.pageTab}>
+      <a className="pgb" href={href.page(q.id)} target="_blank" rel="noreferrer" title={m.pageTab} aria-label={m.pageTab}>
         <ExternalLink size={15} />
       </a>
       {(phone ? sheet : size === 'large') && (
         <button
+          ref={closer}
           className="pgb"
           title={m.pageClose}
           aria-label={m.pageClose}
@@ -404,11 +432,11 @@ export function PagePreview({ q, page, subject, acts, phone }: PageProps) {
       )}
     </div>
   );
-  const frame = <iframe className="pgf" src={page.url} title={`${m.pageFor}: ${name}`} />;
+  const frame = <PageFrame q={q} url={page.url} title={`${m.pageFor}: ${name}`} acts={acts} />;
   if (phone) {
     return (
       <>
-        <button className="pgcard" onClick={() => setSheet(true)}>
+        <button ref={trigger} className="pgcard" onClick={() => setSheet(true)}>
           <FileText size={18} aria-hidden="true" />
           <span className="t">
             <b>{m.pageFor}</b>
@@ -417,11 +445,14 @@ export function PagePreview({ q, page, subject, acts, phone }: PageProps) {
           <span className="go">{m.viewPage}</span>
         </button>
         {sheet && (
-          <div className="sheetwrap" role="dialog" aria-label={m.pageFor} onClick={(e) => e.target === e.currentTarget && setSheet(false)}>
-            <div className={cx('pg', 'sheet', size === 'large' && 'max')}>
+          <div className="sheetwrap" role="dialog" aria-modal="true" aria-label={m.pageFor} onClick={(e) => e.target === e.currentTarget && setSheet(false)}>
+            {/* Tab and Shift+Tab stay inside: leaving either end (even from inside the page) lands on the other end */}
+            <span className="trap" tabIndex={0} onFocus={() => inSheet().at(-1)?.focus()} />
+            <div ref={sheetBox} className={cx('pg', 'sheet', size === 'large' && 'max')}>
               {bar}
               {frame}
             </div>
+            <span className="trap" tabIndex={0} onFocus={() => inSheet()[0]?.focus()} />
           </div>
         )}
       </>
@@ -431,6 +462,101 @@ export function PagePreview({ q, page, subject, acts, phone }: PageProps) {
     <div className={cx('pg', size === 'large' && 'large')} data-size={size}>
       {bar}
       {frame}
+    </div>
+  );
+}
+
+const SANDBOX = 'allow-scripts allow-forms allow-popups allow-modals allow-downloads';
+
+/**
+ * A stored page in a sandboxed frame (opaque origin, never allow-same-origin): it cannot read the board or call its API.
+ * It answers with `parent.postMessage({type: 'forja-page-answer', text}, '*')`; only this frame is heard, the board
+ * posts the answer itself and tells the page `{type: 'forja-page-answered', ok, error?}` (docs/ref-api.md §4).
+ */
+export function PageFrame({ q, url, title, acts, onStatus }: { q: Question; url: string; title: string; acts: Acts; onStatus?: (status: 'sending' | 'ok' | 'failed') => void }) {
+  const ref = useRef<HTMLIFrameElement>(null);
+  const latest = useRef({ q, acts, onStatus });
+  latest.current = { q, acts, onStatus };
+  useEffect(() => {
+    let busy = false;
+    const onMessage = async (e: MessageEvent) => {
+      const own = ref.current?.contentWindow;
+      if (!own || e.source !== own) return;
+      const data = e.data as { type?: unknown; text?: unknown } | null;
+      if (!data || typeof data !== 'object' || data.type !== 'forja-page-answer') return;
+      const source = e.source as Window;
+      const reply = (ok: boolean, error?: string) => source.postMessage({ type: 'forja-page-answered', ok, ...(error ? { error } : {}) }, '*');
+      const text = typeof data.text === 'string' ? data.text.trim() : '';
+      if (!text) return reply(false, m.pageAnswerEmpty);
+      if (text.length > 4000) return reply(false, m.pageAnswerLong);
+      if (busy) return;
+      busy = true;
+      const { q: question, acts: now, onStatus: status } = latest.current;
+      status?.('sending');
+      const ok = await now.page(question, text);
+      busy = false;
+      reply(ok, ok ? undefined : m.answerFailed);
+      status?.(ok ? 'ok' : 'failed');
+      if (ok) hide.question(question.id, true);
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
+  return <iframe ref={ref} className="pgf" src={url} title={title} sandbox={SANDBOX} />;
+}
+
+/**
+ * `#/pagina/<questionId>` ("Abrir en otra pestaña"): the question's stored page on the whole screen, in the same
+ * sandboxed frame and relay, so it can still be answered. After its answer the page stays, saying so.
+ */
+export function PageScreen({ id, cards, inbox, acts }: { id: string; cards: Card[]; inbox: InboxItem[]; acts: Acts }) {
+  const found = cards.flatMap((c) => c.questions ?? []).find((q) => q.id === id) ?? inbox.flatMap((i) => i.questions).find((q) => q.id === id);
+  // the question leaves the state once answered; the page it showed stays on screen
+  const seen = useRef<Question | null>(null);
+  const [status, setStatus] = useState<'sending' | 'ok' | 'failed' | null>(null);
+  const answered = status === 'ok';
+  if (found) seen.current = found;
+  const q = seen.current;
+  const url = q?.page?.url;
+  if (!q || !url || !framable(url) || (!found && status !== 'sending' && !answered)) {
+    return (
+      <div className="full">
+        <div className="bx">
+          <p>{q && url && !framable(url) ? m.pageCannotHint : m.pageGone}</p>
+          <div className="acts">
+            {q && url && !framable(url) && (
+              <a className="btn p" href={url} target="_blank" rel="noreferrer">
+                {m.open}
+                <ExternalLink size={13} />
+              </a>
+            )}
+            <a className="btn" href={href.inbox}>
+              {m.pageBack}
+            </a>
+          </div>
+        </div>
+      </div>
+    );
+  }
+  const name = pageName(q);
+  return (
+    <div className="pgscreen">
+      <div className="pgbar">
+        <a className="pgb" href={href.inbox} title={m.pageBack} aria-label={m.pageBack}>
+          <ArrowLeft size={16} />
+        </a>
+        <FileText size={15} aria-hidden="true" />
+        <span className="n">{m.pageFor}</span>
+        <span className="nm">{name}</span>
+        <span className="sp" />
+        {answered && (
+          <span className="ok" role="status">
+            <Check size={14} aria-hidden="true" />
+            {m.pageAnswered}
+          </span>
+        )}
+      </div>
+      <PageFrame q={q} url={url} title={`${m.pageFor}: ${name}`} acts={acts} onStatus={setStatus} />
     </div>
   );
 }

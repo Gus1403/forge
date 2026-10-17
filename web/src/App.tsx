@@ -6,6 +6,7 @@ import { BoardView, InstallHint } from './components/Board';
 import { DetailPage, ParaTi } from './components/Inbox';
 import { OpenCard } from './components/OpenCard';
 import { NewSession } from './components/NewSession';
+import { makeActs, PageScreen } from './components/TeToca';
 
 const MAQUETA = import.meta.env.MODE === 'maqueta';
 
@@ -45,6 +46,7 @@ export function App() {
   }, [waiting, toolName]);
   useNeedNotifications(cards, phase === 'ready');
 
+  const pageActs = useMemo(() => makeActs(show, forja.upsert), [show, forja.upsert]);
   const inboxPage = route.name === 'inbox' && !!route.item && !wide;
   const onList = route.name === 'board' || (route.name === 'inbox' && !inboxPage);
   useEffect(() => {
@@ -110,6 +112,7 @@ export function App() {
             upsert={forja.upsert}
           />
         )}
+        {route.name === 'page' && <PageScreen key={route.id} id={route.id} cards={cards} inbox={inbox} acts={pageActs} />}
         {route.name === 'new' && (
           <NewSession
             key={route.note ?? ''}

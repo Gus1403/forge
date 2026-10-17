@@ -138,6 +138,11 @@ export const api = {
     if (r.status !== 200) throw new ApiError(r.status);
     return { ok: true };
   },
+  answerPage: async (questionId: string, text: string) => {
+    const r = (await boot()).pageAnswer(questionId, text);
+    if (r.status !== 200) throw new ApiError(r.status);
+    return { ok: true };
+  },
   give: async (noteId: string, cardId: string) => {
     const r = (await boot()).give(noteId, cardId);
     if (r.status !== 200) throw new ApiError(r.status);

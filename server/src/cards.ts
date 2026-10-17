@@ -319,7 +319,8 @@ export class BoardService {
       if (saved?.sessionId && (saved.sessionId !== pane.sessionId || saved.sessionCreated !== pane.sessionCreated)) {
         saved = undefined;
         delete this.store.cards[pane.session];
-        for (const q of Object.values(this.store.questions)) if (q.cardId === pane.session && !q.closedAt) q.closedAt = this.clock().toISOString();
+        // Its open questions stay with the card id (the same name): a customer session sleeps and wakes under its name,
+        // and closing them here would lose its asks silently and leave the outside record pending.
         this.activity.delete(pane.session);
         this.paneHints.delete(pane.session);
         // A reused name is a new conversation: never resume or read the old one for it.
@@ -804,10 +805,13 @@ export class BoardService {
     } catch { if (!q.closedAt) { q.notifyError = 'notify failed'; await this.store.save(); console.error('notifyQuestion hook failed'); } }
     finally { this.notifyAborts.delete(q.id); }
   }
-  // `askedAt` and `silent` serve the one-time move of open ask-owner questions: they keep their original time and
-  // send no WhatsApp notice (the owner already got one when they were asked).
-  async ask(id: string, text: string, recommendation?: string, context?: string, page?: string, label?: string, options: { askedAt?: string; silent?: boolean } = {}) {
+  // `askedAt`, `silent` and `notifyId` serve the one-time move of open ask-owner questions: they keep their original
+  // time, send no WhatsApp notice (the owner already got one when they were asked), and keep that notice's id so a
+  // reply quoting it closes the moved question.
+  async ask(id: string, text: string, recommendation?: string, context?: string, page?: string, label?: string, options: { askedAt?: string; silent?: boolean; notifyId?: unknown } = {}) {
     if (!this.card(id)) throw new Error('card not found');
+    if (options.notifyId !== undefined && !options.silent) throw new Error('notifyId requires silent');
+    if (options.notifyId !== undefined && (typeof options.notifyId !== 'string' || !options.notifyId.trim() || options.notifyId.length > 200)) throw new Error('invalid notifyId');
     const askedAt = options.askedAt === undefined ? this.clock().toISOString() : options.askedAt;
     if (typeof askedAt !== 'string' || !Number.isFinite(Date.parse(askedAt)) || Date.parse(askedAt) > this.clock().getTime() + 60000) throw new Error('invalid question');
     if (typeof text !== 'string' || !text.trim() || text.length > 10000 || [recommendation, context, label].some(value => value !== undefined && (typeof value !== 'string' || value.length > 10000))) throw new Error('invalid question');
@@ -823,7 +827,7 @@ export class BoardService {
         if (pageBody.length > 5 * 1024 * 1024) throw new Error('invalid page');
       } finally { await source.close(); }
     }
-    const question: StoredQuestion = { id: randomUUID(), cardId: id, session: this.card(id)!.session || id, text: text.trim(), recommendation, context, askedAt: new Date(askedAt).toISOString(), ...(page ? { storedPage: true } : {}), ...(label ? { label } : {}), ...(options.silent ? { notifyError: 'silent migration' } : {}), via: 'board' };
+    const question: StoredQuestion = { id: randomUUID(), cardId: id, session: this.card(id)!.session || id, text: text.trim(), recommendation, context, askedAt: new Date(askedAt).toISOString(), ...(page ? { storedPage: true } : {}), ...(label ? { label } : {}), ...(options.silent ? { notifyError: 'silent migration' } : {}), ...(typeof options.notifyId === 'string' ? { notifyId: options.notifyId } : {}), via: 'board' };
     if (page) {
       await mkdir(dirname(this.pagePath(question.id)), { recursive: true, mode: 0o700 });
       await writeFile(this.pagePath(question.id), pageBody!, { flag: 'wx', mode: 0o600 });

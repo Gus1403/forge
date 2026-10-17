@@ -30,6 +30,7 @@ function originAllowed(req: IncomingMessage, websocket = false, publicOrigin?: s
   } catch { return false; }
 }
 const csp = "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+const pageCsp = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads; default-src 'self' 'unsafe-inline' data: blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; frame-ancestors 'self'";
 function securityHeaders(res: ServerResponse) { res.setHeader('Content-Security-Policy', csp); res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('Referrer-Policy', 'no-referrer'); res.setHeader('X-Content-Type-Options', 'nosniff'); }
 function validType(req: IncomingMessage, path: string) { const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase(); return path.endsWith('/upload') ? true : type === 'application/json'; }
 function sessionMatches(board: BoardService, id: string, given: unknown) { const current = board.card(id); const pane = board.pane(id); if (current?.session && typeof given === 'string' && (given !== current.sessionId || (pane && given !== pane.sessionId))) throw new Error('stale session'); }
@@ -108,14 +109,14 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       const page = path.match(/^\/pages\/([\w-]+)$/);
       if (req.method === 'GET' && page) {
         const content = await board.page(page[1]);
-        res.setHeader('Content-Security-Policy', "default-src 'self' 'unsafe-inline' data: blob:; frame-ancestors 'self'");
+        // Agent-supplied HTML runs sandboxed in an opaque origin (never allow-same-origin): it cannot read the board or call
+        // its API. It answers by postMessage to the board, which posts /api/pages/:id/answers itself (docs/ref-api.md §4).
+        res.setHeader('Content-Security-Policy', pageCsp);
         res.removeHeader('X-Frame-Options');
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(content); return;
       }
       const pageAnswer = path.match(/^\/api\/pages\/([\w-]+)\/answers$/);
       if (req.method === 'POST' && pageAnswer) { await board.answerPage(pageAnswer[1], JSON.parse((await body(req)).toString()).text); json(res, 200, { ok: true }); return; }
-      const pageAnswerSameOrigin = path.match(/^\/pages\/([\w-]+)\/answers$/);
-      if (req.method === 'POST' && pageAnswerSameOrigin) { await board.answerPage(pageAnswerSameOrigin[1], JSON.parse((await body(req)).toString()).text); json(res, 200, { ok: true }); return; }
       const dismissQuestion = path.match(/^\/api\/questions\/([\w:-]+)\/dismiss$/);
       if (req.method === 'POST' && dismissQuestion) { await board.closeQuestion(dismissQuestion[1], 'dismissed'); json(res, 200, { ok: true }); return; }
       const answerQuestion = path.match(/^\/api\/questions\/([\w:-]+)\/answer$/);

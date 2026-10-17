@@ -117,6 +117,8 @@ export const api = {
   // the colon of an outside ask ("x:<id>") stays literal: the server matches /api/questions/[\w:-]+/dismiss
   dismissQuestion: (questionId: string) => request<unknown>('POST', `/api/questions/${encodeURIComponent(questionId).replace(/%3A/gi, ':')}/dismiss`, {}),
   answerQuestion: (questionId: string, text: string) => request<unknown>('POST', `/api/questions/${encodeURIComponent(questionId).replace(/%3A/gi, ':')}/answer`, { text }),
+  /** A stored page's answer, relayed by the board from the page's postMessage (the page itself runs sandboxed). */
+  answerPage: (questionId: string, text: string) => request<unknown>('POST', `/api/pages/${encodeURIComponent(questionId)}/answers`, { text }),
   /** Gives a note's brief to an existing session as a message; the note is archived. */
   give: (noteId: string, cardId: string) => request<unknown>('POST', `${card(noteId)}/give`, { cardId }),
   giveOptions: async (noteId: string): Promise<GiveOption[]> => {

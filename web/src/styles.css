@@ -559,6 +559,15 @@ a.tag:hover { color: var(--tx); }
 .pg.sheet .pgb { width: 40px; height: 40px; }
 .pg.sheet .pgf { flex: 1; height: auto; }
 .pg.sheet.max { height: 100%; border-radius: 0; padding-top: var(--sat); }
+.sheetwrap .trap { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+/* #/pagina/<id>: the page on the whole screen, its own tab */
+.pgscreen { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
+.pgscreen .pgbar { height: calc(48px + var(--sat)); padding: var(--sat) calc(12px + var(--sar)) 0 calc(4px + var(--sal)); }
+.pgscreen .pgbar .pgb { width: 40px; height: 40px; }
+.pgscreen .pgbar .nm { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pgscreen .pgbar .ok { flex: none; display: inline-flex; align-items: center; gap: 4px; font-weight: 600; color: var(--tx); }
+.pgscreen .pgf { flex: 1; height: auto; }
+.full .bx .acts { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
 
 /* the open card: Te toca heads the side panel, or sits above the terminal */
 .ob { position: relative; }

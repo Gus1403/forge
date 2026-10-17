@@ -76,7 +76,7 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
   if (request.cmd === 'done') return { ok: true, card: await board.deliver(id, args.reason, args.result) };
   if (request.cmd === 'link') return { ok: true, card: await board.addCardLink(id, args.title, args.url) };
   if (request.cmd === 'clear') return { ok: true, card: await board.patch(id, { need: null, needReason: '' }) };
-  if (request.cmd === 'ask') { const question = await board.ask(id, String(args.text || ''), args.recommendation as string | undefined, args.context as string | undefined, args.page as string | undefined, args.label as string | undefined, { askedAt: args.askedAt as string | undefined, silent: args.silent === true }); return { ok: true, questionId: question.id }; }
+  if (request.cmd === 'ask') { const question = await board.ask(id, String(args.text || ''), args.recommendation as string | undefined, args.context as string | undefined, args.page as string | undefined, args.label as string | undefined, { askedAt: args.askedAt as string | undefined, silent: args.silent === true, notifyId: args.notifyId }); return { ok: true, questionId: question.id }; }
   throw new Error('unknown command');
 }
 export async function startAgentSocket(board: BoardService): Promise<NetServer> {
@@ -89,15 +89,18 @@ export async function startAgentSocket(board: BoardService): Promise<NetServer> 
   });
   if (probe === 'live') throw new Error('agent socket already in use');
   if (probe === 'stale') await unlink(path);
-  const server = createServer(socket => {
-    let buffer = '';
+  // Half-open: a client may send its line and then shut down its write side (FIN); the answer must still reach it.
+  const server = createServer({ allowHalfOpen: true }, socket => {
+    let buffer = ''; let answering = false;
     socket.on('error', () => {});
+    // a client that ends without a whole line gets no answer, and its socket must not stay open
+    socket.on('end', () => { if (!answering) socket.end(); });
     socket.on('data', data => {
       buffer += data.toString();
       if (buffer.length > 1024 * 1024) { socket.destroy(); return; }
       const end = buffer.indexOf('\n');
       if (end < 0) return;
-      const line = buffer.slice(0, end); buffer = '';
+      const line = buffer.slice(0, end); buffer = ''; answering = true;
       Promise.resolve().then(() => handleAgentRequest(board, JSON.parse(line))).then(result => socket.end(JSON.stringify(result) + '\n'), error => socket.end(JSON.stringify({ ok: false, error: String(error.message || error) }) + '\n'));
     });
   });
