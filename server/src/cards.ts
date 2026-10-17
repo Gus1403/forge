@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { hostname } from 'node:os';
 import type { Config, BoardConfig } from './config.js';
@@ -11,11 +11,13 @@ import { Store } from './store.js';
 import { runHook } from './hooks.js';
 import { addLink, lastSentence, transcriptById, transcriptFacts, validManualLink } from './links.js';
 import { column, place, type Facts } from './turns.js';
-import { copyFile, lstat, mkdir, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import { expand, homes } from './config.js';
 
 const iso = () => new Date().toISOString();
+const replyHash = (value: string) => createHash('sha256').update(value).digest('hex');
 const archivedColumn = (config: Config, card: Card) => config.boards.find(item => item.id === card.board)?.groups[card.column] === 'archived';
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 const normalized = (path: string) => path.trim().toLowerCase().replace(/\/+$/, '');
@@ -70,7 +72,7 @@ function baseCard(id: string, kind: Card['kind'], board: BoardConfig, title: str
   return { id, kind, session: kind === 'session' ? id : null, board: board.id, column: column(board, 'rest'), title, work: '', touches: [], crosses: [], requestedBy: null, agent: null, model: null, account: null, agentState: null, need: null, needReason: '', questions: [], thread: [], awaitingReply: false, summary: '', contextPct: null, activityAt: null, size: null, updatedAt: iso(), delivery: null, closedAt: null, customer: null, links: [], turn: 'rest', dot: false, why: null, line: '', since: null, lastSaid: '', asleep: false, canWake: false, seenAt: null };
 }
 // The persisted part of a card, compared to decide whether the store needs a write.
-const STORED = ['board', 'title', 'work', 'touches', 'requestedBy', 'delivery', 'closedAt', 'customer', 'links', 'workedAt', 'lastSaid', 'seenAt', 'resumeId', 'resumeHome', 'resumeCwd', 'need', 'needReason', 'agent', 'model', 'account', 'sessionId', 'sessionCreated', 'createdBy', 'createdAt', 'thread', 'awaitingReply', 'replyWorkSeen', 'repliedAt', 'givenTo'] as const;
+const STORED = ['board', 'title', 'work', 'touches', 'requestedBy', 'delivery', 'closedAt', 'customer', 'links', 'workedAt', 'lastSaid', 'seenAt', 'resumeId', 'resumeHome', 'resumeCwd', 'need', 'needReason', 'agent', 'model', 'account', 'sessionId', 'sessionCreated', 'createdBy', 'createdAt', 'thread', 'awaitingReply', 'replyWorkSeen', 'replyBaselineHash', 'repliedAt', 'givenTo'] as const;
 // A refresh pass awaits tmux and transcripts between reading a stored card and writing it back; meanwhile an action
 // (seen, ask, answer, done, PATCH, wake) may have written. The pass writes only the fields it changed itself, onto the
 // latest stored card; links it found are added to the links already there.
@@ -126,6 +128,10 @@ export class BoardService {
   private hookAt = { external: -Infinity, customer: -Infinity };
   private linkAt = new Map<string, number>();
   private pageChecks = new Map<string, { at: number; state: 'live' | 'expired' | 'unknown' }>();
+  private pageQueue: string[] = [];
+  private pageRunning = 0;
+  private notifying = new Set<string>();
+  private notifyAborts = new Map<string, AbortController>();
   private refreshPromise: Promise<State> | null = null;
   constructor(public config: Config, public store: Store, private clock: () => Date = () => new Date(), private pageFetch: typeof fetch = fetch) {
     this.state = { boards: config.boards.map(({ id, name, columns, groups, routines, customers }) => ({ id, name, columns, groups, ...(routines ? { routines } : {}), ...(customers ? { customers } : {}) })), cards: [], inbox: [], others: [], tool: { name: config.toolName || 'Forja' }, now: this.clock().toISOString() };
@@ -139,6 +145,11 @@ export class BoardService {
     return session;
   }
   cardForSession(session: string) { const routine = this.config.routines?.find(item => item.session === session); return routine ? `routine-${routine.id}` : session; }
+  questionCard(id: string) { const q = this.store.questions[id]; return q ? q.cardId || this.cardForSession(this.resolveSession(q.session)) : null; }
+  questionCardByNotice(questionId: unknown, notifyId: unknown) {
+    const q = typeof questionId === 'string' ? this.store.questions[questionId] : Object.values(this.store.questions).find(item => !item.closedAt && item.notifyId && item.notifyId === notifyId);
+    return q ? this.questionCard(q.id) : null;
+  }
   subscribe(listener: (state: State) => void) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   private publish() { for (const listener of this.listeners) listener(this.state); }
   // A pass already running may have read the store before the caller's write: callers wait for one more pass.
@@ -201,12 +212,24 @@ export class BoardService {
     }
     if (changed) await this.store.save();
     const urls = [...new Set(Object.values(this.store.questions).filter(q => !q.closedAt && !q.storedPage).map(q => q.url || pageAsk(q.text).url || q.text.match(/https:\/\/erp\.example\.ai\/w\/\S+/)?.[0]).filter((url): url is string => !!url && EXAMPLE_ERP_KEY.test(url)))];
-    await Promise.all(urls.map(async url => {
-      if (this.clock().getTime() - (this.pageChecks.get(url)?.at ?? -Infinity) < 3600000) return;
+    for (const url of urls) {
+      if (this.clock().getTime() - (this.pageChecks.get(url)?.at ?? -Infinity) < 3600000) continue;
       this.pageChecks.set(url, { at: this.clock().getTime(), state: 'unknown' });
-      try { const res = await this.pageFetch(url, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(10000) }); this.pageChecks.set(url, { at: this.clock().getTime(), state: res.ok ? 'live' : 'expired' }); }
-      catch { /* failed checks stay cached for one hour */ }
-    }));
+      this.pageQueue.push(url);
+    }
+    this.startPageChecks();
+    for (const q of Object.values(this.store.questions)) if (q.via === 'board' && !q.closedAt && !q.notifyId && !q.notifyError?.startsWith('silent') && (q.notifyAttempts || 0) < 3 && (!q.notifyLastAttemptAt || this.clock().getTime() - Date.parse(q.notifyLastAttemptAt) >= 600000)) void this.notifyQuestion(q);
+  }
+  private startPageChecks() {
+    while (this.pageRunning < 2 && this.pageQueue.length) {
+      const url = this.pageQueue.shift()!;
+      this.pageRunning++;
+      void (async () => {
+        try { const res = await this.pageFetch(url, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(10000) }); this.pageChecks.set(url, { at: this.clock().getTime(), state: res.ok ? 'live' : 'expired' }); }
+        catch { /* failed checks stay unknown for one hour */ }
+        finally { this.pageRunning--; this.startPageChecks(); void this.refresh().catch(() => {}); }
+      })();
+    }
   }
   private pagePath(id: string) { return join(dirname(this.store.path), 'pages', `${id}.html`); }
   async page(id: string) {
@@ -489,11 +512,9 @@ export class BoardService {
     const sentAt = card.thread?.filter(entry => entry.from === 'owner').at(-1)?.at;
     if (!sentAt) return;
     if (working) card.replyWorkSeen = true;
-    const customer = !!this.config.boards.find(board => board.id === card.board)?.customers;
-    const elapsed = this.clock().getTime() - Date.parse(sentAt);
     // A pane can echo the owner's own line before the agent replies. That echo is not a session answer.
-    const newReply = !!card.lastSaid && card.lastSaid !== previousSaid && !card.lastSaid.includes('[OWNER]');
-    if (!working && (card.replyWorkSeen || newReply || customer && elapsed >= 180000)) {
+    const newReply = !!card.lastSaid && (card.replyBaselineHash ? replyHash(card.lastSaid) !== card.replyBaselineHash : card.lastSaid !== previousSaid) && !card.lastSaid.includes('[OWNER]');
+    if (!working && newReply) {
       card.thread = [...(card.thread || []), { from: 'session' as const, text: card.lastSaid || '', at: this.clock().toISOString() }].slice(-20);
       card.awaitingReply = false; card.replyWorkSeen = false; card.repliedAt = this.clock().toISOString();
     }
@@ -543,7 +564,7 @@ export class BoardService {
     // The owner names a card by its customer, what the session works on, or its title (same rule as the web's cardName).
     const name = (card: Card) => (card.customer?.name || (card.kind === 'session' ? card.work || card.summary : '') || card.title).split('\n')[0].slice(0, 120);
     for (const card of cards) {
-      const old = card.questions.length > 0 && card.questions.every(q => q.old);
+      const old = !card.dot && card.questions.length > 0 && card.questions.every(q => q.old);
       if (!card.dot && !old) continue;
       const priority = this.config.boards.find(board => board.id === card.board)?.customers && (card.why === 'customer' || card.questions.some(q => !q.old)) ? 'customer' : card.questions.some(q => !q.old) || card.why === 'replied' ? 'decision' : 'notice';
       const waitingSince = card.questions.filter(q => !q.old).at(-1)?.askedAt;
@@ -725,12 +746,20 @@ export class BoardService {
   }
   async removeNote(id: string) { if (this.card(id)?.kind !== 'note') throw new Error('not a note'); await this.store.delete(id); await this.refresh(); }
   private async notifyQuestion(q: StoredQuestion) {
-    if (!this.config.hooks?.notifyQuestion) return;
+    if (!this.config.hooks?.notifyQuestion || q.closedAt || q.notifyId || this.notifying.has(q.id) || (q.notifyAttempts || 0) >= 3 || q.notifyLastAttemptAt && this.clock().getTime() - Date.parse(q.notifyLastAttemptAt) < 600000) return;
+    this.notifying.add(q.id);
+    const controller = new AbortController(); this.notifyAborts.set(q.id, controller);
     try {
+      q.notifyAttempts = (q.notifyAttempts || 0) + 1; q.notifyLastAttemptAt = this.clock().toISOString(); q.notifyError = 'pending';
+      await this.store.save();
+      if (q.closedAt) return;
       const payload = { ...q, question: this.publicQuestion(q), boardUrl: `${this.config.auth.publicOrigin || ''}/#/card/${q.cardId || q.session}` };
-      const receipt = JSON.parse(await runHook(this.config.hooks.notifyQuestion, [JSON.stringify(payload)], 15000));
-      if (typeof receipt?.notifyId === 'string' && receipt.notifyId) { q.notifyId = receipt.notifyId; await this.store.save(); }
-    } catch { console.error('notifyQuestion hook failed'); }
+      const receipt = JSON.parse(await runHook(this.config.hooks.notifyQuestion, [JSON.stringify(payload)], 15000, controller.signal));
+      if (q.closedAt) return;
+      if (typeof receipt?.notifyId !== 'string' || !receipt.notifyId) throw new Error('missing notifyId');
+      q.notifyId = receipt.notifyId; delete q.notifyError; await this.store.save();
+    } catch { if (!q.closedAt) { q.notifyError = 'notify failed'; await this.store.save(); console.error('notifyQuestion hook failed'); } }
+    finally { this.notifying.delete(q.id); this.notifyAborts.delete(q.id); }
   }
   // `askedAt` and `silent` serve the one-time move of open ask-owner questions: they keep their original time and
   // send no WhatsApp notice (the owner already got one when they were asked).
@@ -739,16 +768,22 @@ export class BoardService {
     const askedAt = options.askedAt === undefined ? this.clock().toISOString() : options.askedAt;
     if (typeof askedAt !== 'string' || !Number.isFinite(Date.parse(askedAt)) || Date.parse(askedAt) > this.clock().getTime() + 60000) throw new Error('invalid question');
     if (typeof text !== 'string' || !text.trim() || text.length > 10000 || [recommendation, context, label].some(value => value !== undefined && (typeof value !== 'string' || value.length > 10000))) throw new Error('invalid question');
+    let pageBody: Buffer | undefined;
     if (page !== undefined) {
       if (typeof page !== 'string' || !isAbsolute(page) || !page.toLowerCase().endsWith('.html')) throw new Error('invalid page');
-      const file = await lstat(page).catch(() => null);
-      if (!file?.isFile() || file.size > 5 * 1024 * 1024) throw new Error('invalid page');
+      const source = await open(page, constants.O_RDONLY | constants.O_NOFOLLOW).catch(() => null);
+      if (!source) throw new Error('invalid page');
+      try {
+        const file = await source.stat();
+        if (!file.isFile() || file.size > 5 * 1024 * 1024) throw new Error('invalid page');
+        pageBody = await source.readFile();
+        if (pageBody.length > 5 * 1024 * 1024) throw new Error('invalid page');
+      } finally { await source.close(); }
     }
-    const question: StoredQuestion = { id: randomUUID(), cardId: id, session: this.card(id)!.session || id, text: text.trim(), recommendation, context, askedAt: new Date(askedAt).toISOString(), ...(page ? { storedPage: true } : {}), ...(label ? { label } : {}), via: 'board' };
+    const question: StoredQuestion = { id: randomUUID(), cardId: id, session: this.card(id)!.session || id, text: text.trim(), recommendation, context, askedAt: new Date(askedAt).toISOString(), ...(page ? { storedPage: true } : {}), ...(label ? { label } : {}), ...(options.silent ? { notifyError: 'silent migration' } : {}), via: 'board' };
     if (page) {
       await mkdir(dirname(this.pagePath(question.id)), { recursive: true, mode: 0o700 });
-      await copyFile(page, this.pagePath(question.id));
-      if ((await stat(this.pagePath(question.id))).size > 5 * 1024 * 1024) { await unlink(this.pagePath(question.id)); throw new Error('invalid page'); }
+      await writeFile(this.pagePath(question.id), pageBody!, { flag: 'wx', mode: 0o600 });
     }
     this.store.questions[question.id] = question;
     await this.store.save(); await this.refresh();
@@ -778,6 +813,7 @@ export class BoardService {
     const text = value.trim(); const short = q.text.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 160);
     try {
       await this.deliverLine(q, `[OWNER] Sobre «${short}»: ${text}`, text);
+      this.notifyAborts.get(id)?.abort();
       q.closedAt = this.clock().toISOString(); q.closeReason = 'answered';
       if (q.externalId && !this.store.dismissed.includes(q.externalId)) this.store.dismissed.push(q.externalId);
       await this.store.recordAnswer(q.cardId || q.session, id, text);
@@ -801,6 +837,11 @@ export class BoardService {
   async closeQuestion(id: string, reason: unknown) {
     const q = this.store.questions[id]; if (!q || q.closedAt) throw new Error('question not found');
     if (typeof reason !== 'string' || !reason.trim() || reason.length > 10000) throw new Error('reason required');
+    if (q.externalId) {
+      if (!this.config.hooks?.answerExternalAsk) throw new Error('hook unavailable');
+      await runHook(this.config.hooks.answerExternalAsk, [q.externalId, '--close', reason.trim()], 20000);
+    }
+    this.notifyAborts.get(id)?.abort();
     q.closedAt = this.clock().toISOString(); q.closeReason = reason.trim();
     if (q.externalId && !this.store.dismissed.includes(q.externalId)) this.store.dismissed.push(q.externalId);
     await this.store.save(); await this.refresh(); return { ok: true };
@@ -809,7 +850,7 @@ export class BoardService {
     if (typeof value !== 'string' || !value.trim() || value.length > 10000) throw new Error('text required');
     const text = value.trim(); await this.messageToSession(id, `[OWNER] ${text}`);
     const card = this.store.cards[id] || this.card(id)!;
-    await this.store.set({ ...card, thread: [...(card.thread || []), { from: 'owner' as const, text, at: this.clock().toISOString() }].slice(-20), awaitingReply: true, replyWorkSeen: false, repliedAt: undefined });
+    await this.store.set({ ...card, thread: [...(card.thread || []), { from: 'owner' as const, text, at: this.clock().toISOString() }].slice(-20), awaitingReply: true, replyWorkSeen: false, replyBaselineHash: replyHash(card.lastSaid || ''), repliedAt: undefined });
     await this.refresh(); return this.card(id)!;
   }
   giveOptions(id: string) {
