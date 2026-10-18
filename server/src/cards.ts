@@ -194,8 +194,9 @@ export class BoardService {
     }
   }
   private questionsFor(id: string): StoredQuestion[] {
-    return Object.values(this.store.questions).filter(q => !q.closedAt && (q.cardId === id || q.cardId === null && this.resolveSession(q.session) === id)).sort((a, b) => Date.parse(a.askedAt) - Date.parse(b.askedAt)).reverse();
+    return Object.values(this.store.questions).filter(q => !q.closedAt && (q.cardId === id || q.cardId === null && this.cardForSession(this.resolveSession(q.session)) === id)).sort((a, b) => Date.parse(a.askedAt) - Date.parse(b.askedAt)).reverse();
   }
+  openQuestions(id: string) { return this.questionsFor(id).map(q => ({ id: q.id, askedAt: q.askedAt, text: q.text })); }
   private publicQuestion(q: StoredQuestion): Question {
     const url = this.questionUrl(q);
     const state = url ? q.storedPage ? 'tablero' as const : this.pagePattern().test(url) ? this.pageChecks.get(url)?.state || 'unknown' as const : 'unknown' as const : undefined;

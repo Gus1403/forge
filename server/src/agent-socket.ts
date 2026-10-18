@@ -43,7 +43,7 @@ async function runRoutine(board: BoardService, id: unknown, context: unknown) {
     return await board.routine('start', routine.id, undefined, undefined, undefined);
   } finally { active.delete(routine.id); }
 }
-export async function handleAgentRequest(board: BoardService, request: { cmd?: string; args?: Record<string, unknown>; session?: string; pane?: string }): Promise<{ ok: boolean; card?: import('./types.js').Card; state?: import('./types.js').State; cardId?: string; questionId?: string }> {
+export async function handleAgentRequest(board: BoardService, request: { cmd?: string; args?: Record<string, unknown>; session?: string; pane?: string }): Promise<{ ok: boolean; card?: import('./types.js').Card; state?: import('./types.js').State; cardId?: string; questionId?: string; questions?: { id: string; askedAt: string; text: string }[] }> {
   await board.refresh();
   const args = request.args || {};
   if (request.session && (args.card !== undefined || args.session !== undefined)) throw new Error('explicit card or session only outside tmux');
@@ -68,8 +68,10 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
     if (request.session && board.questionCardByNotice(args.questionId, args.notifyId) !== board.cardForSession(await sessionName(board, request.session, request.pane))) throw new Error('question belongs to another card');
     await board.answerByNotice(args.questionId, args.notifyId, args.text); return { ok: true };
   }
+  if (request.cmd === 'ask-mine' && args.card !== undefined) throw new Error('session required');
   const id = typeof args.card === 'string' ? args.card : board.cardForSession(await sessionName(board, args.session || request.session, request.pane));
   if (request.cmd === 'whoami') return { ok: true, cardId: id };
+  if (request.cmd === 'ask-mine') return { ok: true, questions: board.openQuestions(id) };
   const card = board.card(id) || (request.cmd === 'ask' && typeof args.card !== 'string' ? await board.attachSession(id) : null);
   if (!card) throw new Error('card not found');
   if (request.cmd === 'note') return { ok: true, card: await board.patch(id, { ...(args.work !== undefined ? { work: String(args.work) } : {}), ...(args.touches !== undefined ? { touches: String(args.touches).split(',').map(item => item.trim()).filter(Boolean) } : {}), ...(args.requestedBy !== undefined ? { requestedBy: String(args.requestedBy) } : {}) }) };
