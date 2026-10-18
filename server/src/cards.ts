@@ -346,7 +346,7 @@ export class BoardService {
       const read = await this.readScreen(card, pane, capturesRemaining > 0);
       // A working line left on screen by an agent that already exited is history, not work.
       const screen = { ...read, working: read.working && !!agent };
-      const workActive = !!agent && (screen.working || agent.state === 'busy' || agent.kind === 'codex' && await openCodexTurn(agent.pid) || await ownedLaneActive(agent.pid, allProcesses, checkedUnits));
+      const workActive = !!agent && (screen.working || agent.state === 'busy' || agent.kind === 'codex' && await openCodexTurn(agent.pid) || await ownedLaneActive(agent.pid, allProcesses, checkedUnits, this.config, agent.home));
       if (screen.captured) capturesRemaining--;
       card.summary = card.work ? '' : titleSummary(pane.title, pane.session) || this.paneHints.get(card.id)?.summary || '';
       card.contextPct = this.paneHints.get(card.id)?.contextPct ?? null;
@@ -407,6 +407,7 @@ export class BoardService {
       const { lastStartedAt: _lastStartedAt, ...publicSaved } = saved || {};
       const card: Card = { ...baseCard(id, 'routine', routinesBoard, routine.name), ...publicSaved, id, kind: 'routine', session: null, cadence: routine.cadence, dueAt: routine.dueAt, lastRunAt: saved?.lastRunAt || null, runningSince: saved?.runningSince || null, lastStatus: saved?.lastStatus || null, lastSummary: saved?.lastSummary || '' };
       const pane = routine.session ? active.find(item => item.session === routine.session) : undefined;
+      let routineWorkActive = false;
       if (pane) {
         const agent = detected.get(pane.pid);
         const sameIdentity = saved?.sessionId === pane.sessionId && saved?.sessionCreated === pane.sessionCreated;
@@ -427,6 +428,7 @@ export class BoardService {
         }
         card.summary = card.work ? '' : titleSummary(pane.title, pane.session) || hints?.summary || '';
         card.contextPct = hints?.contextPct ?? null;
+        routineWorkActive = !!agent && (agent.state === 'busy' || agent.kind === 'codex' && await openCodexTurn(agent.pid) || !!this.config.agents[agent.kind]?.workingPattern && screenWork(await paneText(this.config, pane.id).catch(() => ''), this.config.agents[agent.kind]?.workingPattern) || await ownedLaneActive(agent.pid, allProcesses, checkedUnits, this.config, agent.home));
         paneByCard.set(id, pane);
       } else {
         card.session = null; card.sessionId = undefined; card.sessionCreated = undefined;
@@ -447,7 +449,7 @@ export class BoardService {
         this.recordHistory(card, this.historyEntry(card, 'missed', card.needReason, '', now.toISOString()));
         routineChanged = true;
       }
-      this.placeCard(card, { running: !!pane, screenWorking: false, terminalWaiting: false, goneAt: null });
+      this.placeCard(card, { running: !!pane, screenWorking: false, workActive: routineWorkActive, terminalWaiting: false, goneAt: null });
       cards.push(card);
       if (!saved || routineChanged || pane && (saved.sessionId !== card.sessionId || saved.activityAt !== card.activityAt) || !pane && saved?.session) { this.store.cards[id] = mergePass(saved, { ...card, lastStartedAt: saved?.lastStartedAt } as StoredCard, this.store.cards[id]); dirty = true; }
     }
@@ -568,7 +570,7 @@ export class BoardService {
     const last = [card.workedAt ?? card.activityAt, card.delivery?.at, card.seenAt].filter((value): value is string => !!value).sort().at(-1);
     if (last && this.clock().getTime() - Date.parse(last) >= (this.config.autoCloseIdleDays ?? 7) * 86400000 && !this.questionsFor(card.id).some(q => !this.oldAsk({ since: q.askedAt }))) card.closedAt = this.clock().toISOString();
   }
-  private placeCard(card: Card, live: Pick<Facts, 'running' | 'screenWorking' | 'terminalWaiting' | 'goneAt' | 'goneNoticedAt'>) {
+  private placeCard(card: Card, live: Pick<Facts, 'running' | 'screenWorking' | 'terminalWaiting' | 'goneAt' | 'goneNoticedAt'> & { workActive?: boolean }) {
     const board = this.config.boards.find(item => item.id === card.board)!;
     card.questions = this.questionsFor(card.id).map(q => this.publicQuestion(q));
     card.questionsOpen = card.questions.filter(q => !q.old).length;
@@ -608,7 +610,7 @@ export class BoardService {
       const waitingSince = card.questions.filter(q => !q.old).at(-1)?.askedAt;
       items.push({ id: `c:${card.id}`, cardId: card.id, title: name(card), priority, why: old ? 'question' : card.why, line: old ? card.questions[0].text : card.line, questions: card.questions, thread: card.thread, awaitingReply: card.awaitingReply, since: old ? card.questions.at(-1)!.askedAt : waitingSince || card.since || card.updatedAt, ...(old ? { old: true } : {}), ...(card.questions[0]?.page?.state === 'expired' ? {} : card.why === 'finished' && card.delivery?.result ? { url: card.delivery.result } : card.questions[0]?.page?.url ? { url: card.questions[0].page.url } : card.kind === 'routine' && card.resultUrl ? { url: card.resultUrl } : {}) });
     }
-    for (const q of Object.values(this.store.questions)) if (!q.closedAt && !cards.some(card => card.id === q.cardId || card.id === this.resolveSession(q.session))) {
+    for (const q of Object.values(this.store.questions)) if (!q.closedAt && !cards.some(card => card.id === this.questionCard(q.id))) {
       const question = this.publicQuestion(q);
       items.push({ id: q.id, cardId: null, title: q.label || q.session, priority: 'decision', why: 'question', line: question.text, questions: [question], thread: [], awaitingReply: false, since: q.askedAt, ...(question.old ? { old: true } : {}), ...(question.page?.url ? { url: question.page.url } : {}) });
     }

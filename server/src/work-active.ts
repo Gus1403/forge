@@ -1,7 +1,9 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { open, readdir, readlink } from 'node:fs/promises';
+import { open, readdir, readFile, readlink } from 'node:fs/promises';
 import { processes, type Process } from './agents.js';
+import { transcriptLaunchedUnits } from './links.js';
+import type { Config } from './config.js';
 
 const execFileAsync = promisify(execFile);
 const statusLine = /^[ \t]*[✻✶✳✢·*]\s+[A-Z][A-Za-z-]*…\s+\(\d+[hms]\b/m;
@@ -9,20 +11,11 @@ const waitingLine = /^[ \t]*(?:[✻✶✳✢·*]\s+)?Waiting for \d+ background 
 
 // Only the bottom of the selected pane describes its current turn. Older output can contain the same words.
 export function screenWork(text: string, pattern?: string) {
-  const bottom = text.trimEnd().split('\n').slice(-18).join('\n');
+  const lines = text.trimEnd().split('\n');
+  let prompt = -1;
+  for (let i = lines.length - 1; i >= 0; i--) if (/^\s*(?:❯|›|>)\s*(?:$|[^>])/.test(lines[i])) { prompt = i; break; }
+  const bottom = lines.slice(Math.max(prompt, lines.length - 18)).join('\n');
   return statusLine.test(bottom) || waitingLine.test(bottom) || !!(pattern && new RegExp(pattern).test(bottom));
-}
-
-function descendants(root: number, all: Process[]) {
-  const children = new Map<number, Process[]>();
-  for (const proc of all) children.set(proc.ppid, [...(children.get(proc.ppid) || []), proc]);
-  const result: Process[] = []; const queue = [root]; const seen = new Set<number>();
-  while (queue.length) {
-    const pid = queue.shift()!; if (seen.has(pid)) continue; seen.add(pid);
-    const proc = all.find(p => p.pid === pid); if (proc) result.push(proc);
-    queue.push(...(children.get(pid) || []).map(p => p.pid));
-  }
-  return result;
 }
 
 // A rollout must still be held open by this very Codex process. Its last task event determines whether the turn ended.
@@ -68,22 +61,26 @@ export async function openCodexTurn(pid: number): Promise<boolean> {
 async function activeUnit(unit: string): Promise<boolean> {
   try {
     // The override lets isolated tests use a fake unit list without touching the real user manager.
-    const { stdout } = await execFileAsync(process.env.FORJA_SYSTEMCTL_BIN || 'systemctl', ['--user', 'show', `${unit}.service`, '-p', 'ActiveState', '-p', 'MainPID'], { timeout: 1200, maxBuffer: 4096 });
+    const { stdout } = await execFileAsync(process.env.FORJA_SYSTEMCTL_BIN || 'systemctl', ['--user', 'show', `${unit}.service`, '-p', 'ActiveState', '-p', 'MainPID', '-p', 'ControlGroup'], { timeout: 1200, maxBuffer: 4096 });
     const values = Object.fromEntries(stdout.trim().split('\n').map(line => line.split('=', 2)));
     const main = Number(values.MainPID);
-    return values.ActiveState === 'active' && main > 0 && (await processes([main])).some(proc => proc.comm === 'codex');
+    if (values.ActiveState !== 'active') return false;
+    const cgroup = values.ControlGroup;
+    let roots: number[] = [];
+    if (cgroup?.startsWith('/') && !cgroup.includes('..')) {
+      const raw = await readFile(`/sys/fs/cgroup${cgroup}/cgroup.procs`, 'utf8').catch(() => '');
+      roots = raw.split(/\s+/).map(Number).filter(pid => pid > 0);
+    }
+    if (main > 0) roots.push(main);
+    return roots.length > 0 && (await processes([...new Set(roots)])).some(proc => proc.comm === 'codex');
   } catch { return false; }
 }
 
-export async function ownedLaneActive(agentPid: number, all: Process[], checked = new Map<string, Promise<boolean>>()) {
-  for (const proc of descendants(agentPid, all).slice(1)) {
-    // A shell/Monitor must belong to this agent and name the exact unit it is waiting for.
-    if (!/(?:systemctl\s+--user\s+(?:is-active|show)|journalctl\s+--user\s+-u|\bMonitor\b)/.test(proc.args)) continue;
-    for (const match of proc.args.matchAll(/\bcx-[a-zA-Z0-9][a-zA-Z0-9_-]*/g)) {
-      const unit = match[0];
-      if (!checked.has(unit)) checked.set(unit, activeUnit(unit));
-      if (await checked.get(unit)) return true;
-    }
+export async function ownedLaneActive(agentPid: number, _all: Process[], checked = new Map<string, Promise<boolean>>(), config?: Config, home?: string | null) {
+  if (!config || !home) return false;
+  for (const unit of await transcriptLaunchedUnits(config, home, agentPid)) {
+    if (!checked.has(unit)) checked.set(unit, activeUnit(unit));
+    if (await checked.get(unit)) return true;
   }
   return false;
 }

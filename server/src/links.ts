@@ -10,6 +10,7 @@ const TRANSCRIPT_LIMIT = 2 * 1024 * 1024;
 const INDEX_TTL = 120000;
 const pathCache = new Map<string, { path: string; fingerprint: string }>();
 const projectIndexes = new Map<string, { at: number; paths: Map<string, string> }>();
+const launchCache = new Map<string, { fingerprint: string; units: string[] }>();
 export function addLink(card: Card, title: string, url: string, at: string) {
   card.links = [{ title: title.slice(0, 240), url, at }, ...(card.links || []).filter(link => link.url !== url)].slice(0, 30);
 }
@@ -111,6 +112,39 @@ async function transcriptHandle(config: Config, home: string, id: string) {
     } catch { await handle?.close(); pathCache.delete(key); projectIndexes.delete(home); }
   }
   return null;
+}
+// A detached lane has no durable parent PID. Only a tool call in this conversation can establish ownership.
+export async function transcriptLaunchedUnits(config: Config, home: string, pid: number): Promise<string[]> {
+  const id = await sessionId(config, home, pid);
+  if (!id) return [];
+  const transcript = await transcriptHandle(config, home, id);
+  if (!transcript) return [];
+  const key = `${home}\0${id}`;
+  try {
+    const details = await transcript.handle.stat();
+    const fingerprint = `${details.dev}:${details.ino}:${details.size}:${details.mtimeMs}`;
+    const cached = launchCache.get(key);
+    if (cached?.fingerprint === fingerprint) return cached.units;
+    const length = Math.min(transcript.size, TRANSCRIPT_LIMIT);
+    let raw = (await readBounded(transcript.handle, length, transcript.size - length)).toString('utf8');
+    if (transcript.size > length) raw = raw.slice(raw.indexOf('\n') + 1);
+    const units = new Set<string>();
+    for (const line of raw.split('\n')) {
+      let item: any; try { item = JSON.parse(line); } catch { continue; }
+      if (item?.type !== 'assistant' || !Array.isArray(item.message?.content)) continue;
+      for (const block of item.message.content) {
+        if (block?.type !== 'tool_use' || typeof block.input !== 'object' || !block.input) continue;
+        const command = typeof block.input.command === 'string' ? block.input.command : typeof block.input.cmd === 'string' ? block.input.cmd : '';
+        for (const run of command.matchAll(/(?:^|[;&|]\s*|\n\s*)systemd-run\s+([^;\n]*)/g)) {
+          for (const match of run[1].matchAll(/--unit(?:=|\s+)(cx-[A-Za-z0-9][A-Za-z0-9_-]*)(?=\s|["']|$)/g)) units.add(match[1]);
+        }
+      }
+    }
+    const result = [...units];
+    launchCache.set(key, { fingerprint, units: result });
+    return result;
+  } catch { return []; }
+  finally { await transcript.handle.close(); }
 }
 export async function scanTranscript(config: Config, home: string, pid: number): Promise<{ title: string; url: string }[]> { return (await transcriptFacts(config, home, pid)).links; }
 // One bounded read of the agent's transcript tail: its conversation id (to resume it later), the links and files it

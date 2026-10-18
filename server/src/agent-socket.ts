@@ -44,9 +44,14 @@ async function runRoutine(board: BoardService, id: unknown, context: unknown) {
   } finally { active.delete(routine.id); }
 }
 export async function handleAgentRequest(board: BoardService, request: { cmd?: string; args?: Record<string, unknown>; session?: string; pane?: string }): Promise<{ ok: boolean; card?: import('./types.js').Card; state?: import('./types.js').State; cardId?: string; questionId?: string; questions?: { id: string; askedAt: string; text: string }[] }> {
-  await board.refresh();
   const args = request.args || {};
   if (request.session && (args.card !== undefined || args.session !== undefined)) throw new Error('explicit card or session only outside tmux');
+  if (request.cmd === 'ask-mine') {
+    if (args.card !== undefined) throw new Error('session required');
+    const session = await sessionName(board, args.session || request.session, request.pane);
+    return { ok: true, questions: board.openQuestions(board.cardForSession(session)) };
+  }
+  await board.refresh();
   if (request.cmd === 'board') return { ok: true, state: board.state };
   if (request.cmd === 'routine') {
     let id = args.id;
@@ -68,10 +73,8 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
     if (request.session && board.questionCardByNotice(args.questionId, args.notifyId) !== board.cardForSession(await sessionName(board, request.session, request.pane))) throw new Error('question belongs to another card');
     await board.answerByNotice(args.questionId, args.notifyId, args.text); return { ok: true };
   }
-  if (request.cmd === 'ask-mine' && args.card !== undefined) throw new Error('session required');
   const id = typeof args.card === 'string' ? args.card : board.cardForSession(await sessionName(board, args.session || request.session, request.pane));
   if (request.cmd === 'whoami') return { ok: true, cardId: id };
-  if (request.cmd === 'ask-mine') return { ok: true, questions: board.openQuestions(id) };
   const moving = request.cmd === 'ask' && args.silent === true && args.legacyId !== undefined;
   const card = board.card(id) || (request.cmd === 'ask' && typeof args.card !== 'string' ? await board.attachSession(id).catch(error => { if (moving) return null; throw error; }) : null);
   if (!card && !moving) throw new Error('card not found');

@@ -48,7 +48,7 @@ socket.on('end', () => {
     if (cmd === 'ask') console.log(response.questionId);
     else if (cmd === 'ask-mine') {
       if (flags.json) console.log(JSON.stringify(response.questions));
-      else for (const question of response.questions) console.log([question.id, question.askedAt, question.text].join('\t'));
+      else for (const question of response.questions) console.log([question.id, question.askedAt, question.text.replace(/[\t\r\n\u2028\u2029]+/g, ' ')].join('\t'));
     }
     else if (cmd === 'whoami') console.log(response.cardId);
     else if (cmd === 'board') {
