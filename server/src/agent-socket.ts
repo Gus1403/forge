@@ -72,8 +72,9 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
   const id = typeof args.card === 'string' ? args.card : board.cardForSession(await sessionName(board, args.session || request.session, request.pane));
   if (request.cmd === 'whoami') return { ok: true, cardId: id };
   if (request.cmd === 'ask-mine') return { ok: true, questions: board.openQuestions(id) };
-  const card = board.card(id) || (request.cmd === 'ask' && typeof args.card !== 'string' ? await board.attachSession(id) : null);
-  if (!card) throw new Error('card not found');
+  const moving = request.cmd === 'ask' && args.silent === true && args.legacyId !== undefined;
+  const card = board.card(id) || (request.cmd === 'ask' && typeof args.card !== 'string' ? await board.attachSession(id).catch(error => { if (moving) return null; throw error; }) : null);
+  if (!card && !moving) throw new Error('card not found');
   if (request.cmd === 'note') return { ok: true, card: await board.patch(id, { ...(args.work !== undefined ? { work: String(args.work) } : {}), ...(args.touches !== undefined ? { touches: String(args.touches).split(',').map(item => item.trim()).filter(Boolean) } : {}), ...(args.requestedBy !== undefined ? { requestedBy: String(args.requestedBy) } : {}) }) };
   if (request.cmd === 'done') return { ok: true, card: await board.deliver(id, args.reason, args.result) };
   if (request.cmd === 'link') return { ok: true, card: await board.addCardLink(id, args.title, args.url) };
