@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { hostname } from 'node:os';
 import type { Config, BoardConfig } from './config.js';
 import { detectAgents, processes } from './agents.js';
+import { openCodexTurn, ownedLaneActive, screenWork } from './work-active.js';
 import { exactSessionTarget, panes, paneText, send, tmux } from './tmux.js';
 import type { Pane } from './tmux.js';
 import type { Card, Question, State, StoredCard, StoredQuestion, ThreadEntry } from './types.js';
@@ -72,7 +73,7 @@ function boardFor(config: Config, name: string, customers?: Set<string>): BoardC
 // The owner names a card by its customer, what the session works on, or its title (same rule as the web's cardName).
 const name = (card: Card) => (card.customer?.name || (card.kind === 'session' ? card.work || card.summary : '') || card.title).split('\n')[0].slice(0, 120);
 function baseCard(id: string, kind: Card['kind'], board: BoardConfig, title: string): Card {
-  return { id, kind, session: kind === 'session' ? id : null, board: board.id, column: column(board, 'rest'), title, work: '', touches: [], crosses: [], requestedBy: null, agent: null, model: null, account: null, agentState: null, need: null, needReason: '', questions: [], thread: [], awaitingReply: false, summary: '', contextPct: null, activityAt: null, size: null, updatedAt: iso(), delivery: null, closedAt: null, customer: null, links: [], turn: 'rest', dot: false, why: null, line: '', since: null, lastSaid: '', asleep: false, canWake: false, seenAt: null };
+  return { id, kind, session: kind === 'session' ? id : null, board: board.id, column: column(board, 'rest'), title, work: '', touches: [], crosses: [], requestedBy: null, agent: null, model: null, account: null, agentState: null, need: null, needReason: '', questions: [], questionsOpen: 0, thread: [], awaitingReply: false, summary: '', contextPct: null, activityAt: null, size: null, updatedAt: iso(), delivery: null, closedAt: null, customer: null, links: [], turn: 'rest', dot: false, why: null, line: '', since: null, lastSaid: '', asleep: false, canWake: false, seenAt: null };
 }
 // The persisted part of a card, compared to decide whether the store needs a write.
 const STORED = ['board', 'title', 'work', 'touches', 'requestedBy', 'delivery', 'closedAt', 'customer', 'links', 'workedAt', 'lastSaid', 'replyKey', 'seenAt', 'resumeId', 'resumeHome', 'resumeCwd', 'need', 'needReason', 'agent', 'model', 'account', 'sessionId', 'sessionCreated', 'createdBy', 'createdAt', 'thread', 'awaitingReply', 'replyWorkSeen', 'replyBaselineHash', 'replyBaselineKey', 'replyEchoText', 'repliedAt', 'givenTo'] as const;
@@ -291,7 +292,9 @@ export class BoardService {
     await this.pollDerived();
     await this.syncQuestions();
     const allPanes = await panes(this.config);
-    const detected = await detectAgents(this.config, allPanes.map(p => ({ pid: p.pid, command: p.command })), await processes());
+    const allProcesses = await processes(allPanes.map(pane => pane.pid));
+    const detected = await detectAgents(this.config, allPanes.map(p => ({ pid: p.pid, command: p.command, session: p.session, id: p.id })), allProcesses);
+    const checkedUnits = new Map<string, Promise<boolean>>();
     const active = [...new Set(allPanes.map(pane => pane.session))].map(session => allPanes.find(pane => pane.session === session && pane.windowActive && pane.paneActive) || allPanes.find(pane => pane.session === session && pane.windowActive) || allPanes.find(pane => pane.session === session)!);
     this.livePanes = new Map(active.map(pane => [pane.session, pane]));
     const cards: Card[] = []; const others: { session: string }[] = [];
@@ -343,12 +346,13 @@ export class BoardService {
       const read = await this.readScreen(card, pane, capturesRemaining > 0);
       // A working line left on screen by an agent that already exited is history, not work.
       const screen = { ...read, working: read.working && !!agent };
+      const workActive = !!agent && (screen.working || agent.state === 'busy' || agent.kind === 'codex' && await openCodexTurn(agent.pid) || await ownedLaneActive(agent.pid, allProcesses, checkedUnits));
       if (screen.captured) capturesRemaining--;
       card.summary = card.work ? '' : titleSummary(pane.title, pane.session) || this.paneHints.get(card.id)?.summary || '';
       card.contextPct = this.paneHints.get(card.id)?.contextPct ?? null;
       // The pass that sees a session stop reads its transcript at once: the card must say where it just ended.
-      const justStopped = !screen.working && saved?.turn === 'working';
-      if (agent?.home && (justStopped || card.awaitingReply && !screen.working || this.clock().getTime() - (this.linkAt.get(card.id) || -Infinity) >= 120000)) {
+      const justStopped = !workActive && saved?.turn === 'working';
+      if (agent?.home && (justStopped || card.awaitingReply && !workActive || this.clock().getTime() - (this.linkAt.get(card.id) || -Infinity) >= 120000)) {
         this.linkAt.set(card.id, this.clock().getTime());
         const facts = await transcriptFacts(this.config, agent.home, agent.pid);
         for (const link of facts.links) if (!card.links.some(saved => saved.url === link.url)) addLink(card, link.title, link.url, this.clock().toISOString());
@@ -360,8 +364,8 @@ export class BoardService {
       // Pane activity is the measured work time. Refreshing the same screen must not count as activity after a close.
       // Only seen work counts as work; the pane's activity alone (a status line redraw) does not.
       // The last moment the working line was on screen: a long silent tool call is still work (and still advances it).
-      card.workedAt = screen.working ? this.clock().toISOString() : saved?.workedAt ?? null;
-      this.observeReply(card, screen.working, saved?.lastSaid);
+      card.workedAt = workActive ? this.clock().toISOString() : saved?.workedAt ?? null;
+      this.observeReply(card, workActive, saved?.lastSaid);
       this.deriveCustomer(card);
       this.archive(card);
       // The program exited but its tmux pane stays (a shell prompt): it is closed, with its last sentence.
@@ -382,7 +386,7 @@ export class BoardService {
           if (last.lastText) { card.lastSaid = last.lastText; this.resume.set(card.id, { id, home, cwd: pane.path }); break; }
         }
       }
-      const live = { running: !agentGone, goneNoticedAt: goneSince, screenWorking: screen.working, terminalWaiting: agent?.state === 'waiting', goneAt: agentGone ? [card.workedAt || card.activityAt, goneSince!].filter((value): value is string => !!value).sort()[0] : null };
+      const live = { running: !agentGone, goneNoticedAt: goneSince, screenWorking: screen.working, workActive, terminalWaiting: agent?.state === 'waiting', goneAt: agentGone ? [card.workedAt || card.activityAt, goneSince!].filter((value): value is string => !!value).sort()[0] : null };
       const threadHistory = card.thread;
       this.placeCard(card, live);
       const resume = this.resume.get(card.id);
@@ -499,7 +503,6 @@ export class BoardService {
     const agent = card.agent ? this.config.agents[card.agent] : undefined;
     const hints = this.paneHints.get(card.id);
     const periodic = mayCapture && (!hints || Date.now() - hints.at >= 60000);
-    // Without a working line to look for there is no seen work: pane activity alone never counts (ref-api rule 1).
     if (!agent?.workingPattern) {
       if (periodic) await this.capture(card, pane);
       return { working: false, captured: periodic };
@@ -508,7 +511,7 @@ export class BoardService {
     const seen = this.screenSeen.get(card.id);
     if (seen && seen.activity === pane.activity && seen.at >= (pane.activity + 1) * 1000 && !periodic && !card.awaitingReply) return { working: seen.working, captured: false };
     const text = await this.capture(card, pane);
-    const working = new RegExp(agent.workingPattern).test(text);
+    const working = screenWork(text, agent?.workingPattern);
     this.screenSeen.set(card.id, { activity: pane.activity, at: Date.now(), working });
     return { working, captured: periodic };
   }
@@ -518,7 +521,7 @@ export class BoardService {
       const screenText = text.replace(/\s+$/, '');
       if (screenText !== this.screens.get(card.id)?.text) this.screenVersion.set(card.id, (this.screenVersion.get(card.id) || 0) + 1);
       const hints = paneHints(text, card.agent);
-      const working = !!(card.agent && this.config.agents[card.agent]?.workingPattern && new RegExp(this.config.agents[card.agent].workingPattern!).test(text));
+      const working = !!card.agent && screenWork(text, this.config.agents[card.agent]?.workingPattern);
       this.paneHints.set(card.id, { at: Date.now(), ...hints, saidKey: hints.saidKey && !working ? `${hints.saidKey}:${this.screenVersion.get(card.id)}` : undefined });
       this.screens.set(card.id, { text: screenText, at: this.clock().toISOString() });
       return text;
@@ -568,6 +571,7 @@ export class BoardService {
   private placeCard(card: Card, live: Pick<Facts, 'running' | 'screenWorking' | 'terminalWaiting' | 'goneAt' | 'goneNoticedAt'>) {
     const board = this.config.boards.find(item => item.id === card.board)!;
     card.questions = this.questionsFor(card.id).map(q => this.publicQuestion(q));
+    card.questionsOpen = card.questions.filter(q => !q.old).length;
     const fresh = card.questions.find(q => !q.old);
     const question = fresh ? { text: fresh.text, at: fresh.askedAt } : null;
     const oldest = card.questions.length ? card.questions.at(-1)!.askedAt : undefined;
@@ -599,7 +603,7 @@ export class BoardService {
     for (const card of cards) {
       // After the owner writes, the row stays (it reads "Pensando…") until the session answers.
       const old = !card.dot && !card.awaitingReply && card.questions.length > 0 && card.questions.every(q => q.old);
-      if (!card.dot && !old && !card.awaitingReply) continue;
+      if (!card.dot && !old && !card.awaitingReply && !card.questionsOpen) continue;
       const priority = this.config.boards.find(board => board.id === card.board)?.customers && (card.why === 'customer' || card.questions.some(q => !q.old)) ? 'customer' : card.questions.some(q => !q.old) || card.why === 'replied' || card.awaitingReply ? 'decision' : 'notice';
       const waitingSince = card.questions.filter(q => !q.old).at(-1)?.askedAt;
       items.push({ id: `c:${card.id}`, cardId: card.id, title: name(card), priority, why: old ? 'question' : card.why, line: old ? card.questions[0].text : card.line, questions: card.questions, thread: card.thread, awaitingReply: card.awaitingReply, since: old ? card.questions.at(-1)!.askedAt : waitingSince || card.since || card.updatedAt, ...(old ? { old: true } : {}), ...(card.questions[0]?.page?.state === 'expired' ? {} : card.why === 'finished' && card.delivery?.result ? { url: card.delivery.result } : card.questions[0]?.page?.url ? { url: card.questions[0].page.url } : card.kind === 'routine' && card.resultUrl ? { url: card.resultUrl } : {}) });
@@ -622,16 +626,15 @@ export class BoardService {
       const pane = this.pane(card.id); const agent = card.agent ? this.config.agents[card.agent] : undefined;
       if (!pane || !agent?.workingPattern) continue;
       let text = ''; try { text = await paneText(this.config, pane.id); } catch { continue; }
-      const working = new RegExp(agent.workingPattern).test(text);
+      const working = screenWork(text, agent.workingPattern);
       const worked = card.workedAt ?? card.activityAt; const still = worked ? now - Date.parse(worked) : Infinity;
-      // An open question wins over work by rule: that card is the owner's turn even while its session works.
-      if (working && card.turn !== 'working' && card.why !== 'question') found.push({ cardId: card.id, expected: 'working', actual: card.turn, detail: 'the screen shows the agent working' });
-      if (!working && card.turn === 'working' && still > 60000) found.push({ cardId: card.id, expected: 'you or rest', actual: 'working', detail: `the screen has been still for ${Math.round(still / 60000)} min` });
+      if (working && card.turn !== 'working') found.push({ cardId: card.id, expected: 'working', actual: card.turn, detail: 'the screen shows the agent working' });
+      if (!working && card.turn === 'working' && still > 60000 && !(card.agent === 'claude' && card.agentState === 'busy')) found.push({ cardId: card.id, expected: 'you or rest', actual: 'working', detail: `the screen has been still for ${Math.round(still / 60000)} min` });
     }
     for (const q of Object.values(this.store.questions)) {
       if (q.closedAt || this.oldAsk({ since: q.askedAt })) continue;
       const card = this.state.cards.find(item => item.id === q.cardId || item.id === this.resolveSession(q.session));
-      if (card && !card.dot) found.push({ cardId: card.id, expected: 'dot', actual: 'no dot', detail: `pending question ${q.id}` });
+      if (card && !card.dot && card.turn !== 'working') found.push({ cardId: card.id, expected: 'dot', actual: 'no dot', detail: `pending question ${q.id}` });
     }
     for (const session of this.customerMembers) {
       if (this.hiddenSessions.has(session) || this.config.routines?.some(routine => routine.session === session)) continue;

@@ -251,13 +251,15 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
     for (const [res, client] of clients) if (stable !== client.stable) { client.stable = stable; res.write(`event: state\ndata: ${JSON.stringify(state)}\n\n`); }
   });
   let polling = false;
+  let lastPoll = 0;
   const poll = setInterval(async () => {
-    if (polling) return;
+    if (polling || !clients.size && Date.now() - lastPoll < 5000) return;
     polling = true;
+    lastPoll = Date.now();
     try { await board.refresh(); }
     catch { console.error('board refresh failed'); }
     finally { polling = false; }
-  }, 5000);
+  }, 500);
   const questions = setInterval(() => { void board.pollQuestions(); }, 30000);
   const runAudit = () => { void board.audit().catch(() => console.error('audit failed')); };
   const firstAudit = setTimeout(runAudit, 60000);

@@ -11,6 +11,8 @@ export interface Facts {
   terminalWaiting: boolean;
   // The pane shows the agent working right now.
   screenWorking: boolean;
+  // Current main turn, validated busy agent, or proven owned bounded work.
+  workActive?: boolean;
   // The last moment the board saw the session working (or its pane's last activity when it never saw it work).
   workedAt: string | null;
   // The board saw the screen working (workedAt is that moment), not just the pane's first or last activity.
@@ -49,6 +51,7 @@ export function place(kind: Card['kind'], board: BoardConfig, f: Facts): Placeme
 
   if (kind === 'routine' && f.routine) {
     const r = f.routine;
+    if (f.question && f.running && f.workActive) return working(null, r.summary, f.workedAt);
     if (f.question) return you('question', f.question.text, f.question.at, true);
     if (r.running) return working(null, r.summary, r.at);
     if (r.today && r.status === 'needs') return you('question', r.summary, r.at, true);
@@ -58,13 +61,14 @@ export function place(kind: Card['kind'], board: BoardConfig, f: Facts): Placeme
   }
 
   if (board.customers) {
+    if (f.question && f.running && f.workActive) return working(null, '', f.workedAt);
     if (f.question) return you('question', f.question.text, f.question.at, true);
     const c = f.customer;
     // Waiting needs a recent unanswered message (the hook gives waitingSince only within its window).
     const waiting = c?.lastFrom === 'customer' ? c.waitingSince || null : null;
     // Waiting means nobody acted on it: a session that worked after the message read it and chose ("Gracias" needs no reply).
     if (waiting && f.now - Date.parse(waiting) >= REPLY_AFTER && (!f.workedAt || Date.parse(f.workedAt) < Date.parse(waiting))) return you('customer', c!.lastText, waiting, true);
-    if (f.running && f.screenWorking) return working(null, c?.lastText || '', f.workedAt);
+    if (f.running && (f.workActive || f.screenWorking)) return working(null, c?.lastText || '', f.workedAt);
     const last = c?.lastAt || f.workedAt;
     if (!last || f.now - Date.parse(last) >= DORMANT_AFTER) return rest(null, c?.lastText || '', last, 'archived');
     return rest(null, c?.lastText || '', last);
@@ -72,11 +76,11 @@ export function place(kind: Card['kind'], board: BoardConfig, f: Facts): Placeme
 
   // Programs.
   if (f.archived && !f.question) return rest('closed', f.lastSaid, f.goneAt || f.workedAt, 'archived');
+  if (f.question && f.running && f.workActive) return working(null, '', f.workedAt);
   if (f.question) return you('question', f.question.text, f.question.at, true);
   if (f.running && f.terminalWaiting) return you('question', f.lastSaid, f.workedAt, true);
-  // Like a chat: it spins only while the working line is on its screen, and it is the owner's turn the moment it goes
-  // (no grace period, and a task left running in the background is not the session working).
-  if (f.running && f.screenWorking) return working(null, '', f.workedAt);
+  // Current work wins over completed output; the owner's turn begins as soon as all supported work signals end.
+  if (f.running && (f.workActive || f.screenWorking)) return working(null, '', f.workedAt);
   if (f.delivery && (!f.workedAt || Date.parse(f.delivery.at) >= Date.parse(f.workedAt))) return settle(you('finished', f.delivery.reason, f.delivery.at));
   if (!f.running) return settle(you('closed', f.lastSaid, f.goneAt || f.workedAt, false, f.goneNoticedAt || f.goneAt || f.workedAt));
   // The dot needs work the owner has not seen. A session never seen working has only its pane's activity, which a

@@ -1,16 +1,38 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFile } from 'node:fs/promises';
-import { basename } from 'node:path';
+import { basename, join } from 'node:path';
 import type { Config } from './config.js';
 import type { AgentState } from './types.js';
 const execFileAsync = promisify(execFile);
 
-interface Process { pid: number; ppid: number; comm: string; args: string }
+export interface Process { pid: number; ppid: number; comm: string; args: string }
 export interface Detected { kind: string; pid: number; args: string; home: string | null; model: string | null; account: string | null; state: AgentState }
-const claudeCache = new Map<string, { at: number; byPid: Map<number, AgentState> }>();
 
-export async function processes(): Promise<Process[]> {
+export async function processes(roots?: number[]): Promise<Process[]> {
+  if (roots) {
+    const found: Process[] = [];
+    const seen = new Set<number>();
+    let pending = roots;
+    while (pending.length) {
+      const batch = [...new Set(pending.filter(pid => pid > 0 && !seen.has(pid)))];
+      pending = [];
+      for (const pid of batch) seen.add(pid);
+      const rows = await Promise.all(batch.map(async pid => {
+        try {
+          const [stat, command, children] = await Promise.all([
+            readFile(`/proc/${pid}/stat`, 'utf8'), readFile(`/proc/${pid}/cmdline`), readFile(`/proc/${pid}/task/${pid}/children`, 'utf8'),
+          ]);
+          const end = stat.lastIndexOf(')');
+          const fields = stat.slice(end + 2).split(' ');
+          return { proc: { pid, ppid: Number(fields[1]), comm: stat.slice(stat.indexOf('(') + 1, end), args: command.toString().replaceAll('\0', ' ').trim() } as Process,
+            children: children.trim().split(/\s+/).map(Number).filter(Boolean) };
+        } catch { return null; }
+      }));
+      for (const row of rows) if (row) { found.push(row.proc); pending.push(...row.children); }
+    }
+    return found;
+  }
   const { stdout } = await execFileAsync('ps', ['-eo', 'pid=,ppid=,comm=,args='], { timeout: 5000, maxBuffer: 8 * 1024 * 1024 });
   return stdout.split('\n').flatMap(line => {
     const match = line.match(/^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/);
@@ -35,25 +57,25 @@ export function accountLabel(home: string | null) {
   return match ? `cuenta ${Number(match[1])}` : 'principal';
 }
 function modelFromArgs(args: string) { return args.match(/(?:^|\s)(?:--model|-m)(?:=|\s+)([^\s]+)/)?.[1] || null; }
-async function claudeStates(home: string): Promise<Map<number, AgentState>> {
-  const cached = claudeCache.get(home);
-  if (cached && Date.now() - cached.at < 10000) return cached.byPid;
-  const byPid = new Map<number, AgentState>();
+export async function procStart(pid: number): Promise<string | null> {
   try {
-    const { stdout } = await execFileAsync('claude', ['agents', '--json'], { env: { ...process.env, CLAUDE_CONFIG_DIR: home }, timeout: 8000, maxBuffer: 1024 * 1024 });
-    const parsed = JSON.parse(stdout);
-    const agents = Array.isArray(parsed) ? parsed : Array.isArray(parsed.agents) ? parsed.agents : [];
-    for (const agent of agents) {
-      const pid = Number(agent.pid);
-      const raw = String(agent.state || agent.status || '').toLowerCase();
-      const state: AgentState = raw.includes('wait') || raw.includes('ask') ? 'waiting' : raw.includes('busy') || raw.includes('work') ? 'busy' : raw.includes('idle') ? 'idle' : null;
-      if (pid && state) byPid.set(pid, state);
-    }
-  } catch { /* Unknown state is normal when the command is unavailable. */ }
-  claudeCache.set(home, { at: Date.now(), byPid });
-  return byPid;
+    const raw = await readFile(`/proc/${pid}/stat`, 'utf8');
+    return raw.slice(raw.lastIndexOf(')') + 2).split(' ')[19] || null;
+  } catch { return null; }
 }
-export async function detectAgents(config: Config, paneRoots: { pid: number; command: string }[], all: Process[]): Promise<Map<number, Detected>> {
+export async function claudeRegistry(home: string, pid: number, pane: { session?: string; id?: string }): Promise<AgentState> {
+  try {
+    const raw = await readFile(join(home, 'sessions', `${pid}.json`), 'utf8');
+    if (raw.length > 65536) return null;
+    const entry = JSON.parse(raw);
+    if (Number(entry.pid) !== pid || String(entry.procStart) !== await procStart(pid)) return null;
+    if (pane.session && !String(entry.tmux || '').startsWith(`${pane.session}:`)) return null;
+    if (pane.id && !String(entry.tmux || '').endsWith(`.${pane.id}`)) return null;
+    const status = String(entry.status || '').toLowerCase();
+    return status === 'busy' ? 'busy' : status === 'waiting' ? 'waiting' : status === 'idle' || status === 'shell' ? 'idle' : null;
+  } catch { return null; }
+}
+export async function detectAgents(config: Config, paneRoots: { pid: number; command: string; session?: string; id?: string }[], all: Process[]): Promise<Map<number, Detected>> {
   const children = new Map<number, Process[]>();
   const byPid = new Map(all.map(proc => [proc.pid, proc]));
   for (const proc of all) { const list = children.get(proc.ppid) || []; list.push(proc); children.set(proc.ppid, list); }
@@ -63,7 +85,7 @@ export async function detectAgents(config: Config, paneRoots: { pid: number; com
     while (queue.length) {
       const pid = queue.shift()!; if (seen.has(pid)) continue; seen.add(pid);
       const proc = byPid.get(pid);
-      if (proc) for (const [kind, agent] of Object.entries(config.agents)) if (isAgent(proc, agent.process)) { detected = { proc, kind }; break; }
+      if (proc && !detected) for (const [kind, agent] of Object.entries(config.agents)) if (isAgent(proc, agent.process)) { detected = { proc, kind }; break; }
       queue.push(...(children.get(pid) || []).map(item => item.pid));
     }
     if (!detected) {
@@ -73,7 +95,7 @@ export async function detectAgents(config: Config, paneRoots: { pid: number; com
     if (!detected) continue;
     const { proc, kind } = detected;
     const home = await agentHome(proc.pid, config.agents[kind].homeEnv);
-    const state = kind === 'claude' && home ? (await claudeStates(home)).get(proc.pid) || null : null;
+    const state = kind === 'claude' && home ? await claudeRegistry(home, proc.pid, root) : null;
     found.set(root.pid, { kind, pid: proc.pid, args: proc.args, home, model: modelFromArgs(proc.args), account: accountLabel(home), state });
   }
   return found;
