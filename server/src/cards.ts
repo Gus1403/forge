@@ -811,7 +811,9 @@ export class BoardService {
   // their original time, send no WhatsApp notice (the owner already got one when they were asked), keep that notice's
   // id so a reply quoting it closes the moved question, and make a rerun return the question already moved.
   async ask(id: string, text: string, recommendation?: string, context?: string, page?: string, label?: string, options: { askedAt?: string; silent?: boolean; notifyId?: unknown; legacyId?: unknown } = {}) {
-    if (!this.card(id)) throw new Error('card not found');
+    // A moved legacy ask (legacyId) may belong to a session that is asleep or gone: it is kept like an imported ask, by
+    // session name and without a card, until the session has one.
+    if (!this.card(id) && options.legacyId === undefined) throw new Error('card not found');
     for (const field of ['notifyId', 'legacyId'] as const) {
       const value = options[field];
       if (value === undefined) continue;
@@ -837,7 +839,7 @@ export class BoardService {
         if (pageBody.length > 5 * 1024 * 1024) throw new Error('invalid page');
       } finally { await source.close(); }
     }
-    const question: StoredQuestion = { id: randomUUID(), cardId: id, session: this.card(id)!.session || id, text: text.trim(), recommendation, context, askedAt: new Date(askedAt).toISOString(), ...(page ? { storedPage: true } : {}), ...(label ? { label } : {}), ...(options.silent ? { notifyError: 'silent migration' } : {}), ...(typeof options.notifyId === 'string' ? { notifyId: options.notifyId } : {}), ...(legacyId ? { legacyId } : {}), via: 'board' };
+    const question: StoredQuestion = { id: randomUUID(), cardId: this.card(id) ? id : null, session: this.card(id)?.session || id, text: text.trim(), recommendation, context, askedAt: new Date(askedAt).toISOString(), ...(page ? { storedPage: true } : {}), ...(label ? { label } : {}), ...(options.silent ? { notifyError: 'silent migration' } : {}), ...(typeof options.notifyId === 'string' ? { notifyId: options.notifyId } : {}), ...(legacyId ? { legacyId } : {}), via: 'board' };
     // reading a page awaited: a concurrent rerun with the same legacyId may have landed meanwhile
     const landed = legacyId === undefined ? undefined : Object.values(this.store.questions).find(q => q.legacyId === legacyId);
     if (landed) return this.publicQuestion(landed);
