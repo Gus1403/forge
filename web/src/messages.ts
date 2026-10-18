@@ -26,6 +26,7 @@ export const m = {
     note: 'Nueva nota',
   },
   signal: { working: 'Trabajando', dot: 'Te toca', asleep: 'Dormida' },
+  questionsOpen: (n: number) => (n === 1 ? '1 pregunta para ti' : `${n} preguntas para ti`),
   noteFrom: (who: string) => `De ${who}`,
   noteFromOwner: 'Anotada por ti',
   archived: (n: number) => `Archivadas (${n})`,

@@ -73,6 +73,8 @@ export interface Card {
   needReason: string;
   /** Iteration 8: all open questions of the card, newest first (replaces `question`). */
   questions: Question[];
+  /** Open questions of a card that is working: it stays in Trabajando and says "1 pregunta para ti". */
+  questionsOpen?: number;
   /** Iteration 8: the last 3 messages since the oldest open question (or the last 3 overall). */
   thread: ThreadEntry[];
   /** Iteration 8: the owner wrote and the session has not answered yet ("Pensando…"). */
