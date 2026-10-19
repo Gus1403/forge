@@ -128,15 +128,25 @@ export async function transcriptLaunchedUnits(config: Config, home: string, pid:
     const length = Math.min(transcript.size, TRANSCRIPT_LIMIT);
     let raw = (await readBounded(transcript.handle, length, transcript.size - length)).toString('utf8');
     if (transcript.size > length) raw = raw.slice(raw.indexOf('\n') + 1);
+    // A unit is this session's only when one of its own commands launched it (systemd-run outside any here-document)
+    // AND that same call's result says systemd started it ("Running as unit: cx-….service"): text that merely names a
+    // unit, a here-document, or a launch that failed is not ownership.
     const units = new Set<string>();
+    const attempted = new Map<string, string[]>();
     for (const line of raw.split('\n')) {
       let item: any; try { item = JSON.parse(line); } catch { continue; }
-      if (item?.type !== 'assistant' || !Array.isArray(item.message?.content)) continue;
+      if (!Array.isArray(item?.message?.content)) continue;
       for (const block of item.message.content) {
-        if (block?.type !== 'tool_use' || typeof block.input !== 'object' || !block.input) continue;
-        const command = typeof block.input.command === 'string' ? block.input.command : typeof block.input.cmd === 'string' ? block.input.cmd : '';
-        for (const run of command.matchAll(/(?:^|[;&|]\s*|\n\s*)systemd-run\s+([^;\n]*)/g)) {
-          for (const match of run[1].matchAll(/--unit(?:=|\s+)(cx-[A-Za-z0-9][A-Za-z0-9_-]*)(?=\s|["']|$)/g)) units.add(match[1]);
+        if (item.type === 'assistant' && block?.type === 'tool_use' && typeof block.input === 'object' && block.input) {
+          const command = withoutHeredocs(typeof block.input.command === 'string' ? block.input.command : typeof block.input.cmd === 'string' ? block.input.cmd : '');
+          const named: string[] = [];
+          for (const run of command.matchAll(/(?:^|[;&|]\s*|\n\s*)systemd-run\s+([^;\n]*)/g)) {
+            for (const match of run[1].matchAll(/--unit(?:=|\s+)(cx-[A-Za-z0-9][A-Za-z0-9_-]*)(?=\s|["']|$)/g)) named.push(match[1]);
+          }
+          if (named.length && typeof block.id === 'string') attempted.set(block.id, named);
+        } else if (item.type === 'user' && block?.type === 'tool_result' && attempted.has(block.tool_use_id)) {
+          const text = typeof block.content === 'string' ? block.content : Array.isArray(block.content) ? block.content.map((part: any) => typeof part?.text === 'string' ? part.text : '').join('\n') : '';
+          for (const unit of attempted.get(block.tool_use_id)!) if (text.includes(`Running as unit: ${unit}.service`)) units.add(unit);
         }
       }
     }
@@ -145,6 +155,10 @@ export async function transcriptLaunchedUnits(config: Config, home: string, pid:
     return result;
   } catch { return []; }
   finally { await transcript.handle.close(); }
+}
+// Shell here-document bodies are data, not commands: drop them before looking for a launch.
+function withoutHeredocs(command: string) {
+  return command.replace(/<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n[\s\S]*?\n\s*\2[ \t]*(?=\n|$)/g, '');
 }
 export async function scanTranscript(config: Config, home: string, pid: number): Promise<{ title: string; url: string }[]> { return (await transcriptFacts(config, home, pid)).links; }
 // One bounded read of the agent's transcript tail: its conversation id (to resume it later), the links and files it
