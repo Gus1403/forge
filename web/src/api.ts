@@ -112,6 +112,9 @@ export const api = {
   /** Saves the file next to the session and types its path into the pane (no Enter). */
   upload: (id: string, file: File) =>
     request<{ path: string }>('POST', `${card(id)}/upload`, undefined, { blob: file, headers: { 'X-Filename': encodeURIComponent(file.name || 'archivo') } }),
+  /** Iteration 9: saves the file without typing anything; its `uploadId` goes with the text in one guarded `/send`. */
+  uploadOnly: (id: string, file: File) =>
+    request<{ path: string; uploadId: string; composed: false }>('POST', `${card(id)}/upload`, undefined, { blob: file, headers: { 'X-Filename': encodeURIComponent(file.name || 'archivo'), 'X-Compose-Only': '1' } }),
   /** Iteration 8: writes to the session without closing any question; the card shows "Pensando…" until it answers. */
   message: (id: string, text: string) => request<unknown>('POST', `${card(id)}/message`, { text }),
   /** "Ya no aplica": closes a question without sending anything to the session. */
@@ -136,6 +139,9 @@ export const api = {
   pushTest: () => request<void>('POST', '/api/push/test', {}),
   /** Types the text into the pane as if typed there, then Enter (bracketed paste through the server's pane queue). */
   send: (id: string, text: string) => request<{ ok: true }>('POST', `${card(id)}/send`, { text }),
+  /** Iteration 9, the composer: the uploads' paths, the text and Enter in one step, refused (409) while the pane shows a
+   * dialog (Enter would pick one of its options). */
+  compose: (id: string, text: string, uploadIds: string[]) => request<{ ok: true }>('POST', `${card(id)}/send`, { text, ...(uploadIds.length ? { uploadIds } : {}), requireComposer: true }),
   /** Iteration 9: the card's own Conversación switch (owner only; 409 while the server's general switch is off). */
   setConversation: (id: string, on: boolean) => request<Card>('POST', `${card(id)}/conversation`, { on }),
   /** Iteration 9: one page of the conversation, newest first page when `before` is empty (docs/ref-api.md). */
@@ -143,7 +149,7 @@ export const api = {
     request<ConversationPage>('GET', `${card(id)}/conversation?limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ''}`, undefined, undefined, signal),
   // Parity contract (parity/report.md §3): what the terminal shows around the conversation.
   conversationStatus: (id: string, signal?: AbortSignal) => request<ConversationStatus>('GET', `${card(id)}/conversation/status`, undefined, undefined, signal),
-  conversationTasks: (id: string, signal?: AbortSignal) => request<TasksPayload>('GET', `${card(id)}/conversation/tasks`, undefined, undefined, signal),
+  conversationTasks: (id: string, signal?: AbortSignal, page = 0) => request<TasksPayload>('GET', `${card(id)}/conversation/tasks${page ? `?page=${page}` : ''}`, undefined, undefined, signal),
   conversationTask: (id: string, taskId: string, after: string | null, signal?: AbortSignal) =>
     request<TaskChunk>('GET', `${card(id)}/conversation/tasks/${encodeURIComponent(taskId)}?limitBytes=32768${after ? `&after=${encodeURIComponent(after)}` : ''}`, undefined, undefined, signal),
   expand: (id: string, eventId: string) => request<Expanded>('GET', `${card(id)}/conversation/${encodeURIComponent(eventId)}/expand`),
@@ -204,6 +210,8 @@ export interface ConversationHandlers {
   /** The server answered: from then on nothing written is missed, so the caller reads the newest page after it. */
   open: () => void;
   frame: (frame: ConversationFrame) => void;
+  /** `conversation-reset`: what is on screen no longer matches (another transcript, or a cursor out of the window). */
+  reset?: () => void;
   status?: (status: ConversationStatus) => void;
   tasks?: (tasks: TasksPayload) => void;
   task?: (chunk: TaskChunk) => void;
@@ -225,6 +233,7 @@ export async function conversationEvents(cardId: string, signal: AbortSignal, on
     const value = JSON.parse(data) as { cardId?: string };
     if (value.cardId !== undefined && value.cardId !== cardId) return;
     if (event === 'conversation') on.frame(value as ConversationFrame);
+    else if (event === 'conversation-reset') on.reset?.();
     else if (event === 'conversation-status') on.status?.(value as ConversationStatus);
     else if (event === 'conversation-tasks') on.tasks?.(value as TasksPayload);
     else if (event === 'conversation-task') on.task?.(value as TaskChunk);

@@ -19,8 +19,11 @@ export interface Feed {
   phase: FeedStatus;
   /** Parity contract: what the terminal shows around the conversation; null until (or unless) the server says. */
   status: ConversationStatus | null;
-  /** Background shells, monitors and agents; null when the server does not list them. */
+  /** Background shells, monitors and agents (every running one, then the newest finished page); null when the server
+   * does not list them. */
   tasks: Task[] | null;
+  /** The next page of finished tasks, or null. */
+  tasksNext: number | null;
   /** A watched task's output pushed by the stream (the drawer also reads it by page). */
   onTask: (fn: ((chunk: TaskChunk) => void) | null) => void;
   /** The task whose detail is open: the stream is reopened with it so its chunks are pushed (`&task=`). */
@@ -91,6 +94,7 @@ export function useConversationFeed(cardId: string): Feed {
   const [phase, setPhase] = useState<FeedStatus>('loading');
   const [status, setStatus] = useState<ConversationStatus | null>(null);
   const [tasks, setTasks] = useState<Task[] | null>(null);
+  const [tasksNext, setTasksNext] = useState<number | null>(null);
   const taskListener = useRef<((chunk: TaskChunk) => void) | null>(null);
   const [reconnecting, setReconnecting] = useState(false);
   const [before, setBefore] = useState<string | null>(null);
@@ -133,33 +137,37 @@ export function useConversationFeed(cardId: string): Feed {
       // ids the stream updated after the page below was asked for
       let fresher: Map<string, ChatEvent> | null = null;
       try {
+        // the newest page, merged into what is on screen; frames that arrive meanwhile keep their version
+        const readNewest = (fromScratch: boolean) => {
+          fresher = new Map();
+          const asked = fresher;
+          void api.conversation(cardId, null, FIRST_TURNS, mine.signal).then(
+            (page: ConversationPage) => {
+              if (closed || stream !== mine || fresher !== asked) return;
+              const merged = mergeNewest(list.current, page.events, asked);
+              fresher = null;
+              commit(merged.events);
+              if (merged.replaced || !opened.current || fromScratch) {
+                cursor.current = page.before;
+                setBefore(page.before);
+              }
+              opened.current = true;
+              tries = 0;
+              setLive(page.live);
+              setPhase('ready');
+              setReconnecting(false);
+            },
+            (err) => {
+              if (closed || stream !== mine) return;
+              // not ready yet (the board has not bound the session's transcript): said, and asked again
+              if (err instanceof ApiError && err.status === 409 && !opened.current) setPhase('unavailable');
+              mine.abort();
+            },
+          );
+        };
         await conversationEvents(cardId, mine.signal, {
           open: () => {
-            fresher = new Map();
-            const asked = fresher;
-            void api.conversation(cardId, null, FIRST_TURNS, mine.signal).then(
-              (page: ConversationPage) => {
-                if (closed || stream !== mine) return;
-                const merged = mergeNewest(list.current, page.events, asked);
-                fresher = null;
-                commit(merged.events);
-                if (merged.replaced || !opened.current) {
-                  cursor.current = page.before;
-                  setBefore(page.before);
-                }
-                opened.current = true;
-                tries = 0;
-                setLive(page.live);
-                setPhase('ready');
-                setReconnecting(false);
-              },
-              (err) => {
-                if (closed || stream !== mine) return;
-                // not ready yet (the board has not bound the session's transcript): said, and asked again
-                if (err instanceof ApiError && err.status === 409 && !opened.current) setPhase('unavailable');
-                mine.abort();
-              },
-            );
+            readNewest(false);
             // the status line and the background tasks, when this server has them
             if (supported('status'))
               api.conversationStatus(cardId, mine.signal).then(
@@ -168,18 +176,30 @@ export function useConversationFeed(cardId: string): Feed {
               );
             if (supported('tasks'))
               api.conversationTasks(cardId, mine.signal).then(
-                (t) => !closed && stream === mine && setTasks(t.tasks),
+                (t) => { if (!closed && stream === mine) { setTasks(t.tasks); setTasksNext(t.nextPage ?? null); } },
                 (err) => unsupported('tasks', err),
               );
           },
+          // every frame, the first (`resync`) included, merges by id: the resync one is the current version of the
+          // newest turns, so it replaces what is shown of them and appends what is new
           frame: (frame) => {
             if (closed || stream !== mine) return;
             if (fresher) for (const ev of frame.events) fresher.set(ev.id, ev);
             commit(upsert(list.current, frame.events));
             setLive(frame.live);
           },
+          // the session moved to another transcript (/clear, /resume) or the cursor fell out of the server's window:
+          // what is shown no longer matches; drop it (older pages and their cursor too) and read the newest page again
+          reset: () => {
+            if (closed || stream !== mine) return;
+            commit([]);
+            cursor.current = null;
+            setBefore(null);
+            setLive(null);
+            readNewest(true);
+          },
           status: (s) => !closed && stream === mine && setStatus(s),
-          tasks: (t) => !closed && stream === mine && setTasks(t.tasks),
+          tasks: (t) => { if (!closed && stream === mine) { setTasks(t.tasks); setTasksNext(t.nextPage ?? null); } },
           task: (chunk) => taskListener.current?.(chunk),
           alive,
         }, watched);
@@ -227,10 +247,10 @@ export function useConversationFeed(cardId: string): Feed {
     if (!from || olderBusy.current) return;
     olderBusy.current = true;
     setLoadingOlder(true);
-    const gen = generation.current;
     try {
       const page = await api.conversation(cardId, from, OLDER_TURNS);
-      if (gen !== generation.current && cursor.current !== from) return;
+      // a reset (or a replaced newest page) moved the cursor while this page was read: it belongs to what was dropped
+      if (cursor.current !== from) return;
       commit(prependOlder(list.current, page.events));
       cursor.current = page.before;
       setBefore(page.before);
@@ -257,5 +277,5 @@ export function useConversationFeed(cardId: string): Feed {
 
   const watchTask = useCallback((taskId: string | null) => setWatched(taskId), []);
 
-  return { events, live, phase, status, tasks, onTask, watchTask, reconnecting, hasOlder: !!before, loadingOlder, loadOlder, retry };
+  return { events, live, phase, status, tasks, tasksNext, onTask, watchTask, reconnecting, hasOlder: !!before, loadingOlder, loadOlder, retry };
 }

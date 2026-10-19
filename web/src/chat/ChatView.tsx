@@ -498,7 +498,7 @@ interface Attachment {
 let attachSeq = 0;
 const attach = (file: File): Attachment => ({ key: `f${++attachSeq}`, file, url: file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined });
 
-function Composer({ name, files, setFiles, disabled, queue, working, onSend }: { name: string; files: Attachment[]; setFiles: (fn: (f: Attachment[]) => Attachment[]) => void; disabled: boolean; queue: boolean; working?: React.ReactNode; onSend: (text: string) => boolean }) {
+function Composer({ name, files, setFiles, disabled, blocked, onTerminal, queue, working, onSend }: { name: string; files: Attachment[]; setFiles: (fn: (f: Attachment[]) => Attachment[]) => void; disabled: boolean; blocked: string | null; onTerminal: () => void; queue: boolean; working?: React.ReactNode; onSend: (text: string) => boolean }) {
   const [text, setText] = useState('');
   const [pick, setPick] = useState(0);
   const [slashOff, setSlashOff] = useState(false);
@@ -511,13 +511,13 @@ function Composer({ name, files, setFiles, disabled, queue, working, onSend }: {
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [text]);
   const slash = slashOff ? [] : matchSlash(text);
-  const add = (list: File[]) => list.length && setFiles((f) => [...f, ...list.map(attach)]);
+  const add = (list: File[]) => !blocked && list.length && setFiles((f) => [...f, ...list.map(attach)]);
   const remove = (a: Attachment) => {
     if (a.url) URL.revokeObjectURL(a.url);
     setFiles((f) => f.filter((x) => x !== a));
   };
   const send = () => {
-    if (disabled || (!text.trim() && !files.length)) return;
+    if (disabled || blocked || (!text.trim() && !files.length)) return;
     if (onSend(text.trim())) setText('');
   };
   const choose = (s: Slash) => {
@@ -527,7 +527,16 @@ function Composer({ name, files, setFiles, disabled, queue, working, onSend }: {
   };
   return (
     <div className="cc">
-      <div className="ccb">
+      {blocked && (
+        <div className="cblock" role="note">
+          <span>{blocked}</span>
+          <button className="btn quiet sm" onClick={onTerminal}>
+            <SquareTerminal size={14} />
+            {t.permTerminal}
+          </button>
+        </div>
+      )}
+      <div className={cx('ccb', blocked && 'off')}>
         {slash.length > 0 && <SlashMenu items={slash} index={Math.min(pick, slash.length - 1)} onPick={choose} onHover={setPick} />}
         {files.length > 0 && (
           <div className="ccth">
@@ -552,6 +561,7 @@ function Composer({ name, files, setFiles, disabled, queue, working, onSend }: {
           ref={box}
           rows={1}
           value={text}
+          disabled={!!blocked}
           placeholder={queue ? t.placeholderQueue : t.placeholder(name)}
           aria-label={t.placeholder(name)}
           enterKeyHint="send"
@@ -562,7 +572,7 @@ function Composer({ name, files, setFiles, disabled, queue, working, onSend }: {
           }}
           onPaste={(e) => {
             const pasted = Array.from(e.clipboardData?.files ?? []);
-            if (!pasted.length) return;
+            if (!pasted.length || blocked) return;
             e.preventDefault();
             const at = new Date();
             add(pasted.map((f, i) => pastedName(f, i, at)));
@@ -607,10 +617,10 @@ function Composer({ name, files, setFiles, disabled, queue, working, onSend }: {
               add(list);
             }}
           />
-          <button className="cci" aria-label={t.attach} title={t.attach} onClick={() => picker.current?.click()}>
+          <button className="cci" aria-label={t.attach} title={t.attach} disabled={!!blocked} onClick={() => picker.current?.click()}>
             <Paperclip size={18} />
           </button>
-          <button className="ccs" aria-label={queue ? t.sendQueue : m.send} title={queue ? t.sendQueue : m.send} disabled={disabled || (!text.trim() && !files.length)} onClick={send}>
+          <button className="ccs" aria-label={queue ? t.sendQueue : m.send} title={queue ? t.sendQueue : m.send} disabled={disabled || !!blocked || (!text.trim() && !files.length)} onClick={send}>
             <ArrowUp size={18} />
           </button>
         </div>
@@ -651,7 +661,7 @@ function useElapsed(base: { ms: number; at: string } | null, since: string | nul
 }
 
 export function ChatView({ card, feed, models, active, seenAtOpen, onTerminal, toast }: { card: Card; feed: Feed; models: string[]; active: boolean; seenAtOpen: string | null; onTerminal: () => void; toast: (text: string) => void }) {
-  const { events, live, phase: status, status: line, tasks } = feed;
+  const { events, live, phase: status, status: line, tasks, tasksNext } = feed;
   const [tasksOpen, setTasksOpen] = useState(false);
   const [drawer, setDrawer] = useState<Task | null>(null);
   const [open, setOpen] = useState<Set<string>>(() => new Set());
@@ -668,9 +678,12 @@ export function ChatView({ card, feed, models, active, seenAtOpen, onTerminal, t
   const wantOlder = useRef(false);
   const lastSeenEnd = useRef<string | null>(null);
 
-  // the screen says it when the server reads it; else the board's own reading of the card
+  // the screen says it when the server reads it (only a live status line or "esc to interrupt" is running); a server
+  // without the status route leaves the board's own reading of the card
   const screen = line?.screen?.kind ?? null;
-  const working = screen && screen !== 'unknown' ? screen === 'running' || !!line?.working : card.turn === 'working' || card.agentState === 'busy';
+  const working = line ? screen === 'running' : card.turn === 'working' || card.agentState === 'busy';
+  // a dialog on screen: what is typed would answer it (Enter picks an option), so the composer waits
+  const dialog = screen === 'question' || screen === 'permission' || screen === 'planApproval' || screen === 'menu';
   const elapsed = useElapsed(line?.working?.elapsedMs != null ? { ms: line.working.elapsedMs, at: line.observedAt } : null, card.since, working);
 
   // "Escribiendo…": the pane's in-progress text, until the block it becomes is in the transcript
@@ -851,9 +864,11 @@ export function ChatView({ card, feed, models, active, seenAtOpen, onTerminal, t
     if (keep.length !== pending.length) setPending(keep);
   }, [userCount, pending]);
 
-  /** Files first (each saved next to the session, its path typed into the pane), then the text and Enter. */
+  const dialogRef = useRef(dialog);
+  dialogRef.current = dialog;
+  /** Files first (each saved next to the session), then their paths, the text and Enter in one guarded send. */
   const send = (text: string): boolean => {
-    if (!card.session) return false;
+    if (!card.session || dialog) return false;
     const sending = files;
     const key = `p${++attachSeq}`;
     setFiles([]);
@@ -864,9 +879,11 @@ export function ChatView({ card, feed, models, active, seenAtOpen, onTerminal, t
     setPending((p) => [...p, { key, text, files: sending.map((a) => ({ name: a.file.name, url: a.url })), state: 'sending', users: userCount }]);
     void (async () => {
       try {
-        for (const a of sending) await api.upload(card.id, a.file);
-        if (text) await api.send(card.id, text);
-        else await api.key(card.id, 'Enter');
+        // the files are saved without typing anything; their paths, the text and Enter go in one guarded step that the
+        // server refuses while the pane shows a dialog
+        const ids: string[] = [];
+        for (const a of sending) ids.push((await api.uploadOnly(card.id, a.file)).uploadId);
+        await api.compose(card.id, text, ids);
         // a command that answers in a terminal dialog leaves no transcript message: it shows where it answers
         if (command?.pane) {
           setPending((p) => p.filter((x) => x.key !== key));
@@ -879,7 +896,7 @@ export function ChatView({ card, feed, models, active, seenAtOpen, onTerminal, t
         setPending((p) => p.filter((x) => x.key !== key));
         if (status === 401) return;
         // nothing is lost: what did not go back into the box (files that did go are typed in the pane already)
-        toast(status === 413 ? m.uploadTooBig : status === 409 ? m.uploadGone : t.sendFailed);
+        toast(status === 413 ? m.uploadTooBig : status === 409 ? (dialogRef.current ? t.blockedMenu : m.uploadGone) : t.sendFailed);
       }
     })();
     return true;
@@ -888,6 +905,11 @@ export function ChatView({ card, feed, models, active, seenAtOpen, onTerminal, t
   /** One change through the guarded control route (it refuses on a changed screen); the report's plain keys and
    * slash commands on a server without it. `accepted` only means typed: the status line confirms. */
   const control = async (op: ControlOp, value?: string) => {
+    // the CLI takes /model and Shift+Tab from its input box only; a running turn is stopped first
+    if (op !== 'interrupt' && line && screen !== 'composer') {
+      toast(t.controlWhenIdle);
+      return;
+    }
     const done = op === 'interrupt' ? t.interrupted : op === 'model' ? t.modelSent(modelName(value ?? '')) : op === 'effort' ? t.effortSent(value ?? '') : t.modeSent(value ?? '');
     if (supported('control')) {
       try {
@@ -1031,7 +1053,7 @@ export function ChatView({ card, feed, models, active, seenAtOpen, onTerminal, t
         e.preventDefault();
         setDropping(false);
         const list = Array.from(e.dataTransfer.files);
-        if (list.length) setFiles((f) => [...f, ...list.map(attach)]);
+        if (list.length && !dialog) setFiles((f) => [...f, ...list.map(attach)]);
       }}
     >
       <div className="cmain">
@@ -1117,10 +1139,14 @@ export function ChatView({ card, feed, models, active, seenAtOpen, onTerminal, t
         tasks={tasks}
         tasksOpen={tasksOpen}
         onTasks={() => setTasksOpen((o) => !o)}
-        panel={tasksOpen && tasks ? <TasksPanel tasks={tasks} onOpen={ctx.openTask} onClose={() => setTasksOpen(false)} /> : undefined}
+        panel={tasksOpen && tasks ? <TasksPanel cardId={card.id} tasks={tasks} nextPage={tasksNext} onOpen={ctx.openTask} onClose={() => setTasksOpen(false)} /> : undefined}
         onControl={(op, value) => void control(op, value)}
       />
-      <Composer name={name} files={files} setFiles={setFiles} disabled={!card.session} queue={working} working={working ? <WorkingLine status={line} elapsed={elapsed} onStop={() => void control('interrupt')} /> : undefined} onSend={send} />
+      {/* read out when the pane starts waiting in a dialog (the card itself shows above) */}
+      <div className="csr-only" role="status" aria-live="assertive">
+        {screen === 'permission' ? t.permTitle : screen === 'planApproval' ? t.planTitle : screen === 'question' ? t.blockedQuestion : screen === 'menu' ? t.menuTitle : ''}
+      </div>
+      <Composer name={name} files={files} setFiles={setFiles} disabled={!card.session} blocked={dialog ? (screen === 'question' || screen === 'permission' ? t.blockedQuestion : t.blockedMenu) : null} onTerminal={onTerminal} queue={working} working={working ? <WorkingLine status={line} elapsed={elapsed} onStop={() => void control('interrupt')} /> : undefined} onSend={send} />
       {drawer && <TaskDrawer cardId={card.id} task={tasks?.find((x) => x.id === drawer.id) ?? drawer} onClose={() => setDrawer(null)} onTerminal={onTerminal} subscribe={feed.onTask} watch={feed.watchTask} renderSteps={(evs) => <Steps events={evs} />} />}
       {dropping && (
         <div className="cdrop" aria-hidden="true">

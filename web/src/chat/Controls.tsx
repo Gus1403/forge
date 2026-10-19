@@ -13,8 +13,8 @@ import type { ChatEvent, ConversationStatus, ScreenKind, Task, TaskChunk } from 
 
 const t = m.chat;
 
-/** The levels the CLI takes (`claude --help`: low, medium, high, xhigh, max; `/effort` also takes auto), Claude Code 2.1.303. */
-export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'auto'] as const;
+/** The levels the /model picker offers (←/→), Claude Code 2.1.303; the server sets them there for this session only. */
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 /** The Claude models the fleet uses (coordinator 2026-10-19); the session's own model is added when it is another. */
 export const CLAUDE_MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-1'] as const;
 /** Claude's permission modes in its Shift+Tab order; bypass is shown but only the CLI's own start can choose it. */
@@ -25,7 +25,8 @@ export const effortName = (effort: string | null | undefined) => (effort ? (t.ef
 const pctOf = (n: number | null | undefined) => (typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : null);
 const kTokens = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)} mil` : String(n));
 
-/** A small menu anchored above its button; closes on Esc and on a click outside. */
+/** A small menu anchored above its button; closes on Esc and on a click outside. The arrow keys, Home and End move
+ * between its items (the checked one has the focus when it opens), like a native menu. */
 function Popover({ label, onClose, children }: { label: string; onClose: () => void; children: React.ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -38,8 +39,21 @@ function Popover({ label, onClose, children }: { label: string; onClose: () => v
       document.removeEventListener('keydown', key, true);
     };
   }, [onClose]);
+  const items = () => [...(ref.current?.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]:not(:disabled)') ?? [])];
+  useEffect(() => {
+    const list = items();
+    (list.find((b) => b.getAttribute('aria-checked') === 'true') ?? list[0])?.focus();
+  }, []);
+  const move = (e: React.KeyboardEvent) => {
+    const list = items();
+    if (!list.length || !['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(e.key)) return;
+    e.preventDefault();
+    const at = list.indexOf(document.activeElement as HTMLButtonElement);
+    const next = e.key === 'Home' ? 0 : e.key === 'End' ? list.length - 1 : e.key === 'ArrowDown' || e.key === 'ArrowRight' ? (at + 1) % list.length : (at - 1 + list.length) % list.length;
+    list[next].focus();
+  };
   return (
-    <div ref={ref} className="cpop" role="menu" aria-label={label}>
+    <div ref={ref} className="cpop" role="menu" aria-label={label} onKeyDown={move}>
       {children}
     </div>
   );
@@ -187,10 +201,24 @@ export function fmtElapsed(ms: number): string {
 
 const TASK_ICON = { shell: SquareTerminal, monitor: Radio, agent: Bot, exec: SquareTerminal } as const;
 
-/** Every background shell, monitor and subagent the session has, the running ones first. */
-export function TasksPanel({ tasks, onOpen, onClose }: { tasks: Task[]; onOpen: (task: Task) => void; onClose: () => void }) {
+/** The session's background shells, monitors and subagents: every running one, then the newest finished ones, a page
+ * at a time (the server lists 50 finished per page). */
+export function TasksPanel({ cardId, tasks, nextPage, onOpen, onClose }: { cardId: string; tasks: Task[]; nextPage: number | null; onOpen: (task: Task) => void; onClose: () => void }) {
+  const [more, setMore] = useState<{ tasks: Task[]; next: number | null; busy: boolean }>({ tasks: [], next: null, busy: false });
+  const next = more.tasks.length ? more.next : nextPage;
+  const loadMore = async () => {
+    if (next == null || more.busy) return;
+    setMore((m0) => ({ ...m0, busy: true }));
+    try {
+      const page = await api.conversationTasks(cardId, undefined, next);
+      setMore((m0) => ({ tasks: [...m0.tasks, ...page.tasks], next: page.nextPage ?? null, busy: false }));
+    } catch {
+      setMore((m0) => ({ ...m0, busy: false }));
+    }
+  };
   const order = { running: 0, unknown: 1, failed: 2, stopped: 3, done: 4 } as const;
-  const sorted = [...tasks].sort((a, b) => order[a.status] - order[b.status] || Date.parse(b.startedAt ?? '') - Date.parse(a.startedAt ?? ''));
+  const live = new Set(tasks.map((x) => x.id));
+  const sorted = [...tasks, ...more.tasks.filter((x) => !live.has(x.id))].sort((a, b) => (a.status === 'running' ? 0 : 1) - (b.status === 'running' ? 0 : 1) || order[a.status] - order[b.status] || Date.parse(b.startedAt ?? '') - Date.parse(a.startedAt ?? ''));
   return (
     <div className="ctasks" role="dialog" aria-label={t.tasksTitle}>
       <div className="ctk-h">
@@ -216,6 +244,11 @@ export function TasksPanel({ tasks, onOpen, onClose }: { tasks: Task[]; onOpen: 
           );
         })}
       </ul>
+      {next != null && (
+        <button className="btn quiet sm ctk-more" onClick={() => void loadMore()} disabled={more.busy}>
+          {more.busy ? m.loading : t.tasksMore}
+        </button>
+      )}
     </div>
   );
 }
@@ -379,10 +412,10 @@ export function SlashMenu({ items, index, onPick, onHover }: { items: Slash[]; i
 export function PromptCard({ kind, label, onYes, onNo, onTerminal }: { kind: ScreenKind; label: string | null; onYes?: () => void; onNo?: () => void; onTerminal: () => void }) {
   const permission = kind === 'permission' && onYes && onNo;
   return (
-    <div className="cp live" data-kind={kind}>
+    <div className="cp live" data-kind={kind} role="group" aria-labelledby="cp-title">
       <div className="cph">
         <ShieldQuestion size={16} aria-hidden="true" />
-        <span>{kind === 'permission' ? t.permTitle : kind === 'planApproval' ? t.planTitle : t.menuTitle}</span>
+        <span id="cp-title">{kind === 'permission' ? t.permTitle : kind === 'planApproval' ? t.planTitle : t.menuTitle}</span>
       </div>
       {label && <p className="cpl">{label}</p>}
       {!permission && <p className="cpl">{t.menuInTerminal}</p>}

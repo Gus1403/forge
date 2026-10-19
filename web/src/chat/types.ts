@@ -52,6 +52,8 @@ export interface ConversationFrame {
   cardId: string;
   events: ChatEvent[];
   live: string | null;
+  /** The stream's first frame (and the one after a reset): the current version of the newest turns, merged by id. */
+  resync?: boolean;
 }
 
 // ---------- parity contract (parity/report.md §3; the server lane builds these, the mock engine mirrors them) ----------
@@ -97,7 +99,11 @@ export interface Task {
 /** GET /api/cards/:id/conversation/tasks and `event: conversation-tasks`. */
 export interface TasksPayload {
   cardId?: string;
+  /** Every running task, then one page (50) of finished ones, newest first. */
   tasks: Task[];
+  /** Finished tasks in all; the next page's number, or null. */
+  finishedTotal?: number;
+  nextPage?: number | null;
   observedAt: string;
 }
 
@@ -106,7 +112,7 @@ export interface TaskChunk {
   cardId?: string;
   taskId: string;
   source: 'taskFile' | 'childRollout' | 'pane';
-  /** New output text (shells, monitors). */
+  /** New output text (shells, monitors): whole lines, redacted. */
   chunk?: string;
   /** A subagent's own steps, normalized like the conversation (childRollout). */
   events?: ChatEvent[];
