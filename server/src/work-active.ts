@@ -11,24 +11,24 @@ const execFileAsync = promisify(execFile);
 const statusLine = /^[ \t]*[^\w\s]\s+[A-Z][A-Za-z-]*…\s+\(\d+[hms]\b/m;
 const waitingLine = /^[ \t]*(?:[^\w\s]\s+)?Waiting for \d+ background agents? to finish\b/m;
 
-// Only the current status block describes the turn: the few lines just above the input box (Claude draws its live
-// status line there, followed by tips) and everything below it. Older output further up can contain the same words.
+// Only the current status block describes the turn: the line Claude draws just above the input box and everything
+// below the box. Older output further up can contain the same words.
 export function screenWork(text: string, pattern?: string) {
   const lines = text.trimEnd().split('\n');
   let prompt = -1;
   for (let i = lines.length - 1; i >= 0; i--) if (/^\s*(?:❯|›|>)\s*(?:$|[^>])/.test(lines[i])) { prompt = i; break; }
-  let start = Math.max(0, lines.length - 18);
+  let scanned = lines.slice(Math.max(0, lines.length - 18));
   if (prompt >= 0) {
-    // the box's top border, then up to 6 lines above it, stopping at the previous message or prompt
+    // The live status line starts at column 0; between it and the box's top border there are only blank lines and
+    // indented tips or todos, however many. Answer text is indented under its ●, so a status quoted inside an answer
+    // is skipped, and the first column-0 line above it (the ● itself) is not a status.
     let top = prompt;
     if (top > 0 && /^\s*─{3,}/.test(lines[top - 1])) top--;
-    start = top;
-    for (let i = top - 1; i >= Math.max(0, top - 6); i--) {
-      if (/^\s*(?:●|❯|›)/.test(lines[i])) break;
-      start = i;
-    }
+    let status = '';
+    for (let i = top - 1; i >= 0; i--) if (lines[i].trim() && !/^\s/.test(lines[i])) { status = lines[i]; break; }
+    scanned = [status, ...lines.slice(prompt)];
   }
-  const bottom = lines.slice(start).join('\n');
+  const bottom = scanned.join('\n');
   return statusLine.test(bottom) || waitingLine.test(bottom) || !!(pattern && new RegExp(pattern).test(bottom));
 }
 
@@ -72,13 +72,15 @@ export async function openCodexTurn(pid: number): Promise<boolean> {
   return false;
 }
 
-async function activeUnit(unit: string): Promise<boolean> {
+// The start time (ms) of the unit when it is active with a live Codex process in it, otherwise null.
+async function activeUnit(unit: string): Promise<number | null> {
   try {
     // The override lets isolated tests use a fake unit list without touching the real user manager.
-    const { stdout } = await execFileAsync(process.env.FORJA_SYSTEMCTL_BIN || 'systemctl', ['--user', 'show', `${unit}.service`, '-p', 'ActiveState', '-p', 'MainPID', '-p', 'ControlGroup'], { timeout: 1200, maxBuffer: 4096 });
+    const { stdout } = await execFileAsync(process.env.FORJA_SYSTEMCTL_BIN || 'systemctl', ['--user', 'show', `${unit}.service`, '-p', 'ActiveState', '-p', 'MainPID', '-p', 'ControlGroup', '-p', 'ActiveEnterTimestamp', '--timestamp=unix'], { timeout: 1200, maxBuffer: 4096 });
     const values = Object.fromEntries(stdout.trim().split('\n').map(line => line.split('=', 2)));
     const main = Number(values.MainPID);
-    if (values.ActiveState !== 'active') return false;
+    const startedAt = Number(/^@(\d+)$/.exec(values.ActiveEnterTimestamp || '')?.[1]) * 1000;
+    if (values.ActiveState !== 'active' || !startedAt) return null;
     const cgroup = values.ControlGroup;
     let roots: number[] = [];
     if (cgroup?.startsWith('/') && !cgroup.includes('..')) {
@@ -86,15 +88,19 @@ async function activeUnit(unit: string): Promise<boolean> {
       roots = raw.split(/\s+/).map(Number).filter(pid => pid > 0);
     }
     if (main > 0) roots.push(main);
-    return roots.length > 0 && (await processes([...new Set(roots)])).some(proc => proc.comm === 'codex');
-  } catch { return false; }
+    return roots.length > 0 && (await processes([...new Set(roots)])).some(proc => proc.comm === 'codex') ? startedAt : null;
+  } catch { return null; }
 }
 
-export async function ownedLaneActive(agentPid: number, _all: Process[], checked = new Map<string, Promise<boolean>>(), config?: Config, home?: string | null) {
+// systemctl reports whole seconds and the transcript stamps the call when it is written, so allow a little slack.
+const LAUNCH_SLACK_MS = 5000;
+export async function ownedLaneActive(agentPid: number, _all: Process[], checked = new Map<string, Promise<number | null>>(), config?: Config, home?: string | null) {
   if (!config || !home) return false;
-  for (const unit of await transcriptLaunchedUnits(config, home, agentPid)) {
+  for (const { unit, calledAt, answeredAt } of await transcriptLaunchedUnits(config, home, agentPid)) {
     if (!checked.has(unit)) checked.set(unit, activeUnit(unit));
-    if (await checked.get(unit)) return true;
+    // The unit running now is the one this call started only if it started while the call ran.
+    const startedAt = await checked.get(unit);
+    if (startedAt && startedAt >= calledAt - LAUNCH_SLACK_MS && startedAt <= answeredAt + LAUNCH_SLACK_MS) return true;
   }
   return false;
 }

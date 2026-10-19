@@ -301,7 +301,7 @@ export class BoardService {
     const allPanes = await panes(this.config);
     const allProcesses = await processes(allPanes.map(pane => pane.pid));
     const detected = await detectAgents(this.config, allPanes.map(p => ({ pid: p.pid, command: p.command, session: p.session, id: p.id })), allProcesses);
-    const checkedUnits = new Map<string, Promise<boolean>>();
+    const checkedUnits = new Map<string, Promise<number | null>>();
     const active = [...new Set(allPanes.map(pane => pane.session))].map(session => allPanes.find(pane => pane.session === session && pane.windowActive && pane.paneActive) || allPanes.find(pane => pane.session === session && pane.windowActive) || allPanes.find(pane => pane.session === session)!);
     this.livePanes = new Map(active.map(pane => [pane.session, pane]));
     const cards: Card[] = []; const others: { session: string }[] = [];
