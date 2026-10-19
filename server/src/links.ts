@@ -10,7 +10,8 @@ const TRANSCRIPT_LIMIT = 2 * 1024 * 1024;
 const INDEX_TTL = 120000;
 const pathCache = new Map<string, { path: string; fingerprint: string }>();
 const projectIndexes = new Map<string, { at: number; paths: Map<string, string> }>();
-const launchCache = new Map<string, { fingerprint: string; units: string[] }>();
+export type Launch = { unit: string; calledAt: number; answeredAt: number };
+const launchCache = new Map<string, { fingerprint: string; units: Launch[] }>();
 export function addLink(card: Card, title: string, url: string, at: string) {
   card.links = [{ title: title.slice(0, 240), url, at }, ...(card.links || []).filter(link => link.url !== url)].slice(0, 30);
 }
@@ -114,7 +115,7 @@ async function transcriptHandle(config: Config, home: string, id: string) {
   return null;
 }
 // A detached lane has no durable parent PID. Only a tool call in this conversation can establish ownership.
-export async function transcriptLaunchedUnits(config: Config, home: string, pid: number): Promise<string[]> {
+export async function transcriptLaunchedUnits(config: Config, home: string, pid: number): Promise<Launch[]> {
   const id = await sessionId(config, home, pid);
   if (!id) return [];
   const transcript = await transcriptHandle(config, home, id);
@@ -130,9 +131,10 @@ export async function transcriptLaunchedUnits(config: Config, home: string, pid:
     if (transcript.size > length) raw = raw.slice(raw.indexOf('\n') + 1);
     // A unit is this session's only when one of its own commands launched it (systemd-run outside any here-document)
     // AND that same call's result says systemd started it ("Running as unit: cx-….service"): text that merely names a
-    // unit, a here-document, or a launch that failed is not ownership.
-    const units = new Set<string>();
-    const attempted = new Map<string, string[]>();
+    // unit, a here-document, or a launch that failed is not ownership. The call's and the answer's times travel along:
+    // the caller still checks that the unit running now started between them, so an echoed line or a reused name is not.
+    const units: Launch[] = [];
+    const attempted = new Map<string, { named: string[]; calledAt: number }>();
     for (const line of raw.split('\n')) {
       let item: any; try { item = JSON.parse(line); } catch { continue; }
       if (!Array.isArray(item?.message?.content)) continue;
@@ -143,22 +145,24 @@ export async function transcriptLaunchedUnits(config: Config, home: string, pid:
           for (const run of command.matchAll(/(?:^|[;&|]\s*|\n\s*)systemd-run\s+([^;\n]*)/g)) {
             for (const match of run[1].matchAll(/--unit(?:=|\s+)(cx-[A-Za-z0-9][A-Za-z0-9_-]*)(?=\s|["']|$)/g)) named.push(match[1]);
           }
-          if (named.length && typeof block.id === 'string') attempted.set(block.id, named);
+          if (named.length && typeof block.id === 'string') attempted.set(block.id, { named, calledAt: Date.parse(item.timestamp) });
         } else if (item.type === 'user' && block?.type === 'tool_result' && attempted.has(block.tool_use_id)) {
           const text = typeof block.content === 'string' ? block.content : Array.isArray(block.content) ? block.content.map((part: any) => typeof part?.text === 'string' ? part.text : '').join('\n') : '';
-          for (const unit of attempted.get(block.tool_use_id)!) if (text.includes(`Running as unit: ${unit}.service`)) units.add(unit);
+          const { named, calledAt } = attempted.get(block.tool_use_id)!;
+          const answeredAt = Date.parse(item.timestamp);
+          for (const unit of named) if (text.includes(`Running as unit: ${unit}.service`) && calledAt <= answeredAt) units.push({ unit, calledAt, answeredAt });
         }
       }
     }
-    const result = [...units];
-    launchCache.set(key, { fingerprint, units: result });
-    return result;
+    launchCache.set(key, { fingerprint, units });
+    return units;
   } catch { return []; }
   finally { await transcript.handle.close(); }
 }
-// Shell here-document bodies are data, not commands: drop them before looking for a launch.
+// Shell here-document bodies are data, not commands: drop them before looking for a launch. The opening line stays,
+// since commands after the redirection on that line (`cat <<EOF; systemd-run …`) do run.
 function withoutHeredocs(command: string) {
-  return command.replace(/<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n[\s\S]*?\n\s*\2[ \t]*(?=\n|$)/g, '');
+  return command.replace(/(<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2[^\n]*)\n[\s\S]*?\n\s*\3[ \t]*(?=\n|$)/g, '$1');
 }
 export async function scanTranscript(config: Config, home: string, pid: number): Promise<{ title: string; url: string }[]> { return (await transcriptFacts(config, home, pid)).links; }
 // One bounded read of the agent's transcript tail: its conversation id (to resume it later), the links and files it
