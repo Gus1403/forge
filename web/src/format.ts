@@ -112,6 +112,20 @@ export const humanTitle = (c: Card) => (c.kind === 'session' ? c.work || c.summa
 /** How the owner names a card: the customer, the routine or note title, what a session works on, else its session name. */
 export const cardName = (c: Card) => c.customer?.name || humanTitle(c) || c.title;
 
+/**
+ * The card's readable address: its name label (the customer, else the title shown on the tile, e.g.
+ * `prog-tablero` for session `customer-a`) as a URL-safe slug. Not what a session works on: that line
+ * changes every turn and would break a copied link. "" when nothing readable is left (store.ts then uses the id).
+ */
+export const cardSlug = (c: Card) =>
+  (c.customer?.name || c.title || '')
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .slice(0, 60)
+    .replace(/^-+|-+$/g, '');
+
 /** The signal on a card: a spinner while the session works, the blue dot while it is the owner's turn, nothing at rest. */
 export type Signal = 'working' | 'dot' | null;
 export const signalOf = (c: Pick<Card, 'turn' | 'dot'>): Signal => (c.dot ? 'dot' : c.turn === 'working' ? 'working' : null);

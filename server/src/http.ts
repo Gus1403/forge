@@ -208,7 +208,8 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       const dist = resolve(board.config.webDist || resolve(import.meta.dirname, '../../web/dist'));
       let file = resolve(dist, '.' + decodeURIComponent(path));
       if (!file.startsWith(dist + '/') && file !== dist) throw new Error('invalid path');
-      try { if (!(await stat(file)).isFile()) file = resolve(dist, 'index.html'); }
+      // A directory with its own index.html is its own app (the maqueta under /maqueta/); anything else is the board's SPA.
+      try { const info = await stat(file); if (info.isDirectory() && (await stat(resolve(file, 'index.html')).catch(() => null))?.isFile()) file = resolve(file, 'index.html'); else if (!info.isFile()) file = resolve(dist, 'index.html'); }
       catch { file = resolve(dist, 'index.html'); }
       try { const content = await readFile(file); res.writeHead(200, { 'Content-Type': mime[extname(file)] || 'application/octet-stream', 'Cache-Control': /[\\/]assets[\\/]/.test(file) ? 'public, max-age=31536000, immutable' : 'no-cache', 'X-Content-Type-Options': 'nosniff' }); res.end(req.method === 'HEAD' ? undefined : content); }
       catch { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(req.method === 'HEAD' ? undefined : 'Forja server running'); }

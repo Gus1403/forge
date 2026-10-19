@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { cx } from './format';
 import { m } from './messages';
-import { go, href, inboxCount, useForja, useMedia, useNeedNotifications, useRoute, useToast, useVisibleHeight } from './store';
+import { go, href, inboxCount, openCardOf, parseRoute, useForja, useMedia, useNeedNotifications, useRoute, useToast, useVisibleHeight } from './store';
 import { BoardView, InstallHint } from './components/Board';
 import { DetailPage, ParaTi } from './components/Inbox';
 import { OpenCard } from './components/OpenCard';
@@ -27,7 +27,20 @@ export function App() {
   const [lastBoard, setLastBoard] = useState<string | null>(null);
   // Where "back" goes from a card: the list it was opened from (Para ti until a board is visited).
   const [fromInbox, setFromInbox] = useState(true);
-  const openCard = route.name === 'card' ? cards.find((c) => c.id === route.id) : undefined;
+  // The card this route showed last and the address it left in the bar, so a card renamed while open stays open.
+  const shown = useRef<{ key: string; id: string; hash: string } | null>(null);
+  const openCard = route.name === 'card' ? openCardOf(cards, route.id, shown.current?.key === route.id ? shown.current.id : null) : undefined;
+  useEffect(() => {
+    if (route.name !== 'card' || !openCard) return;
+    const here = window.location.hash;
+    const bar = parseRoute(here);
+    // Only while the bar still shows this route: hashchange is async, so the owner may already be on his way out.
+    if (!((bar.name === 'card' && bar.id === route.id) || (shown.current?.key === route.id && here === shown.current.hash))) return;
+    // An id link (a WhatsApp notice, a notification) or a renamed card: the bar shows its readable key.
+    const want = href.card(openCard.id);
+    if (here !== want) window.history.replaceState(window.history.state, '', want);
+    shown.current = { key: route.id, id: openCard.id, hash: want };
+  }, [route, openCard, cards]);
   useEffect(() => {
     if (route.name === 'board') {
       setLastBoard(route.board);

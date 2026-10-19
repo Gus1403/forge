@@ -1,19 +1,36 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { api, events, setUnauthorizedHandler } from './api';
 import type { Card, InboxItem, Options, State } from './types';
+import { cardSlug } from './format';
 
 export type Phase = 'loading' | 'ready' | 'unauthorized' | 'error';
 
 const OFFLINE_AFTER_MS = 10000;
 const SILENCE_MS = 45000;
 
-/** Keeps the previous object for every card that did not change, so memoized tiles skip the event. */
+/**
+ * Each card's key in its URL: its readable slug when no other card has the same slug or that slug as
+ * its id (ids win when a link is resolved), else its id.
+ */
+export function cardKeys(cards: Card[]): Map<string, string> {
+  const ids = new Set(cards.map((c) => c.id));
+  const slugs = cards.map(cardSlug);
+  const count = new Map<string, number>();
+  for (const s of slugs) if (s) count.set(s, (count.get(s) ?? 0) + 1);
+  return new Map(cards.map((c, i) => [c.id, slugs[i] && count.get(slugs[i]) === 1 && (slugs[i] === c.id || !ids.has(slugs[i])) ? slugs[i] : c.id]));
+}
+// The keys of the cards on screen; useForja refreshes it before anything renders a link.
+let keys = new Map<string, string>();
+
+/** Keeps the previous object for every card that did not change (address included), so memoized tiles skip the event. */
 function share(prev: State | null, next: State): State {
   if (!prev) return next;
   const old = new Map(prev.cards.map((c) => [c.id, c]));
+  const before = cardKeys(prev.cards);
+  const after = cardKeys(next.cards);
   const cards = next.cards.map((c) => {
     const o = old.get(c.id);
-    return o && o.updatedAt === c.updatedAt && JSON.stringify(o) === JSON.stringify(c) ? o : c;
+    return o && o.updatedAt === c.updatedAt && before.get(c.id) === after.get(c.id) && JSON.stringify(o) === JSON.stringify(c) ? o : c;
   });
   return { ...next, cards };
 }
@@ -113,6 +130,10 @@ export function useForja() {
   }, []);
 
   const cards = state?.cards ?? EMPTY;
+  // Before the children render: every href.card below reads it.
+  useMemo(() => {
+    keys = cardKeys(cards);
+  }, [cards]);
 
   const reloadOptions = useCallback(() => api.options().then(setOptions), []);
 
@@ -177,7 +198,7 @@ export const inboxCount = (inbox: InboxItem[]) => inbox.filter((i) => !i.old).le
 // ---------- routing (hash) ----------
 export type Route = { name: 'inbox'; item: string | null } | { name: 'board'; board: string } | { name: 'card'; id: string } | { name: 'new'; note: string | null } | { name: 'page'; id: string };
 
-function parse(hash: string): Route {
+export function parseRoute(hash: string): Route {
   const [, a, b] = hash.replace(/^#/, '').split('/');
   if (a === 'card' && b) return { name: 'card', id: decodeURIComponent(b) };
   if (a === 'new') return { name: 'new', note: b ? decodeURIComponent(b) : null };
@@ -191,20 +212,30 @@ export const href = {
   inbox: '#/inbox',
   item: (id: string) => `#/inbox/${encodeURIComponent(id)}`,
   board: (id: string | null) => (id ? `#/b/${encodeURIComponent(id)}` : '#/inbox'),
-  card: (id: string) => `#/card/${encodeURIComponent(id)}`,
+  /** By the card's readable key (cardKeys); `#/card/<id>` links already sent keep opening (openCardOf). */
+  card: (id: string) => `#/card/${encodeURIComponent(keys.get(id) ?? id)}`,
   create: (note?: string | null) => (note ? `#/new/${encodeURIComponent(note)}` : '#/new'),
   /** A question's stored page on the whole screen, answerable through the board (its own tab). */
   page: (questionId: string) => `/#/pagina/${encodeURIComponent(questionId)}`,
 };
+
+/**
+ * The card a `#/card/<key>` route names: an id first (links in WhatsApp notices and push
+ * notifications), then a readable key, then the card this route already showed (its name changed).
+ */
+export function openCardOf(cards: Card[], key: string, shown: string | null): Card | undefined {
+  const now = cardKeys(cards);
+  return cards.find((c) => c.id === key) ?? cards.find((c) => now.get(c.id) === key) ?? (shown ? cards.find((c) => c.id === shown) : undefined);
+}
 
 export function go(hash: string) {
   window.location.hash = hash;
 }
 
 export function useRoute(): Route {
-  const [route, setRoute] = useState(() => parse(window.location.hash));
+  const [route, setRoute] = useState(() => parseRoute(window.location.hash));
   useEffect(() => {
-    const on = () => setRoute(parse(window.location.hash));
+    const on = () => setRoute(parseRoute(window.location.hash));
     window.addEventListener('hashchange', on);
     return () => window.removeEventListener('hashchange', on);
   }, []);
