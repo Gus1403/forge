@@ -1,15 +1,18 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink, FileCode2, FileText, Globe, Image, LoaderCircle, Maximize2, Monitor, Moon, PackageCheck, Pencil, RotateCcw } from 'lucide-react';
 import { api, ApiError, linkHref } from '../api';
 import { absolute, agentLine, cardName, cx, dayLabel, dueLocal, humanTitle, modelTag, relative, signalOf, whyText, type Signal } from '../format';
 import { m } from '../messages';
 import { go, href, stored, useNow } from '../store';
-import type { AgentOption, Card, CardLink, KeyName } from '../types';
+import type { AgentOption, Card, CardLink, KeyName, State } from '../types';
 import { Ago } from './Ago';
 import { SignalMark } from './Board';
 import { GiveControl, makeActs, subjectFromCard, TeToca } from './TeToca';
 import { RoutineLine } from './RoutineLine';
 import { TerminalView } from './TerminalView';
+
+// Iteration 9: the conversation view loads only for a card that has it (its Markdown and code colors stay out of the board).
+const Conversation = lazy(() => import('../chat/Conversation'));
 
 interface Props {
   card: Card | undefined;
@@ -22,12 +25,14 @@ interface Props {
   backHref: string;
   toast: (text: string) => void;
   upsert: (card: Card) => void;
+  /** Iteration 9: what the server says it has on (absent on a server that does not say). */
+  features?: State['features'];
 }
 
 const FIT = 'forja.term.fit';
 const FIT_HINT = 'forja.term.fit.hint';
 
-export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHref, toast, upsert }: Props) {
+export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHref, toast, upsert, features }: Props) {
   // Fit the remote window to this screen: the default on every device, remembered per device once changed.
   const [fit, setFit] = useState(() => stored.get(FIT) !== '0');
   const [hintOff, setHintOff] = useState(() => !!stored.get(FIT_HINT));
@@ -42,6 +47,9 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
   // what the card said when it was opened stays in "Te toca" for this visit, though opening it cleared the dot
   const openedWithDot = useRef<boolean | null>(null);
   if (openedWithDot.current === null && c) openedWithDot.current = !!c.dot;
+  // and what it had seen before this visit (the conversation's "Hasta aquí leíste")
+  const seenAtOpen = useRef<string | null | undefined>(undefined);
+  if (seenAtOpen.current === undefined && c) seenAtOpen.current = c.seenAt ?? null;
   useEffect(() => {
     if (!cardId || seenId.current === cardId) return;
     seenId.current = cardId;
@@ -123,6 +131,10 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
     }
   };
 
+  const terminal = () => (
+    <TerminalView key={`${c.sessionId ?? ''}:${fit ? 1 : 0}`} cardId={c.id} title={c.title} touch={touch} fitHeight={!phone} fit={fit} fontSize={phone ? 13 : 14} claimRef={claimRef} hint={hint} onHintOk={() => setHintOff(true)} onFiles={(files) => void upload(files)} toast={toast} />
+  );
+
   const resultUrl = c.resultUrl ? linkHref(c.id, c.resultUrl) : null;
   // The terminal on the left, everything attached to the session on the right (the question first).
   // In a narrow window and on the phone the right side folds into one row under the terminal.
@@ -143,7 +155,7 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
         extra={delivered ? <ArchiveButton card={c} toast={toast} upsert={upsert} /> : undefined}
       />
     );
-  const details = <Panel card={c} cards={cards} agents={agents} patch={patch} />;
+  const details = <Panel card={c} cards={cards} agents={agents} patch={patch} toast={toast} upsert={upsert} features={features} />;
   const attached = (folded: boolean) => (
     <>
       {!ttTop && tt}
@@ -173,7 +185,13 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
           {ttTop && <div className="ttop">{tt}</div>}
           {hasTerminal ? (
             <>
-              <TerminalView key={`${c.sessionId ?? ''}:${fit ? 1 : 0}`} cardId={c.id} title={c.title} touch={touch} fitHeight={!phone} fit={fit} fontSize={phone ? 13 : 14} claimRef={claimRef} hint={hint} onHintOk={() => setHintOff(true)} onFiles={(files) => void upload(files)} toast={toast} />
+              {c.conversation ? (
+                <Suspense fallback={<div className="chatwrap"><div className="chatv empty">{m.chat.loading}</div></div>}>
+                  <Conversation card={c} terminal={terminal} seenAtOpen={seenAtOpen.current ?? null} models={agents.find((a) => a.id === c.agent)?.models ?? []} toast={toast} />
+                </Suspense>
+              ) : (
+                terminal()
+              )}
               {phone && (
                 <div className="dock">
                   <div className="keys" role="group" aria-label={m.terminalKeys}>
@@ -418,10 +436,13 @@ interface PanelProps {
   cards: Card[];
   agents: AgentOption[];
   patch: (body: Parameters<typeof api.patchCard>[1]) => Promise<void>;
+  toast: (text: string) => void;
+  upsert: (card: Card) => void;
+  features?: State['features'];
 }
 
 /** Details: what it works on, activity, context, what it touches, who asked, the agent. No stage: the board places the card. */
-function Panel({ card: c, cards, agents, patch }: PanelProps) {
+function Panel({ card: c, cards, agents, patch, toast, upsert, features }: PanelProps) {
   const line = agentLine(c, agents);
   const requester = c.requestedBy ? cards.find((x) => x.id === c.requestedBy) : undefined;
   const pct = typeof c.contextPct === 'number' ? Math.max(0, Math.min(100, Math.round(c.contextPct))) : null;
@@ -508,6 +529,44 @@ function Panel({ card: c, cards, agents, patch }: PanelProps) {
           <div className="v agentline">{line}</div>
         </>
       )}
+      <ConversationSwitch card={c} toast={toast} upsert={upsert} features={features} />
+    </>
+  );
+}
+
+/**
+ * Iteration 9: the card's own Conversación switch (a Claude session; the server lets only the owner change it). A
+ * server that says its general switch is off hides it; one that says nothing gets it, and its 409 is explained.
+ */
+function ConversationSwitch({ card: c, toast, upsert, features }: { card: Card; toast: (t: string) => void; upsert: (c: Card) => void; features?: State['features'] }) {
+  const [busy, setBusy] = useState(false);
+  const [refused, setRefused] = useState(false);
+  if (c.kind !== 'session' || c.agent !== 'claude' || (features?.conversation === false && !c.conversation)) return null;
+  const on = !!c.conversation;
+  const flip = async () => {
+    setBusy(true);
+    try {
+      upsert(await api.setConversation(c.id, !on));
+      setRefused(false);
+    } catch (err) {
+      const status = err instanceof ApiError ? err.status : 0;
+      if (status === 401) return;
+      if (status === 409) setRefused(true);
+      else toast(status === 403 ? m.chat.switchForbidden : m.saveFailed);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <div className="lab">{m.chat.switchLabel}</div>
+      <div className="v convsw">
+        <button role="switch" aria-checked={on} className={cx('sw', on && 'on')} disabled={busy} onClick={() => void flip()}>
+          <i aria-hidden="true" />
+          <span>{on ? m.chat.switchOn : m.chat.switchOff}</span>
+        </button>
+        {refused && <p className="small muted">{m.chat.switchUnavailable}</p>}
+      </div>
     </>
   );
 }

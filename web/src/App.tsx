@@ -123,6 +123,7 @@ export function App() {
             backHref={listHref}
             toast={show}
             upsert={forja.upsert}
+            features={state?.features}
           />
         )}
         {route.name === 'page' && <PageScreen key={route.id} id={route.id} cards={cards} inbox={inbox} acts={pageActs} />}

@@ -52,6 +52,8 @@ export interface Card {
   id: string;
   kind: 'session' | 'note' | 'routine';
   session: string | null;
+  /** Iteration 9: the card opens on its Conversación (the server's general switch and the card's own are both on). */
+  conversation?: boolean;
   sessionId?: string;
   sessionCreated?: string;
   board: string;
@@ -187,6 +189,8 @@ export interface State {
   others: { session: string }[];
   tool: { name: string };
   now: string;
+  /** Iteration 9 (requested from the server, absent today): which optional features the server has on. */
+  features?: { conversation?: boolean };
 }
 
 export interface AgentOption {

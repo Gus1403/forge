@@ -1,4 +1,5 @@
 import type { Card, GiveOption, KeyName, Options, State } from './types';
+import type { ControlOp, ControlResult, ConversationFrame, ConversationPage, ConversationStatus, Expanded, TaskChunk, TasksPayload } from './chat/types';
 
 export class ApiError extends Error {
   constructor(public status: number) {
@@ -45,8 +46,8 @@ async function call(path: string, init: RequestInit): Promise<Response> {
   return res;
 }
 
-async function request<T>(method: string, path: string, body?: unknown, raw?: { blob: Blob; headers: Record<string, string> }): Promise<T> {
-  const init: RequestInit = { method, credentials: 'same-origin' };
+async function request<T>(method: string, path: string, body?: unknown, raw?: { blob: Blob; headers: Record<string, string> }, signal?: AbortSignal): Promise<T> {
+  const init: RequestInit = { method, credentials: 'same-origin', signal };
   const cardId = path.match(/^\/api\/cards\/([^/]+)/)?.[1];
   if (raw) {
     init.body = raw.blob;
@@ -133,14 +134,25 @@ export const api = {
   pushSubscribe: (subscription: PushSubscriptionJSON) => request<void>('POST', '/api/push/subscribe', subscription),
   pushUnsubscribe: (endpoint: string) => request<void>('POST', '/api/push/unsubscribe', { endpoint }),
   pushTest: () => request<void>('POST', '/api/push/test', {}),
+  /** Types the text into the pane as if typed there, then Enter (bracketed paste through the server's pane queue). */
+  send: (id: string, text: string) => request<{ ok: true }>('POST', `${card(id)}/send`, { text }),
+  /** Iteration 9: the card's own Conversación switch (owner only; 409 while the server's general switch is off). */
+  setConversation: (id: string, on: boolean) => request<Card>('POST', `${card(id)}/conversation`, { on }),
+  /** Iteration 9: one page of the conversation, newest first page when `before` is empty (docs/ref-api.md). */
+  conversation: (id: string, before: string | null, limit: number, signal?: AbortSignal) =>
+    request<ConversationPage>('GET', `${card(id)}/conversation?limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ''}`, undefined, undefined, signal),
+  // Parity contract (parity/report.md §3): what the terminal shows around the conversation.
+  conversationStatus: (id: string, signal?: AbortSignal) => request<ConversationStatus>('GET', `${card(id)}/conversation/status`, undefined, undefined, signal),
+  conversationTasks: (id: string, signal?: AbortSignal) => request<TasksPayload>('GET', `${card(id)}/conversation/tasks`, undefined, undefined, signal),
+  conversationTask: (id: string, taskId: string, after: string | null, signal?: AbortSignal) =>
+    request<TaskChunk>('GET', `${card(id)}/conversation/tasks/${encodeURIComponent(taskId)}?limitBytes=32768${after ? `&after=${encodeURIComponent(after)}` : ''}`, undefined, undefined, signal),
+  expand: (id: string, eventId: string) => request<Expanded>('GET', `${card(id)}/conversation/${encodeURIComponent(eventId)}/expand`),
+  control: (id: string, body: { op: ControlOp; value?: string; expectedSessionId: string | null; expectedScreenNonce: string | null }) =>
+    request<ControlResult>('POST', `${card(id)}/conversation/control`, body),
 };
 
-/**
- * GET /api/events as a stream. `onAlive` fires on every chunk, heartbeat comments included,
- * so the caller can tell a quiet stream from a dead one. Resolves when the server ends it.
- */
-export async function events(signal: AbortSignal, onState: (state: State) => void, onAlive: () => void): Promise<void> {
-  const res = await call('/api/events', { headers: { Accept: 'text/event-stream' }, credentials: 'same-origin', cache: 'no-store', signal });
+/** Reads one SSE response: every complete frame goes to `onFrame`, every chunk (heartbeats too) to `onAlive`. */
+async function readStream(res: Response, onFrame: (event: string, data: string) => void, onAlive: () => void): Promise<void> {
   if (res.status === 401) {
     onUnauthorized();
     throw new ApiError(401);
@@ -164,7 +176,55 @@ export async function events(signal: AbortSignal, onState: (state: State) => voi
         if (line.startsWith('event:')) event = line.slice(6).trim();
         else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
       }
-      if (event === 'state' && data.length) { const state = JSON.parse(data.join('\n')) as State; rememberSessions(state); onState(state); }
+      if (data.length) onFrame(event, data.join('\n'));
     }
   }
+}
+
+/**
+ * GET /api/events as a stream. `onAlive` fires on every chunk, heartbeat comments included,
+ * so the caller can tell a quiet stream from a dead one. Resolves when the server ends it.
+ */
+export async function events(signal: AbortSignal, onState: (state: State) => void, onAlive: () => void): Promise<void> {
+  const res = await call('/api/events', { headers: { Accept: 'text/event-stream' }, credentials: 'same-origin', cache: 'no-store', signal });
+  await readStream(res, (event, data) => {
+    if (event !== 'state') return;
+    const state = JSON.parse(data) as State;
+    rememberSessions(state);
+    onState(state);
+  }, onAlive);
+}
+
+/**
+ * Iteration 9: GET /api/events?conversation=<card> — the card's new and updated conversation blocks (replace by id)
+ * and the in-progress text. `onOpen` fires once the server answered: from then on nothing written is missed, so the
+ * caller fetches the newest page after it. Rejects with ApiError(409) when the card has no conversation.
+ */
+export interface ConversationHandlers {
+  /** The server answered: from then on nothing written is missed, so the caller reads the newest page after it. */
+  open: () => void;
+  frame: (frame: ConversationFrame) => void;
+  status?: (status: ConversationStatus) => void;
+  tasks?: (tasks: TasksPayload) => void;
+  task?: (chunk: TaskChunk) => void;
+  alive: () => void;
+}
+
+/**
+ * Iteration 9: GET /api/events?conversation=<card> — the card's new and updated conversation blocks (replace by id),
+ * the in-progress text, and (parity contract) its status, tasks and the output of a watched task.
+ * Rejects with ApiError(409) when the card has no conversation.
+ */
+export async function conversationEvents(cardId: string, signal: AbortSignal, on: ConversationHandlers): Promise<void> {
+  const res = await call(`/api/events?conversation=${encodeURIComponent(cardId)}`, { headers: { Accept: 'text/event-stream' }, credentials: 'same-origin', cache: 'no-store', signal });
+  if (res.ok) on.open();
+  await readStream(res, (event, data) => {
+    if (!event.startsWith('conversation')) return;
+    const value = JSON.parse(data) as { cardId?: string };
+    if (value.cardId !== undefined && value.cardId !== cardId) return;
+    if (event === 'conversation') on.frame(value as ConversationFrame);
+    else if (event === 'conversation-status') on.status?.(value as ConversationStatus);
+    else if (event === 'conversation-tasks') on.tasks?.(value as TasksPayload);
+    else if (event === 'conversation-task') on.task?.(value as TaskChunk);
+  }, on.alive);
 }

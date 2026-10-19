@@ -636,3 +636,13 @@ a.tag:hover { color: var(--tx); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+/* Iteration 9: the card's Conversación switch (Técnico) */
+.convsw { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.sw { display: inline-flex; align-items: center; gap: 10px; min-height: 32px; padding: 0; border: 0; background: transparent; color: var(--tx); font-size: 13.5px; }
+.sw i { position: relative; flex: none; width: 36px; height: 22px; border-radius: 11px; background: var(--bd2); transition: background .15s; }
+.sw i::after { content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 9px; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .25); transition: transform .15s; }
+.sw.on i { background: var(--pri); }
+.sw.on i::after { transform: translateX(14px); }
+.sw:disabled { opacity: .6; }
+.sw:focus-visible i { outline: 2px solid var(--pri); outline-offset: 2px; }

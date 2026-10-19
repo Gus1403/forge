@@ -1,0 +1,1127 @@
+// Iteration 9: a session's conversation in its open card, where the terminal was (the look of the maqueta, branch
+// chat a0a7bbf, with nothing simulated). Built from the server's normalized events (./types.ts) through
+// ./feed.ts; what the owner writes is typed into the session's pane exactly like the terminal does.
+import { createContext, Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Activity as ActivityIcon, ArrowDown, ArrowUp, Bell, Bot, Brain, Check, ChevronDown, ChevronRight, CircleAlert, Clock, Copy, FileText, Globe, LoaderCircle, Paperclip, Pencil, Search, SquareTerminal, Upload, Wrench, X } from 'lucide-react';
+import { api, ApiError } from '../api';
+import { cx, modelName } from '../format';
+import { m } from '../messages';
+import type { Card } from '../types';
+import { pastedName } from '../components/TerminalView';
+import { supported, unsupported, type Feed } from './feed';
+import { PromptCard, SlashMenu, StatusStrip, TaskDrawer, TasksPanel, useExpand, WorkingLine } from './Controls';
+import { matchSlash, slashOf, type Slash } from './slash';
+import type { AskQuestion, ChatEvent, ControlOp, Hunk, ScreenKind, Task } from './types';
+import { highlight, langOfFile, Markdown } from './Markdown';
+
+const t = m.chat;
+const WINDOW = 70;
+/** What "Siguiente sin leer" stops at: what the session said or asked, not its tool rows. */
+const UNREAD_STOPS = new Set<ChatEvent['k']>(['text', 'question', 'agent', 'error']);
+
+// ---------- blocks ----------
+
+type Ev<K extends ChatEvent['k']> = Extract<ChatEvent, { k: K }>;
+type ActEv = Ev<'tool'> | Ev<'thinking'> | Ev<'notice'>;
+type Block =
+  | { t: 'act'; key: string; evs: ActEv[]; u: boolean }
+  | { t: 'meta'; key: string; ms: number; copy: string }
+  | { t: 'divider'; key: string }
+  | { t: 'one'; key: string; ev: Exclude<ChatEvent, ActEv | Ev<'turn'>>; u: boolean };
+
+/** Events → what is drawn: runs of tools and thinking collapse into one row; `at` maps each event id to its block. */
+function buildBlocks(events: ChatEvent[], unreadId: string | null): { blocks: Block[]; at: Map<string, number> } {
+  const out: Block[] = [];
+  const at = new Map<string, number>();
+  let act: Extract<Block, { t: 'act' }> | null = null;
+  let replyText: string[] = [];
+  let unread = false;
+  for (const ev of events) {
+    if (ev.id === unreadId) {
+      act = null;
+      unread = true;
+      out.push({ t: 'divider', key: 'divider' });
+    }
+    if (ev.k === 'tool' || ev.k === 'thinking' || ev.k === 'notice') {
+      if (!act) {
+        act = { t: 'act', key: `g:${ev.id}`, evs: [], u: unread };
+        out.push(act);
+      }
+      act.evs.push(ev);
+      at.set(ev.id, out.length - 1);
+      continue;
+    }
+    act = null;
+    if (ev.k === 'turn') {
+      const last = out[out.length - 1];
+      at.set(ev.id, Math.max(0, out.length - 1));
+      if (last?.t === 'one' && last.ev.k === 'text' && ev.ms >= 1000) out.push({ t: 'meta', key: ev.id, ms: ev.ms, copy: replyText.join('\n\n') });
+      replyText = [];
+      continue;
+    }
+    if (ev.k === 'user') replyText = [];
+    if (ev.k === 'text') replyText.push(ev.md);
+    out.push({ t: 'one', key: ev.id, ev, u: unread });
+    at.set(ev.id, out.length - 1);
+  }
+  return { blocks: out, at };
+}
+const firstId = (b: Block | undefined) => (!b ? null : b.t === 'act' ? b.evs[0].id : b.t === 'one' ? b.ev.id : null);
+/** Older pages start at a human turn, so a block's key stays the same when they are put before it. */
+const keyOf = (b: Block | undefined) => b?.key ?? null;
+
+// What deep rows need from the view: the card, the background task of a tool call, the screen, answering keys.
+interface Ctx {
+  cardId: string;
+  taskOf: (toolEventId: string) => Task | undefined;
+  openTask: (task: Task) => void;
+  screen: ScreenKind | null;
+  answer: (option: number) => void;
+  onTerminal: () => void;
+}
+const ChatCtx = createContext<Ctx>({ cardId: '', taskOf: () => undefined, openTask: () => {}, screen: null, answer: () => {}, onTerminal: () => {} });
+
+/** "Ver progreso": the live output of the background task a tool call started. */
+function Progress({ eventId }: { eventId: string }) {
+  const ctx = useContext(ChatCtx);
+  const task = ctx.taskOf(eventId);
+  if (!task) return null;
+  return (
+    <button className="cprog" onClick={() => ctx.openTask(task)} data-task={task.id}>
+      {task.status === 'running' ? <LoaderCircle size={13} className="spin" aria-hidden="true" /> : <ActivityIcon size={13} aria-hidden="true" />}
+      {t.viewProgress}
+    </button>
+  );
+}
+
+// ---------- formatting ----------
+
+export function dur(ms: number | undefined): string {
+  if (ms == null || !Number.isFinite(ms) || ms < 0) return '';
+  const s = Math.round(ms / 1000);
+  if (s < 1) return '';
+  if (s < 60) return `${s} s`;
+  const min = Math.floor(s / 60);
+  if (min < 60) return s % 60 ? `${min} min ${s % 60} s` : `${min} min`;
+  const h = Math.floor(min / 60);
+  return min % 60 ? `${h} h ${min % 60} min` : `${h} h`;
+}
+
+const span = (evs: ActEv[]) => {
+  const a = Date.parse(evs[0].at ?? '');
+  const lastEv = evs[evs.length - 1];
+  const b = Date.parse(lastEv.at ?? '') + ((lastEv as { ms?: number }).ms ?? 0);
+  return Number.isFinite(a) && Number.isFinite(b) && b > a ? b - a : evs.reduce((s, e) => s + ((e as { ms?: number }).ms ?? 0), 0);
+};
+
+function actSummary(evs: ActEv[]): { text: string; errors: number; onlyThinking: boolean } {
+  const n = { bash: 0, read: 0, search: 0, web: 0, wait: 0, tool: 0, notice: 0, think: 0, thinkMs: 0 };
+  let errors = 0;
+  for (const e of evs) {
+    if (e.k === 'thinking') {
+      n.think++;
+      n.thinkMs += e.ms ?? 0;
+    } else if (e.k === 'notice') {
+      n.notice++;
+      if (e.error) errors++;
+    } else {
+      if (e.error || e.status === 'failed') errors++;
+      if (e.kind === 'bash') n.bash++;
+      else if (e.kind === 'read') n.read++;
+      else if (e.kind === 'search') n.search++;
+      else if (e.kind === 'web') n.web++;
+      else if (e.kind === 'wait') n.wait++;
+      else n.tool++;
+    }
+  }
+  const parts: string[] = [];
+  if (n.bash) parts.push(t.ran(n.bash));
+  if (n.read) parts.push(t.read(n.read));
+  if (n.search) parts.push(t.searched(n.search));
+  if (n.web) parts.push(t.web(n.web));
+  if (n.tool) parts.push(t.used(n.tool));
+  if (n.wait) parts.push(t.waited);
+  if (n.notice) parts.push(t.notices(n.notice));
+  const onlyThinking = !parts.length;
+  if (onlyThinking) return { text: t.thought(dur(n.thinkMs)), errors, onlyThinking };
+  const d = dur(span(evs));
+  return { text: [parts.slice(0, 3).join(' · '), d].filter(Boolean).join(' · '), errors, onlyThinking };
+}
+
+const KIND_ICON = { bash: SquareTerminal, read: FileText, search: Search, web: Globe, wait: Clock, mcp: Wrench, other: Wrench, edit: Pencil } as const;
+
+// ---------- pieces ----------
+
+function UserBubble({ ev }: { ev: Ev<'user'> }) {
+  return (
+    <div className={cx('cu', ev.from && 'from')}>
+      {ev.from && <div className="cuf">{t.fromSession(ev.from)}</div>}
+      <div className="cub">
+        {ev.text && <div className="cut">{ev.text}</div>}
+        {!!ev.images && <div className="cuimg">{t.images(ev.images)}</div>}
+      </div>
+    </div>
+  );
+}
+
+function Activity({ b, open, toggle, live }: { b: Extract<Block, { t: 'act' }>; open: Set<string>; toggle: (k: string) => void; live: boolean }) {
+  const s = actSummary(b.evs);
+  const isOpen = open.has(b.key);
+  const running = live && b.evs.some((e) => e.k === 'tool' && e.status === 'running');
+  const thinkText = s.onlyThinking ? b.evs.map((e) => (e.k === 'thinking' ? e.text : '')).filter(Boolean).join('\n\n') : '';
+  const Icon = s.onlyThinking ? Brain : b.evs.every((e) => e.k !== 'tool' || e.kind === 'wait') && b.evs.some((e) => e.k === 'notice') ? Bell : SquareTerminal;
+  return (
+    <div className={cx('ca', isOpen && 'open')}>
+      <button className="cah" aria-expanded={isOpen} onClick={() => toggle(b.key)}>
+        {running ? <LoaderCircle size={15} className="spin" aria-hidden="true" /> : <Icon size={15} aria-hidden="true" />}
+        <span className="cat">{s.text}</span>
+        {s.errors > 0 && <span className="caerr">{t.withError(s.errors)}</span>}
+        {isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+      </button>
+      {isOpen &&
+        (s.onlyThinking ? (
+          <div className="cathink">{thinkText || t.thoughtHidden}</div>
+        ) : (
+          <ul className="cal">
+            {b.evs.map((e) => (
+              <ActItem key={e.id} ev={e} live={live} open={open.has(e.id)} toggle={() => toggle(e.id)} />
+            ))}
+          </ul>
+        ))}
+    </div>
+  );
+}
+
+function ActItem({ ev, open, toggle, live }: { ev: ActEv; open: boolean; toggle: () => void; live: boolean }) {
+  if (ev.k === 'thinking') {
+    return (
+      <li className="cai think">
+        <button className="caib" aria-expanded={open} onClick={toggle} disabled={!ev.text}>
+          <Brain size={14} aria-hidden="true" />
+          <span className="l">{t.thought(dur(ev.ms))}</span>
+        </button>
+        {open && ev.text && <div className="cathink">{ev.text}</div>}
+      </li>
+    );
+  }
+  if (ev.k === 'notice') {
+    return (
+      <li className={cx('cai', ev.error && 'err')}>
+        <div className="caib static">
+          <Bell size={14} aria-hidden="true" />
+          <span className="l">{ev.text}</span>
+        </div>
+      </li>
+    );
+  }
+  return <ToolItem ev={ev} open={open} toggle={toggle} live={live} />;
+}
+
+function ToolItem({ ev, open, toggle, live }: { ev: Ev<'tool'>; open: boolean; toggle: () => void; live: boolean }) {
+  const ctx = useContext(ChatCtx);
+  const Icon = KIND_ICON[ev.kind] ?? Wrench;
+  const failed = ev.error || ev.status === 'failed';
+  const running = live && ev.status === 'running';
+  // The public feed carries the command's description, its file and the first line of its output; opening the row
+  // reads the full (capped, redacted) command and output from the expand route.
+  const full = useExpand(ctx.cardId, ev.id, open);
+  const cmd = full?.command || ev.cmd;
+  const out = full?.output || ev.out || ev.summary;
+  const has = true;
+  return (
+    <li className={cx('cai', failed && 'err')} data-status={ev.status}>
+      <button className="caib" aria-expanded={open} onClick={toggle} disabled={!has}>
+        {running ? <LoaderCircle size={14} className="spin" aria-hidden="true" /> : <Icon size={14} aria-hidden="true" />}
+        <span className="l">{ev.label || ev.name}</span>
+        {ev.bg && <span className="bgk">{t.background}</span>}
+        {failed && <CircleAlert size={13} className="x" aria-label={t.failedTool} />}
+        <span className="d">{running ? t.running : dur(ev.ms)}</span>
+      </button>
+      {open && has && (
+        <div className="caio">
+          {cmd && (ev.kind === 'bash' ? <pre className="cmd" dangerouslySetInnerHTML={{ __html: highlight(cmd, 'bash') }} /> : <pre className="cmd">{cmd}</pre>)}
+          {!cmd && ev.path && <pre className="cmd">{ev.path}</pre>}
+          {!cmd && !ev.path && <pre className="cmd">{ev.label || ev.name}</pre>}
+          {out ? <pre className="out">{out}</pre> : full === undefined && supported('expand') ? <p className="cenone">{m.loading}</p> : <p className="cenone">{running ? t.noOutputYet : t.noOutput}</p>}
+          {full?.truncated && <p className="cenone">{t.outputCut}</p>}
+          <Progress eventId={ev.id} />
+        </div>
+      )}
+    </li>
+  );
+}
+
+function Diff({ hunks, created, file }: { hunks: Hunk[]; created?: boolean; file: string }) {
+  const lang = langOfFile(file);
+  return (
+    <div className="dfw">
+      <table className="df">
+        <tbody>
+          {hunks.map((h, hi) => {
+            let o = h.oldStart;
+            let n = h.newStart;
+            return (
+              <Fragment key={hi}>
+                {!created && (
+                  <tr className="dfh">
+                    <td colSpan={3}>{`@@ −${h.oldStart} +${h.newStart} @@`}</td>
+                  </tr>
+                )}
+                {h.lines.map((l, li) => {
+                  const sign = l[0];
+                  const kind = sign === '+' ? 'a' : sign === '-' ? 'r' : 'c';
+                  const on = kind === 'a' ? '' : String(o++);
+                  const nn = kind === 'r' ? '' : String(n++);
+                  return (
+                    <tr key={li} className={kind}>
+                      {!created && <td className="ln">{on}</td>}
+                      <td className="ln">{nn}</td>
+                      <td className="tx">
+                        <span className="sg">{kind === 'a' ? '+' : kind === 'r' ? '−' : ' '}</span>
+                        {lang ? <span dangerouslySetInnerHTML={{ __html: highlight(l.slice(1) || ' ', lang) }} /> : l.slice(1) || ' '}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </Fragment>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function EditRow({ ev, open, toggle }: { ev: Ev<'edit'>; open: boolean; toggle: () => void }) {
+  const label = ev.created ? t.created(ev.file) : ev.rewrote ? t.rewrote(ev.file) : t.edited(ev.file);
+  const failed = ev.error || ev.status === 'failed';
+  const note = ev.out || ev.summary;
+  const has = ev.hunks.length > 0 || !!note;
+  return (
+    <div className={cx('ce', open && 'open')}>
+      <button className="cah" aria-expanded={open} onClick={toggle} title={ev.path}>
+        <Pencil size={15} aria-hidden="true" />
+        <span className="cat">{label}</span>
+        {ev.add > 0 && <span className="pa">+{ev.add}</span>}
+        {ev.del > 0 && <span className="pr">−{ev.del}</span>}
+        {failed && <CircleAlert size={13} className="x" aria-label={t.failedTool} />}
+        {has && (open ? <ChevronDown size={14} /> : <ChevronRight size={14} />)}
+      </button>
+      {open && (
+        <div className="cebody">
+          <div className="cepath">{ev.path}</div>
+          {ev.hunks.length ? <Diff hunks={ev.hunks} created={ev.created} file={ev.file} /> : <p className="cenone">{note || t.noDiff}</p>}
+          {ev.cut && <p className="cenone">{t.diffCut}</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AgentBlock({ ev, open, toggle }: { ev: Ev<'agent'>; open: boolean; toggle: () => void }) {
+  return (
+    <div className={cx('cg', open && 'open')}>
+      <button className="cgh" aria-expanded={open} onClick={toggle}>
+        <span className="cgi">
+          <Bot size={15} aria-hidden="true" />
+        </span>
+        <span className="cgt">
+          <span className="k">{ev.background ? t.agentBackground : t.agent}</span>
+          <span className="n">{ev.description}</span>
+        </span>
+        <span className={cx('cgs', ev.status)}>
+          {ev.status === 'running' ? (
+            <>
+              <LoaderCircle size={13} className="spin" aria-hidden="true" />
+              {t.agentRunning}
+            </>
+          ) : ev.status === 'failed' ? (
+            t.agentFailed
+          ) : (
+            t.agentDone(dur(ev.ms))
+          )}
+        </span>
+        {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+      </button>
+      {open && (
+        <div className="cgb">
+          {ev.prompt && (
+            <>
+              <div className="lab">{t.brief}</div>
+              <pre className="cgp">{ev.prompt}</pre>
+            </>
+          )}
+          <Progress eventId={ev.id} />
+          {ev.result ? (
+            <>
+              <div className="lab">{t.result}</div>
+              <Markdown text={ev.result} className="md small" />
+            </>
+          ) : (
+            <p className="cenone">{ev.status === 'running' ? t.agentNoResultYet : t.agentNoResult}</p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A question the agent asked (AskUserQuestion). Answering from here is step 4; until then the terminal answers. */
+function QuestionCard({ ev, pending, onTerminal }: { ev: Ev<'question'>; pending: boolean; onTerminal: () => void }) {
+  const ctx = useContext(ChatCtx);
+  const answers = ev.answers;
+  // buttons type into the pane's menu, so only when the screen shows this question (one question, one choice)
+  const answerable = pending && ctx.screen === 'question' && ev.questions.length === 1 && !ev.questions[0].multi;
+  return (
+    <div className={cx('cq', pending && 'live')}>
+      {ev.questions.map((q: AskQuestion, qi) => {
+        const chosen = answers?.[q.q];
+        return (
+          <div key={qi} className="cqq">
+            {q.header && <span className="cqk">{q.header}</span>}
+            <p className="cqt">{q.q}</p>
+            <div className="cqo">
+              {q.options.map((o) => {
+                const on = !!chosen && chosen.split(', ').includes(o.label);
+                return (
+                  <button key={o.label} className={cx('cqb', on && 'on')} disabled={!answerable} onClick={() => ctx.answer(q.options.indexOf(o))}>
+                    <span className="l">
+                      {on && <Check size={14} aria-hidden="true" />}
+                      {o.label}
+                    </span>
+                    {o.description && <span className="s">{o.description}</span>}
+                  </button>
+                );
+              })}
+            </div>
+            {chosen && !q.options.some((o) => chosen.split(', ').includes(o.label)) && (
+              <p className="cqa">
+                {t.answered}: «{chosen}»
+              </p>
+            )}
+            {!pending && !answers && <p className="cqa">{t.answeredInChat}</p>}
+          </div>
+        );
+      })}
+      {pending && (
+        <div className="cpa">
+          <button className={cx('btn sm', answerable && 'quiet')} onClick={onTerminal}>
+            <SquareTerminal size={14} />
+            {answerable ? t.otherInTerminal : t.answerInTerminal}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const BlockView = memo(function BlockView({ b, open, toggle, pendingQ, live, onTerminal }: { b: Block; open: Set<string>; toggle: (k: string) => void; pendingQ: string | null; live: boolean; onTerminal: () => void }) {
+  if (b.t === 'divider')
+    return (
+      <div className="cdiv" id="unread">
+        <span>{t.readHere}</span>
+      </div>
+    );
+  if (b.t === 'meta') return <Meta ms={b.ms} copy={b.copy} />;
+  if (b.t === 'act') return <Activity b={b} open={open} toggle={toggle} live={live} />;
+  const ev = b.ev;
+  switch (ev.k) {
+    case 'user':
+      return <UserBubble ev={ev} />;
+    case 'text':
+      return <Markdown text={ev.md} className="md ctext" />;
+    case 'edit':
+      return <EditRow ev={ev} open={open.has(ev.id)} toggle={() => toggle(ev.id)} />;
+    case 'agent':
+      return <AgentBlock ev={ev} open={open.has(ev.id)} toggle={() => toggle(ev.id)} />;
+    case 'question':
+      return <QuestionCard ev={ev} pending={pendingQ === ev.id} onTerminal={onTerminal} />;
+    case 'compact':
+      return (
+        <div className="cx">
+          <span>{ev.tokens ? t.compactedTokens(Math.round(ev.tokens / 1000)) : t.compacted}</span>
+        </div>
+      );
+    case 'command':
+      return (
+        <div className="cmdl">
+          <span>{ev.text}</span>
+        </div>
+      );
+    case 'error':
+      return (
+        <div className="cerr" role="note">
+          <CircleAlert size={15} aria-hidden="true" />
+          <span>{ev.text}</span>
+        </div>
+      );
+    default:
+      return null;
+  }
+});
+
+function Meta({ ms, copy }: { ms: number; copy: string }) {
+  const [done, setDone] = useState(false);
+  return (
+    <div className="cmeta">
+      <span>{t.worked(dur(ms))}</span>
+      {copy && (
+        <button
+          className="cmc"
+          aria-label={t.copyReply}
+          title={t.copyReply}
+          onClick={() =>
+            void navigator.clipboard?.writeText(copy).then(
+              () => {
+                setDone(true);
+                setTimeout(() => setDone(false), 1400);
+              },
+              () => undefined,
+            )
+          }
+        >
+          {done ? <Check size={13} /> : <Copy size={13} />}
+        </button>
+      )}
+    </div>
+  );
+}
+
+// ---------- composer ----------
+
+interface Attachment {
+  key: string;
+  file: File;
+  /** An image's thumbnail (object URL). */
+  url?: string;
+}
+let attachSeq = 0;
+const attach = (file: File): Attachment => ({ key: `f${++attachSeq}`, file, url: file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined });
+
+function Composer({ name, files, setFiles, disabled, queue, working, onSend }: { name: string; files: Attachment[]; setFiles: (fn: (f: Attachment[]) => Attachment[]) => void; disabled: boolean; queue: boolean; working?: React.ReactNode; onSend: (text: string) => boolean }) {
+  const [text, setText] = useState('');
+  const [pick, setPick] = useState(0);
+  const [slashOff, setSlashOff] = useState(false);
+  const box = useRef<HTMLTextAreaElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+  }, [text]);
+  const slash = slashOff ? [] : matchSlash(text);
+  const add = (list: File[]) => list.length && setFiles((f) => [...f, ...list.map(attach)]);
+  const remove = (a: Attachment) => {
+    if (a.url) URL.revokeObjectURL(a.url);
+    setFiles((f) => f.filter((x) => x !== a));
+  };
+  const send = () => {
+    if (disabled || (!text.trim() && !files.length)) return;
+    if (onSend(text.trim())) setText('');
+  };
+  const choose = (s: Slash) => {
+    setText(s.arg ? `${s.cmd} ` : s.cmd);
+    setSlashOff(!s.arg);
+    box.current?.focus();
+  };
+  return (
+    <div className="cc">
+      <div className="ccb">
+        {slash.length > 0 && <SlashMenu items={slash} index={Math.min(pick, slash.length - 1)} onPick={choose} onHover={setPick} />}
+        {files.length > 0 && (
+          <div className="ccth">
+            {files.map((a) => (
+              <span key={a.key} className={cx('th', !a.url && 'doc')} title={a.file.name}>
+                {a.url ? (
+                  <img src={a.url} alt={a.file.name} />
+                ) : (
+                  <span className="dn">
+                    <FileText size={15} aria-hidden="true" />
+                    <span>{a.file.name}</span>
+                  </span>
+                )}
+                <button aria-label={t.removeFile(a.file.name)} onClick={() => remove(a)}>
+                  <X size={12} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+        <textarea
+          ref={box}
+          rows={1}
+          value={text}
+          placeholder={queue ? t.placeholderQueue : t.placeholder(name)}
+          aria-label={t.placeholder(name)}
+          enterKeyHint="send"
+          onChange={(e) => {
+            setText(e.target.value);
+            setPick(0);
+            if (!e.target.value.startsWith('/')) setSlashOff(false);
+          }}
+          onPaste={(e) => {
+            const pasted = Array.from(e.clipboardData?.files ?? []);
+            if (!pasted.length) return;
+            e.preventDefault();
+            const at = new Date();
+            add(pasted.map((f, i) => pastedName(f, i, at)));
+          }}
+          onKeyDown={(e) => {
+            if (slash.length) {
+              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                setPick((i) => (Math.min(i, slash.length - 1) + (e.key === 'ArrowDown' ? 1 : slash.length - 1)) % slash.length);
+                return;
+              }
+              if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && slash[Math.min(pick, slash.length - 1)].cmd !== text)) {
+                e.preventDefault();
+                choose(slash[Math.min(pick, slash.length - 1)]);
+                return;
+              }
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                setSlashOff(true);
+                return;
+              }
+            }
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              send();
+            }
+          }}
+        />
+        <div className="ccf">
+          {working ?? <span className="cch">{t.composerHint}</span>}
+          <span className="sp" />
+          <input
+            ref={picker}
+            type="file"
+            multiple
+            hidden
+            aria-hidden="true"
+            tabIndex={-1}
+            onChange={(e) => {
+              const list = Array.from(e.target.files ?? []);
+              e.target.value = '';
+              add(list);
+            }}
+          />
+          <button className="cci" aria-label={t.attach} title={t.attach} onClick={() => picker.current?.click()}>
+            <Paperclip size={18} />
+          </button>
+          <button className="ccs" aria-label={queue ? t.sendQueue : m.send} title={queue ? t.sendQueue : m.send} disabled={disabled || (!text.trim() && !files.length)} onClick={send}>
+            <ArrowUp size={18} />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------- the view ----------
+
+interface Pending {
+  key: string;
+  text: string;
+  files: { name: string; url?: string }[];
+  /** queued: typed while the session works; the CLI holds it until its turn ends. */
+  state: 'sending' | 'sent' | 'queued';
+  /** User events on screen when it was sent: the first new one is this message in the transcript. */
+  users: number;
+}
+
+const hasFiles = (dt: DataTransfer | null) => !!dt && Array.from(dt.types).includes('Files');
+
+/** ms since the current turn started, ticking every second while it works: the status line's own count when the
+ * server read it (moved forward from when it was read), else since the card started working. */
+function useElapsed(base: { ms: number; at: string } | null, since: string | null | undefined, on: boolean): number | null {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!on) return;
+    setNow(Date.now());
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [on]);
+  if (!on) return null;
+  const read = base ? Date.parse(base.at) : NaN;
+  if (base && Number.isFinite(read)) return Math.max(0, base.ms + now - read);
+  const at = since ? Date.parse(since) : NaN;
+  return Number.isFinite(at) ? Math.max(0, now - at) : null;
+}
+
+export function ChatView({ card, feed, models, active, seenAtOpen, onTerminal, toast }: { card: Card; feed: Feed; models: string[]; active: boolean; seenAtOpen: string | null; onTerminal: () => void; toast: (text: string) => void }) {
+  const { events, live, phase: status, status: line, tasks } = feed;
+  const [tasksOpen, setTasksOpen] = useState(false);
+  const [drawer, setDrawer] = useState<Task | null>(null);
+  const [open, setOpen] = useState<Set<string>>(() => new Set());
+  const [anchor, setAnchor] = useState<string | null>(null);
+  const [unreadId, setUnreadId] = useState<string | null>(null);
+  const [nav, setNav] = useState({ next: false, end: false });
+  const [files, setFiles] = useState<Attachment[]>([]);
+  const [pending, setPending] = useState<Pending[]>([]);
+  const [dropping, setDropping] = useState(false);
+  const scroller = useRef<HTMLDivElement>(null);
+  const atBottom = useRef(true);
+  const prevHeight = useRef<number | null>(null);
+  const placed = useRef(false);
+  const wantOlder = useRef(false);
+  const lastSeenEnd = useRef<string | null>(null);
+
+  // the screen says it when the server reads it; else the board's own reading of the card
+  const screen = line?.screen?.kind ?? null;
+  const working = screen && screen !== 'unknown' ? screen === 'running' || !!line?.working : card.turn === 'working' || card.agentState === 'busy';
+  const elapsed = useElapsed(line?.working?.elapsedMs != null ? { ms: line.working.elapsedMs, at: line.observedAt } : null, card.since, working);
+
+  // "Escribiendo…": the pane's in-progress text, until the block it becomes is in the transcript
+  const textCount = useMemo(() => events.reduce((n, e) => n + (e.k === 'text' ? 1 : 0), 0), [events]);
+  const liveAtText = useRef<{ count: number; live: string | null }>({ count: textCount, live: null });
+  if (liveAtText.current.count !== textCount) liveAtText.current = { count: textCount, live };
+  const writing = live && live !== liveAtText.current.live ? live : null;
+
+  // Unread starts after the owner's last message, when what follows is newer than his last visit.
+  const firstUnread = (): string | null => {
+    let from = -1;
+    for (let i = events.length - 1; i >= 0; i--)
+      if (events[i].k === 'user') {
+        from = i + 1 < events.length ? i + 1 : -1;
+        break;
+      }
+    const seen = seenAtOpen ? Date.parse(seenAtOpen) : NaN;
+    if (from >= 0 && Number.isFinite(seen)) while (from < events.length && Date.parse(events[from].at ?? '') <= seen) from++;
+    return from >= 0 && from < events.length ? events[from].id : null;
+  };
+  const unreadDecided = useRef(false);
+
+  const { blocks } = useMemo(() => buildBlocks(events, unreadId), [events, unreadId]);
+  // the window opens on the newest blocks (and the unread divider) and grows upwards while scrolling up; once placed,
+  // an anchor (the first event shown) keeps it where it is while new blocks arrive at the end
+  const dividerAt = blocks.findIndex((b) => b.t === 'divider');
+  const initialFirst = Math.max(0, Math.min(blocks.length - WINDOW, dividerAt >= 0 ? dividerAt - 6 : Infinity));
+  const anchorAt = anchor === null ? -1 : blocks.findIndex((b) => b.key === anchor);
+  const first = anchorAt >= 0 ? anchorAt : initialFirst;
+  const shown = blocks.slice(first);
+  // the last block that can still be running: tools before the newest text are history
+  const liveBlock = working ? blocks.length - 1 : -1;
+
+  // the newest question with no recorded answer, while the screen shows it or the card waits for the owner
+  const pendingQ = useMemo(() => {
+    if (!(screen === 'question' || card.agentState === 'waiting' || card.need === 'ask' || card.turn === 'you')) return null;
+    for (let i = events.length - 1; i >= 0; i--) {
+      const e = events[i];
+      if (e.k === 'question') return e.answers ? null : e.id;
+      if (e.k === 'user') return null;
+    }
+    return null;
+  }, [events, screen, card.agentState, card.need, card.turn]);
+
+  const toggle = useCallback((k: string) => {
+    setOpen((s) => {
+      const n = new Set(s);
+      if (n.has(k)) n.delete(k);
+      else n.add(k);
+      return n;
+    });
+  }, []);
+
+  const measure = useCallback(() => {
+    const el = scroller.current;
+    if (!el || !el.clientHeight) return;
+    const bottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    atBottom.current = bottom < 80;
+    const view = el.getBoundingClientRect();
+    const next = [...el.querySelectorAll<HTMLElement>('[data-u="1"]')].some((n) => n.getBoundingClientRect().top > view.bottom - 24);
+    setNav((p) => (p.next === next && p.end === bottom > 400 ? p : { next, end: bottom > 400 }));
+  }, []);
+
+  // first paint: at "Hasta aquí leíste" when there is something unread, else at the end
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el || status !== 'ready' || placed.current || !active) return;
+    if (!unreadDecided.current) {
+      unreadDecided.current = true;
+      const id = firstUnread();
+      // the divider is drawn first; this effect runs again with it
+      if (id) return setUnreadId(id);
+    }
+    placed.current = true;
+    lastSeenEnd.current = events.at(-1)?.id ?? null;
+    setAnchor(keyOf(blocks[initialFirst]));
+    const div = el.querySelector<HTMLElement>('#unread');
+    if (div) el.scrollTop = div.offsetTop - 12;
+    else el.scrollTop = el.scrollHeight;
+    measure();
+  }, [status, events, active, blocks, initialFirst, measure]);
+
+  // older blocks shown: keep what is on screen where it is
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (el && prevHeight.current != null) {
+      el.scrollTop += el.scrollHeight - prevHeight.current;
+      prevHeight.current = null;
+    }
+  }, [first, blocks.length]);
+
+  const reveal = useCallback(
+    (from: number) => {
+      const el = scroller.current;
+      if (!el || from <= 0) return;
+      prevHeight.current = el.scrollHeight;
+      setAnchor(keyOf(blocks[Math.max(0, from - WINDOW)]));
+    },
+    [blocks],
+  );
+  // an older page arrived while the owner waits at the top: show it right away
+  useEffect(() => {
+    if (wantOlder.current && first > 0 && !feed.loadingOlder) {
+      wantOlder.current = false;
+      reveal(first);
+    }
+  }, [first, feed.loadingOlder, reveal]);
+
+  // something new at the end: follow it when the owner is at the end, else it starts the unread part
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el || !placed.current) return;
+    const end = events.at(-1)?.id ?? null;
+    if (end !== lastSeenEnd.current) {
+      const before = lastSeenEnd.current;
+      lastSeenEnd.current = end;
+      if (!atBottom.current && !unreadId && before) {
+        const i = events.findIndex((e) => e.id === before);
+        const next = events.slice(i + 1).find((e) => e.k !== 'user');
+        if (i >= 0 && next) setUnreadId(next.id);
+      }
+    }
+    if (atBottom.current && active) el.scrollTop = el.scrollHeight;
+    measure();
+  }, [events, writing, pending, working, active, unreadId, measure]);
+
+  // the conversation was hidden behind the Terminal tab: back at the end when it was there
+  const hiddenAt = useRef<{ top: number; bottom: boolean } | null>(null);
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    if (!active) {
+      hiddenAt.current = { top: el.scrollTop, bottom: atBottom.current };
+      return;
+    }
+    const h = hiddenAt.current;
+    if (h) {
+      el.scrollTop = h.bottom ? el.scrollHeight : h.top;
+      hiddenAt.current = null;
+      measure();
+    }
+  }, [active, measure]);
+
+  const onScroll = () => {
+    const el = scroller.current;
+    if (!el) return;
+    if (el.scrollTop < 400 && prevHeight.current == null) {
+      if (first > 0) reveal(first);
+      else if (feed.hasOlder && !feed.loadingOlder) {
+        wantOlder.current = true;
+        void feed.loadOlder();
+      }
+    }
+    measure();
+  };
+
+  const nextUnread = () => {
+    const el = scroller.current;
+    if (!el) return;
+    const view = el.getBoundingClientRect();
+    const target = [...el.querySelectorAll<HTMLElement>('[data-u="1"]')].find((n) => n.getBoundingClientRect().top > view.bottom - 24);
+    if (target) el.scrollTo({ top: el.scrollTop + target.getBoundingClientRect().top - view.top - 16, behavior: 'smooth' });
+  };
+  const toEnd = () => scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: 'smooth' });
+
+  // a sent message waits as a bubble until the transcript has it (the first user event after it)
+  const userCount = useMemo(() => events.reduce((n, e) => n + (e.k === 'user' ? 1 : 0), 0), [events]);
+  useEffect(() => {
+    let arrived = userCount;
+    const keep = pending.filter((p) => {
+      if (p.state !== 'sending' && arrived > p.users) {
+        arrived--;
+        for (const f of p.files) if (f.url) URL.revokeObjectURL(f.url);
+        return false;
+      }
+      return true;
+    });
+    if (keep.length !== pending.length) setPending(keep);
+  }, [userCount, pending]);
+
+  /** Files first (each saved next to the session, its path typed into the pane), then the text and Enter. */
+  const send = (text: string): boolean => {
+    if (!card.session) return false;
+    const sending = files;
+    const key = `p${++attachSeq}`;
+    setFiles([]);
+    setUnreadId(null);
+    atBottom.current = true;
+    const queued = working;
+    const command = slashOf(text);
+    setPending((p) => [...p, { key, text, files: sending.map((a) => ({ name: a.file.name, url: a.url })), state: 'sending', users: userCount }]);
+    void (async () => {
+      try {
+        for (const a of sending) await api.upload(card.id, a.file);
+        if (text) await api.send(card.id, text);
+        else await api.key(card.id, 'Enter');
+        // a command that answers in a terminal dialog leaves no transcript message: it shows where it answers
+        if (command?.pane) {
+          setPending((p) => p.filter((x) => x.key !== key));
+          onTerminal();
+          return;
+        }
+        setPending((p) => p.map((x) => (x.key === key ? { ...x, state: queued ? 'queued' : 'sent' } : x)));
+      } catch (err) {
+        const status = err instanceof ApiError ? err.status : 0;
+        setPending((p) => p.filter((x) => x.key !== key));
+        if (status === 401) return;
+        // nothing is lost: what did not go back into the box (files that did go are typed in the pane already)
+        toast(status === 413 ? m.uploadTooBig : status === 409 ? m.uploadGone : t.sendFailed);
+      }
+    })();
+    return true;
+  };
+
+  /** One change through the guarded control route (it refuses on a changed screen); the report's plain keys and
+   * slash commands on a server without it. `accepted` only means typed: the status line confirms. */
+  const control = async (op: ControlOp, value?: string) => {
+    const done = op === 'interrupt' ? t.interrupted : op === 'model' ? t.modelSent(modelName(value ?? '')) : op === 'effort' ? t.effortSent(value ?? '') : t.modeSent(value ?? '');
+    if (supported('control')) {
+      try {
+        const r = await api.control(card.id, { op, value, expectedSessionId: line?.sessionId ?? null, expectedScreenNonce: line?.screen?.nonce ?? null });
+        toast(r.accepted ? done : t.controlRefused);
+        return;
+      } catch (err) {
+        const status = err instanceof ApiError ? err.status : 0;
+        if (status === 401) return;
+        if (status === 409) {
+          toast(t.controlStale);
+          return;
+        }
+        unsupported('control', err);
+        if (status !== 404) {
+          toast(t.controlFailed);
+          return;
+        }
+      }
+    }
+    try {
+      if (op === 'interrupt') await api.key(card.id, 'Escape');
+      else if (op === 'model' || op === 'effort') await api.send(card.id, `/${op} ${value}`);
+      else {
+        toast(t.useTerminal);
+        onTerminal();
+        return;
+      }
+      toast(done);
+    } catch (err) {
+      if (!(err instanceof ApiError && err.status === 401)) toast(t.controlFailed);
+    }
+  };
+  /** Keys into the menu the pane shows, after checking it still shows the same one. */
+  const menuKeys = async (keys: ('Down' | 'Enter' | 'Escape')[], want: ScreenKind) => {
+    try {
+      const now = supported('status') ? await api.conversationStatus(card.id) : null;
+      if (!now || now.screen?.kind !== want || now.screen?.nonce !== line?.screen?.nonce || now.sessionId !== line?.sessionId) {
+        toast(t.screenChanged);
+        onTerminal();
+        return;
+      }
+      for (const k of keys) await api.key(card.id, k);
+    } catch (err) {
+      if (!(err instanceof ApiError && err.status === 401)) toast(t.controlFailed);
+    }
+  };
+  const ctx: Ctx = {
+    cardId: card.id,
+    taskOf: (id) => tasks?.find((x) => x.toolEventId === id),
+    openTask: (task) => {
+      setTasksOpen(false);
+      setDrawer(task);
+    },
+    screen,
+    answer: (option) => void menuKeys([...Array<'Down'>(Math.max(0, option)).fill('Down'), 'Enter'], 'question'),
+    onTerminal,
+  };
+  // what the permission prompt is about: the newest tool call still waiting for its result
+  const asking = (() => {
+    if (screen !== 'permission' && screen !== 'menu' && screen !== 'planApproval') return null;
+    for (let i = events.length - 1; i >= 0; i--) {
+      const e = events[i];
+      if ((e.k === 'tool' || e.k === 'edit') && e.status === 'running') return e.k === 'tool' ? e.label || e.name : t.edited(e.file);
+      if (e.k === 'user' || e.k === 'text') break;
+    }
+    return null;
+  })();
+
+  if (status === 'loading' && !events.length) return <div className="chatv empty">{t.loading}</div>;
+  if ((status === 'failed' || status === 'unavailable') && !events.length)
+    return (
+      <div className="chatv empty">
+        <p>{status === 'unavailable' ? t.unavailable : t.failed}</p>
+        <div className="cpa">
+          {status === 'failed' && (
+            <button className="btn sm" onClick={feed.retry}>
+              {m.retry}
+            </button>
+          )}
+          <button className="btn sm" onClick={onTerminal}>
+            <SquareTerminal size={14} />
+            {t.tabTerminal}
+          </button>
+        </div>
+      </div>
+    );
+
+  const name = card.work || card.summary || card.title;
+  const waitingSent = pending.some((p) => p.state === 'sent') && !writing;
+  return (
+    <ChatCtx.Provider value={ctx}>
+    <div
+      className="chatv"
+      onDragEnter={(e) => {
+        if (!hasFiles(e.dataTransfer)) return;
+        e.preventDefault();
+        setDropping(true);
+      }}
+      onDragOver={(e) => {
+        if (!hasFiles(e.dataTransfer)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+        if (!dropping) setDropping(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false);
+      }}
+      onDrop={(e) => {
+        if (!hasFiles(e.dataTransfer)) return;
+        e.preventDefault();
+        setDropping(false);
+        const list = Array.from(e.dataTransfer.files);
+        if (list.length) setFiles((f) => [...f, ...list.map(attach)]);
+      }}
+    >
+      <div className="cmain">
+        <div className="cscroll" ref={scroller} onScroll={onScroll} aria-busy={feed.loadingOlder}>
+          <div className="ccol">
+            {(first > 0 || feed.hasOlder) && <div className="cmore">{feed.loadingOlder || first > 0 ? m.loading : t.olderOnScroll}</div>}
+            {!events.length && !pending.length && <p className="cnone">{t.empty}</p>}
+            {shown.map((b, i) => (
+              <div key={b.key} className={cx('cbk', `k-${b.t === 'one' ? b.ev.k : b.t}`)} data-u={b.t === 'one' && b.u && UNREAD_STOPS.has(b.ev.k) ? '1' : undefined} data-id={firstId(b) ?? undefined}>
+                <BlockView b={b} open={open} toggle={toggle} pendingQ={pendingQ} live={first + i === liveBlock} onTerminal={onTerminal} />
+              </div>
+            ))}
+            {pending.map((p) => (
+              <div key={p.key} className="cbk k-user pend" data-state={p.state}>
+                <div className="cu">
+                  <div className="cub">
+                    {p.files.some((f) => f.url) && (
+                      <div className="cuth">
+                        {p.files.map((f) => f.url && <img key={f.url} src={f.url} alt={f.name} />)}
+                      </div>
+                    )}
+                    {p.text && <div className="cut">{p.text}</div>}
+                    {p.files.some((f) => !f.url) && <div className="cuimg">{p.files.filter((f) => !f.url).map((f) => f.name).join(' · ')}</div>}
+                  </div>
+                  <div className="cus">{p.state === 'sending' ? t.sending : p.state === 'queued' ? t.queuedMsg : t.sentToSession}</div>
+                </div>
+              </div>
+            ))}
+            {writing && (
+              <div className="cbk">
+                <div className="cw" aria-live="polite">
+                  <div className="cwk">{t.writing}</div>
+                  <div className="cwt">
+                    {writing}
+                    <i className="caret" />
+                  </div>
+                </div>
+              </div>
+            )}
+            {(screen === 'permission' || screen === 'menu' || screen === 'planApproval') && !(screen === 'menu' && pendingQ) && (
+              <div className="cbk">
+                <PromptCard
+                  kind={screen}
+                  label={asking}
+                  onYes={screen === 'permission' ? () => void menuKeys(['Enter'], 'permission') : undefined}
+                  onNo={screen === 'permission' ? () => void menuKeys(['Escape'], 'permission') : undefined}
+                  onTerminal={onTerminal}
+                />
+              </div>
+            )}
+            {(working || waitingSent) && !writing && (
+              <div className="cthink" role="status">
+                <span className="dots">
+                  <i />
+                  <i />
+                  <i />
+                </span>
+                {working ? (line?.working?.verb ? `${line.working.verb}…` : t.thinking) : t.thinking}
+              </div>
+            )}
+          </div>
+        </div>
+        <div className="cnav">
+          {nav.end && (
+            <button className="cnb round" aria-label={t.toEnd} title={t.toEnd} onClick={toEnd}>
+              <ArrowDown size={16} />
+            </button>
+          )}
+          <span className="sp" />
+          {feed.reconnecting && <span className="cnb pill">{m.reconnecting}</span>}
+          {nav.next && (
+            <button className="cnb" onClick={nextUnread}>
+              {t.nextUnread}
+              <ChevronRight size={15} />
+            </button>
+          )}
+        </div>
+      </div>
+      <StatusStrip
+        status={line}
+        fallback={{ model: card.model, contextPct: typeof card.contextPct === 'number' ? card.contextPct : null }}
+        models={models}
+        tasks={tasks}
+        tasksOpen={tasksOpen}
+        onTasks={() => setTasksOpen((o) => !o)}
+        panel={tasksOpen && tasks ? <TasksPanel tasks={tasks} onOpen={ctx.openTask} onClose={() => setTasksOpen(false)} /> : undefined}
+        onControl={(op, value) => void control(op, value)}
+      />
+      <Composer name={name} files={files} setFiles={setFiles} disabled={!card.session} queue={working} working={working ? <WorkingLine status={line} elapsed={elapsed} onStop={() => void control('interrupt')} /> : undefined} onSend={send} />
+      {drawer && <TaskDrawer cardId={card.id} task={tasks?.find((x) => x.id === drawer.id) ?? drawer} onClose={() => setDrawer(null)} onTerminal={onTerminal} subscribe={feed.onTask} renderSteps={(evs) => <Steps events={evs} />} />}
+      {dropping && (
+        <div className="cdrop" aria-hidden="true">
+          <Upload size={22} />
+          {m.dropHere}
+        </div>
+      )}
+    </div>
+    </ChatCtx.Provider>
+  );
+}
+
+/** A subagent's own steps, drawn like the conversation (in the task drawer). */
+function Steps({ events }: { events: ChatEvent[] }) {
+  // every step shows (its groups start open); a click flips one
+  const [flipped, setFlipped] = useState<Set<string>>(() => new Set());
+  const toggle = useCallback((k: string) => setFlipped((s) => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; }), []);
+  const { blocks } = useMemo(() => buildBlocks(events, null), [events]);
+  const open = useMemo(() => {
+    const out = new Set<string>();
+    for (const b of blocks) if (b.t === 'act' && !flipped.has(b.key)) out.add(b.key);
+    for (const k of flipped) if (!k.startsWith('g:')) out.add(k);
+    return out;
+  }, [blocks, flipped]);
+  return (
+    <>
+      {blocks.map((b, i) => (
+        <div key={b.key} className={cx('cbk', `k-${b.t === 'one' ? b.ev.k : b.t}`)}>
+          <BlockView b={b} open={open} toggle={toggle} pendingQ={null} live={i === blocks.length - 1} onTerminal={() => {}} />
+        </div>
+      ))}
+    </>
+  );
+}

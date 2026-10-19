@@ -1,0 +1,249 @@
+// Iteration 9: one card's conversation, live. The stream opens first (the server starts watching the transcript
+// before it answers), then the newest page is read and merged by event id, so nothing written in between is lost
+// or shown twice. Every reconnection reads the newest page again the same way; older pages come on demand.
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, ApiError, conversationEvents } from '../api';
+import type { ChatEvent, ConversationPage, ConversationStatus, Task, TaskChunk } from './types';
+
+/** Human turns in the first page: a huge session opens on its newest part at once. */
+export const FIRST_TURNS = 20;
+/** Human turns per older page. */
+export const OLDER_TURNS = 40;
+const SILENCE_MS = 45000;
+
+export type FeedStatus = 'loading' | 'ready' | 'unavailable' | 'failed';
+
+export interface Feed {
+  events: ChatEvent[];
+  live: string | null;
+  phase: FeedStatus;
+  /** Parity contract: what the terminal shows around the conversation; null until (or unless) the server says. */
+  status: ConversationStatus | null;
+  /** Background shells, monitors and agents; null when the server does not list them. */
+  tasks: Task[] | null;
+  /** A watched task's output pushed by the stream (the drawer also reads it by page). */
+  onTask: (fn: ((chunk: TaskChunk) => void) | null) => void;
+  /** The stream is down and being reopened (what is on screen stays). */
+  reconnecting: boolean;
+  /** An older page exists. */
+  hasOlder: boolean;
+  loadingOlder: boolean;
+  loadOlder: () => Promise<void>;
+  retry: () => void;
+}
+
+// Routes of the parity contract a server answered 404 to: asked once per page load, then left alone.
+const missing = new Set<string>();
+export const supported = (route: string) => !missing.has(route);
+export function unsupported(route: string, err: unknown) {
+  if (err instanceof ApiError && err.status === 404) missing.add(route);
+}
+
+/** New or updated events into the list: an id already there is replaced in place, a new one goes at the end. */
+export function upsert(list: ChatEvent[], incoming: ChatEvent[]): ChatEvent[] {
+  if (!incoming.length) return list;
+  const at = new Map(list.map((e, i) => [e.id, i]));
+  const out = list.slice();
+  for (const ev of incoming) {
+    const i = at.get(ev.id);
+    if (i === undefined) {
+      at.set(ev.id, out.length);
+      out.push(ev);
+    } else out[i] = ev;
+  }
+  return out;
+}
+
+/**
+ * The newest page into what is on screen. The page is the truth for the range it covers; what is before it stays,
+ * and what arrived by the stream after it was read stays too. `fresher` holds ids the stream updated after the page
+ * was asked for: their streamed version wins over the page's. A page that shares nothing with the list (a long
+ * disconnection) replaces it: older pages are read again on scroll, so nothing is skipped.
+ */
+export function mergeNewest(list: ChatEvent[], page: ChatEvent[], fresher: Map<string, ChatEvent> = new Map()): { events: ChatEvent[]; replaced: boolean } {
+  const pageIds = new Set(page.map((e) => e.id));
+  const take = (e: ChatEvent) => fresher.get(e.id) ?? e;
+  let first = -1;
+  let last = -1;
+  list.forEach((e, i) => {
+    if (!pageIds.has(e.id)) return;
+    if (first < 0) first = i;
+    last = i;
+  });
+  if (first < 0 && list.length && page.length) return { events: page.map(take), replaced: true };
+  const head = first < 0 ? [] : list.slice(0, first).filter((e) => !pageIds.has(e.id));
+  const tail = (first < 0 ? list : list.slice(last + 1)).filter((e) => !pageIds.has(e.id));
+  return { events: [...head, ...page.map(take), ...tail], replaced: false };
+}
+
+/** An older page before the list: only events not already there. */
+export function prependOlder(list: ChatEvent[], older: ChatEvent[]): ChatEvent[] {
+  const have = new Set(list.map((e) => e.id));
+  const add = older.filter((e) => !have.has(e.id));
+  return add.length ? [...add, ...list] : list;
+}
+
+export function useConversationFeed(cardId: string): Feed {
+  const [events, setEvents] = useState<ChatEvent[]>([]);
+  const [live, setLive] = useState<string | null>(null);
+  const [phase, setPhase] = useState<FeedStatus>('loading');
+  const [status, setStatus] = useState<ConversationStatus | null>(null);
+  const [tasks, setTasks] = useState<Task[] | null>(null);
+  const taskListener = useRef<((chunk: TaskChunk) => void) | null>(null);
+  const [reconnecting, setReconnecting] = useState(false);
+  const [before, setBefore] = useState<string | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const list = useRef<ChatEvent[]>([]);
+  const cursor = useRef<string | null>(null);
+  const olderBusy = useRef(false);
+  // bumps on every (re)connection: an older page asked for under a previous one is dropped
+  const generation = useRef(0);
+
+  const commit = useCallback((next: ChatEvent[]) => {
+    if (next === list.current) return;
+    list.current = next;
+    setEvents(next);
+  }, []);
+
+  useEffect(() => {
+    let closed = false;
+    let stream: AbortController | null = null;
+    let retryTimer: number | undefined;
+    let watchdog: number | undefined;
+    let tries = 0;
+    let lastAlive = 0;
+    let opened = false;
+
+    const alive = () => {
+      lastAlive = Date.now();
+      window.clearTimeout(watchdog);
+      watchdog = window.setTimeout(() => stream?.abort(), SILENCE_MS);
+    };
+    const connect = async () => {
+      if (closed) return;
+      window.clearTimeout(retryTimer);
+      stream?.abort();
+      const mine = (stream = new AbortController());
+      const gen = ++generation.current;
+      // ids the stream updated after the page below was asked for
+      let fresher: Map<string, ChatEvent> | null = null;
+      try {
+        await conversationEvents(cardId, mine.signal, {
+          open: () => {
+            fresher = new Map();
+            const asked = fresher;
+            void api.conversation(cardId, null, FIRST_TURNS, mine.signal).then(
+              (page: ConversationPage) => {
+                if (closed || stream !== mine) return;
+                const merged = mergeNewest(list.current, page.events, asked);
+                fresher = null;
+                commit(merged.events);
+                if (merged.replaced || !opened) {
+                  cursor.current = page.before;
+                  setBefore(page.before);
+                }
+                opened = true;
+                tries = 0;
+                setLive(page.live);
+                setPhase('ready');
+                setReconnecting(false);
+              },
+              (err) => {
+                if (closed || stream !== mine) return;
+                if (err instanceof ApiError && err.status === 409) {
+                  setPhase('unavailable');
+                  closed = true;
+                }
+                mine.abort();
+              },
+            );
+            // the status line and the background tasks, when this server has them
+            if (supported('status'))
+              api.conversationStatus(cardId, mine.signal).then(
+                (s) => !closed && stream === mine && setStatus(s),
+                (err) => unsupported('status', err),
+              );
+            if (supported('tasks'))
+              api.conversationTasks(cardId, mine.signal).then(
+                (t) => !closed && stream === mine && setTasks(t.tasks),
+                (err) => unsupported('tasks', err),
+              );
+          },
+          frame: (frame) => {
+            if (closed || stream !== mine) return;
+            if (fresher) for (const ev of frame.events) fresher.set(ev.id, ev);
+            commit(upsert(list.current, frame.events));
+            setLive(frame.live);
+          },
+          status: (s) => !closed && stream === mine && setStatus(s),
+          tasks: (t) => !closed && stream === mine && setTasks(t.tasks),
+          task: (chunk) => taskListener.current?.(chunk),
+          alive,
+        });
+      } catch (err) {
+        if (err instanceof ApiError && (err.status === 409 || err.status === 404)) {
+          if (!closed) setPhase(err.status === 409 ? 'unavailable' : 'failed');
+          return;
+        }
+        if (err instanceof ApiError && err.status === 401) return;
+      }
+      if (closed || stream !== mine || gen !== generation.current) return;
+      window.clearTimeout(watchdog);
+      setReconnecting(true);
+      if (!opened && tries >= 2) setPhase('failed');
+      retryTimer = window.setTimeout(connect, Math.min(500 * 2 ** tries++, 8000));
+    };
+    const onVisible = () => {
+      // a phone that slept may hold a stream that will never speak again
+      if (!document.hidden && Date.now() - lastAlive > 25000) void connect();
+    };
+    const onOnline = () => void connect();
+    void connect();
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('online', onOnline);
+    return () => {
+      closed = true;
+      stream?.abort();
+      window.clearTimeout(retryTimer);
+      window.clearTimeout(watchdog);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [cardId, attempt, commit]);
+
+  const loadOlder = useCallback(async () => {
+    const from = cursor.current;
+    if (!from || olderBusy.current) return;
+    olderBusy.current = true;
+    setLoadingOlder(true);
+    const gen = generation.current;
+    try {
+      const page = await api.conversation(cardId, from, OLDER_TURNS);
+      if (gen !== generation.current && cursor.current !== from) return;
+      commit(prependOlder(list.current, page.events));
+      cursor.current = page.before;
+      setBefore(page.before);
+    } catch (err) {
+      // a stale cursor (the transcript was replaced): the next connection starts from the newest page again
+      if (err instanceof ApiError && err.status === 409) {
+        cursor.current = null;
+        setBefore(null);
+      }
+    } finally {
+      olderBusy.current = false;
+      setLoadingOlder(false);
+    }
+  }, [cardId, commit]);
+
+  const retry = useCallback(() => {
+    setPhase('loading');
+    setAttempt((a) => a + 1);
+  }, []);
+
+  const onTask = useCallback((fn: ((chunk: TaskChunk) => void) | null) => {
+    taskListener.current = fn;
+  }, []);
+
+  return { events, live, phase, status, tasks, onTask, reconnecting, hasOlder: !!before, loadingOlder, loadOlder, retry };
+}

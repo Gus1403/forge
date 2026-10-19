@@ -1,0 +1,138 @@
+// Iteration 9: the conversation's events as the server sends them (docs/ref-api.md, "Iteration 9: Claude
+// conversation"; built by shared/transcript.mjs and made public by server/src/conversation.ts). Raw tool output,
+// commands, briefs and thinking text never reach the web: a tool carries a one-line `summary` and a `status`.
+
+export interface Hunk {
+  oldStart: number;
+  newStart: number;
+  /** ' ' context, '-' removed, '+' added, each prefixed to its line */
+  lines: string[];
+}
+
+interface Base {
+  id: string;
+  at?: string;
+}
+
+export type ToolKind = 'bash' | 'read' | 'search' | 'web' | 'wait' | 'mcp' | 'other' | 'edit';
+export type ToolStatus = 'running' | 'done' | 'failed';
+
+export interface AskQuestion {
+  q: string;
+  header: string;
+  multi: boolean;
+  options: { label: string; description: string }[];
+}
+
+export type ChatEvent =
+  | (Base & { k: 'user'; text: string; images?: number; from?: string })
+  | (Base & { k: 'text'; md: string; phase?: string })
+  | (Base & { k: 'thinking'; ms?: number; text?: string })
+  | (Base & { k: 'tool'; kind: ToolKind; name: string; label: string; path?: string; summary?: string; status?: ToolStatus; error?: boolean; ms?: number; bg?: boolean; cmd?: string; out?: string })
+  | (Base & { k: 'edit'; tool: string; path: string; file: string; add: number; del: number; hunks: Hunk[]; cut?: boolean; created?: boolean; rewrote?: boolean; error?: boolean; summary?: string; status?: ToolStatus; ms?: number; out?: string })
+  | (Base & { k: 'question'; questions: AskQuestion[]; answers?: Record<string, string> })
+  | (Base & { k: 'agent'; description: string; subagent: string; model?: string; prompt?: string; result?: string; status: ToolStatus; background?: boolean; ms?: number; summary?: string })
+  | (Base & { k: 'compact'; trigger: 'auto' | 'manual'; tokens?: number; summary?: string })
+  | (Base & { k: 'notice'; text: string; error?: boolean })
+  | (Base & { k: 'command'; text: string })
+  | (Base & { k: 'error'; text: string })
+  | (Base & { k: 'turn'; ms: number });
+
+/** GET /api/cards/:id/conversation */
+export interface ConversationPage {
+  events: ChatEvent[];
+  /** Opaque cursor for the page before this one; null when the conversation starts here. */
+  before: string | null;
+  /** The in-progress assistant text read from the pane, or null. */
+  live: string | null;
+}
+
+/** `event: conversation` on GET /api/events?conversation=<card> */
+export interface ConversationFrame {
+  cardId: string;
+  events: ChatEvent[];
+  live: string | null;
+}
+
+// ---------- parity contract (parity/report.md §3; the server lane builds these, the mock engine mirrors them) ----------
+
+/** What the pane shows right now. Buttons that type into a menu exist only when this confirms the prompt. */
+export type ScreenKind = 'composer' | 'menu' | 'permission' | 'question' | 'planApproval' | 'running' | 'unknown';
+
+/** GET /api/cards/:id/conversation/status and `event: conversation-status`. Every unknown value is null. */
+export interface ConversationStatus {
+  cardId: string;
+  sessionId: string | null;
+  agent: string | null;
+  model: { configured: string | null; actual: string | null } | null;
+  effort: string | null;
+  context: { usedTokens: number | null; sizeTokens: number | null; usedPercent: number | null } | null;
+  usage: { fiveHourPercent: number | null; sevenDayPercent: number | null } | null;
+  /** default | acceptEdits | plan | bypassPermissions | auto (as the CLI names them), or null. */
+  permissionMode: string | null;
+  phase: string | null;
+  working: { verb: string | null; elapsedMs: number | null; tokens: number | null } | null;
+  branch: string | null;
+  cwd: string | null;
+  queuedCount: number | null;
+  screen: { kind: ScreenKind; nonce: string | null } | null;
+  observedAt: string;
+}
+
+export type TaskKind = 'shell' | 'monitor' | 'agent' | 'exec';
+export type TaskStatus = 'running' | 'done' | 'failed' | 'stopped' | 'unknown';
+
+export interface Task {
+  id: string;
+  kind: TaskKind;
+  toolEventId: string | null;
+  label: string;
+  status: TaskStatus;
+  startedAt: string | null;
+  elapsedMs: number | null;
+  outputBytes: number | null;
+  childId: string | null;
+}
+
+/** GET /api/cards/:id/conversation/tasks and `event: conversation-tasks`. */
+export interface TasksPayload {
+  cardId?: string;
+  tasks: Task[];
+  observedAt: string;
+}
+
+/** GET /api/cards/:id/conversation/tasks/:taskId?after=&limitBytes= and `event: conversation-task`. */
+export interface TaskChunk {
+  cardId?: string;
+  taskId: string;
+  source: 'taskFile' | 'childRollout' | 'pane';
+  /** New output text (shells, monitors). */
+  chunk?: string;
+  /** A subagent's own steps, normalized like the conversation (childRollout). */
+  events?: ChatEvent[];
+  after: string | null;
+  eof: boolean;
+  truncated: boolean;
+  status: TaskStatus;
+  observedAt: string;
+}
+
+/** GET /api/cards/:id/conversation/:eventId/expand */
+export interface Expanded {
+  id: string;
+  kind: string;
+  command?: string;
+  output?: string;
+  diff?: string;
+  truncated: boolean;
+  sourceAt?: string;
+}
+
+export type ControlOp = 'model' | 'effort' | 'permissionMode' | 'interrupt';
+
+/** POST /api/cards/:id/conversation/control. `accepted` means the keys were delivered, not that the setting changed. */
+export interface ControlResult {
+  accepted: boolean;
+  observed?: { model?: string | null; effort?: string | null; permissionMode?: string | null; screenKind?: ScreenKind | null };
+  pending?: boolean;
+}

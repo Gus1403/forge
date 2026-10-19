@@ -1,0 +1,425 @@
+// Iteration 9, parity contract (parity/report.md §1 P1 rows, §3 shapes): what the terminal shows around the
+// conversation and what can be changed from it. The status strip above the composer (model · effort · context ·
+// 5 h / 7 d · permission mode · working), its pickers, the background tasks with their live output, the "/" menu
+// and the card for a prompt the pane is showing. Every control types into the same pane through the server.
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Bot, Check, ChevronDown, CircleAlert, Eye, Layers, LoaderCircle, Radio, ShieldQuestion, Square, SquareTerminal, X } from 'lucide-react';
+import { api, ApiError } from '../api';
+import { cx, modelName } from '../format';
+import { m } from '../messages';
+import { supported, unsupported } from './feed';
+import type { Slash } from './slash';
+import type { ChatEvent, ConversationStatus, ScreenKind, Task, TaskChunk } from './types';
+
+const t = m.chat;
+
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+/** Claude's permission modes in its Shift+Tab order; bypass is shown but only the CLI's own start can choose it. */
+export const MODES = ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'] as const;
+export const modeName = (mode: string | null | undefined) => (mode ? (t.modes[mode] ?? mode) : '');
+export const effortName = (effort: string | null | undefined) => (effort ? (t.effort[effort] ?? effort) : '');
+
+const pctOf = (n: number | null | undefined) => (typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : null);
+const kTokens = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)} mil` : String(n));
+
+/** A small menu anchored above its button; closes on Esc and on a click outside. */
+function Popover({ label, onClose, children }: { label: string; onClose: () => void; children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const down = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && onClose();
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && (e.preventDefault(), onClose());
+    document.addEventListener('pointerdown', down, true);
+    document.addEventListener('keydown', key, true);
+    return () => {
+      document.removeEventListener('pointerdown', down, true);
+      document.removeEventListener('keydown', key, true);
+    };
+  }, [onClose]);
+  return (
+    <div ref={ref} className="cpop" role="menu" aria-label={label}>
+      {children}
+    </div>
+  );
+}
+
+export interface StripProps {
+  status: ConversationStatus | null;
+  /** The card's own facts, used where the status does not say. */
+  fallback: { model: string | null; contextPct: number | null };
+  models: string[];
+  tasks: Task[] | null;
+  tasksOpen: boolean;
+  onTasks: () => void;
+  /** The tasks panel, hung above the strip. */
+  panel?: React.ReactNode;
+  onControl: (op: 'model' | 'effort' | 'permissionMode' | 'interrupt', value?: string) => void;
+}
+
+/** The terminal's status line, as chips: each one that the CLI lets change opens its picker. */
+export function StatusStrip({ status, fallback, models, tasks, tasksOpen, onTasks, onControl, panel }: StripProps) {
+  const [menu, setMenu] = useState<'model' | 'mode' | null>(null);
+  const model = status?.model?.actual || status?.model?.configured || fallback.model;
+  const configured = status?.model?.configured;
+  const ctx = pctOf(status?.context?.usedPercent ?? fallback.contextPct);
+  const five = pctOf(status?.usage?.fiveHourPercent);
+  const seven = pctOf(status?.usage?.sevenDayPercent);
+  const mode = status?.permissionMode ?? null;
+  const queued = status?.queuedCount ?? 0;
+  const running = tasks?.filter((x) => x.status === 'running').length ?? 0;
+  const close = () => setMenu(null);
+  return (
+    <div className="cstrip" role="group" aria-label={t.stripLabel}>
+      {panel}
+      <div className="csl">
+        <span className="cchip-w">
+          <button className="cchip" aria-haspopup="menu" aria-expanded={menu === 'model'} data-slot="model" onClick={() => setMenu(menu === 'model' ? null : 'model')} title={configured && configured !== model ? t.modelFallback(modelName(configured)) : t.changeModel}>
+            <span className="v">{modelName(model) || t.unknown}</span>
+            {status?.effort && <span className="e">· {effortName(status.effort)}</span>}
+            <ChevronDown size={13} aria-hidden="true" />
+          </button>
+          {menu === 'model' && (
+            <Popover label={t.changeModel} onClose={close}>
+              <div className="cph2">{t.model}</div>
+              {models.map((id) => (
+                <button key={id} role="menuitemradio" aria-checked={id === model || id === configured} onClick={() => (close(), onControl('model', id))}>
+                  <span>{modelName(id)}</span>
+                  {(id === model || id === configured) && <Check size={14} aria-hidden="true" />}
+                </button>
+              ))}
+              <div className="cph2">{t.effortLabel}</div>
+              <div className="ceff">
+                {EFFORTS.map((e) => (
+                  <button key={e} role="menuitemradio" aria-checked={status?.effort === e} className={cx(status?.effort === e && 'on')} onClick={() => (close(), onControl('effort', e))}>
+                    {effortName(e)}
+                  </button>
+                ))}
+              </div>
+            </Popover>
+          )}
+        </span>
+        {ctx !== null && (
+          <span className={cx('cchip static', ctx >= 80 && 'hi')} data-slot="context" title={status?.context?.usedTokens && status.context.sizeTokens ? t.contextTokens(kTokens(status.context.usedTokens), kTokens(status.context.sizeTokens)) : m.contextUsed(ctx)}>
+            <span className="bar" role="meter" aria-label={m.context} aria-valuemin={0} aria-valuemax={100} aria-valuenow={ctx}>
+              <i style={{ width: `${ctx}%` }} />
+            </span>
+            {t.contextShort(ctx)}
+          </span>
+        )}
+        {(five !== null || seven !== null) && (
+          <span className="cchip static" data-slot="usage" title={t.usageTitle}>
+            {[five !== null && t.five(five), seven !== null && t.seven(seven)].filter(Boolean).join(' · ')}
+          </span>
+        )}
+        {(mode || status) && (
+          <span className="cchip-w">
+            <button className={cx('cchip', mode === 'plan' && 'plan', mode === 'bypassPermissions' && 'warn')} aria-haspopup="menu" aria-expanded={menu === 'mode'} data-slot="permission-mode" onClick={() => setMenu(menu === 'mode' ? null : 'mode')} title={t.changeMode}>
+              <span className="v">{modeName(mode) || t.modeUnknown}</span>
+              <ChevronDown size={13} aria-hidden="true" />
+            </button>
+            {menu === 'mode' && (
+              <Popover label={t.changeMode} onClose={close}>
+                <div className="cph2">{t.modeLabel}</div>
+                {MODES.map((x) => {
+                  // the CLI lets a session reach bypass only when it started with it
+                  const locked = x === 'bypassPermissions' && mode !== x;
+                  return (
+                    <button key={x} role="menuitemradio" aria-checked={mode === x} disabled={locked} title={locked ? t.bypassLocked : undefined} onClick={() => (close(), onControl('permissionMode', x))}>
+                      <span>{modeName(x)}</span>
+                      {mode === x && <Check size={14} aria-hidden="true" />}
+                    </button>
+                  );
+                })}
+              </Popover>
+            )}
+          </span>
+        )}
+        {queued > 0 && (
+          <span className="cchip static q" data-slot="queued">
+            {t.queued(queued)}
+          </span>
+        )}
+        {!!tasks?.length && (
+          <button className={cx('cchip', running > 0 && 'run')} aria-expanded={tasksOpen} data-slot="tasks" onClick={onTasks}>
+            {running > 0 ? <LoaderCircle size={13} className="spin" aria-hidden="true" /> : <Layers size={13} aria-hidden="true" />}
+            <span className="v">{running > 0 ? t.tasksRunning(running) : t.tasksAll(tasks.length)}</span>
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** "Cogitating… 41 s · 1.2 mil tokens" and Detener (Esc), in the composer's footer while the session works. */
+export function WorkingLine({ status, elapsed, onStop }: { status: ConversationStatus | null; elapsed: number | null; onStop: () => void }) {
+  const verb = status?.working?.verb;
+  const tokens = status?.working?.tokens;
+  return (
+    <span className="csr">
+      <span className="cwork" role="status">
+        <LoaderCircle size={13} className="spin" aria-hidden="true" />
+        {verb ? `${verb}…` : t.workingShort}
+        {elapsed != null && elapsed >= 1000 && <span className="n"> {fmtElapsed(elapsed)}</span>}
+        {!!tokens && <span className="n"> · {t.tokens(kTokens(tokens))}</span>}
+      </span>
+      <button className="cstop" onClick={onStop} title={t.interrupt} aria-label={t.interrupt}>
+        <Square size={10} fill="currentColor" aria-hidden="true" />
+        <span>{t.stop}</span>
+      </button>
+    </span>
+  );
+}
+
+export function fmtElapsed(ms: number): string {
+  const s = Math.floor(ms / 1000);
+  if (s < 60) return `${s} s`;
+  const min = Math.floor(s / 60);
+  if (min < 60) return `${min} min ${s % 60} s`;
+  return `${Math.floor(min / 60)} h ${min % 60} min`;
+}
+
+const TASK_ICON = { shell: SquareTerminal, monitor: Radio, agent: Bot, exec: SquareTerminal } as const;
+
+/** Every background shell, monitor and subagent the session has, the running ones first. */
+export function TasksPanel({ tasks, onOpen, onClose }: { tasks: Task[]; onOpen: (task: Task) => void; onClose: () => void }) {
+  const order = { running: 0, unknown: 1, failed: 2, stopped: 3, done: 4 } as const;
+  const sorted = [...tasks].sort((a, b) => order[a.status] - order[b.status] || Date.parse(b.startedAt ?? '') - Date.parse(a.startedAt ?? ''));
+  return (
+    <div className="ctasks" role="dialog" aria-label={t.tasksTitle}>
+      <div className="ctk-h">
+        <span>{t.tasksTitle}</span>
+        <button className="cmc" aria-label={m.close} onClick={onClose}>
+          <X size={15} />
+        </button>
+      </div>
+      <ul>
+        {sorted.map((task) => {
+          const Icon = TASK_ICON[task.kind] ?? SquareTerminal;
+          return (
+            <li key={task.id}>
+              <button onClick={() => onOpen(task)} data-task={task.id}>
+                <Icon size={15} aria-hidden="true" />
+                <span className="l">
+                  <span className="k">{t.taskKind[task.kind]}</span>
+                  <span className="n">{task.label}</span>
+                </span>
+                <TaskState task={task} />
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+function TaskState({ task }: { task: Task }) {
+  const live = useTicking(task.status === 'running' ? task : null);
+  return (
+    <span className={cx('cts', task.status)}>
+      {task.status === 'running' && <LoaderCircle size={13} className="spin" aria-hidden="true" />}
+      {task.status === 'failed' && <CircleAlert size={13} aria-hidden="true" />}
+      {t.taskStatus[task.status]}
+      {live != null && live >= 1000 && ` · ${fmtElapsed(live)}`}
+      {task.status !== 'running' && task.elapsedMs != null && task.elapsedMs >= 1000 && ` · ${fmtElapsed(task.elapsedMs)}`}
+    </span>
+  );
+}
+
+/** A running task's elapsed time, ticking each second from when it started. */
+function useTicking(task: Task | null): number | null {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!task) return;
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [task]);
+  if (!task) return null;
+  const at = Date.parse(task.startedAt ?? '');
+  return Number.isFinite(at) ? Math.max(0, now - at) : task.elapsedMs;
+}
+
+const TAIL_MAX = 200_000;
+
+/**
+ * One task's live progress: a shell's or monitor's output as it grows, or a subagent's own steps. Read by page with
+ * its cursor while it runs (a pushed chunk only asks for the next page sooner, so nothing is applied twice).
+ */
+export function TaskDrawer({ cardId, task, onClose, onTerminal, renderSteps, subscribe }: { cardId: string; task: Task; onClose: () => void; onTerminal: () => void; renderSteps: (events: ChatEvent[]) => React.ReactNode; subscribe: (fn: ((chunk: TaskChunk) => void) | null) => void }) {
+  const [text, setText] = useState('');
+  const [steps, setSteps] = useState<ChatEvent[]>([]);
+  const [state, setState] = useState<{ status: Task['status']; eof: boolean; truncated: boolean; gone: boolean; failed: boolean }>({ status: task.status, eof: false, truncated: false, gone: false, failed: false });
+  const body = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  useEffect(() => {
+    let off = false;
+    let after: string | null = null;
+    let timer: number | undefined;
+    let busy = false;
+    const read = async () => {
+      if (off || busy) return;
+      busy = true;
+      window.clearTimeout(timer);
+      try {
+        const page = await api.conversationTask(cardId, task.id, after);
+        if (off) return;
+        after = page.after ?? after;
+        if (page.chunk) setText((x) => (x + page.chunk).slice(-TAIL_MAX));
+        if (page.events?.length)
+          setSteps((list) => {
+            const have = new Map(list.map((e, i) => [e.id, i]));
+            const out = list.slice();
+            for (const e of page.events!) {
+              const i = have.get(e.id);
+              if (i === undefined) out.push(e);
+              else out[i] = e;
+            }
+            return out;
+          });
+        setState((s) => ({ ...s, status: page.status, eof: page.eof, truncated: s.truncated || page.truncated }));
+        if (page.status === 'running' || !page.eof) timer = window.setTimeout(read, page.eof ? 1000 : 50);
+      } catch (err) {
+        if (off) return;
+        const status = err instanceof ApiError ? err.status : 0;
+        if (status === 404 || status === 410) setState((s) => ({ ...s, gone: true }));
+        else if (status !== 401) {
+          setState((s) => ({ ...s, failed: true }));
+          timer = window.setTimeout(read, 3000);
+        }
+      } finally {
+        busy = false;
+      }
+    };
+    void read();
+    subscribe((chunk) => chunk.taskId === task.id && void read());
+    return () => {
+      off = true;
+      window.clearTimeout(timer);
+      subscribe(null);
+    };
+  }, [cardId, task.id, subscribe]);
+  useLayoutEffect(() => {
+    const el = body.current;
+    if (el && follow.current) el.scrollTop = el.scrollHeight;
+  }, [text, steps]);
+  const Icon = TASK_ICON[task.kind] ?? SquareTerminal;
+  return (
+    <div className="cdraw" role="dialog" aria-label={task.label}>
+      <div className="cdh">
+        <Icon size={16} aria-hidden="true" />
+        <span className="l">
+          <span className="k">{t.taskKind[task.kind]}</span>
+          <span className="n">{task.label}</span>
+        </span>
+        <TaskState task={{ ...task, status: state.status }} />
+        <button className="cmc" aria-label={m.close} onClick={onClose}>
+          <X size={16} />
+        </button>
+      </div>
+      <div
+        className="cdb"
+        ref={body}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+        }}
+      >
+        {state.truncated && <p className="cenone">{t.taskTruncated}</p>}
+        {task.kind === 'agent' ? (
+          steps.length ? <div className="ccol in">{renderSteps(steps)}</div> : <p className="cenone">{state.gone ? t.taskGone : t.taskNoSteps}</p>
+        ) : text ? (
+          <pre className="out tail">{text}</pre>
+        ) : (
+          <p className="cenone">{state.gone ? t.taskGone : state.failed ? t.taskFailedRead : state.eof && state.status !== 'running' ? t.taskNoOutput : m.loading}</p>
+        )}
+      </div>
+      <div className="cdf">
+        <button className="btn quiet sm" onClick={onTerminal}>
+          <SquareTerminal size={14} />
+          {t.permTerminal}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** The "/" menu: what the CLI offers, filtered by what is typed. */
+export function SlashMenu({ items, index, onPick, onHover }: { items: Slash[]; index: number; onPick: (s: Slash) => void; onHover: (i: number) => void }) {
+  const list = useRef<HTMLUListElement>(null);
+  useLayoutEffect(() => {
+    list.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [index]);
+  return (
+    <ul className="cslash" role="listbox" aria-label={t.slashLabel} ref={list}>
+      {items.map((s, i) => (
+        <li key={s.cmd} role="option" aria-selected={i === index} onPointerDown={(e) => (e.preventDefault(), onPick(s))} onPointerEnter={() => onHover(i)}>
+          <span className="c">{s.cmd}</span>
+          <span className="d">{s.desc}</span>
+          {s.pane && <Eye size={13} className="p" aria-label={t.slashPane} />}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * The pane is showing a prompt the transcript does not hold yet. A tool permission gets Sí / No when the screen
+ * confirms it (the same keys the terminal takes, checked against the screen right before they go); every other
+ * menu, a plan approval included, stays in the terminal (parity/report.md §4).
+ */
+export function PromptCard({ kind, label, onYes, onNo, onTerminal }: { kind: ScreenKind; label: string | null; onYes?: () => void; onNo?: () => void; onTerminal: () => void }) {
+  const permission = kind === 'permission' && onYes && onNo;
+  return (
+    <div className="cp live" data-kind={kind}>
+      <div className="cph">
+        <ShieldQuestion size={16} aria-hidden="true" />
+        <span>{kind === 'permission' ? t.permTitle : kind === 'planApproval' ? t.planTitle : t.menuTitle}</span>
+      </div>
+      {label && <p className="cpl">{label}</p>}
+      {!permission && <p className="cpl">{t.menuInTerminal}</p>}
+      <div className="cpa">
+        {permission && (
+          <>
+            <button className="btn p sm" onClick={onYes}>
+              {m.yes}
+            </button>
+            <button className="btn sm" onClick={onNo}>
+              {m.no}
+            </button>
+          </>
+        )}
+        <button className={cx('btn sm', permission && 'quiet')} onClick={onTerminal}>
+          <SquareTerminal size={14} />
+          {t.permTerminal}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** The full command and output of one tool call, read once when it is opened (null while unknown). */
+const expanded = new Map<string, Promise<{ command?: string; output?: string; truncated: boolean } | null>>();
+export function useExpand(cardId: string, eventId: string, open: boolean) {
+  const [value, setValue] = useState<{ command?: string; output?: string; truncated: boolean } | null | undefined>(undefined);
+  useEffect(() => {
+    if (!open || !supported('expand')) return;
+    const key = `${cardId}\0${eventId}`;
+    let p = expanded.get(key);
+    if (!p) {
+      p = api.expand(cardId, eventId).then(
+        (x) => ({ command: x.command, output: x.output, truncated: x.truncated }),
+        (err) => {
+          unsupported('expand', err);
+          expanded.delete(key);
+          return null;
+        },
+      );
+      expanded.set(key, p);
+    }
+    let off = false;
+    void p.then((x) => !off && setValue(x));
+    return () => {
+      off = true;
+    };
+  }, [cardId, eventId, open]);
+  return value;
+}
