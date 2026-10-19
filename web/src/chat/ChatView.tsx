@@ -9,8 +9,8 @@ import { m } from '../messages';
 import type { Card } from '../types';
 import { pastedName } from '../paste';
 import { supported, unsupported, type Feed } from './feed';
-import { CLAUDE_MODELS, PromptCard, SlashMenu, StatusStrip, TaskDrawer, TasksPanel, useExpand, WorkingLine } from './Controls';
-import { matchSlash, slashOf, type Slash } from './slash';
+import { CLAUDE_MODELS, EFFORTS, PromptCard, SlashMenu, StatusStrip, TaskDrawer, TasksPanel, useExpand, WorkingLine } from './Controls';
+import { matchSlash, pickerArg, slashOf, type Slash } from './slash';
 import type { AskQuestion, ChatEvent, ControlOp, Hunk, ScreenKind, Task } from './types';
 import { highlight, langOfFile, Markdown } from './Markdown';
 
@@ -498,8 +498,12 @@ interface Attachment {
 let attachSeq = 0;
 const attach = (file: File): Attachment => ({ key: `f${++attachSeq}`, file, url: file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined });
 
-function Composer({ name, files, setFiles, disabled, blocked, onTerminal, queue, working, onSend }: { name: string; files: Attachment[]; setFiles: (fn: (f: Attachment[]) => Attachment[]) => void; disabled: boolean; blocked: string | null; onTerminal: () => void; queue: boolean; working?: React.ReactNode; onSend: (text: string) => boolean }) {
+function Composer({ name, files, setFiles, disabled, blocked, onTerminal, queue, working, onSend, onPicker, restore }: { name: string; files: Attachment[]; setFiles: (fn: (f: Attachment[]) => Attachment[]) => void; disabled: boolean; blocked: string | null; onTerminal: () => void; queue: boolean; working?: React.ReactNode; onSend: (text: string) => boolean; onPicker: () => void; restore: { text: string; seq: number } | null }) {
   const [text, setText] = useState('');
+  // a send that failed gives its text back (ahead of anything typed since)
+  useEffect(() => {
+    if (restore) setText((now) => (now.trim() ? `${restore.text}\n${now}` : restore.text));
+  }, [restore]);
   const [pick, setPick] = useState(0);
   const [slashOff, setSlashOff] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
@@ -521,6 +525,11 @@ function Composer({ name, files, setFiles, disabled, blocked, onTerminal, queue,
     if (onSend(text.trim())) setText('');
   };
   const choose = (s: Slash) => {
+    if (s.picker) {
+      setText('');
+      onPicker();
+      return;
+    }
     setText(s.arg ? `${s.cmd} ` : s.cmd);
     setSlashOff(!s.arg);
     box.current?.focus();
@@ -866,9 +875,21 @@ export function ChatView({ card, feed, models, active, seenAtOpen, onTerminal, t
 
   const dialogRef = useRef(dialog);
   dialogRef.current = dialog;
+  const [restore, setRestore] = useState<{ text: string; seq: number } | null>(null);
+  const modelChoices = card.agent === 'claude' || !card.agent ? [...CLAUDE_MODELS] : models;
+  const [stripMenu, setStripMenu] = useState<'model' | 'mode' | null>(null);
   /** Files first (each saved next to the session), then their paths, the text and Enter in one guarded send. */
   const send = (text: string): boolean => {
     if (!card.session || dialog) return false;
+    // `/model <x>` and `/effort <x>` would save x as the default of every new session of this Claude home: they go
+    // through the control route (this session only), or the picker opens when the value is not one it offers
+    const asControl = pickerArg(text);
+    if (asControl) {
+      const value = asControl.op === 'effort' ? EFFORTS.find((e) => e === asControl.value.toLowerCase()) : modelChoices.find((id) => id === asControl.value || modelName(id).toLowerCase() === asControl.value.toLowerCase() || modelName(id).toLowerCase().split(' ')[0] === asControl.value.toLowerCase());
+      if (value) void control(asControl.op, value);
+      else setStripMenu('model');
+      return true;
+    }
     const sending = files;
     const key = `p${++attachSeq}`;
     setFiles([]);
@@ -894,9 +915,12 @@ export function ChatView({ card, feed, models, active, seenAtOpen, onTerminal, t
       } catch (err) {
         const status = err instanceof ApiError ? err.status : 0;
         setPending((p) => p.filter((x) => x.key !== key));
+        // nothing was typed into the pane (the server refuses before the Enter): the text and the files go back into
+        // the composer, ahead of anything written since, so the message can be sent again
+        setFiles((f) => [...sending, ...f]);
+        setRestore({ text, seq: Date.now() });
         if (status === 401) return;
-        // nothing is lost: what did not go back into the box (files that did go are typed in the pane already)
-        toast(status === 413 ? m.uploadTooBig : status === 409 ? (dialogRef.current ? t.blockedMenu : m.uploadGone) : t.sendFailed);
+        toast(status === 413 ? m.uploadTooBig : status === 409 ? (dialogRef.current ? t.blockedMenu : t.sendRefused) : t.sendFailed);
       }
     })();
     return true;
@@ -931,8 +955,9 @@ export function ChatView({ card, feed, models, active, seenAtOpen, onTerminal, t
       }
     }
     try {
+      // a server without the control route: only Escape is a plain key; /model <x> or /effort <x> would change the
+      // home's default for every new session, so model, effort and mode are changed in the terminal
       if (op === 'interrupt') await api.key(card.id, 'Escape');
-      else if (op === 'model' || op === 'effort') await api.send(card.id, `/${op} ${value}`);
       else {
         toast(t.useTerminal);
         onTerminal();
@@ -1135,18 +1160,20 @@ export function ChatView({ card, feed, models, active, seenAtOpen, onTerminal, t
       <StatusStrip
         status={line}
         fallback={{ model: card.model, contextPct: typeof card.contextPct === 'number' ? card.contextPct : null }}
-        models={card.agent === 'claude' || !card.agent ? [...CLAUDE_MODELS] : models}
+        models={modelChoices}
         tasks={tasks}
         tasksOpen={tasksOpen}
         onTasks={() => setTasksOpen((o) => !o)}
         panel={tasksOpen && tasks ? <TasksPanel cardId={card.id} tasks={tasks} nextPage={tasksNext} onOpen={ctx.openTask} onClose={() => setTasksOpen(false)} /> : undefined}
         onControl={(op, value) => void control(op, value)}
+        menu={stripMenu}
+        onMenu={setStripMenu}
       />
       {/* read out when the pane starts waiting in a dialog (the card itself shows above) */}
       <div className="csr-only" role="status" aria-live="assertive">
         {screen === 'permission' ? t.permTitle : screen === 'planApproval' ? t.planTitle : screen === 'question' ? t.blockedQuestion : screen === 'menu' ? t.menuTitle : ''}
       </div>
-      <Composer name={name} files={files} setFiles={setFiles} disabled={!card.session} blocked={dialog ? (screen === 'question' || screen === 'permission' ? t.blockedQuestion : t.blockedMenu) : null} onTerminal={onTerminal} queue={working} working={working ? <WorkingLine status={line} elapsed={elapsed} onStop={() => void control('interrupt')} /> : undefined} onSend={send} />
+      <Composer name={name} files={files} setFiles={setFiles} disabled={!card.session} blocked={dialog ? (screen === 'question' || screen === 'permission' ? t.blockedQuestion : t.blockedMenu) : null} onTerminal={onTerminal} queue={working} working={working ? <WorkingLine status={line} elapsed={elapsed} onStop={() => void control('interrupt')} /> : undefined} onSend={send} onPicker={() => setStripMenu('model')} restore={restore} />
       {drawer && <TaskDrawer cardId={card.id} task={tasks?.find((x) => x.id === drawer.id) ?? drawer} onClose={() => setDrawer(null)} onTerminal={onTerminal} subscribe={feed.onTask} watch={feed.watchTask} renderSteps={(evs) => <Steps events={evs} />} />}
       {dropping && (
         <div className="cdrop" aria-hidden="true">

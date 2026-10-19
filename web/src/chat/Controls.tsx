@@ -70,11 +70,16 @@ export interface StripProps {
   /** The tasks panel, hung above the strip. */
   panel?: React.ReactNode;
   onControl: (op: 'model' | 'effort' | 'permissionMode' | 'interrupt', value?: string) => void;
+  /** The open picker, when the view controls it (the "/" menu's /model and /effort open the model picker). */
+  menu?: 'model' | 'mode' | null;
+  onMenu?: (menu: 'model' | 'mode' | null) => void;
 }
 
 /** The terminal's status line, as chips: each one that the CLI lets change opens its picker. */
-export function StatusStrip({ status, fallback, models, tasks, tasksOpen, onTasks, onControl, panel }: StripProps) {
-  const [menu, setMenu] = useState<'model' | 'mode' | null>(null);
+export function StatusStrip({ status, fallback, models, tasks, tasksOpen, onTasks, onControl, panel, menu: shown, onMenu }: StripProps) {
+  const [own, setOwn] = useState<'model' | 'mode' | null>(null);
+  const menu = onMenu ? (shown ?? null) : own;
+  const setMenu = onMenu ?? setOwn;
   const model = status?.model?.actual || status?.model?.configured || fallback.model;
   const configured = status?.model?.configured;
   const ctx = pctOf(status?.context?.usedPercent ?? fallback.contextPct);

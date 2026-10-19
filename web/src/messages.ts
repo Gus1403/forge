@@ -306,6 +306,7 @@ export const m = {
     sending: 'Enviando…',
     sentToSession: 'Escrito en la sesión',
     sendFailed: 'No se pudo enviar. Revisa la terminal.',
+    sendRefused: 'No se envió: la terminal no estaba lista para recibirlo. Tu mensaje sigue en la caja.',
     contextShort: (pct: number) => `${pct}%`,
     tasks: (n: number) => (n === 1 ? '1 tarea en segundo plano' : `${n} tareas en segundo plano`),
     copy: 'Copiar',

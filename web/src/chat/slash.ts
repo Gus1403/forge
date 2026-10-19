@@ -1,18 +1,22 @@
 // Iteration 9: the "/" menu of the composer (parity/report.md §2, Claude Code 2.1.303). Each command is typed into the
 // pane with the normal send (text, then Enter), exactly as in the terminal. `pane`: what it shows is a dialog or a
 // panel of the terminal, not a transcript event, so the view switches to the Terminal tab after sending it. `arg`: it
-// takes a value, so choosing it leaves "/command " in the box. Commands the report keeps terminal-only (credentials,
-// removed ones) are not listed.
+// takes a value, so choosing it leaves "/command " in the box. `picker`: chosen from the menu it opens the strip's
+// model and effort picker, which changes them through the control route for this session only; `/model <x>` and
+// `/effort <x>` are never typed into the pane (the CLI saves them as the default of every new session of that home).
+// Typed bare by hand, /model and /effort open the CLI's own picker in the Terminal tab. Commands the report keeps
+// terminal-only (credentials, removed ones) are not listed.
 export interface Slash {
   cmd: string;
   desc: string;
   pane?: boolean;
   arg?: boolean;
+  picker?: boolean;
 }
 
 export const SLASH: Slash[] = [
-  { cmd: '/model', desc: 'Cambiar el modelo', arg: true },
-  { cmd: '/effort', desc: 'Cambiar el esfuerzo', arg: true },
+  { cmd: '/model', desc: 'Cambiar el modelo', picker: true, pane: true },
+  { cmd: '/effort', desc: 'Cambiar el esfuerzo', picker: true, pane: true },
   { cmd: '/compact', desc: 'Compactar el contexto ahora' },
   { cmd: '/context', desc: 'Ver en qué se usa el contexto', pane: true },
   { cmd: '/status', desc: 'Estado: cuenta, modelo, contexto', pane: true },
@@ -60,3 +64,9 @@ export function matchSlash(text: string): Slash[] {
 
 /** The command a sent text runs, when it is one of ours. */
 export const slashOf = (text: string) => SLASH.find((s) => text === s.cmd || text.startsWith(`${s.cmd} `));
+
+/** `/model <x>` or `/effort <x>` typed by hand: what to change through the control route instead of typing it. */
+export function pickerArg(text: string): { op: 'model' | 'effort'; value: string } | null {
+  const m = /^\/(model|effort)\s+(\S.*)$/.exec(text.trim());
+  return m ? { op: m[1] as 'model' | 'effort', value: m[2].trim() } : null;
+}
