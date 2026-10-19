@@ -5,7 +5,7 @@ import { basename, dirname, join } from 'node:path';
 import { getuid } from 'node:process';
 import type { BoardService } from './cards.js';
 import { conversationFiles } from './links.js';
-import { paneText, key, guardedKey, guardedSend, tmux } from './tmux.js';
+import { paneText, key, guardedKey, guardedKeys, guardedSend, tmux } from './tmux.js';
 import { normalizeClaude, clip } from '../../shared/transcript.mjs';
 
 const MAX_ROW = 20 * 1024 * 1024;
@@ -267,6 +267,26 @@ export class ConversationParity {
     if (!pane || input.expectedSessionId !== file.sessionId) throw new Error('stale session');
     const before = await this.status(id);
     if (input.expectedScreenNonce !== before.screen.nonce) throw new Error('stale screen');
+    const op = input.op;
+    if (op === 'answer' || op === 'permission') {
+      // Answer the question or permission prompt the client saw: the guard rechecks session, nonce and prompt kind
+      // inside the pane queue, and the keys follow in the same step.
+      const want = op === 'answer' ? 'question' : 'permission';
+      if (before.screen.kind !== want) throw new Error('screen blocked');
+      // The web sends the 0-based option index as a string ("2"); an integer is accepted too.
+      const option = typeof input.value === 'string' && /^\d{1,2}$/.test(input.value) ? Number(input.value) : input.value;
+      if (op === 'answer' && (!Number.isInteger(option) || option < 0 || option > 19)) throw new Error('invalid option');
+      if (op === 'permission' && input.value !== 'yes' && input.value !== 'no') throw new Error('invalid value');
+      const keys = op === 'answer' ? [...Array<string>(option).fill('Down'), 'Enter'] : [input.value === 'yes' ? 'Enter' : 'Escape'];
+      await guardedKeys(this.board.config, pane.id, keys, async () => {
+        const actualSession = (await tmux(this.board.config, ['display-message', '-p', '-t', pane.id, '#{session_id}'])).trim();
+        if (actualSession !== pane.sessionId || (await bound(this.board, id)).sessionId !== input.expectedSessionId) throw new Error('stale session');
+        const current = parseClaudeScreen(await paneText(this.board.config, pane.id));
+        if (current.screen.nonce !== input.expectedScreenNonce) throw new Error('stale screen');
+        if (current.screen.kind !== want) throw new Error('screen blocked');
+      });
+      return { accepted: true, observed: { model: before.model, effort: before.effort, permissionMode: before.permissionMode, screenKind: before.screen.kind }, pending: true };
+    }
     if (['menu', 'permission', 'question', 'planApproval', 'unknown'].includes(before.screen.kind)) throw new Error('screen blocked');
     const guard = async () => {
       const actualSession = (await tmux(this.board.config, ['display-message', '-p', '-t', pane.id, '#{session_id}'])).trim();
@@ -275,7 +295,6 @@ export class ConversationParity {
       if (current.screen.nonce !== input.expectedScreenNonce) throw new Error('stale screen');
       if (['menu', 'permission', 'question', 'planApproval', 'unknown'].includes(current.screen.kind)) throw new Error('screen blocked');
     };
-    const op = input.op;
     if (op === 'interrupt') { await guardedKey(this.board.config, pane.id, 'Escape', guard); }
     else if (op === 'model' || op === 'effort') {
       if (before.screen.kind !== 'composer' || typeof input.value !== 'string' || !/^[\w.-]{1,64}$/.test(input.value)) throw new Error('screen blocked');

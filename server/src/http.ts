@@ -71,7 +71,8 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
   const conversation = new ConversationService(board);
   const parity = new ConversationParity(board);
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
-  const clients = new Map<ServerResponse, { stable: string; timer?: { timer?: NodeJS.Timeout } }>();
+  const clients = new Map<ServerResponse, { stable: string; timer?: { timer?: NodeJS.Timeout }; only?: boolean; cleanup?: () => void }>();
+  let opening = 0;
   const terminals = new Map<import('ws').WebSocket, string>();
   let lastUploadCleanup = -Infinity;
   let uploadQueue = Promise.resolve();
@@ -92,37 +93,57 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       if (req.method === 'GET' && path === '/api/state') { json(res, 200, board.state); return; }
       if (req.method === 'GET' && path === '/api/audit') { json(res, 200, board.auditSummary()); return; }
       if (req.method === 'GET' && path === '/api/events') {
-        if (clients.size >= (board.config.maxSseClients || 20)) { json(res, 503, { error: 'unavailable' }); return; }
-        const cardId = new URL(req.url || '/', 'http://localhost').searchParams.get('conversation');
-        const watchedTask = new URL(req.url || '/', 'http://localhost').searchParams.get('task');
+        const query = new URL(req.url || '/', 'http://localhost').searchParams;
+        const cardId = query.get('conversation');
+        const watchedTask = query.get('task');
+        const only = query.get('only');
+        if (only !== null && (only !== 'conversation' || !cardId)) { json(res, 400, { error: 'invalid only' }); return; }
+        if (clients.size + opening >= (board.config.maxSseClients || 20)) { json(res, 503, { error: 'unavailable' }); return; }
         if (cardId && identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; }
-        const unwatch = cardId ? await conversation.watch(cardId, value => res.write(`event: conversation\ndata: ${JSON.stringify(value)}\n\n`)) : null;
+        // The close listener exists before anything is awaited: a client that leaves while the watch starts must not
+        // keep a tail or an SSE slot. Frames produced before the headers are written wait in `queued`.
+        let closed = false, streaming = false;
+        const queued: string[] = [];
+        const write = (frame: string) => { if (closed) return; if (streaming) res.write(frame); else queued.push(frame); };
+        res.on('close', () => { closed = true; });
+        let unwatch: (() => void) | null = null;
+        opening++;
+        try { unwatch = cardId ? await conversation.watch(cardId, (event, value) => write(`event: ${event}\ndata: ${JSON.stringify(value)}\n\n`), query.get('after')) : null; }
+        finally { opening--; }
+        if (closed || res.destroyed) { unwatch?.(); return; }
         let parityTimer: NodeJS.Timeout | undefined;
-        if (cardId) {
-          let lastStatus = '', lastTasks = '', taskAfter: string | null = null;
-          const update = async () => {
-            if (res.destroyed) return;
-            try {
-              const status = await parity.status(cardId);
-              const stable = JSON.stringify({ ...status, observedAt: undefined, working: { ...status.working, elapsedMs: undefined } });
-              if (stable !== lastStatus) { lastStatus = stable; res.write(`event: conversation-status\ndata: ${JSON.stringify(status)}\n\n`); }
-              const tasks = await parity.tasks(cardId);
-              const taskStable = JSON.stringify(tasks.tasks.map(task => ({ ...task, elapsedMs: undefined })));
-              if (taskStable !== lastTasks) { lastTasks = taskStable; res.write(`event: conversation-tasks\ndata: ${JSON.stringify(tasks)}\n\n`); }
-              if (watchedTask) {
-                const detail = await parity.task(cardId, watchedTask, taskAfter, 32768);
-                if (detail.after !== taskAfter || !taskAfter) { taskAfter = detail.after; res.write(`event: conversation-task\ndata: ${JSON.stringify(detail)}\n\n`); }
-              }
-            } catch { /* source can disappear between ticks */ }
-          };
-          parityTimer = setInterval(() => void update(), 1000); parityTimer.unref(); void update();
-        }
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
         const state = board.state;
         const timer = expiryTimer(identity.exp, () => res.end());
-        clients.set(res, { stable: JSON.stringify({ ...state, now: undefined }), timer });
-        res.on('close', () => { if (timer) clearTimeout(timer.timer); if (parityTimer) clearInterval(parityTimer); clients.delete(res); unwatch?.(); });
-        res.write(`event: state\ndata: ${JSON.stringify(state)}\n\n`); return;
+        const cleanup = () => { closed = true; if (timer) clearTimeout(timer.timer); if (parityTimer) clearInterval(parityTimer); clients.delete(res); unwatch?.(); unwatch = null; };
+        clients.set(res, { stable: JSON.stringify({ ...state, now: undefined }), timer, only: only === 'conversation', cleanup });
+        res.on('close', cleanup);
+        if (only !== 'conversation') res.write(`event: state\ndata: ${JSON.stringify(state)}\n\n`);
+        streaming = true;
+        for (const frame of queued.splice(0)) res.write(frame);
+        if (cardId) {
+          let lastStatus = '', lastTasks = '', taskAfter: string | null = null;
+          // Status and tasks are independent: one failing (no pane yet) never holds back the other.
+          const update = async () => {
+            if (closed) return;
+            try {
+              const status = await parity.status(cardId);
+              const stable = JSON.stringify({ ...status, observedAt: undefined, working: { ...status.working, elapsedMs: undefined } });
+              if (stable !== lastStatus && !closed) { lastStatus = stable; res.write(`event: conversation-status\ndata: ${JSON.stringify(status)}\n\n`); }
+            } catch { /* source can disappear between ticks */ }
+            try {
+              const tasks = await parity.tasks(cardId);
+              const taskStable = JSON.stringify(tasks.tasks.map(task => ({ ...task, elapsedMs: undefined })));
+              if (taskStable !== lastTasks && !closed) { lastTasks = taskStable; res.write(`event: conversation-tasks\ndata: ${JSON.stringify(tasks)}\n\n`); }
+            } catch { /* source can disappear between ticks */ }
+            if (watchedTask) try {
+              const detail = await parity.task(cardId, watchedTask, taskAfter, 32768);
+              if ((detail.after !== taskAfter || !taskAfter) && !closed) { taskAfter = detail.after; res.write(`event: conversation-task\ndata: ${JSON.stringify(detail)}\n\n`); }
+            } catch { /* the task can disappear between ticks */ }
+          };
+          parityTimer = setInterval(() => void update(), 1000); parityTimer.unref(); void update();
+        }
+        return;
       }
       if (req.method === 'GET' && path === '/api/options') { json(res, 200, await options(board)); return; }
       if (req.method === 'GET' && path === '/api/push/key') { if (!push) throw new Error('unavailable'); json(res, 200, { publicKey: push.publicKey() }); return; }
@@ -320,10 +341,11 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
     });
     } catch { sendUpgradeError(socket, 403); }
   });
-  const heartbeat = setInterval(() => { for (const res of clients.keys()) res.write(': heartbeat\n\n'); }, 20000);
+  // A connection that died without a close event is dropped here, so it frees its slot and its watcher.
+  const heartbeat = setInterval(() => { for (const [res, client] of clients) { if (res.destroyed || res.writableEnded) { client.cleanup?.(); clients.delete(res); continue; } res.write(': heartbeat\n\n'); } }, 20000);
   const unsubscribe = board.subscribe(state => {
     const stable = JSON.stringify({ ...state, now: undefined });
-    for (const [res, client] of clients) if (stable !== client.stable) { client.stable = stable; res.write(`event: state\ndata: ${JSON.stringify(state)}\n\n`); }
+    for (const [res, client] of clients) if (!client.only && stable !== client.stable) { client.stable = stable; res.write(`event: state\ndata: ${JSON.stringify(state)}\n\n`); }
   });
   let polling = false;
   let lastPoll = 0;
