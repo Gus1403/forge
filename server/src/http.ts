@@ -12,6 +12,7 @@ import { key, send, paste } from './tmux.js';
 import { linkedFile } from './links.js';
 import type { PushService } from './push.js';
 import { ConversationService } from './conversation.js';
+import { ConversationParity } from './conversation-parity.js';
 
 const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' };
 function json(res: ServerResponse, status: number, value: unknown) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); }
@@ -20,7 +21,7 @@ async function body(req: IncomingMessage, max = 64 * 1024): Promise<Buffer> {
   for await (const chunk of req) { length += chunk.length; if (length > max) throw new Error('body too large'); chunks.push(chunk); }
   return Buffer.concat(chunks);
 }
-function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /upload quota/.test(message) ? 507 : /body too large/.test(message) ? 413 : /not found|not running|not a note|cannot wake/.test(message) ? 404 : /exists|already answered|stale session|stale cursor|session running|conversation unavailable/.test(message) ? 409 : /hook unavailable|did not start|hook failed/.test(message) ? 502 : 400; }
+function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /task gone/.test(message) ? 410 : /upload quota/.test(message) ? 507 : /body too large/.test(message) ? 413 : /not found|not running|not a note|cannot wake/.test(message) ? 404 : /exists|already answered|stale session|stale upload|stale screen|screen blocked|stale cursor|session running|conversation unavailable/.test(message) ? 409 : /hook unavailable|did not start|hook failed/.test(message) ? 502 : 400; }
 function originAllowed(req: IncomingMessage, websocket = false, publicOrigin?: string) {
   try {
     if (!req.headers.origin) return !websocket && (!req.headers['sec-fetch-site'] || ['same-origin', 'none'].includes(String(req.headers['sec-fetch-site'])));
@@ -68,11 +69,13 @@ async function expireUploads(root: string, now: Date) {
 export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, push?: PushService) {
   const auth = new Auth(board.config, keySource);
   const conversation = new ConversationService(board);
+  const parity = new ConversationParity(board);
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
   const clients = new Map<ServerResponse, { stable: string; timer?: { timer?: NodeJS.Timeout } }>();
   const terminals = new Map<import('ws').WebSocket, string>();
   let lastUploadCleanup = -Infinity;
   let uploadQueue = Promise.resolve();
+  const pendingUploads = new Map<string, { cardId: string; sessionId: string; path: string; at: number; composed: boolean }>();
   const server = createServer(async (req, res) => {
     const start = Date.now(); let path = '/'; let emailHash = '-';
     securityHeaders(res);
@@ -91,12 +94,34 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       if (req.method === 'GET' && path === '/api/events') {
         if (clients.size >= (board.config.maxSseClients || 20)) { json(res, 503, { error: 'unavailable' }); return; }
         const cardId = new URL(req.url || '/', 'http://localhost').searchParams.get('conversation');
+        const watchedTask = new URL(req.url || '/', 'http://localhost').searchParams.get('task');
+        if (cardId && identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; }
         const unwatch = cardId ? await conversation.watch(cardId, value => res.write(`event: conversation\ndata: ${JSON.stringify(value)}\n\n`)) : null;
+        let parityTimer: NodeJS.Timeout | undefined;
+        if (cardId) {
+          let lastStatus = '', lastTasks = '', taskAfter: string | null = null;
+          const update = async () => {
+            if (res.destroyed) return;
+            try {
+              const status = await parity.status(cardId);
+              const stable = JSON.stringify({ ...status, observedAt: undefined, working: { ...status.working, elapsedMs: undefined } });
+              if (stable !== lastStatus) { lastStatus = stable; res.write(`event: conversation-status\ndata: ${JSON.stringify(status)}\n\n`); }
+              const tasks = await parity.tasks(cardId);
+              const taskStable = JSON.stringify(tasks.tasks.map(task => ({ ...task, elapsedMs: undefined })));
+              if (taskStable !== lastTasks) { lastTasks = taskStable; res.write(`event: conversation-tasks\ndata: ${JSON.stringify(tasks)}\n\n`); }
+              if (watchedTask) {
+                const detail = await parity.task(cardId, watchedTask, taskAfter, 32768);
+                if (detail.after !== taskAfter || !taskAfter) { taskAfter = detail.after; res.write(`event: conversation-task\ndata: ${JSON.stringify(detail)}\n\n`); }
+              }
+            } catch { /* source can disappear between ticks */ }
+          };
+          parityTimer = setInterval(() => void update(), 1000); parityTimer.unref(); void update();
+        }
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
         const state = board.state;
         const timer = expiryTimer(identity.exp, () => res.end());
         clients.set(res, { stable: JSON.stringify({ ...state, now: undefined }), timer });
-        res.on('close', () => { if (timer) clearTimeout(timer.timer); clients.delete(res); unwatch?.(); });
+        res.on('close', () => { if (timer) clearTimeout(timer.timer); if (parityTimer) clearInterval(parityTimer); clients.delete(res); unwatch?.(); });
         res.write(`event: state\ndata: ${JSON.stringify(state)}\n\n`); return;
       }
       if (req.method === 'GET' && path === '/api/options') { json(res, 200, await options(board)); return; }
@@ -130,6 +155,20 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         json(res, 200, { ok: true }); return;
       }
       if (req.method === 'POST' && path === '/api/inbox/dismiss') { await board.dismissExternal(JSON.parse((await body(req)).toString()).ids); json(res, 200, { ok: true }); return; }
+      const parityRoute = path.match(/^\/api\/cards\/([^/]+)\/conversation\/(status|tasks|tasks\/[^/]+|control|[^/]+\/expand)$/);
+      if (parityRoute) {
+        const id = decodeURIComponent(parityRoute[1]);
+        const route = parityRoute[2];
+        if (identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; }
+        if (req.method === 'GET' && route === 'status') { json(res, 200, await parity.status(id)); return; }
+        if (req.method === 'GET' && route === 'tasks') { json(res, 200, await parity.tasks(id)); return; }
+        if (req.method === 'GET' && route.startsWith('tasks/')) {
+          const query = new URL(req.url || '/', 'http://localhost').searchParams;
+          json(res, 200, await parity.task(id, decodeURIComponent(route.slice(6)), query.get('after'), Number(query.get('limitBytes') || 32768))); return;
+        }
+        if (req.method === 'GET' && route.endsWith('/expand')) { json(res, 200, await parity.expand(id, decodeURIComponent(route.slice(0, -7)))); return; }
+        if (req.method === 'POST' && route === 'control') { json(res, 200, await parity.control(id, JSON.parse((await body(req)).toString()))); return; }
+      }
       const inbox = path.match(/^\/api\/inbox\/(x(?::|%3[Aa])[^/]+)\/(answer|dismiss)$/);
       if (req.method === 'POST' && inbox) {
         const id = decodeURIComponent(inbox[1]);
@@ -181,9 +220,13 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
             await mkdir(directory, { recursive: true });
             await writeFile(file, data, { mode: 0o600, flag: 'wx' });
           } finally { release(); }
-          try { await paste(board.config, pane.id, `${file} `); }
-          catch (error) { await unlink(file).catch(() => {}); throw error; }
-          json(res, 200, { path: file }); return;
+          const composeOnly = req.headers['x-compose-only'] === '1';
+          const uploadId = randomUUID();
+          pendingUploads.set(uploadId, { cardId: id, sessionId: pane.sessionId, path: file, at: Date.now(), composed: !composeOnly });
+          for (const [key, item] of pendingUploads) if (Date.now() - item.at > 3600000) pendingUploads.delete(key);
+          if (!composeOnly) try { await paste(board.config, pane.id, `${file} `); }
+          catch (error) { pendingUploads.delete(uploadId); await unlink(file).catch(() => {}); throw error; }
+          json(res, 200, { path: file, uploadId, composed: !composeOnly }); return;
         }
         if (req.method === 'PATCH' && !match[2]) {
           const input = JSON.parse((await body(req)).toString());
@@ -208,7 +251,21 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           if (match[2] === 'reopen') { json(res, 200, await board.reopenCard(id)); return; }
           if (match[2] === 'missing') { json(res, 200, await board.missingCard(id, input.text)); return; }
           const pane = board.pane(id); if (!pane) throw new Error('session not running');
-          if (match[2] === 'send') { if (typeof input.text !== 'string') throw new Error('text required'); await send(board.config, pane.id, input.text); }
+          if (match[2] === 'send') {
+            if (typeof input.text !== 'string') throw new Error('text required');
+            let composed = input.text;
+            if (input.uploadIds !== undefined) {
+              if (!Array.isArray(input.uploadIds) || input.uploadIds.length > 20 || input.uploadIds.some((value: unknown) => typeof value !== 'string')) throw new Error('invalid uploadIds');
+              const paths = input.uploadIds.map((uploadId: string) => {
+                const item = pendingUploads.get(uploadId);
+                if (!item || item.composed || item.cardId !== id || item.sessionId !== pane.sessionId || Date.now() - item.at > 3600000) throw new Error('stale upload');
+                return item.path;
+              });
+              composed = `${paths.join('\n')}${paths.length && input.text ? '\n' : ''}${input.text}`;
+            }
+            await send(board.config, pane.id, composed);
+            if (input.uploadIds) for (const uploadId of input.uploadIds) pendingUploads.delete(uploadId);
+          }
           else { if (typeof input.key !== 'string') throw new Error('key required'); await key(board.config, pane.id, input.key); }
           json(res, 200, { ok: true }); return;
         }

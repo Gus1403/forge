@@ -68,6 +68,7 @@ export async function claimFitClient(config: Config, pane: string, pid?: number)
   await tmux(config, ['send-keys', '-K', '-c', client.tty, 'User999']);
 }
 export function send(config: Config, pane: string, value: string) { return enqueuePane(pane, () => sendNow(config, pane, value)); }
+export function guardedSend(config: Config, pane: string, value: string, guard: () => Promise<void>) { return enqueuePane(pane, async () => { await guard(); await sendNow(config, pane, value); }); }
 export function paste(config: Config, pane: string, value: string) { return enqueuePane(pane, async () => { await leaveMode(config, pane); await pasteBuffer(config, pane, value); await claimFitClient(config, pane); }); }
 // A pane left in copy or view mode (a mouse wheel does that) would swallow the Enter that submits the text.
 async function leaveMode(config: Config, pane: string) { if ((await tmux(config, ['display-message', '-p', '-t', pane, '#{pane_in_mode}'])).trim() === '1') await tmux(config, ['send-keys', '-t', pane, '-X', 'cancel']); }
@@ -84,5 +85,6 @@ async function pasteBuffer(config: Config, pane: string, value: string) {
   try { await tmux(config, ['paste-buffer', '-p', '-r', '-d', '-b', buffer, '-t', pane]); }
   catch (error) { await tmux(config, ['delete-buffer', '-b', buffer]).catch(() => {}); throw error; }
 }
-const keys: Record<string, string> = { Escape: 'Escape', Up: 'Up', Down: 'Down', Left: 'Left', Right: 'Right', Enter: 'Enter', Tab: 'Tab', 'C-c': 'C-c', BSpace: 'BSpace' };
-export async function key(config: Config, pane: string, name: string) { if (!Object.hasOwn(keys, name)) throw new Error('invalid key'); await enqueuePane(pane, async () => { await leaveMode(config, pane); await tmux(config, ['send-keys', '-t', pane, keys[name]]); await claimFitClient(config, pane); }); }
+const keys: Record<string, string> = { Escape: 'Escape', Up: 'Up', Down: 'Down', Left: 'Left', Right: 'Right', Enter: 'Enter', Tab: 'Tab', BTab: 'BTab', 'C-c': 'C-c', 'C-o': 'C-o', 'C-t': 'C-t', 'C-b': 'C-b', 'C-d': 'C-d', 'C-x C-s': 'C-x C-s', BSpace: 'BSpace' };
+export async function key(config: Config, pane: string, name: string) { if (!Object.hasOwn(keys, name)) throw new Error('invalid key'); await enqueuePane(pane, async () => { await leaveMode(config, pane); await tmux(config, ['send-keys', '-t', pane, ...keys[name].split(' ')]); await claimFitClient(config, pane); }); }
+export async function guardedKey(config: Config, pane: string, name: string, guard: () => Promise<void>) { if (!Object.hasOwn(keys, name)) throw new Error('invalid key'); await enqueuePane(pane, async () => { await guard(); await leaveMode(config, pane); await tmux(config, ['send-keys', '-t', pane, ...keys[name].split(' ')]); await claimFitClient(config, pane); }); }
