@@ -13,23 +13,32 @@ const waitingLine = /^[ \t]*(?:[^\w\s]\s+)?Waiting for \d+ background agents? to
 
 // Only the current status block describes the turn: the line Claude draws just above the input box and everything
 // below the box. Older output further up can contain the same words.
-export function screenWork(text: string, pattern?: string) {
-  const lines = text.trimEnd().split('\n');
+function boxAndStatus(lines: string[]) {
   let prompt = -1;
   for (let i = lines.length - 1; i >= 0; i--) if (/^\s*(?:❯|›|>)\s*(?:$|[^>])/.test(lines[i])) { prompt = i; break; }
-  let scanned = lines.slice(Math.max(0, lines.length - 18));
-  if (prompt >= 0) {
-    // The live status line starts at column 0; between it and the box's top border there are only blank lines and
-    // indented tips or todos, however many. Answer text is indented under its ●, so a status quoted inside an answer
-    // is skipped, and the first column-0 line above it (the ● itself) is not a status.
-    let top = prompt;
-    if (top > 0 && /^\s*─{3,}/.test(lines[top - 1])) top--;
-    let status = '';
-    for (let i = top - 1; i >= 0; i--) if (lines[i].trim() && !/^\s/.test(lines[i])) { status = lines[i]; break; }
-    scanned = [status, ...lines.slice(prompt)];
-  }
+  if (prompt < 0) return { prompt, status: -1 };
+  // The live status line starts at column 0; between it and the box's top border there are only blank lines and
+  // indented tips or todos, however many. Answer text is indented under its ●, so a status quoted inside an answer
+  // is skipped, and the first column-0 line above it (the ● itself) is not a status.
+  let top = prompt;
+  if (top > 0 && /^\s*─{3,}/.test(lines[top - 1])) top--;
+  let status = -1;
+  for (let i = top - 1; i >= 0; i--) if (lines[i].trim() && !/^\s/.test(lines[i])) { status = i; break; }
+  return { prompt, status };
+}
+
+export function screenWork(text: string, pattern?: string) {
+  const lines = text.trimEnd().split('\n');
+  const { prompt, status } = boxAndStatus(lines);
+  const scanned = prompt >= 0 ? [status >= 0 ? lines[status] : '', ...lines.slice(prompt)] : lines.slice(Math.max(0, lines.length - 18));
   const bottom = scanned.join('\n');
   return statusLine.test(bottom) || waitingLine.test(bottom) || !!(pattern && new RegExp(pattern).test(bottom));
+}
+
+/** Index of the live spinner status line (verb, ellipsis, running timer) just above the input box, or -1. */
+export function liveStatusIndex(lines: string[]) {
+  const { status } = boxAndStatus(lines);
+  return status >= 0 && statusLine.test(lines[status]) ? status : -1;
 }
 
 // A rollout must still be held open by this very Codex process. Its last task event determines whether the turn ended.

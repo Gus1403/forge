@@ -145,7 +145,7 @@ export class BoardService {
   private refreshPromise: Promise<State> | null = null;
   constructor(public config: Config, public store: Store, private clock: () => Date = () => new Date(), private pageFetch: typeof fetch = fetch) {
     this.legacyQuestions = new Set(Object.values(store.questions).filter(q => q.via === 'board' && !q.notifyId && !q.notifyError && !q.notifyAttempts).map(q => q.id));
-    this.state = { boards: config.boards.map(({ id, name, columns, groups, routines, customers }) => ({ id, name, columns, groups, ...(routines ? { routines } : {}), ...(customers ? { customers } : {}) })), cards: [], inbox: [], others: [], tool: { name: config.toolName || 'Forja' }, now: this.clock().toISOString() };
+    this.state = { boards: config.boards.map(({ id, name, columns, groups, routines, customers }) => ({ id, name, columns, groups, ...(routines ? { routines } : {}), ...(customers ? { customers } : {}) })), cards: [], inbox: [], others: [], tool: { name: config.toolName || 'Forja' }, features: { conversation: !!config.conversation?.enabled }, now: this.clock().toISOString() };
   }
   pane(id: string) { return this.paneByCard.get(id); }
   now() { return this.clock(); }
@@ -503,7 +503,7 @@ export class BoardService {
     if (dirty) await this.store.save();
     this.paneByCard = paneByCard;
     this.conversationAgents = conversationAgents;
-    this.state = { ...this.state, cards: cards.map(card => ({ ...card, conversation: !!this.config.conversation?.enabled && !!card.conversation, ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}) })), inbox: this.makeInbox(cards), others, now: this.clock().toISOString() };
+    this.state = { ...this.state, cards: cards.map(card => ({ ...card, conversation: !!this.config.conversation?.enabled && !!card.conversation, ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}) })), inbox: this.makeInbox(cards), others, features: { conversation: !!this.config.conversation?.enabled }, now: this.clock().toISOString() };
     this.publish();
     return this.state;
   }

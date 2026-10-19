@@ -24,6 +24,14 @@ const DIFF_LINES = 80;
 const SECRET_PATTERNS = [
   // key = value / "key": "value" for anything that names a secret
   [/((?:api[_-]?key|apikey|secret|token|passw(?:or)?d|pwd|authorization|bearer|private[_-]?key|access[_-]?key|client[_-]?secret|session[_-]?key|cookie)["']?\s*[:=]\s*["']?)([^\s"',;]{6,})/gi, '$1[oculto]'],
+  // a password of any length after password= / pwd: (the rule above needs 6 characters)
+  [/\b((?:passw(?:or)?d|passwd|pwd|contraseña)["']?\s*[:=]\s*["']?)([^\s"',;]+)/gi, '$1[oculto]'],
+  // inline command-line passwords: mysql -pSECRET (lowercase -p; -P is the port), sshpass -p SECRET, --password[= ]SECRET
+  [/\b((?:mysql|mysqldump|mysqladmin|mysqlimport|mysqlshow|mariadb|mariadb-dump)\b[^\n|;&]*?\s-p)(["']?)([^\s"']+)\2/g, '$1[oculto]'],
+  [/\b(sshpass\s+-p\s*)(["']?)([^\s"']+)\2/g, '$1[oculto]'],
+  [/(--password(?:=|\s+))(["']?)([^\s"'-][^\s"']*)\2/gi, '$1[oculto]'],
+  // a bare 32–39 hex secret right after the word that names it ("app secret 3f…", "token is 9a…"); 40+ hex is hidden below
+  [/\b((?:secret|token|key|passw(?:or)?d|pwd|credential|auth)\w*[^\S\n]*(?:[:=][^\S\n]*|(?:is|es|was|era)[^\S\n]+)?["'`]?)([0-9a-fA-F]{32,39})\b/gi, '$1[oculto]'],
   [/\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/g, 'Bearer [oculto]'],
   [/\b(?:sk|pk|rk)-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}/g, '[clave oculta]'],
   [/\b(?:ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{20,}/g, '[clave oculta]'],
@@ -36,6 +44,8 @@ const SECRET_PATTERNS = [
   [/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s:/@]+:[^\s@/]+@/gi, '$1[oculto]@'],
   // long opaque strings (hex ≥ 40, base64-ish ≥ 48) — commit SHAs of 40 hex are rare in chat and harmless to hide
   [/\b[A-Fa-f0-9]{40,}\b/g, '[oculto]'],
+  // an AWS secret access key: exactly 40 base64 characters with the mixed classes of random data
+  [/(?<![A-Za-z0-9/+=_-])[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=_-])/g, (s) => (awsLike(s) ? '[oculto]' : s)],
   [/[A-Za-z0-9_\-+/=]{24,}/g, (s) => (looksRandom(s) ? '[oculto]' : s)],
   // e-mail addresses
   [/\b[A-Za-z0-9][A-Za-z0-9._%+-]*@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:com|net|org|io|ai|mx|co|dev|app|es|us|edu|gov|info|me|cl|ar|br|pe|uk|ca|de|fr)\b(?![.(])/gi, '[correo]'],
@@ -52,6 +62,16 @@ function looksRandom(s) {
   const upper = (seg.match(/[A-Z]/g) ?? []).length;
   const lower = (seg.match(/[a-z]/g) ?? []).length;
   return digits >= 2 && upper >= 2 && lower >= 2;
+}
+
+/** 40 characters that switch between upper case, lower case, digits and symbols as often as random data, not a path. */
+function awsLike(s) {
+  const kind = (c) => (/[A-Z]/.test(c) ? 1 : /[a-z]/.test(c) ? 2 : /\d/.test(c) ? 3 : 4);
+  let changes = 0;
+  for (let i = 1; i < s.length; i++) if (kind(s[i]) !== kind(s[i - 1])) changes++;
+  // a path of words (src/components/AppShell2) is not a key, whatever its classes
+  if (s.split(/[/+]/).every((part) => /^(?:[A-Za-z][a-z]*)*\d*$/.test(part))) return false;
+  return /\d/.test(s) && (s.match(/[A-Z]/g) ?? []).length >= 2 && (s.match(/[a-z]/g) ?? []).length >= 2 && changes >= 16;
 }
 
 /** Hide what looks like a secret, an e-mail or a phone number. */
@@ -236,49 +256,107 @@ function humanText(content) {
   return { text, images: Math.max(images, drops, refs) };
 }
 
+/** The text a human record or a queued command carries, used only to recognise the same prompt recorded twice. */
+function promptKey(content) {
+  return (typeof content === 'string' ? content : resultText(content)).trim();
+}
+
 /**
- * Claude Code records (parsed JSONL objects, file order) → { events, model, effort }.
- * `records` may start in the middle of a file: tool results whose call is not in it are dropped.
+ * Incremental Claude Code normalizer. `push` takes records in file order (with the byte offset of each record when the
+ * caller knows it) and returns the events it created or changed, in event order. State is bounded by `window` events:
+ * the oldest events (and their tool index entries) are dropped, and `evicted` reports their ids.
+ * `normalizeClaude` below is the batch form and produces exactly the same events.
  */
-export function normalizeClaude(records) {
-  const events = [];
-  const byTool = new Map(); // tool_use id → event
-  const seen = new Set();
-  let model;
-  let effort;
-  let recordKey = '';
-  let blockIndex = 0;
-  const id = (p) => `${p}:${recordKey}:${blockIndex++}`;
-  for (const r of records) {
-    if (!r || typeof r !== 'object' || r.isSidechain) continue;
-    recordKey = String(r.uuid ?? `${r.message?.id ?? r.sessionId ?? 'record'}:${r.apiBlockIndex ?? r.timestamp ?? ''}`);
-    blockIndex = 0;
+export class ClaudeNormalizer {
+  constructor(window = Infinity) {
+    this.window = window;
+    this.events = [];
+    this.byTool = new Map(); // tool_use id → event
+    this.seen = new Set(); // record uuids, FIFO-bounded
+    this.queued = []; // prompt keys of queued commands a later user record may repeat
+    this.model = undefined;
+    this.effort = undefined;
+    this.pending = new WeakMap(); // edit event → tool input, until its result arrives
+    this.toolOf = new WeakMap(); // event → its tool_use id
+    this.offsets = new WeakMap(); // event → { src, upd } byte offsets of the record that created / last changed it
+    this.oldest = 0; // byte offset of the oldest event still in the window
+  }
+
+  /** Byte offsets of the record that created an event and of the record that changed it last (undefined when unknown). */
+  offsetOf(ev) {
+    return this.offsets.get(ev);
+  }
+
+  push(records, offsets) {
+    const dirty = new Set();
+    for (let i = 0; i < records.length; i++) this.one(records[i], offsets?.[i], dirty);
+    const evicted = [];
+    if (this.events.length > this.window) {
+      for (const ev of this.events.splice(0, this.events.length - this.window)) {
+        evicted.push(ev.id);
+        dirty.delete(ev);
+        const tool = this.toolOf.get(ev);
+        if (tool !== undefined && this.byTool.get(tool) === ev) this.byTool.delete(tool);
+      }
+      this.oldest = this.offsets.get(this.events[0])?.src ?? this.oldest;
+    }
+    if (this.seen.size > this.window) {
+      const drop = this.seen.size - this.window;
+      let n = 0;
+      for (const uuid of this.seen) {
+        if (n++ >= drop) break;
+        this.seen.delete(uuid);
+      }
+    }
+    if (this.queued.length > 64) this.queued.splice(0, this.queued.length - 64);
+    return { changed: this.events.filter((ev) => dirty.has(ev)), evicted };
+  }
+
+  one(r, offset, dirty) {
+    if (!r || typeof r !== 'object' || r.isSidechain) return;
+    const events = this.events;
+    const recordKey = String(r.uuid ?? `${r.message?.id ?? r.sessionId ?? 'record'}:${r.apiBlockIndex ?? r.timestamp ?? ''}`);
+    let blockIndex = 0;
+    const id = (p) => `${p}:${recordKey}:${blockIndex++}`;
+    const add = (ev) => {
+      events.push(ev);
+      this.offsets.set(ev, { src: offset, upd: offset });
+      dirty.add(ev);
+      return ev;
+    };
+    const touch = (ev) => {
+      const o = this.offsets.get(ev);
+      if (o) o.upd = offset;
+      else this.offsets.set(ev, { src: offset, upd: offset });
+      dirty.add(ev);
+    };
     if (r.uuid) {
-      if (seen.has(r.uuid)) continue;
-      seen.add(r.uuid);
+      if (this.seen.has(r.uuid)) return;
+      this.seen.add(r.uuid);
     }
     const at = r.timestamp;
-    if (r.effort) effort = r.effort;
+    if (r.effort) this.effort = r.effort;
     if (r.type === 'assistant') {
       const msg = r.message ?? {};
-      if (msg.model && msg.model !== '<synthetic>') model = msg.model;
+      if (msg.model && msg.model !== '<synthetic>') this.model = msg.model;
       if (r.isApiErrorMessage) {
-        events.push({ k: 'error', id: id('e'), at, text: short(resultText(msg.content) || r.errorDetails || `Error ${r.apiErrorStatus ?? ''}`, 400) });
-        continue;
+        add({ k: 'error', id: id('e'), at, text: short(resultText(msg.content) || r.errorDetails || `Error ${r.apiErrorStatus ?? ''}`, 400) });
+        return;
       }
       for (const b of msg.content ?? []) {
         if (b.type === 'text') {
           const t = String(b.text ?? '').trim();
-          if (t && t !== '(no content)') events.push({ k: 'text', id: id('t'), at, md: redact(t.slice(0, TEXT_CHARS)) });
+          if (t && t !== '(no content)') add({ k: 'text', id: id('t'), at, md: redact(t.slice(0, TEXT_CHARS)) });
         } else if (b.type === 'thinking') {
           const t = String(b.thinking ?? '').trim();
-          events.push({ k: 'thinking', id: id('th'), at, ms: r.thinkingDurationMs ?? undefined, ...(t ? { text: clip(t, THINK_CHARS, 40) } : {}) });
+          add({ k: 'thinking', id: id('th'), at, ms: r.thinkingDurationMs ?? undefined, ...(t ? { text: clip(t, THINK_CHARS, 40) } : {}) });
         } else if (b.type === 'tool_use') {
           const name = b.name;
           const input = b.input ?? {};
           let ev;
           if (name === 'Edit' || name === 'Write' || name === 'MultiEdit') {
-            ev = { k: 'edit', id: id('d'), at, tool: name, path: short(input.file_path, 240), file: base(input.file_path), add: 0, del: 0, hunks: [], pending: { input } };
+            ev = { k: 'edit', id: id('d'), at, tool: name, path: short(input.file_path, 240), file: base(input.file_path), add: 0, del: 0, hunks: [] };
+            this.pending.set(ev, input);
           } else if (name === 'AskUserQuestion') {
             ev = {
               k: 'question',
@@ -292,8 +370,9 @@ export function normalizeClaude(records) {
             const kind = TOOL_KIND[name] ?? (name.startsWith('mcp__') ? 'mcp' : 'other');
             ev = { k: 'tool', id: id('c'), at, kind, name, ...toolSummary(name, input) };
           }
-          byTool.set(b.id, ev);
-          events.push(ev);
+          this.byTool.set(b.id, ev);
+          this.toolOf.set(ev, b.id);
+          add(ev);
         }
       }
     } else if (r.type === 'user') {
@@ -303,7 +382,7 @@ export function normalizeClaude(records) {
       const results = blocks.filter((b) => b?.type === 'tool_result');
       if (results.length) {
         for (const b of results) {
-          const ev = byTool.get(b.tool_use_id);
+          const ev = this.byTool.get(b.tool_use_id);
           if (!ev) continue;
           const text = resultText(b.content);
           const tr = r.toolUseResult;
@@ -311,7 +390,7 @@ export function normalizeClaude(records) {
           if (ev.k === 'tool') {
             Object.assign(ev, { out: clip(text), error: !!b.is_error, ms: took });
           } else if (ev.k === 'edit') {
-            const input = ev.pending.input;
+            const input = this.pending.get(ev) ?? {};
             let d;
             if (tr && typeof tr === 'object' && Array.isArray(tr.structuredPatch) && tr.structuredPatch.length) d = fromStructuredPatch(tr.structuredPatch);
             else if (ev.tool === 'Write' && tr?.type === 'create') d = fromNewFile(input.content);
@@ -321,7 +400,7 @@ export function normalizeClaude(records) {
             if (d) Object.assign(ev, d);
             if (b.is_error) Object.assign(ev, { error: true, out: clip(text, 300, 4) });
             ev.ms = took;
-            delete ev.pending;
+            this.pending.delete(ev);
           } else if (ev.k === 'question') {
             const answers = tr && typeof tr === 'object' && tr.answers && typeof tr.answers === 'object' ? tr.answers : null;
             if (answers) ev.answers = Object.fromEntries(Object.entries(answers).map(([k, v]) => [redact(k), short(Array.isArray(v) ? v.join(', ') : v, 300)]));
@@ -334,58 +413,93 @@ export function normalizeClaude(records) {
               ev.ms = took;
             }
           }
+          touch(ev);
         }
-        continue;
+        return;
       }
-      if (r.isMeta) continue;
+      if (r.isMeta) return;
       if (r.isCompactSummary) {
         const last = [...events].reverse().find((e) => e.k === 'compact');
-        if (last && !last.summary) last.summary = clip(typeof content === 'string' ? content : resultText(content), 1200, 20);
-        continue;
-      }
-      const raw = typeof content === 'string' ? content : resultText(content);
-      if (raw.startsWith('<task-notification>')) {
-        const toolId = TAG('tool-use-id', raw);
-        const status = TAG('status', raw);
-        const summary = TAG('summary', raw);
-        const result = TAG('result', raw);
-        const ev = toolId ? byTool.get(toolId) : undefined;
-        if (ev?.k === 'agent') {
-          ev.status = status === 'completed' ? 'done' : status === 'failed' || status === 'killed' ? 'failed' : ev.status;
-          if (result) ev.result = clip(result, 1400, 24);
-          ev.ms = ms(ev.at, at);
-          continue;
+        if (last && !last.summary) {
+          last.summary = clip(typeof content === 'string' ? content : resultText(content), 1200, 20);
+          touch(last);
         }
-        events.push({ k: 'notice', id: id('n'), at, text: short(summary || status || 'Tarea en segundo plano', 200), ...(status === 'failed' ? { error: true } : {}) });
-        continue;
+        return;
       }
-      if (raw.startsWith('<local-command-stdout>') || raw.startsWith('<local-command-stderr>') || raw.startsWith('<local-command-caveat>')) continue;
-      if (raw.startsWith('<command-name>')) {
-        const name = TAG('command-name', raw) ?? '';
-        if (name && name !== '/compact') events.push({ k: 'command', id: id('m'), at, text: short(`${name} ${TAG('command-args', raw) ?? ''}`.trim(), 160) });
-        continue;
+      // A message typed while the session was busy is recorded first as a queued command; when Claude later records
+      // the same prompt as a user row too, the queued one already stands for it.
+      const key = promptKey(content);
+      const repeat = key ? this.queued.indexOf(key) : -1;
+      if (repeat >= 0) {
+        this.queued.splice(repeat, 1);
+        return;
       }
-      if (/^\[Request interrupted by user/.test(raw)) {
-        events.push({ k: 'notice', id: id('n'), at, text: 'Interrumpido' });
-        continue;
-      }
-      const { text, images } = humanText(content);
-      if (!text && !images) continue;
-      if (text === '/compact') continue;
-      // a message another session sent into this pane ("[king 21:07Z] (prog-tablero) …")
-      const from = /^\[([a-z0-9][\w-]{1,40})(?: \d{1,2}:\d{2}Z?)?\]/i.exec(text)?.[1];
-      events.push({ k: 'user', id: id('u'), at, text: redact(text.slice(0, TEXT_CHARS)), ...(images ? { images } : {}), ...(from && from !== 'Image' ? { from } : {}) });
+      if (this.human(content, at, id, add, touch)) this.queued.length = 0;
+    } else if (r.type === 'attachment' && r.attachment?.type === 'queued_command') {
+      const a = r.attachment;
+      if (a.commandMode !== 'prompt' && a.commandMode !== 'task-notification') return;
+      const content = a.prompt;
+      const key = promptKey(content);
+      if (!key && !(Array.isArray(content) && content.length)) return;
+      this.human(content, a.timestamp ?? at, id, add, touch);
+      if (key) this.queued.push(key);
     } else if (r.type === 'system') {
       if (r.subtype === 'compact_boundary') {
         const meta = r.compactMetadata ?? {};
-        events.push({ k: 'compact', id: id('x'), at, trigger: meta.trigger === 'auto' ? 'auto' : 'manual', tokens: meta.preTokens ?? meta.preCompactTokenCount ?? undefined });
+        add({ k: 'compact', id: id('x'), at, trigger: meta.trigger === 'auto' ? 'auto' : 'manual', tokens: meta.preTokens ?? meta.preCompactTokenCount ?? undefined });
       } else if (r.subtype === 'turn_duration' && typeof r.durationMs === 'number') {
-        events.push({ k: 'turn', id: id('r'), at, ms: r.durationMs });
+        add({ k: 'turn', id: id('r'), at, ms: r.durationMs });
       }
     }
   }
-  for (const ev of events) if (ev.k === 'edit') delete ev.pending;
-  return { events, model, effort };
+
+  /** What a human record (or a queued command) contributes. True when it produced a human `user` event. */
+  human(content, at, id, add, touch) {
+    const raw = typeof content === 'string' ? content : resultText(content);
+    if (raw.startsWith('<task-notification>')) {
+      const toolId = TAG('tool-use-id', raw);
+      const status = TAG('status', raw);
+      const summary = TAG('summary', raw);
+      const result = TAG('result', raw);
+      const ev = toolId ? this.byTool.get(toolId) : undefined;
+      if (ev?.k === 'agent') {
+        ev.status = status === 'completed' ? 'done' : status === 'failed' || status === 'killed' ? 'failed' : ev.status;
+        if (result) ev.result = clip(result, 1400, 24);
+        ev.ms = ms(ev.at, at);
+        touch(ev);
+        return false;
+      }
+      add({ k: 'notice', id: id('n'), at, text: short(summary || status || 'Tarea en segundo plano', 200), ...(status === 'failed' ? { error: true } : {}) });
+      return false;
+    }
+    if (raw.startsWith('<local-command-stdout>') || raw.startsWith('<local-command-stderr>') || raw.startsWith('<local-command-caveat>')) return false;
+    if (raw.startsWith('<command-name>')) {
+      const name = TAG('command-name', raw) ?? '';
+      if (name && name !== '/compact') add({ k: 'command', id: id('m'), at, text: short(`${name} ${TAG('command-args', raw) ?? ''}`.trim(), 160) });
+      return false;
+    }
+    if (/^\[Request interrupted by user/.test(raw)) {
+      add({ k: 'notice', id: id('n'), at, text: 'Interrumpido' });
+      return false;
+    }
+    const { text, images } = humanText(content);
+    if (!text && !images) return false;
+    if (text === '/compact') return false;
+    // a message another session sent into this pane ("[king 21:07Z] (prog-tablero) …")
+    const from = /^\[([a-z0-9][\w-]{1,40})(?: \d{1,2}:\d{2}Z?)?\]/i.exec(text)?.[1];
+    add({ k: 'user', id: id('u'), at, text: redact(text.slice(0, TEXT_CHARS)), ...(images ? { images } : {}), ...(from && from !== 'Image' ? { from } : {}) });
+    return true;
+  }
+}
+
+/**
+ * Claude Code records (parsed JSONL objects, file order) → { events, model, effort }.
+ * `records` may start in the middle of a file: tool results whose call is not in it are dropped.
+ */
+export function normalizeClaude(records) {
+  const n = new ClaudeNormalizer();
+  n.push(records);
+  return { events: n.events, model: n.model, effort: n.effort };
 }
 
 // ---------- Codex TUI ----------

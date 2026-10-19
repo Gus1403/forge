@@ -1,17 +1,26 @@
 import { watch, constants, type FSWatcher } from 'node:fs';
 import { open, stat, mkdir, appendFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import type { BoardService } from './cards.js';
 import { conversationFiles } from './links.js';
 import { paneText } from './tmux.js';
-import { normalizeClaude, redact, clip, type ConversationEvent } from '../../shared/transcript.mjs';
+import { liveStatusIndex } from './work-active.js';
+import { ClaudeNormalizer, normalizeClaude, lastTurns, redact, clip, type ConversationEvent } from '../../shared/transcript.mjs';
 
 const CHUNK = 64 * 1024;
 const MAX_LINE = 20 * 1024 * 1024;
+// One watched conversation keeps at most WINDOW events (and the indexes that go with them) in memory.
+const WINDOW = 3000;
+// A watcher's seed (first watch, or the session switched to another transcript) reads at most this much of the file.
+const SEED_BYTES = 8 * 1024 * 1024;
+// One tick reads at most this much new data; the rest is read by the next tick.
+const TICK_BYTES = 8 * 1024 * 1024;
 type Cursor = { session: string; file: number; offset: number; dev: number; ino: number };
 type Source = { id: string; home: string; pid?: number; session?: string };
 type PublicEvent = ConversationEvent;
+export type ConversationListener = (event: 'conversation' | 'conversation-reset', value: unknown) => void;
 const safe = (events: ConversationEvent[]): PublicEvent[] => events.map(event => {
   const { out: _out, cmd: _cmd, prompt: _prompt, pending: _pending, text: thinkingText, ...rest } = event;
   if (event.k === 'thinking') return rest;
@@ -19,7 +28,9 @@ const safe = (events: ConversationEvent[]): PublicEvent[] => events.map(event =>
   return { ...rest, ...(thinkingText === undefined ? {} : { text: thinkingText }) };
 });
 function parse(line: Buffer): unknown | null { try { return JSON.parse(line.toString('utf8')); } catch { return null; } }
+// A human turn starts at a person's message: a user row, or a message typed while the session was busy (queued).
 function isHuman(row: any) {
+  if (row?.type === 'attachment') return row.attachment?.type === 'queued_command' && row.attachment.commandMode === 'prompt' && normalizeClaude([row]).events.some(event => event.k === 'user');
   if (row?.type !== 'user' || row.isMeta || row.isCompactSummary || Array.isArray(row.message?.content) && row.message.content.some((part: any) => part?.type === 'tool_result')) return false;
   return normalizeClaude([row]).events.some(event => event.k === 'user');
 }
@@ -30,7 +41,7 @@ function decode(value: string): Cursor {
   if (!data || typeof data.session !== 'string' || !Number.isInteger(data.file) || !Number.isSafeInteger(data.offset) || data.offset < 0 || !Number.isInteger(data.dev) || !Number.isInteger(data.ino)) throw new Error('invalid cursor');
   return data;
 }
-async function readBack(path: string, before: number, turns: number) {
+async function readBack(path: string, before: number, turns: number, maxBytes = Infinity) {
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   const rows: { row: unknown; start: number }[] = [];
   let position = before, pieces: Buffer[] = [], pieceBytes = 0, human = 0, oldest = before, unparsed = 0, skipped = 0, stopped = false, oversized = false;
@@ -38,6 +49,7 @@ async function readBack(path: string, before: number, turns: number) {
     let dropIncomplete = false;
     if (before > 0) { const end = Buffer.alloc(1); await handle.read(end, 0, 1, before - 1); dropIncomplete = end[0] !== 10; }
     while (position > 0 && human <= turns) {
+      if (before - position >= maxBytes) { stopped = true; break; }
       const start = Math.max(0, position - CHUNK);
       const chunk = Buffer.alloc(position - start);
       await handle.read(chunk, 0, chunk.length, start);
@@ -73,7 +85,8 @@ async function readBack(path: string, before: number, turns: number) {
       else unparsed++;
     }
   } finally { await handle.close(); }
-  return { records: rows.reverse().map(item => item.row), before: oldest, exhausted: !stopped && oldest === 0, unparsed, skipped };
+  rows.reverse();
+  return { records: rows.map(item => item.row), offsets: rows.map(item => item.start), before: oldest, exhausted: !stopped && oldest === 0, unparsed, skipped };
 }
 async function trailingPartial(path: string, size: number) {
   if (!size) return { bytes: Buffer.alloc(0), oversized: false };
@@ -99,20 +112,34 @@ async function trailingPartial(path: string, size: number) {
   } finally { await handle.close(); }
 }
 
+// The in-progress block is the last ● block above the live status line (spinner glyph, verb, ellipsis, running timer)
+// that Claude draws at column 0 just above the input box. A finished "✻ <Verb> for …" line, a "Waiting for …" line or
+// any other column-0 line between that ● and the status means nothing is being written now.
 export function liveText(screen: string): string | null {
-  const lines = screen.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').split('\n');
-  const status = lines.findIndex(line => /(?:✻|esc to interrupt)/i.test(line));
+  const lines = screen.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').trimEnd().split('\n');
+  const status = liveStatusIndex(lines);
   if (status < 0) return null;
   let start = -1;
-  for (let i = 0; i < status; i++) if (/^\s*●\s*/.test(lines[i])) start = i;
+  for (let i = status - 1; i >= 0; i--) {
+    if (!lines[i].trim() || /^\s/.test(lines[i])) continue;
+    if (/^●\s/.test(lines[i])) start = i;
+    break;
+  }
   if (start < 0) return null;
-  const body = lines.slice(start, status).map((line, i) => i === 0 ? line.replace(/^\s*●\s*/, '') : line.replace(/^\s{2}/, '')).join('\n').trim();
+  const body = lines.slice(start, status).map((line, i) => i === 0 ? line.replace(/^●\s*/, '') : line.replace(/^\s{2}/, '')).join('\n').trim();
   return body ? clip(redact(body), 4000, 80) : null;
 }
 
 export function shadowMath(transcript: Set<string>, emitted: string[]) {
   const unique = new Set(emitted);
   return { eventsEmitted: emitted.length, eventsInTranscript: transcript.size, lost: [...transcript].filter(id => !unique.has(id)).length, duplicated: emitted.length - unique.size };
+}
+
+/** Keeps a Set or array at its newest `max` entries. */
+function trim(collection: Set<string> | unknown[], max: number) {
+  if (Array.isArray(collection)) { if (collection.length > max) collection.splice(0, collection.length - max); return; }
+  let drop = collection.size - max;
+  for (const value of collection) { if (drop-- <= 0) break; collection.delete(value); }
 }
 
 class Tail {
@@ -124,12 +151,16 @@ class Tail {
   private skipping = false;
   private dev = -1;
   private ino = -1;
-  private records: unknown[] = [];
+  private path = '';
+  private session = '';
+  private normalizer = new ClaudeNormalizer(WINDOW);
+  // Oldest byte offset whose events are all still in the window.
+  private from = 0;
   private previous = new Map<string, string>();
   private sentValues = new Set<string>();
   private running = false;
-  private closed = false;
-  private path = '';
+  private again = false;
+  closed = false;
   private lastLive: string | null = null;
   readonly emitted: string[] = [];
   readonly transcript = new Set<string>();
@@ -137,7 +168,10 @@ class Tail {
   duplicateFrames = 0;
   unparsed = 0;
   skipped = 0;
-  constructor(private service: ConversationService, readonly source: Source, readonly shadow = false) {}
+  rowsNormalized = 0;
+  // The first watcher's page cursor: the first seed reaches back to it (within SEED_BYTES), not only two turns.
+  constructor(private service: ConversationService, readonly source: Source, readonly shadow = false, private seedAfter: Cursor | null = null) {}
+  get live() { return this.lastLive; }
   async start() {
     await this.tick(true);
     this.timer = setInterval(() => void this.tick().catch(() => {}), 500);
@@ -145,85 +179,135 @@ class Tail {
     if (!this.shadow) { this.liveTimer = setInterval(() => void this.updateLive(), 350); this.liveTimer.unref(); }
   }
   close() { this.closed = true; if (this.timer) clearInterval(this.timer); if (this.liveTimer) clearInterval(this.liveTimer); this.watcher?.close(); }
+  /**
+   * What a new watcher must receive first, computed from memory (no await, so no tick can interleave): the last two
+   * turns, plus every event created or changed at or after `after` (the page's end cursor). A cursor for another file or
+   * older than the window cannot be honoured: the watcher gets a reset instead.
+   */
+  snapshot(after: Cursor | null) {
+    const events = this.normalizer.events;
+    const recent = new Set(lastTurns(events, 2));
+    let reset = false;
+    if (after) {
+      if (after.session !== this.session || after.dev !== this.dev || after.ino !== this.ino || after.offset < this.from) reset = true;
+      else for (const event of events) { const upd = this.normalizer.offsetOf(event)?.upd; if (upd !== undefined && upd >= after.offset) recent.add(event); }
+    }
+    return { reset, events: safe(events.filter(event => recent.has(event))) };
+  }
   private async updateLive() {
     if (this.closed || !this.service.board.card(this.source.id)?.conversation) return;
     const pane = this.service.board.pane(this.source.id);
     const value = pane ? liveText(await paneText(this.service.board.config, pane.id).catch(() => '')) : null;
+    if (this.closed) return;
     if (value !== this.lastLive) { this.lastLive = value; this.service.push(this.source.id, [], value); }
   }
   private async tick(initial = false) {
-    if (this.running || this.closed) return;
+    if (this.closed) return;
+    if (this.running) { this.again = true; return; }
     this.running = true;
     try {
-      const bound = this.service.board.conversationSource(this.source.id);
-      const files = await conversationFiles(this.service.board.config, bound?.home || this.source.home, bound ? bound.pid : this.source.pid, bound?.id || this.source.session);
-      const file = files.at(-1);
-      if (!file) return;
-      const details = await stat(file.path);
-      if (file.path !== this.path || details.dev !== this.dev || details.ino !== this.ino || details.size < this.offset) {
-        this.watcher?.close();
-        this.path = file.path; this.dev = details.dev; this.ino = details.ino;
-        this.offset = initial ? details.size : 0;
-        this.partial = Buffer.alloc(0); this.records = []; this.previous.clear(); this.skipping = false;
-        try { this.watcher = watch(dirname(file.path), () => void this.tick().catch(() => {})); this.watcher.on('error', () => {}); } catch { /* periodic check remains */ }
-        if (initial) {
-          const seed = await readBack(file.path, details.size, this.shadow ? 200 : 2);
-          this.records = seed.records;
-          const partial = await trailingPartial(file.path, details.size);
-          this.partial = partial.bytes; this.skipping = partial.oversized;
-          for (const ev of safe(normalizeClaude(this.records).events)) { const value = JSON.stringify(ev); this.previous.set(ev.id, value); this.sentValues.add(`${ev.id}\0${value}`); if (!this.transcript.has(ev.id)) this.emitted.push(ev.id); this.transcript.add(ev.id); }
-          return;
-        }
-      }
-      if (details.size === this.offset) return;
-      const handle = await open(file.path, constants.O_RDONLY | constants.O_NOFOLLOW);
-      const newRows: unknown[] = [];
-      try {
-        while (this.offset < details.size) {
-          const length = Math.min(CHUNK, details.size - this.offset);
-          const bytes = Buffer.alloc(length);
-          const { bytesRead } = await handle.read(bytes, 0, length, this.offset);
-          if (!bytesRead) break;
-          this.offset += bytesRead;
-          let start = 0;
-          for (let i = 0; i < bytesRead; i++) if (bytes[i] === 10) {
-            if (!this.skipping) {
-              const line = Buffer.concat([this.partial, bytes.subarray(start, i)]);
-              if (line.length <= MAX_LINE) { const row = parse(line); if (row) newRows.push(row); else this.unparsed++; }
-              else this.skipped++;
-            }
-            this.partial = Buffer.alloc(0); this.skipping = false; start = i + 1;
-          }
-          if (!this.skipping && start < bytesRead) {
-            const fragment = bytes.subarray(start, bytesRead);
-            if (this.partial.length + fragment.length > MAX_LINE) { this.partial = Buffer.alloc(0); this.skipping = true; this.skipped++; }
-            else this.partial = Buffer.concat([this.partial, fragment]);
-          }
-        }
-      } finally { await handle.close(); }
-      if (!newRows.length) return;
-      this.records.push(...newRows);
-      if (this.records.length > 3000) this.records.splice(0, this.records.length - 3000);
-      const current = safe(normalizeClaude(this.records).events);
-      const changed: PublicEvent[] = [];
-      for (const event of current) {
-        if (!this.transcript.has(event.id)) this.emitted.push(event.id);
-        this.transcript.add(event.id);
-        const value = JSON.stringify(event);
-        if (this.previous.get(event.id) !== value) {
-          const fingerprint = `${event.id}\0${value}`;
-          if (this.sentValues.has(fingerprint)) this.duplicateFrames++;
-          this.sentValues.add(fingerprint);
-          changed.push(event); this.previous.set(event.id, value);
-        }
-      }
-      if (changed.length) { this.latencies.push(Math.max(0, Date.now() - details.mtimeMs)); this.service.push(this.source.id, changed, this.lastLive); }
+      let first = initial;
+      do { this.again = false; await this.step(first); first = false; } while (this.again && !this.closed);
     } finally { this.running = false; }
+  }
+  private remember(events: PublicEvent[]) {
+    for (const event of events) { if (!this.transcript.has(event.id)) this.emitted.push(event.id); this.transcript.add(event.id); }
+    trim(this.transcript, WINDOW); trim(this.emitted, WINDOW);
+  }
+  private async seed(path: string, size: number, reach: number | null) {
+    let back = await readBack(path, size, this.shadow ? 200 : 2, SEED_BYTES);
+    if (reach !== null && reach < back.before && size - reach < SEED_BYTES) back = await readBack(path, size, Infinity, size - reach + 1);
+    const partial = await trailingPartial(path, size);
+    const normalizer = new ClaudeNormalizer(WINDOW);
+    normalizer.push(back.records, back.offsets);
+    this.rowsNormalized += back.records.length;
+    this.normalizer = normalizer;
+    this.from = Math.max(back.before, normalizer.oldest);
+    this.previous.clear();
+    const events = safe(normalizer.events);
+    for (const event of events) this.previous.set(event.id, JSON.stringify(event));
+    this.remember(events);
+    this.offset = size; this.partial = partial.bytes; this.skipping = partial.oversized;
+  }
+  private async step(initial: boolean) {
+    if (this.closed) return;
+    const bound = this.service.board.conversationSource(this.source.id);
+    const files = await conversationFiles(this.service.board.config, bound?.home || this.source.home, bound ? bound.pid : this.source.pid, bound?.id || this.source.session);
+    const file = files.at(-1);
+    if (!file || this.closed) return;
+    const details = await stat(file.path);
+    if (file.path !== this.path || details.dev !== this.dev || details.ino !== this.ino || details.size < this.offset) {
+      // A new transcript (first watch, /resume, /clear, a replaced file): seed a bounded tail of it, never the whole file.
+      this.watcher?.close();
+      const after = initial ? this.seedAfter : null;
+      const reach = after && after.session === files[0].id && after.dev === details.dev && after.ino === details.ino && after.offset <= details.size ? after.offset : null;
+      await this.seed(file.path, details.size, reach);
+      if (this.closed) return;
+      this.path = file.path; this.dev = details.dev; this.ino = details.ino; this.session = files[0].id;
+      try { this.watcher = watch(dirname(file.path), () => void this.tick().catch(() => {})); this.watcher.on('error', () => {}); } catch { /* periodic check remains */ }
+      if (!initial && !this.shadow) this.service.reset(this.source.id, this.session, this.snapshot(null).events, this.lastLive);
+      return;
+    }
+    if (details.size === this.offset) return;
+    // Read into locals and commit only after the rows were normalized: an error leaves the offset on unread data.
+    let offset = this.offset, partial = this.partial, skipping = this.skipping, unparsed = 0, skipped = 0;
+    let lineStart = offset - partial.length;
+    const end = Math.min(details.size, offset + TICK_BYTES);
+    const rows: unknown[] = [], offsets: number[] = [];
+    const handle = await open(file.path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      while (offset < end) {
+        const length = Math.min(CHUNK, end - offset);
+        const bytes = Buffer.alloc(length);
+        const { bytesRead } = await handle.read(bytes, 0, length, offset);
+        if (!bytesRead) break;
+        const at = offset;
+        offset += bytesRead;
+        let start = 0;
+        for (let i = 0; i < bytesRead; i++) if (bytes[i] === 10) {
+          if (!skipping) {
+            const line = Buffer.concat([partial, bytes.subarray(start, i)]);
+            if (line.length <= MAX_LINE) { const row = parse(line); if (row) { rows.push(row); offsets.push(lineStart); } else unparsed++; }
+            else skipped++;
+          }
+          partial = Buffer.alloc(0); skipping = false; start = i + 1; lineStart = at + i + 1;
+        }
+        if (!skipping && start < bytesRead) {
+          const fragment = bytes.subarray(start, bytesRead);
+          if (partial.length + fragment.length > MAX_LINE) { partial = Buffer.alloc(0); skipping = true; skipped++; }
+          else partial = Buffer.concat([partial, fragment]);
+        }
+      }
+    } finally { await handle.close(); }
+    if (this.closed) return;
+    const { changed, evicted } = this.normalizer.push(rows, offsets);
+    this.offset = offset; this.partial = partial; this.skipping = skipping; this.unparsed += unparsed; this.skipped += skipped;
+    this.rowsNormalized += rows.length;
+    if (offset < details.size) this.again = true;
+    for (const id of evicted) this.previous.delete(id);
+    if (evicted.length) this.from = Math.max(this.from, this.normalizer.oldest);
+    const updates: PublicEvent[] = [];
+    for (const event of safe(changed)) {
+      const value = JSON.stringify(event);
+      if (this.previous.get(event.id) === value) continue;
+      const fingerprint = createHash('sha1').update(event.id).update('\0').update(value).digest('base64url');
+      if (this.sentValues.has(fingerprint)) this.duplicateFrames++;
+      this.sentValues.add(fingerprint);
+      updates.push(event); this.previous.set(event.id, value);
+    }
+    trim(this.sentValues, WINDOW);
+    this.remember(updates);
+    if (updates.length) {
+      this.latencies.push(Math.max(0, Date.now() - details.mtimeMs)); trim(this.latencies, 1000);
+      if (!this.shadow) this.service.push(this.source.id, updates, this.lastLive);
+    }
   }
 }
 
+type Entry = { tail: Tail; listeners: Set<ConversationListener>; ready: Promise<void>; waiting: number };
+
 export class ConversationService {
-  private tails = new Map<string, { tail: Tail; listeners: Set<(value: unknown) => void> }>();
+  private tails = new Map<string, Entry>();
   private shadowTails = new Map<string, Tail>();
   private shadowTimer?: NodeJS.Timeout;
   private shadowSync?: NodeJS.Timeout;
@@ -244,21 +328,25 @@ export class ConversationService {
     if (!card.conversation || card.agent !== 'claude') throw new Error('conversation unavailable');
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('invalid limit');
     const source = this.board.conversationSource(id);
-    if (!source) return { events: [], before: null, live: null };
+    if (!source) return { events: [], before: null, after: null, live: null };
     const files = await conversationFiles(this.board.config, source.home, source.pid, source.id);
-    if (!files.length) return { events: [], before: null, live: null };
+    if (!files.length) return { events: [], before: null, after: null, live: null };
     const session = files[0].id;
     const cursor = before ? decode(before) : null;
     if (cursor && (cursor.session !== session || cursor.file >= files.length || cursor.file < 0)) throw new Error('stale cursor');
     let index = cursor?.file ?? files.length - 1;
-    let offset = cursor?.offset ?? (await stat(files[index].path)).size;
+    const newest = await stat(files[index].path);
+    let offset = cursor?.offset ?? newest.size;
+    // The newest page also says where it ends, so a stream opened later can resume exactly there (`after`).
+    let after: string | null = null;
+    if (!cursor) { const partial = await trailingPartial(files[index].path, offset); if (!partial.oversized) after = encode({ session, file: index, offset: offset - partial.bytes.length, dev: newest.dev, ino: newest.ino }); }
     const records: unknown[] = [];
     let remaining = limit, next: string | null = null;
     while (index >= 0 && remaining > 0) {
       const details = await stat(files[index].path);
       if (cursor && index === cursor.file && (cursor.dev !== details.dev || cursor.ino !== details.ino || offset > details.size)) throw new Error('stale cursor');
       const chunk = await readBack(files[index].path, offset, remaining);
-      records.unshift(...chunk.records);
+      for (let i = chunk.records.length - 1; i >= 0; i--) records.unshift(chunk.records[i]);
       remaining -= chunk.records.filter(isHuman).length;
       if (!chunk.exhausted) { next = encode({ session, file: index, offset: chunk.before, dev: details.dev, ino: details.ino }); break; }
       index--;
@@ -270,26 +358,48 @@ export class ConversationService {
     }
     const pane = this.board.pane(id);
     const live = pane ? liveText(await paneText(this.board.config, pane.id).catch(() => '')) : null;
-    return { events: safe(normalizeClaude(records).events), before: next, live };
+    return { events: safe(normalizeClaude(records).events), before: next, after, live };
   }
-  async watch(id: string, listener: (value: unknown) => void) {
+  /**
+   * Subscribes `listener` to a card's conversation. Before it returns, the listener receives (synchronously, in this
+   * order) an optional `conversation-reset` and one `conversation` frame with `resync: true`; later frames are pushes.
+   */
+  async watch(id: string, listener: ConversationListener, after?: string | null) {
     const card = this.board.card(id);
     if (!card) throw new Error('card not found');
     if (!card.conversation || card.agent !== 'claude') throw new Error('conversation unavailable');
+    const cursor = after ? decode(after) : null;
     let entry = this.tails.get(id);
     if (!entry) {
       const source = this.board.conversationSource(id);
       if (!source) throw new Error('conversation unavailable');
-      const tail = new Tail(this, { id, home: source.home, pid: source.pid, session: source.id });
-      entry = { tail, listeners: new Set() }; this.tails.set(id, entry);
-      try { await tail.start(); } catch (error) { this.tails.delete(id); tail.close(); throw error; }
+      const tail = new Tail(this, { id, home: source.home, pid: source.pid, session: source.id }, false, cursor);
+      const created: Entry = { tail, listeners: new Set(), ready: tail.start(), waiting: 0 };
+      created.ready.catch(() => { if (this.tails.get(id) === created) this.tails.delete(id); tail.close(); });
+      entry = created; this.tails.set(id, entry);
     }
+    entry.waiting++;
+    try { await entry.ready; } finally { entry.waiting--; }
+    if (this.tails.get(id) !== entry || entry.tail.closed) throw new Error('conversation unavailable');
+    const first = entry.tail.snapshot(cursor);
+    if (first.reset) listener('conversation-reset', { cardId: id, reason: 'stale-after' });
+    listener('conversation', { cardId: id, events: first.events, live: entry.tail.live, resync: true });
     entry.listeners.add(listener);
-    return () => { const current = this.tails.get(id); if (!current) return; current.listeners.delete(listener); if (!current.listeners.size) { current.tail.close(); this.tails.delete(id); } };
+    const current = entry;
+    return () => { current.listeners.delete(listener); if (!current.listeners.size && !current.waiting && this.tails.get(id) === current) { current.tail.close(); this.tails.delete(id); } };
   }
+  /** Listeners currently subscribed, across all cards. */
+  watching() { let count = 0; for (const entry of this.tails.values()) count += entry.listeners.size; return count; }
   push(id: string, events: PublicEvent[], live: string | null) {
     const value = { cardId: id, events, live };
-    for (const listener of this.tails.get(id)?.listeners || []) listener(value);
+    for (const listener of this.tails.get(id)?.listeners || []) listener('conversation', value);
+  }
+  /** The watched session moved to another transcript: clients drop what they show and take the new tail. */
+  reset(id: string, sessionId: string, events: PublicEvent[], live: string | null) {
+    for (const listener of this.tails.get(id)?.listeners || []) {
+      listener('conversation-reset', { cardId: id, sessionId, reason: 'switched' });
+      listener('conversation', { cardId: id, events, live, resync: true });
+    }
   }
   private async syncShadow() {
     const live = this.board.liveClaudeSources();
@@ -306,7 +416,7 @@ export class ConversationService {
       const source = this.board.conversationSource(session);
       const files = source ? await conversationFiles(this.board.config, source.home, source.pid, source.id).catch(() => []) : [];
       const latest = files.at(-1);
-      const records = latest ? (await readBack(latest.path, (await stat(latest.path)).size, 200).catch(() => null))?.records || [] : [];
+      const records = latest ? (await readBack(latest.path, (await stat(latest.path)).size, 200, SEED_BYTES).catch(() => null))?.records || [] : [];
       const expected = new Set(normalizeClaude(records).events.map(event => event.id));
       const emitted = tail.emitted.filter(id => expected.has(id));
       return { session, ...shadowMath(expected, emitted), duplicated: tail.duplicateFrames, pushLatencyMsP95: tail.latencies.length ? [...tail.latencies].sort((a, b) => a - b)[Math.ceil(tail.latencies.length * .95) - 1] : null, unparsed: tail.unparsed, skipped: tail.skipped };
