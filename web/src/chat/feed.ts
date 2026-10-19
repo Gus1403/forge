@@ -23,6 +23,8 @@ export interface Feed {
   tasks: Task[] | null;
   /** A watched task's output pushed by the stream (the drawer also reads it by page). */
   onTask: (fn: ((chunk: TaskChunk) => void) | null) => void;
+  /** The task whose detail is open: the stream is reopened with it so its chunks are pushed (`&task=`). */
+  watchTask: (taskId: string | null) => void;
   /** The stream is down and being reopened (what is on screen stays). */
   reconnecting: boolean;
   /** An older page exists. */
@@ -94,6 +96,9 @@ export function useConversationFeed(cardId: string): Feed {
   const [before, setBefore] = useState<string | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [watched, setWatched] = useState<string | null>(null);
+  // the first page was merged once: a later (re)connection keeps the older pages already loaded and their cursor
+  const opened = useRef(false);
   const list = useRef<ChatEvent[]>([]);
   const cursor = useRef<string | null>(null);
   const olderBusy = useRef(false);
@@ -113,7 +118,6 @@ export function useConversationFeed(cardId: string): Feed {
     let watchdog: number | undefined;
     let tries = 0;
     let lastAlive = 0;
-    let opened = false;
 
     const alive = () => {
       lastAlive = Date.now();
@@ -139,11 +143,11 @@ export function useConversationFeed(cardId: string): Feed {
                 const merged = mergeNewest(list.current, page.events, asked);
                 fresher = null;
                 commit(merged.events);
-                if (merged.replaced || !opened) {
+                if (merged.replaced || !opened.current) {
                   cursor.current = page.before;
                   setBefore(page.before);
                 }
-                opened = true;
+                opened.current = true;
                 tries = 0;
                 setLive(page.live);
                 setPhase('ready');
@@ -152,7 +156,7 @@ export function useConversationFeed(cardId: string): Feed {
               (err) => {
                 if (closed || stream !== mine) return;
                 // not ready yet (the board has not bound the session's transcript): said, and asked again
-                if (err instanceof ApiError && err.status === 409 && !opened) setPhase('unavailable');
+                if (err instanceof ApiError && err.status === 409 && !opened.current) setPhase('unavailable');
                 mine.abort();
               },
             );
@@ -178,7 +182,7 @@ export function useConversationFeed(cardId: string): Feed {
           tasks: (t) => !closed && stream === mine && setTasks(t.tasks),
           task: (chunk) => taskListener.current?.(chunk),
           alive,
-        });
+        }, watched);
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) return;
         if (err instanceof ApiError && err.status === 404) {
@@ -189,7 +193,7 @@ export function useConversationFeed(cardId: string): Feed {
         // session's transcript): said, and asked again more slowly; the switch turning off unmounts this view
         if (err instanceof ApiError && err.status === 409) {
           if (closed || stream !== mine) return;
-          if (!opened) setPhase('unavailable');
+          if (!opened.current) setPhase('unavailable');
           retryTimer = window.setTimeout(connect, Math.min(3000 * 2 ** tries++, 15000));
           return;
         }
@@ -197,7 +201,7 @@ export function useConversationFeed(cardId: string): Feed {
       if (closed || stream !== mine || gen !== generation.current) return;
       window.clearTimeout(watchdog);
       setReconnecting(true);
-      if (!opened && tries >= 2) setPhase('failed');
+      if (!opened.current && tries >= 2) setPhase('failed');
       retryTimer = window.setTimeout(connect, Math.min(500 * 2 ** tries++, 8000));
     };
     const onVisible = () => {
@@ -216,7 +220,7 @@ export function useConversationFeed(cardId: string): Feed {
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('online', onOnline);
     };
-  }, [cardId, attempt, commit]);
+  }, [cardId, attempt, watched, commit]);
 
   const loadOlder = useCallback(async () => {
     const from = cursor.current;
@@ -251,5 +255,7 @@ export function useConversationFeed(cardId: string): Feed {
     taskListener.current = fn;
   }, []);
 
-  return { events, live, phase, status, tasks, onTask, reconnecting, hasOlder: !!before, loadingOlder, loadOlder, retry };
+  const watchTask = useCallback((taskId: string | null) => setWatched(taskId), []);
+
+  return { events, live, phase, status, tasks, onTask, watchTask, reconnecting, hasOlder: !!before, loadingOlder, loadOlder, retry };
 }

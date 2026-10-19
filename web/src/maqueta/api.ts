@@ -2,6 +2,8 @@
 // (mock/engine.mjs) over data generated at build time (maqueta-seed.json). Nothing leaves the page.
 import { createEngine, type Engine, type Result } from '../../mock/engine.mjs';
 import type { Card, GiveOption, KeyName, Options, State } from '../types';
+import type { ConversationHandlers } from '../api';
+import type { ControlOp, ControlResult, ConversationPage, ConversationStatus, Expanded, TaskChunk, TasksPayload } from '../chat/types';
 
 export class ApiError extends Error {
   constructor(public status: number) {
@@ -188,7 +190,36 @@ export const api = {
   pushTest: async () => {
     throw new ApiError(404);
   },
+  // Iteration 9: the maqueta's cards have no live conversation (its own chat view lives on branch `chat`); these
+  // answer like a server whose conversation switch is off, so the real view never opens here.
+  send: async (_id: string, _text: string) => ({ ok: true as const }),
+  setConversation: async (_id: string, _on: boolean): Promise<Card> => {
+    throw new ApiError(409);
+  },
+  conversation: async (_id: string, _before: string | null, _limit: number, _signal?: AbortSignal): Promise<ConversationPage> => {
+    throw new ApiError(409);
+  },
+  conversationStatus: async (_id: string, _signal?: AbortSignal): Promise<ConversationStatus> => {
+    throw new ApiError(404);
+  },
+  conversationTasks: async (_id: string, _signal?: AbortSignal): Promise<TasksPayload> => {
+    throw new ApiError(404);
+  },
+  conversationTask: async (_id: string, _taskId: string, _after: string | null, _signal?: AbortSignal): Promise<TaskChunk> => {
+    throw new ApiError(404);
+  },
+  expand: async (_id: string, _eventId: string): Promise<Expanded> => {
+    throw new ApiError(404);
+  },
+  control: async (_id: string, _body: { op: ControlOp; value?: string; expectedSessionId: string | null; expectedScreenNonce: string | null }): Promise<ControlResult> => {
+    throw new ApiError(404);
+  },
 };
+
+/** Iteration 9: no conversation stream in the maqueta (its cards' switch is off). */
+export async function conversationEvents(_cardId: string, _signal: AbortSignal, _on: ConversationHandlers, _task?: string | null): Promise<void> {
+  throw new ApiError(409);
+}
 
 /** The state stream: the first state at once, then one on every change, until the page leaves. */
 export async function events(signal: AbortSignal, onState: (state: State) => void, onAlive: () => void): Promise<void> {

@@ -13,7 +13,10 @@ import type { ChatEvent, ConversationStatus, ScreenKind, Task, TaskChunk } from 
 
 const t = m.chat;
 
-export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+/** The levels the CLI takes (`claude --help`: low, medium, high, xhigh, max; `/effort` also takes auto), Claude Code 2.1.303. */
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'auto'] as const;
+/** The Claude models the fleet uses (coordinator 2026-10-19); the session's own model is added when it is another. */
+export const CLAUDE_MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-1'] as const;
 /** Claude's permission modes in its Shift+Tab order; bypass is shown but only the CLI's own start can choose it. */
 export const MODES = ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'] as const;
 export const modeName = (mode: string | null | undefined) => (mode ? (t.modes[mode] ?? mode) : '');
@@ -67,6 +70,10 @@ export function StatusStrip({ status, fallback, models, tasks, tasksOpen, onTask
   const queued = status?.queuedCount ?? 0;
   const running = tasks?.filter((x) => x.status === 'running').length ?? 0;
   const close = () => setMenu(null);
+  // the status line names a model by its label ("Opus 5.5"), the transcript by its id: compare what is shown
+  const same = (id: string, other: string | null | undefined) => !!other && modelName(id) === modelName(other);
+  const choices = [...models];
+  if (model && !choices.some((id) => same(id, model))) choices.push(model);
   return (
     <div className="cstrip" role="group" aria-label={t.stripLabel}>
       {panel}
@@ -80,10 +87,10 @@ export function StatusStrip({ status, fallback, models, tasks, tasksOpen, onTask
           {menu === 'model' && (
             <Popover label={t.changeModel} onClose={close}>
               <div className="cph2">{t.model}</div>
-              {models.map((id) => (
-                <button key={id} role="menuitemradio" aria-checked={id === model || id === configured} onClick={() => (close(), onControl('model', id))}>
+              {choices.map((id) => (
+                <button key={id} role="menuitemradio" aria-checked={same(id, model)} onClick={() => (close(), onControl('model', id))}>
                   <span>{modelName(id)}</span>
-                  {(id === model || id === configured) && <Check size={14} aria-hidden="true" />}
+                  {same(id, model) && <Check size={14} aria-hidden="true" />}
                 </button>
               ))}
               <div className="cph2">{t.effortLabel}</div>
@@ -151,7 +158,8 @@ export function StatusStrip({ status, fallback, models, tasks, tasksOpen, onTask
 
 /** "Cogitating… 41 s · 1.2 mil tokens" and Detener (Esc), in the composer's footer while the session works. */
 export function WorkingLine({ status, elapsed, onStop }: { status: ConversationStatus | null; elapsed: number | null; onStop: () => void }) {
-  const verb = status?.working?.verb;
+  // the CLI's own verb ("Cogitating…") already ends in an ellipsis
+  const verb = status?.working?.verb?.replace(/[.…]+$/, '');
   const tokens = status?.working?.tokens;
   return (
     <span className="csr">
@@ -244,7 +252,7 @@ const TAIL_MAX = 200_000;
  * One task's live progress: a shell's or monitor's output as it grows, or a subagent's own steps. Read by page with
  * its cursor while it runs (a pushed chunk only asks for the next page sooner, so nothing is applied twice).
  */
-export function TaskDrawer({ cardId, task, onClose, onTerminal, renderSteps, subscribe }: { cardId: string; task: Task; onClose: () => void; onTerminal: () => void; renderSteps: (events: ChatEvent[]) => React.ReactNode; subscribe: (fn: ((chunk: TaskChunk) => void) | null) => void }) {
+export function TaskDrawer({ cardId, task, onClose, onTerminal, renderSteps, subscribe, watch }: { cardId: string; task: Task; onClose: () => void; onTerminal: () => void; renderSteps: (events: ChatEvent[]) => React.ReactNode; subscribe: (fn: ((chunk: TaskChunk) => void) | null) => void; watch: (taskId: string | null) => void }) {
   const [text, setText] = useState('');
   const [steps, setSteps] = useState<ChatEvent[]>([]);
   const [state, setState] = useState<{ status: Task['status']; eof: boolean; truncated: boolean; gone: boolean; failed: boolean }>({ status: task.status, eof: false, truncated: false, gone: false, failed: false });
@@ -291,12 +299,14 @@ export function TaskDrawer({ cardId, task, onClose, onTerminal, renderSteps, sub
     };
     void read();
     subscribe((chunk) => chunk.taskId === task.id && void read());
+    watch(task.id);
     return () => {
       off = true;
       window.clearTimeout(timer);
       subscribe(null);
+      watch(null);
     };
-  }, [cardId, task.id, subscribe]);
+  }, [cardId, task.id, subscribe, watch]);
   useLayoutEffect(() => {
     const el = body.current;
     if (el && follow.current) el.scrollTop = el.scrollHeight;

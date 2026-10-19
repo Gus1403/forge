@@ -128,7 +128,8 @@ export interface Expanded {
   sourceAt?: string;
 }
 
-export type ControlOp = 'model' | 'effort' | 'permissionMode' | 'interrupt';
+/** answer / permission: guarded menu choices (requested from the server lane; the web falls back to checked keys). */
+export type ControlOp = 'model' | 'effort' | 'permissionMode' | 'interrupt' | 'answer' | 'permission';
 
 /** POST /api/cards/:id/conversation/control. `accepted` means the keys were delivered, not that the setting changed. */
 export interface ControlResult {

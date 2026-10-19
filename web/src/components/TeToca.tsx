@@ -167,12 +167,14 @@ interface TeTocaProps {
   inCard?: boolean;
   /** The open card's delivery actions (Archivar). */
   extra?: React.ReactNode;
+  /** Iteration 9: the card shows its Conversación, whose composer is the one text box (no "Escribirle a…" here). */
+  noSay?: boolean;
 }
 
 const NOTICE_WHY = new Set<Why>(['replied', 'finished', 'stopped', 'closed', 'done', 'failed', 'missed', 'customer']);
 
 /** "Te toca" with what to do, "Trabajando" or "Nada pendiente"; then the questions or the last state, then the conversation. */
-export function TeToca({ subject: s, acts, touch, phone, inCard, extra }: TeTocaProps) {
+export function TeToca({ subject: s, acts, touch, phone, inCard, extra, noSay }: TeTocaProps) {
   useHiddenVersion();
   const now = useNow();
   const questions = s.questions.filter((q) => !isHiddenQuestion(q.id));
@@ -246,7 +248,7 @@ export function TeToca({ subject: s, acts, touch, phone, inCard, extra }: TeToca
           {oldOpen && list(old, open.length)}
         </div>
       )}
-      {canTalk && <Conversation subject={s} acts={acts} touch={touch} />}
+      {canTalk && <Conversation subject={s} acts={acts} touch={touch} noSay={noSay} />}
     </div>
   );
 }
@@ -586,12 +588,13 @@ export function Thinking() {
   );
 }
 
-function Conversation({ subject: s, acts, touch }: { subject: Subject; acts: Acts; touch: boolean }) {
+function Conversation({ subject: s, acts, touch, noSay }: { subject: Subject; acts: Acts; touch: boolean; noSay?: boolean }) {
+  if (noSay && !s.thread.length && !s.awaitingReply) return null;
   return (
     <div className="ttc">
       <Thread entries={s.thread} />
       {s.awaitingReply && <Thinking />}
-      <SayBox name={s.name} touch={touch} onSend={(text) => acts.message(s, text)} />
+      {!noSay && <SayBox name={s.name} touch={touch} onSend={(text) => acts.message(s, text)} />}
     </div>
   );
 }

@@ -215,8 +215,10 @@ export interface ConversationHandlers {
  * the in-progress text, and (parity contract) its status, tasks and the output of a watched task.
  * Rejects with ApiError(409) when the card has no conversation.
  */
-export async function conversationEvents(cardId: string, signal: AbortSignal, on: ConversationHandlers): Promise<void> {
-  const res = await call(`/api/events?conversation=${encodeURIComponent(cardId)}`, { headers: { Accept: 'text/event-stream' }, credentials: 'same-origin', cache: 'no-store', signal });
+export async function conversationEvents(cardId: string, signal: AbortSignal, on: ConversationHandlers, task?: string | null): Promise<void> {
+  // only=conversation: this stream needs no board state (the main stream has it); task: the open task detail's chunks.
+  // A server without either ignores the parameter.
+  const res = await call(`/api/events?conversation=${encodeURIComponent(cardId)}&only=conversation${task ? `&task=${encodeURIComponent(task)}` : ''}`, { headers: { Accept: 'text/event-stream' }, credentials: 'same-origin', cache: 'no-store', signal });
   if (res.ok) on.open();
   await readStream(res, (event, data) => {
     if (!event.startsWith('conversation')) return;

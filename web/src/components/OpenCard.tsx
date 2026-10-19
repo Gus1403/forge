@@ -152,6 +152,7 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
         touch={touch}
         phone={phone}
         inCard
+        noSay={!!c.conversation && hasTerminal}
         extra={delivered ? <ArchiveButton card={c} toast={toast} upsert={upsert} /> : undefined}
       />
     );

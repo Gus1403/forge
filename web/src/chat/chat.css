@@ -298,7 +298,7 @@ button.cchip:hover { background: var(--bg2); color: var(--tx); }
 .phone .cchip, .phone .cstop { height: 32px; }
 
 /* popovers: model and effort, permission mode */
-.cpop { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 20; min-width: 220px; padding: 6px; border: 1px solid var(--bd); border-radius: 12px; background: var(--sf); box-shadow: 0 10px 30px var(--shadow); display: flex; flex-direction: column; }
+.cpop { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 20; min-width: 280px; padding: 6px; border: 1px solid var(--bd); border-radius: 12px; background: var(--sf); box-shadow: 0 10px 30px var(--shadow); display: flex; flex-direction: column; }
 .cpop > button { display: flex; align-items: center; justify-content: space-between; gap: 10px; height: 36px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; color: var(--tx); font-size: 13.5px; text-align: left; }
 .cpop > button:hover:not(:disabled) { background: var(--bg3); }
 .cpop > button:disabled { color: var(--txq); cursor: default; opacity: 1; }

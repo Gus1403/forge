@@ -7,9 +7,9 @@ import { api, ApiError } from '../api';
 import { cx, modelName } from '../format';
 import { m } from '../messages';
 import type { Card } from '../types';
-import { pastedName } from '../components/TerminalView';
+import { pastedName } from '../paste';
 import { supported, unsupported, type Feed } from './feed';
-import { PromptCard, SlashMenu, StatusStrip, TaskDrawer, TasksPanel, useExpand, WorkingLine } from './Controls';
+import { CLAUDE_MODELS, PromptCard, SlashMenu, StatusStrip, TaskDrawer, TasksPanel, useExpand, WorkingLine } from './Controls';
 import { matchSlash, slashOf, type Slash } from './slash';
 import type { AskQuestion, ChatEvent, ControlOp, Hunk, ScreenKind, Task } from './types';
 import { highlight, langOfFile, Markdown } from './Markdown';
@@ -935,6 +935,36 @@ export function ChatView({ card, feed, models, active, seenAtOpen, onTerminal, t
       if (!(err instanceof ApiError && err.status === 401)) toast(t.controlFailed);
     }
   };
+  /**
+   * A choice in the menu the pane shows: the server's guarded `answer` / `permission` op when it has it, else the
+   * same keys checked against the screen here. A server without the op refuses it like a blocked screen (409), so a
+   * refusal while the screen is still exactly the one the choice was made on means "no such op": keys then.
+   */
+  const choose = async (op: 'answer' | 'permission', value: string, keys: ('Down' | 'Enter' | 'Escape')[], want: ScreenKind) => {
+    if (supported(`control-${op}`)) {
+      try {
+        const r = await api.control(card.id, { op, value, expectedSessionId: line?.sessionId ?? null, expectedScreenNonce: line?.screen?.nonce ?? null });
+        if (!r.accepted) toast(t.controlRefused);
+        return;
+      } catch (err) {
+        const status = err instanceof ApiError ? err.status : 0;
+        if (status === 401) return;
+        if (status === 409) {
+          const now = supported('status') ? await api.conversationStatus(card.id).catch(() => null) : null;
+          if (!now || now.screen?.kind !== want || now.screen?.nonce !== line?.screen?.nonce || now.sessionId !== line?.sessionId) {
+            toast(t.screenChanged);
+            onTerminal();
+            return;
+          }
+        } else if (status !== 400 && status !== 404) {
+          toast(t.controlFailed);
+          return;
+        }
+        unsupported(`control-${op}`, new ApiError(404));
+      }
+    }
+    await menuKeys(keys, want);
+  };
   const ctx: Ctx = {
     cardId: card.id,
     taskOf: (id) => tasks?.find((x) => x.toolEventId === id),
@@ -943,7 +973,7 @@ export function ChatView({ card, feed, models, active, seenAtOpen, onTerminal, t
       setDrawer(task);
     },
     screen,
-    answer: (option) => void menuKeys([...Array<'Down'>(Math.max(0, option)).fill('Down'), 'Enter'], 'question'),
+    answer: (option) => void choose('answer', String(option), [...Array<'Down'>(Math.max(0, option)).fill('Down'), 'Enter'], 'question'),
     onTerminal,
   };
   // what the permission prompt is about: the newest tool call still waiting for its result
@@ -1046,8 +1076,8 @@ export function ChatView({ card, feed, models, active, seenAtOpen, onTerminal, t
                 <PromptCard
                   kind={screen}
                   label={asking}
-                  onYes={screen === 'permission' ? () => void menuKeys(['Enter'], 'permission') : undefined}
-                  onNo={screen === 'permission' ? () => void menuKeys(['Escape'], 'permission') : undefined}
+                  onYes={screen === 'permission' ? () => void choose('permission', 'yes', ['Enter'], 'permission') : undefined}
+                  onNo={screen === 'permission' ? () => void choose('permission', 'no', ['Escape'], 'permission') : undefined}
                   onTerminal={onTerminal}
                 />
               </div>
@@ -1059,7 +1089,7 @@ export function ChatView({ card, feed, models, active, seenAtOpen, onTerminal, t
                   <i />
                   <i />
                 </span>
-                {working ? (line?.working?.verb ? `${line.working.verb}…` : t.thinking) : t.thinking}
+                {working && line?.working?.verb ? `${line.working.verb.replace(/[.…]+$/, '')}…` : t.thinking}
               </div>
             )}
           </div>
@@ -1083,7 +1113,7 @@ export function ChatView({ card, feed, models, active, seenAtOpen, onTerminal, t
       <StatusStrip
         status={line}
         fallback={{ model: card.model, contextPct: typeof card.contextPct === 'number' ? card.contextPct : null }}
-        models={models}
+        models={card.agent === 'claude' || !card.agent ? [...CLAUDE_MODELS] : models}
         tasks={tasks}
         tasksOpen={tasksOpen}
         onTasks={() => setTasksOpen((o) => !o)}
@@ -1091,7 +1121,7 @@ export function ChatView({ card, feed, models, active, seenAtOpen, onTerminal, t
         onControl={(op, value) => void control(op, value)}
       />
       <Composer name={name} files={files} setFiles={setFiles} disabled={!card.session} queue={working} working={working ? <WorkingLine status={line} elapsed={elapsed} onStop={() => void control('interrupt')} /> : undefined} onSend={send} />
-      {drawer && <TaskDrawer cardId={card.id} task={tasks?.find((x) => x.id === drawer.id) ?? drawer} onClose={() => setDrawer(null)} onTerminal={onTerminal} subscribe={feed.onTask} renderSteps={(evs) => <Steps events={evs} />} />}
+      {drawer && <TaskDrawer cardId={card.id} task={tasks?.find((x) => x.id === drawer.id) ?? drawer} onClose={() => setDrawer(null)} onTerminal={onTerminal} subscribe={feed.onTask} watch={feed.watchTask} renderSteps={(evs) => <Steps events={evs} />} />}
       {dropping && (
         <div className="cdrop" aria-hidden="true">
           <Upload size={22} />

@@ -328,7 +328,7 @@ export const m = {
     changeModel: 'Cambiar modelo y esfuerzo',
     modelFallback: (configured: string) => `Elegido: ${configured}; este mensaje usó otro (respaldo)`,
     effortLabel: 'Esfuerzo',
-    effort: { low: 'Bajo', medium: 'Medio', high: 'Alto', xhigh: 'Muy alto', max: 'Máximo' } as Record<string, string>,
+    effort: { low: 'Bajo', medium: 'Medio', high: 'Alto', xhigh: 'Muy alto', max: 'Máximo', auto: 'Automático' } as Record<string, string>,
     contextTokens: (used: string, size: string) => `Contexto: ${used} de ${size} tokens`,
     usageTitle: 'Uso del plan en 5 horas y en 7 días',
     five: (pct: number) => `5 h ${pct}%`,
