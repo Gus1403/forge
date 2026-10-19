@@ -69,7 +69,7 @@ export async function claudeRegistry(home: string, pid: number, pane: { session?
     if (raw.length > 65536) return null;
     const entry = JSON.parse(raw);
     if (Number(entry.pid) !== pid || String(entry.procStart) !== await procStart(pid)) return null;
-    if (pane.session && !String(entry.tmux || '').startsWith(`${pane.session}:`)) return null;
+    // The pane id (%N) is unique on the tmux server; a session can be renamed after the agent started, so its name is not checked.
     if (pane.id && !String(entry.tmux || '').endsWith(`.${pane.id}`)) return null;
     const status = String(entry.status || '').toLowerCase();
     return status === 'busy' ? 'busy' : status === 'waiting' ? 'waiting' : status === 'idle' || status === 'shell' ? 'idle' : null;

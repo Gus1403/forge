@@ -6,15 +6,29 @@ import { transcriptLaunchedUnits } from './links.js';
 import type { Config } from './config.js';
 
 const execFileAsync = promisify(execFile);
-const statusLine = /^[ \t]*[✻✶✳✢·*]\s+[A-Z][A-Za-z-]*…\s+\(\d+[hms]\b/m;
-const waitingLine = /^[ \t]*(?:[✻✶✳✢·*]\s+)?Waiting for \d+ background agents? to finish\b/m;
+// Any spinner glyph (✻ ✽ ✶ ✳ ✢ · * …), a present-tense verb with an ellipsis and a running timer. A finished turn reads
+// "✻ Churned for 26s · done 1:09 AM" (no ellipsis, no timer in parentheses) and never matches.
+const statusLine = /^[ \t]*[^\w\s]\s+[A-Z][A-Za-z-]*…\s+\(\d+[hms]\b/m;
+const waitingLine = /^[ \t]*(?:[^\w\s]\s+)?Waiting for \d+ background agents? to finish\b/m;
 
-// Only the bottom of the selected pane describes its current turn. Older output can contain the same words.
+// Only the current status block describes the turn: the few lines just above the input box (Claude draws its live
+// status line there, followed by tips) and everything below it. Older output further up can contain the same words.
 export function screenWork(text: string, pattern?: string) {
   const lines = text.trimEnd().split('\n');
   let prompt = -1;
   for (let i = lines.length - 1; i >= 0; i--) if (/^\s*(?:❯|›|>)\s*(?:$|[^>])/.test(lines[i])) { prompt = i; break; }
-  const bottom = lines.slice(Math.max(prompt, lines.length - 18)).join('\n');
+  let start = Math.max(0, lines.length - 18);
+  if (prompt >= 0) {
+    // the box's top border, then up to 6 lines above it, stopping at the previous message or prompt
+    let top = prompt;
+    if (top > 0 && /^\s*─{3,}/.test(lines[top - 1])) top--;
+    start = top;
+    for (let i = top - 1; i >= Math.max(0, top - 6); i--) {
+      if (/^\s*(?:●|❯|›)/.test(lines[i])) break;
+      start = i;
+    }
+  }
+  const bottom = lines.slice(start).join('\n');
   return statusLine.test(bottom) || waitingLine.test(bottom) || !!(pattern && new RegExp(pattern).test(bottom));
 }
 
