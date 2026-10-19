@@ -89,4 +89,20 @@ const keys: Record<string, string> = { Escape: 'Escape', Up: 'Up', Down: 'Down',
 export async function key(config: Config, pane: string, name: string) { if (!Object.hasOwn(keys, name)) throw new Error('invalid key'); await enqueuePane(pane, async () => { await leaveMode(config, pane); await tmux(config, ['send-keys', '-t', pane, ...keys[name].split(' ')]); await claimFitClient(config, pane); }); }
 // Several keys after one guard, in one step of the pane's queue: nothing can reach the pane between the check and the keys.
 export async function guardedKeys(config: Config, pane: string, names: string[], guard: () => Promise<void>) { if (!names.length || names.some(name => !Object.hasOwn(keys, name))) throw new Error('invalid key'); await enqueuePane(pane, async () => { await guard(); await leaveMode(config, pane); for (const name of names) await tmux(config, ['send-keys', '-t', pane, ...keys[name].split(' ')]); await claimFitClient(config, pane); }); }
+/** A screen capture with its attributes (`-e`): the input box's placeholder is drawn dim, typed text is not. */
+export async function paneScreen(config: Config, pane: string) { return tmux(config, ['capture-pane', '-p', '-e', '-t', pane]); }
+// Keys a guarded step may press inside a dialog it opened itself (`s` keeps a /model choice to this session only).
+const stepKeys = new Set(['Escape', 'Up', 'Down', 'Left', 'Right', 'Enter', 'BTab', 's']);
+export interface PaneIo { type: (text: string) => Promise<void>; press: (name: string) => Promise<void> }
+/** One step of the pane's input queue: the guard, then whatever the steps type and press; nothing else reaches the
+ * pane in between (a /model picker is opened, driven and closed inside one step). */
+export async function paneStep<T>(config: Config, pane: string, guard: () => Promise<void>, steps: (io: PaneIo) => Promise<T>): Promise<T> {
+  let result!: T;
+  const io: PaneIo = {
+    type: value => sendNow(config, pane, value),
+    press: async name => { if (!stepKeys.has(name)) throw new Error('invalid key'); await tmux(config, ['send-keys', '-t', pane, name]); },
+  };
+  await enqueuePane(pane, async () => { await guard(); await leaveMode(config, pane); result = await steps(io); await claimFitClient(config, pane); });
+  return result;
+}
 export async function guardedKey(config: Config, pane: string, name: string, guard: () => Promise<void>) { if (!Object.hasOwn(keys, name)) throw new Error('invalid key'); await enqueuePane(pane, async () => { await guard(); await leaveMode(config, pane); await tmux(config, ['send-keys', '-t', pane, ...keys[name].split(' ')]); await claimFitClient(config, pane); }); }

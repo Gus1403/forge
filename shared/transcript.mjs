@@ -450,6 +450,9 @@ export class ClaudeNormalizer {
       } else if (r.subtype === 'turn_duration' && typeof r.durationMs === 'number') {
         add({ k: 'turn', id: id('r'), at, ms: r.durationMs });
       }
+      // a queued prompt is delivered within the turn it was typed in: once that turn ends, a later identical user row
+      // is a new message
+      if (r.subtype === 'turn_duration') this.queued.length = 0;
     }
   }
 

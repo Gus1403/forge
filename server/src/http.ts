@@ -8,11 +8,11 @@ import type { BoardService } from './cards.js';
 import { Auth } from './auth.js';
 import { bridge } from './term.js';
 import { createSession, options } from './sessions.js';
-import { key, send, paste } from './tmux.js';
+import { key, send, paste, guardedSend } from './tmux.js';
 import { linkedFile } from './links.js';
 import type { PushService } from './push.js';
 import { ConversationService } from './conversation.js';
-import { ConversationParity } from './conversation-parity.js';
+import { ConversationParity, sendGuard } from './conversation-parity.js';
 
 const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' };
 function json(res: ServerResponse, status: number, value: unknown) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); }
@@ -122,13 +122,18 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         streaming = true;
         for (const frame of queued.splice(0)) res.write(frame);
         if (cardId) {
-          let lastStatus = '', lastTasks = '', taskAfter: string | null = null;
-          // Status and tasks are independent: one failing (no pane yet) never holds back the other.
+          let lastStatus = '', lastTasks = '', taskAfter: string | null = null, busy = false;
+          // Status and tasks are independent: one failing (no pane yet) never holds back the other. One pass at a time:
+          // a tick that finds the previous pass still running is skipped, so a slow source never piles up work.
           const update = async () => {
-            if (closed) return;
+            if (closed || busy) return;
+            busy = true;
+            try { await pass(); } finally { busy = false; }
+          };
+          const pass = async () => {
             try {
               const status = await parity.status(cardId);
-              const stable = JSON.stringify({ ...status, observedAt: undefined, working: { ...status.working, elapsedMs: undefined } });
+              const stable = JSON.stringify({ ...status, observedAt: undefined, working: status.working && { ...status.working, elapsedMs: undefined } });
               if (stable !== lastStatus && !closed) { lastStatus = stable; res.write(`event: conversation-status\ndata: ${JSON.stringify(status)}\n\n`); }
             } catch { /* source can disappear between ticks */ }
             try {
@@ -182,7 +187,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         const route = parityRoute[2];
         if (identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; }
         if (req.method === 'GET' && route === 'status') { json(res, 200, await parity.status(id)); return; }
-        if (req.method === 'GET' && route === 'tasks') { json(res, 200, await parity.tasks(id)); return; }
+        if (req.method === 'GET' && route === 'tasks') { json(res, 200, await parity.tasks(id, Number(new URL(req.url || '/', 'http://localhost').searchParams.get('page') || 0))); return; }
         if (req.method === 'GET' && route.startsWith('tasks/')) {
           const query = new URL(req.url || '/', 'http://localhost').searchParams;
           json(res, 200, await parity.task(id, decodeURIComponent(route.slice(6)), query.get('after'), Number(query.get('limitBytes') || 32768))); return;
@@ -284,7 +289,10 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
               });
               composed = `${paths.join('\n')}${paths.length && input.text ? '\n' : ''}${input.text}`;
             }
-            await send(board.config, pane.id, composed);
+            // a conversation client asks for a guard: nothing is typed while the pane shows a dialog (Enter would pick)
+            const guard = sendGuard(board.config, pane.id, input);
+            if (guard) await guardedSend(board.config, pane.id, composed, guard);
+            else await send(board.config, pane.id, composed);
             if (input.uploadIds) for (const uploadId of input.uploadIds) pendingUploads.delete(uploadId);
           }
           else { if (typeof input.key !== 'string') throw new Error('key required'); await key(board.config, pane.id, input.key); }

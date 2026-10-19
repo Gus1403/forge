@@ -1,0 +1,156 @@
+import { createHash } from 'node:crypto';
+
+// What a Claude Code pane shows, read from the screen's structure (Claude Code 2.1.303 layouts captured from a real
+// session: server/test/fixtures/claude-screens/). Words near the bottom of the screen prove nothing: an answer, a
+// footer ("bypass permissions on") or a quoted dialog can contain any of them. Only these shapes count:
+// - the input box: a column-0 rule, a column-0 `❯` line (continuation lines indented), a column-0 rule, then the
+//   footer (status line, permission-mode line, agent list);
+// - the live status line: the first column-0 line above the box's top rule (indented tips, todos and hints are
+//   skipped), a spinner glyph, a capitalised verb with an ellipsis and an optional "(12s · ↓ 3k tokens)". A finished
+//   "✻ Brewed for 11s · done 8:02 AM" has no ellipsis and is not running. While text streams Claude hides that line;
+//   then only the footer's "esc to interrupt" says it (shown in default, acceptEdits, plan and auto, never next to
+//   "bypass permissions on");
+// - a dialog: no input box, numbered options with one `❯`, and the dialog's own last line: "Esc to cancel · Tab to
+//   amend" under "Do you want to …?" (tool permission), "Enter to select · ↑/↓ to navigate · Esc to cancel" (question),
+//   "ctrl+g to edit in Vim" (plan approval). Any other screen with a selected option and no box is a menu.
+export type ScreenKind = 'composer' | 'menu' | 'permission' | 'question' | 'planApproval' | 'running' | 'unknown';
+export type PermissionMode = 'default' | 'acceptEdits' | 'plan' | 'auto' | 'bypassPermissions';
+export interface ScreenOption { n: number; label: string; selected: boolean }
+
+const ESCAPES = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()][0-9A-Za-z])/g;
+// The empty box's placeholder ('Try "…"', "Press up to edit queued messages") is drawn dim; typed text never is.
+const DIM = /\x1b\[2m[\s\S]*?(?=\x1b\[(?:0|22)?m|$)/g;
+const RULE = /^─{3,}(?: .+ ─+)?$/;
+const LIVE = /^[^\p{L}\p{N}\s]\s+\p{Lu}[\p{L}\p{M}'’-]*…(?:\s|$)/u;
+const WAITING = /^(?:[^\p{L}\p{N}\s]\s+)?Waiting for \d+ background agents? to finish\b/u;
+const OPTION = /^(\s*)(?:(❯)\s+)?(?:[↓↑]\s+)?(\d{1,2})\.\s+(\S.*)$/;
+const MODE_LINE = /^\s*(?:⏵⏵|⏸)\s+(accept edits|plan mode|auto mode|bypass permissions|manual mode) on\b/;
+const MODES: Record<string, PermissionMode> = { 'accept edits': 'acceptEdits', 'plan mode': 'plan', 'auto mode': 'auto', 'bypass permissions': 'bypassPermissions', 'manual mode': 'default' };
+
+const percent = (value: string) => { const n = Number(value); return Number.isFinite(n) && n >= 0 && n <= 100 ? n : null; };
+const tokens = (value: string) => { const m = /^(\d+(?:\.\d+)?)([kKmM]?)$/.exec(value); return m ? Math.round(Number(m[1]) * (m[2].toLowerCase() === 'k' ? 1000 : m[2].toLowerCase() === 'm' ? 1e6 : 1)) : null; };
+const strip = (text: string) => text.replace(ESCAPES, '').replace(/ /g, ' ');
+
+/** The input box, when the screen ends with one: its rows and what is typed in it (placeholder excluded). */
+function inputBox(lines: string[], raw: string[]) {
+  for (let i = lines.length - 1; i > 0; i--) {
+    if (!/^❯(?: |$)/.test(lines[i]) || !RULE.test(lines[i - 1]) || OPTION.test(lines[i])) continue;
+    let bottom = -1;
+    for (let j = i + 1; j < lines.length; j++) {
+      if (RULE.test(lines[j])) { bottom = j; break; }
+      if (lines[j] && !/^ {2}/.test(lines[j])) break;
+    }
+    if (bottom < 0) continue;
+    const footer = lines.slice(bottom + 1);
+    // a dialog's own hint line under a box-like shape means it is not the input box
+    if (footer.some(line => /^\s*(?:Enter to select|Esc to cancel)\b/.test(line))) continue;
+    const typed = [strip((raw[i] ?? '').replace(DIM, '')).replace(/^❯ ?/, ''), ...lines.slice(i + 1, bottom)].map(line => line.trim()).filter(Boolean).join('\n');
+    return { top: i - 1, prompt: i, bottom, footer, draft: typed };
+  }
+  return null;
+}
+
+/** The first column-0 line above the box's top rule: blank lines and indented tips, todos and hints are skipped. */
+function statusAbove(lines: string[], top: number) {
+  for (let i = top - 1; i >= 0; i--) if (lines[i].trim() && !/^\s/.test(lines[i])) return lines[i];
+  return '';
+}
+
+function dialog(lines: string[]) {
+  const end = lines.length;
+  const from = Math.max(0, end - 60);
+  let selectedAt = -1;
+  for (let i = end - 1; i >= from; i--) { const m = OPTION.exec(lines[i]); if (m?.[2]) { selectedAt = i; break; } }
+  if (selectedAt < 0) return null;
+  const column = (line: string) => { const m = OPTION.exec(line); return m ? line.indexOf(m[3], m[1].length) : -1; };
+  const digits = column(lines[selectedAt]);
+  // the dialog starts at its own frame: the nearest column-0 rule or ▔ band above the selected option
+  let top = -1;
+  for (let i = selectedAt - 1; i >= from; i--) if (RULE.test(lines[i]) || /^\s*▔{3,}/.test(lines[i])) { top = i; break; }
+  // the option list: numbered rows whose number sits in the selected row's column, inside the dialog
+  let first = selectedAt;
+  for (let i = selectedAt - 1; i > Math.max(top, selectedAt - 41); i--) if (column(lines[i]) === digits) first = i;
+  const options: ScreenOption[] = [];
+  for (let i = first; i < end; i++) { const m = OPTION.exec(lines[i]); if (m && column(lines[i]) === digits) options.push({ n: Number(m[3]), label: m[4].replace(/\s{2,}.*$/, '').replace(/\s*✔\s*$/, '').trim(), selected: !!m[2] }); }
+  let hint = '';
+  for (let i = end - 1; i > selectedAt; i--) if (lines[i].trim() && !RULE.test(lines[i])) { hint = lines[i]; break; }
+  const above = lines.slice(Math.max(top + 1, first - 3), first).map(line => line.trim()).filter(Boolean).at(-1) || '';
+  let kind: ScreenKind = 'menu';
+  if (/^\s*Esc to cancel(?: · Tab to amend)?$/.test(hint) && /^(?:Do you want to|Would you like to) .+\?$/.test(above) && /^Yes\b/.test(options[0]?.label || '')) kind = 'permission';
+  else if (/^Enter to select\b.*\bEsc to cancel\b/.test(hint)) kind = 'question';
+  else if (/\bctrl\+g to edit\b/.test(hint) && /\?$/.test(above)) kind = 'planApproval';
+  const region = lines.slice(top >= 0 ? top : Math.max(from, first - 10)).map(line => line.trimEnd()).filter(Boolean);
+  const title = lines.slice(top + 1, first).map(line => line.trim()).find(line => line && !/^[─▔╌]+$/.test(line)) || null;
+  return { kind, options, selected: options.findIndex(option => option.selected), region, title, hint: hint.trim() };
+}
+
+function statusLine(footer: string[]) {
+  const at = footer.findIndex(line => /\bctx:\s*(?:\?|[\d.]+[kKm]?\s*\/\s*[\d.]+[kKm]?)/i.test(line));
+  if (at < 0) return { model: null, context: { usedTokens: null, sizeTokens: null, usedPercent: null }, usage: { fiveHourPercent: null, sevenDayPercent: null }, branch: null };
+  const status = [footer[at], ...footer.slice(at + 1, at + 3).filter(line => /^\s*(?:\||5h\b|7d\b)/i.test(line))].join(' ');
+  const ctx = /\bctx:\s*([\d.]+[kKm]?)\s*\/\s*([\d.]+[kKm]?)(?:\s*\((\d{1,3})%\))?/i.exec(status);
+  const prefix = status.split(/\s*\|\s*ctx:/i)[0]?.trim() || '';
+  const five = /\b5h\s+(\d{1,3})%/.exec(status);
+  const seven = /\b7d\s+(\d{1,3})%/.exec(status);
+  return {
+    model: prefix && !/[?<>]/.test(prefix) ? prefix : null,
+    context: { usedTokens: ctx ? tokens(ctx[1]) : null, sizeTokens: ctx ? tokens(ctx[2]) : null, usedPercent: ctx?.[3] ? percent(ctx[3]) : null },
+    usage: { fiveHourPercent: five ? percent(five[1]) : null, sevenDayPercent: seven ? percent(seven[1]) : null },
+    branch: status.split(/\s+\|\s+/).slice(2).map(s => s.trim()).find(s => s && !/^(?:5h|7d)\s|^\d+[hd]\s/i.test(s)) || null,
+  };
+}
+
+/** The footer's permission mode. The default mode reads "⏸ manual mode on"; a footer with only "? for shortcuts" or
+ * "esc to interrupt" (older CLIs draw no mode text in the default mode) is the default too; anything else is unknown. */
+function footerMode(footer: string[]): PermissionMode | null {
+  for (const line of footer) { const m = MODE_LINE.exec(line); if (m) return MODES[m[1]]; }
+  return footer.some(line => /^\s*(?:\? for shortcuts|esc to interrupt)\b/.test(line)) ? 'default' : null;
+}
+
+function working(line: string) {
+  const verb = /^[^\p{L}\p{N}\s]\s+(\p{Lu}[\p{L}\p{M}'’-]*)…/u.exec(line)?.[1] || null;
+  const time = /\((?:(\d+)h\s*)?(?:(\d+)m\s*)?(\d+)s\b/.exec(line);
+  const count = /[↓↑]\s*([\d.]+[kKm]?)\s*tokens?\b/.exec(line);
+  return { verb, elapsedMs: time ? ((Number(time[1] || 0) * 60 + Number(time[2] || 0)) * 60 + Number(time[3])) * 1000 : null, tokens: count ? tokens(count[1]) : null };
+}
+
+/** Structural reading of one pane capture (`capture-pane -p`, with `-e` when the placeholder must be told apart). */
+export function parseClaudeScreen(screen: string) {
+  const raw = screen.replace(/\r/g, '').split('\n');
+  while (raw.length && !strip(raw[raw.length - 1]).trim()) raw.pop();
+  const lines = raw.map(line => strip(line).trimEnd());
+  const box = inputBox(lines, raw);
+  let kind: ScreenKind = 'unknown';
+  let mode: PermissionMode | null = null;
+  let work: { verb: string | null; elapsedMs: number | null; tokens: number | null } | null = null;
+  let menu: ReturnType<typeof dialog> = null;
+  let fingerprint: unknown;
+  if (box) {
+    mode = footerMode(box.footer);
+    const status = statusAbove(lines, box.top);
+    const live = LIVE.test(status) || WAITING.test(status);
+    if (live || box.footer.some(line => /\besc to interrupt\b/.test(line))) {
+      kind = 'running';
+      work = live && LIVE.test(status) ? working(status) : { verb: null, elapsedMs: null, tokens: null };
+    } else kind = 'composer';
+    // the spinner glyph, verb, timer and token count change every frame: only the box and the mode identify it
+    fingerprint = { kind, mode, draft: box.draft };
+  } else if ((menu = dialog(lines))) {
+    kind = menu.kind;
+    fingerprint = { kind, region: menu.region };
+  } else fingerprint = { kind, tail: lines.filter(Boolean).slice(-12).map(line => line.replace(/\d+/g, '#')) };
+  const nonce = createHash('sha256').update(JSON.stringify(fingerprint)).digest('hex').slice(0, 16);
+  const line = statusLine(box?.footer || []);
+  return {
+    ...line,
+    permissionMode: mode,
+    phase: kind === 'running' ? 'working' : kind === 'composer' ? 'composing' : null,
+    working: work,
+    screen: { kind, nonce },
+    /** What is typed in the input box (null without a box); controls that type a command need it empty. */
+    draft: box ? box.draft : null,
+    /** The open dialog's options, selected index, title and hint line (null without one). */
+    dialog: menu ? { options: menu.options, selected: menu.selected, title: menu.title, hint: menu.hint, lines: menu.region } : null,
+  };
+}
+export type ClaudeScreen = ReturnType<typeof parseClaudeScreen>;

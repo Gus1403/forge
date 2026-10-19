@@ -1,64 +1,37 @@
 import { constants } from 'node:fs';
 import { open, lstat, realpath, readdir } from 'node:fs/promises';
-import { createHash } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import { getuid } from 'node:process';
 import type { BoardService } from './cards.js';
+import type { Config } from './config.js';
 import { conversationFiles } from './links.js';
-import { paneText, key, guardedKey, guardedKeys, guardedSend, tmux } from './tmux.js';
-import { normalizeClaude, clip } from '../../shared/transcript.mjs';
+import { guardedKey, guardedKeys, paneScreen, paneStep, tmux, type PaneIo } from './tmux.js';
+import { normalizeClaude, clip, redact } from '../../shared/transcript.mjs';
+import { parseClaudeScreen, type ClaudeScreen, type PermissionMode } from './claude-screen.js';
+
+export { parseClaudeScreen } from './claude-screen.js';
 
 const MAX_ROW = 20 * 1024 * 1024;
 const MAX_DETAIL = 64 * 1024;
+/** Bytes of a transcript read when it is first indexed; later passes read only what was appended. */
+const TAIL = 8 * 1024 * 1024;
+const STEP = 4 * 1024 * 1024;
+/** Tool calls and results whose byte offsets are kept for expand. */
+const INDEXED = 20000;
+/** Finished tasks per page; running tasks are always listed. */
+export const TASK_PAGE = 50;
+/** A task output line longer than this is redacted as far as this and the rest of it is skipped. */
+const LONG_LINE = 1024 * 1024;
 type Row = Record<string, any>;
 type Bound = { sessionId: string; path: string; home: string; pid?: number };
+type Spot = { offset: number; length: number };
 const clean = (value: unknown, limit = MAX_DETAIL) => clip(String(value ?? ''), limit, limit);
 const validId = (value: string) => /^[A-Za-z0-9_-]{1,100}$/.test(value);
-const percent = (value: string) => { const n = Number(value); return Number.isFinite(n) && n >= 0 && n <= 100 ? n : null; };
-const tokens = (value: string) => { const m = /^(\d+(?:\.\d+)?)([kKmM]?)$/.exec(value); return m ? Math.round(Number(m[1]) * (m[2].toLowerCase() === 'k' ? 1000 : m[2].toLowerCase() === 'm' ? 1e6 : 1)) : null; };
+const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+// eslint-disable-next-line no-control-regex
+const ANSI = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g;
+const DIALOGS = ['menu', 'permission', 'question', 'planApproval'];
 
-export function parseClaudeScreen(screen: string) {
-  const lines = screen.replace(/\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g, '').replace(/\u00a0/g, ' ').split('\n');
-  const statusIndex = lines.map(line => /\bctx:\s*(?:\?|[\d.]+[kKm]?\s*\/\s*[\d.]+[kKm]?)/i.test(line)).lastIndexOf(true);
-  const status = statusIndex < 0 ? '' : [lines[statusIndex], ...lines.slice(statusIndex + 1, statusIndex + 3).filter(line => /^\s*(?:\||5h\b|7d\b)/i.test(line))].join(' ');
-  const ctx = /\bctx:\s*([\d.]+[kKm]?)\s*\/\s*([\d.]+[kKm]?)(?:\s*\((\d{1,3})%\))?/i.exec(status);
-  const prefix = (status.split(/\s*\|\s*ctx:/i)[0]?.trim() || (/^\s*\|?\s*ctx:/i.test(status) && statusIndex > 0 && /\bClaude\b/i.test(lines[statusIndex - 1]) ? lines[statusIndex - 1].trim() : ''));
-  const model = prefix && !/[?<>]/.test(prefix) ? prefix : null;
-  const branch = status.split(/\s+\|\s+/).slice(2).map(s => s.trim()).find(s => s && !/^(?:5h|7d)\s|^\d+[hd]\s/i.test(s)) || null;
-  const five = /\b5h\s+(\d{1,3})%/.exec(status);
-  const seven = /\b7d\s+(\d{1,3})%/.exec(status);
-  const workingLine = [...lines].reverse().find(line => /(?:✻|✶|esc to interrupt)/i.test(line)) || '';
-  const running = !!workingLine && !/^\s*❯/.test(workingLine);
-  const menuText = lines.slice(-18).join('\n');
-  let kind: 'composer' | 'menu' | 'permission' | 'question' | 'planApproval' | 'running' | 'unknown' = 'unknown';
-  if (/permission|allow once|allow for|deny|autorizar|permitir/i.test(menuText) && /(?:❯|\b1\.|\b2\.)/.test(menuText)) kind = 'permission';
-  else if (/approve plan|exit plan mode|aprobar plan/i.test(menuText)) kind = 'planApproval';
-  else if (/select an option|choose an option|askuserquestion|selecciona una opción/i.test(menuText)) kind = 'question';
-  else if (/^\s*❯\s*\S/m.test(menuText) && /(?:^\s*\d+\.|↑|↓)/m.test(menuText)) kind = 'menu';
-  else if (running) kind = 'running';
-  else if (lines.some(line => /^\s*❯\s*$/.test(line))) kind = 'composer';
-  const fingerprint = lines.slice(-18).map(line => line.replace(/\b\d+(?:\.\d+)?s\b/g, '#s').replace(/\b\d+ tokens?\b/gi, '# tokens')).join('\n');
-  const nonce = createHash('sha256').update(fingerprint).digest('hex').slice(0, 16);
-  const spinner = /(?:✻|✶)\s*(.*?)\s*\((\d+(?:\.\d+)?)s(?:\s*[·,]\s*([\d.]+[kKm]?)\s*tokens?)?/i.exec(workingLine);
-  const rawMode = /\b(?:accept edits|plan mode|bypass permissions|auto mode|default mode)\b/i.exec(menuText)?.[0]?.toLowerCase() || null;
-  const mode = rawMode === 'accept edits' ? 'acceptEdits' : rawMode === 'plan mode' ? 'plan' : rawMode === 'bypass permissions' ? 'bypassPermissions' : rawMode === 'auto mode' ? 'auto' : rawMode === 'default mode' ? 'default' : null;
-  const queued = /\b(\d+)\s+(?:queued|messages? queued)\b/i.exec(menuText);
-  return { model, context: { usedTokens: ctx ? tokens(ctx[1]) : null, sizeTokens: ctx ? tokens(ctx[2]) : null, usedPercent: ctx?.[3] ? percent(ctx[3]) : null }, usage: { fiveHourPercent: five ? percent(five[1]) : null, sevenDayPercent: seven ? percent(seven[1]) : null }, branch, permissionMode: mode, queuedCount: queued ? Number(queued[1]) : null, phase: kind === 'running' ? 'working' : kind === 'composer' ? 'composing' : null, working: { verb: spinner ? spinner[1]?.trim() || null : null, elapsedMs: spinner ? Math.round(Number(spinner[2]) * 1000) : null, tokens: spinner?.[3] ? tokens(spinner[3]) : null }, screen: { kind, nonce } };
-}
-
-async function rows(path: string, maxBytes = 8 * 1024 * 1024): Promise<Row[]> {
-  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-  try {
-    const info = await handle.stat();
-    if (!info.isFile()) throw new Error('invalid transcript');
-    const start = Math.max(0, info.size - maxBytes);
-    const bytes = Buffer.alloc(Math.min(info.size, maxBytes));
-    const { bytesRead } = await handle.read(bytes, 0, bytes.length, start);
-    let body = bytes.subarray(0, bytesRead).toString('utf8');
-    if (start) body = body.slice(body.indexOf('\n') + 1);
-    return body.split('\n').filter(line => line.length <= MAX_ROW).flatMap(line => { try { return [JSON.parse(line) as Row]; } catch { return []; } });
-  } finally { await handle.close(); }
-}
 async function startedWithBypass(path: string) {
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
@@ -69,36 +42,6 @@ async function startedWithBypass(path: string) {
       if (row.type === 'permission-mode') return row.permissionMode === 'bypassPermissions';
     }
     return false;
-  } finally { await handle.close(); }
-}
-async function eventRows(path: string, eventId: string): Promise<Row[]> {
-  const uuid = eventId.split(':')[1];
-  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-  let call: Row | null = null, result: Row | null = null, toolId: string | null = null;
-  let partial = '';
-  try {
-    for await (const chunk of handle.createReadStream({ encoding: 'utf8', autoClose: false })) {
-      partial += chunk;
-      let end: number;
-      while ((end = partial.indexOf('\n')) >= 0) {
-        const line = partial.slice(0, end);
-        partial = partial.slice(end + 1);
-        if (line.length > MAX_ROW) continue;
-        let row: Row; try { row = JSON.parse(line); } catch { continue; }
-        if (row.uuid === uuid) {
-          call = row;
-          const ev = normalizeClaude([row]).events.find((item: { id: string }) => item.id === eventId);
-          if (!ev) return [];
-          const use = toolsIn(row).find(item => item.eventId === eventId)?.part;
-          toolId = use?.id || null;
-          if (!toolId) return [row];
-        } else if (call && toolId && row.type === 'user' && row.message?.content?.some?.((part: Row) => part?.tool_use_id === toolId)) {
-          result = row; return [call, result];
-        }
-      }
-      if (partial.length > MAX_ROW) partial = '';
-    }
-    return call ? [call] : [];
   } finally { await handle.close(); }
 }
 
@@ -130,128 +73,357 @@ function childRoot(file: Bound) { return join(dirname(file.path), file.sessionId
 function taskIdFrom(raw: unknown) { return typeof raw === 'string' && validId(raw) ? raw : null; }
 function toolsIn(row: Row): { part: Row; eventId: string | null }[] {
   const parts = (row.message?.content || []).filter((part: Row) => part?.type === 'tool_use');
+  if (!parts.length) return [];
   const events = normalizeClaude([row]).events.filter(item => ['tool', 'edit', 'agent', 'question'].includes(item.k));
   return parts.map((part: Row, index: number) => ({ part, eventId: events[index]?.id || null }));
 }
+const remember = <K, V>(map: Map<K, V>, key: K, value: V) => { map.delete(key); map.set(key, value); if (map.size > INDEXED) map.delete(map.keys().next().value as K); };
 
 type Task = { id: string; kind: 'shell' | 'monitor' | 'agent'; toolEventId: string | null; label: string; status: 'running' | 'done' | 'failed' | 'stopped' | 'unknown'; startedAt: string | null; elapsedMs: number | null; outputBytes: number | null; childId: string | null; outputFile?: string };
+type Entry = { mtimeMs: number; size: number };
 function notification(text: string) { const tag = (name: string) => new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(text)?.[1]?.trim() || null; return { id: tag('task-id'), tool: tag('tool-use-id'), status: tag('status') }; }
-async function inventory(file: Bound) {
-  const records = await rows(file.path);
-  const tasks = new Map<string, Task>();
-  const calls = new Map<string, { id: string; eventId: string }>();
-  for (const row of records) {
-    if (row.type === 'assistant') for (const { part, eventId } of toolsIn(row)) if (eventId && ['Bash', 'Monitor', 'Agent', 'Task'].includes(part.name)) {
-      const id = taskIdFrom(part.id); if (!id) continue;
-      calls.set(id, { id, eventId });
-      if (part.name === 'Agent' || part.name === 'Task' || part.input?.run_in_background) tasks.set(id, { id, kind: part.name === 'Agent' || part.name === 'Task' ? 'agent' : part.name === 'Monitor' ? 'monitor' : 'shell', toolEventId: eventId, label: clean(part.input?.description || part.name, 140), status: 'running', startedAt: row.timestamp || null, elapsedMs: null, outputBytes: null, childId: null });
+
+/**
+ * What the parity routes need from one transcript, kept up to date by reading only the bytes appended since the last
+ * pass (the first pass reads the last 8 MiB): actual model, effort, queued count, the background tasks and the byte
+ * offsets of tool calls and results. Task directories are listed again only when their mtime changes, and each new
+ * file is checked once.
+ */
+class TranscriptIndex {
+  dev = -1; ino = -1; start = 0; offset = 0;
+  model: string | null = null; effort: string | null = null; queue = 0;
+  tasks = new Map<string, Task>();
+  calls = new Map<string, { id: string; eventId: string }>();
+  events = new Map<string, Spot>();
+  results = new Map<string, Spot>();
+  dirs = new Map<string, { mtimeMs: number; entries: Map<string, Entry> }>();
+  private busy: Promise<void> | null = null;
+  constructor(readonly path: string) {}
+
+  update() { if (!this.busy) this.busy = this.read().finally(() => { this.busy = null; }); return this.busy; }
+
+  private reset(dev: number, ino: number, size: number) {
+    Object.assign(this, { dev, ino, start: Math.max(0, size - TAIL), model: null, effort: null, queue: 0 });
+    this.offset = this.start;
+    this.tasks.clear(); this.calls.clear(); this.events.clear(); this.results.clear();
+  }
+
+  private async read() {
+    const handle = await open(this.path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      const info = await handle.stat();
+      if (!info.isFile()) throw new Error('invalid transcript');
+      if (info.dev !== this.dev || info.ino !== this.ino || info.size < this.offset) {
+        this.reset(info.dev, info.ino, info.size);
+        if (this.start > 0) {
+          // start at the first whole record of the tail
+          const probe = Buffer.alloc(Math.min(STEP, info.size - this.start));
+          const { bytesRead } = await handle.read(probe, 0, probe.length, this.start);
+          const nl = probe.subarray(0, bytesRead).indexOf(10);
+          this.offset = nl < 0 ? info.size : this.start + nl + 1;
+        }
+      }
+      while (this.offset < info.size) {
+        const length = Math.min(STEP, info.size - this.offset);
+        const buffer = Buffer.alloc(length);
+        const { bytesRead } = await handle.read(buffer, 0, length, this.offset);
+        let pos = 0;
+        for (let nl = buffer.indexOf(10, 0); nl >= 0 && nl < bytesRead; nl = buffer.indexOf(10, pos)) {
+          this.line(buffer.subarray(pos, nl), this.offset + pos);
+          pos = nl + 1;
+        }
+        if (pos === 0) {
+          // one record longer than a read: find its end, parse it when it is not oversized
+          const end = await lineEnd(handle, this.offset + bytesRead, info.size);
+          if (end < 0) break; // still being written
+          if (end - this.offset <= MAX_ROW) {
+            const whole = Buffer.alloc(end - this.offset);
+            await handle.read(whole, 0, whole.length, this.offset);
+            this.line(whole, this.offset);
+          }
+          this.offset = end + 1;
+          continue;
+        }
+        this.offset += pos;
+        if (bytesRead < length) break;
+      }
+    } finally { await handle.close(); }
+  }
+
+  private line(bytes: Buffer, offset: number) {
+    if (!bytes.length) return;
+    let row: Row; try { row = JSON.parse(bytes.toString('utf8')); } catch { return; }
+    if (!row || typeof row !== 'object') return;
+    const spot = { offset, length: bytes.length };
+    if (typeof row.effort === 'string') this.effort = row.effort;
+    if (row.type === 'queue-operation') this.queue = row.operation === 'enqueue' ? this.queue + 1 : row.operation === 'dequeue' || row.operation === 'remove' ? Math.max(0, this.queue - 1) : this.queue;
+    if (row.type === 'assistant') {
+      const model = row.message?.model;
+      if (typeof model === 'string' && model !== '<synthetic>') this.model = model;
+      for (const { part, eventId } of toolsIn(row)) {
+        if (!eventId) continue;
+        remember(this.events, eventId, spot);
+        if (!['Bash', 'Monitor', 'Agent', 'Task'].includes(part.name)) continue;
+        const id = taskIdFrom(part.id); if (!id) continue;
+        remember(this.calls, id, { id, eventId });
+        if (part.name === 'Agent' || part.name === 'Task' || part.input?.run_in_background) this.tasks.set(id, { id, kind: part.name === 'Agent' || part.name === 'Task' ? 'agent' : part.name === 'Monitor' ? 'monitor' : 'shell', toolEventId: eventId, label: clean(part.input?.description || part.name, 140), status: 'running', startedAt: row.timestamp || null, elapsedMs: null, outputBytes: null, childId: null });
+      }
     }
-    if (row.type !== 'user') continue;
+    if (row.type !== 'user') return;
     for (const part of Array.isArray(row.message?.content) ? row.message.content : []) if (part?.type === 'tool_result') {
-      const call = calls.get(part.tool_use_id); if (!call) continue;
+      if (typeof part.tool_use_id === 'string') remember(this.results, part.tool_use_id, spot);
+      const call = this.calls.get(part.tool_use_id); if (!call) continue;
       const result = row.toolUseResult || {};
       const bg = taskIdFrom(result.backgroundTaskId || result.agentId);
-      let task = tasks.get(call.id);
-      if (bg && !task) { task = { id: bg, kind: 'shell', toolEventId: call.eventId, label: 'Bash', status: 'running', startedAt: row.timestamp || null, elapsedMs: null, outputBytes: null, childId: null }; tasks.set(bg, task); }
-      if (bg && task) { tasks.delete(call.id); task.id = bg; task.childId = task.kind === 'agent' ? bg : null; tasks.set(bg, task); }
-      const item = bg ? tasks.get(bg) : task;
+      let task = this.tasks.get(call.id);
+      if (bg && !task) { task = { id: bg, kind: 'shell', toolEventId: call.eventId, label: 'Bash', status: 'running', startedAt: row.timestamp || null, elapsedMs: null, outputBytes: null, childId: null }; this.tasks.set(bg, task); }
+      if (bg && task) { this.tasks.delete(call.id); task.id = bg; task.childId = task.kind === 'agent' ? bg : null; this.tasks.set(bg, task); }
+      const item = bg ? this.tasks.get(bg) : task;
       if (item && typeof result.outputFile === 'string') item.outputFile = result.outputFile;
       if (item && (part.is_error || result.status === 'completed' || result.status === 'failed' || result.status === 'killed')) item.status = part.is_error || result.status === 'failed' ? 'failed' : result.status === 'killed' ? 'stopped' : 'done';
     }
     const content = typeof row.message?.content === 'string' ? row.message.content : '';
     if (content.startsWith('<task-notification>')) {
       const notice = notification(content);
-      const item = tasks.get(notice.id || '') || [...tasks.values()].find(task => task.toolEventId === calls.get(notice.tool || '')?.eventId);
+      const item = this.tasks.get(notice.id || '') || [...this.tasks.values()].find(task => task.toolEventId === this.calls.get(notice.tool || '')?.eventId);
       if (item) item.status = notice.status === 'completed' ? 'done' : notice.status === 'failed' ? 'failed' : notice.status === 'killed' || notice.status === 'stopped' ? 'stopped' : item.status;
     }
   }
-  for (const [root, pattern, kind] of [[taskRoot(file), /^([A-Za-z0-9_-]{1,100})\.output$/, 'shell'], [childRoot(file), /^agent-([A-Za-z0-9_-]{1,100})\.jsonl$/, 'agent']] as const) {
-    const details = await lstat(root).catch(() => null);
-    if (!details?.isDirectory() || details.isSymbolicLink()) continue;
-    for (const name of await readdir(root)) {
-      const id = pattern.exec(name)?.[1];
-      if (id && !tasks.has(id)) {
-        const handle = await safeFile(join(root, name), root);
-        if (!handle) continue;
-        await handle.close();
-        tasks.set(id, { id, kind, toolEventId: null, label: kind === 'agent' ? 'Agent' : 'Background shell', status: 'unknown', startedAt: null, elapsedMs: null, outputBytes: null, childId: kind === 'agent' ? id : null });
+
+  /** The files of one task directory, listed again only when the directory changed. */
+  async entries(root: string): Promise<Map<string, Entry>> {
+    const info = await lstat(root).catch(() => null);
+    if (!info?.isDirectory() || info.isSymbolicLink()) { this.dirs.delete(root); return new Map(); }
+    const cached = this.dirs.get(root);
+    if (cached && cached.mtimeMs === info.mtimeMs) return cached.entries;
+    // the directory itself must not sit behind a symlink; its children are then checked with one lstat each
+    let cursor = '';
+    for (const part of root.split('/').filter(Boolean)) { cursor += '/' + part; if ((await lstat(cursor).catch(() => null))?.isSymbolicLink()) return new Map(); }
+    const entries = new Map<string, Entry>();
+    for (const name of await readdir(root).catch(() => [] as string[])) {
+      const known = cached?.entries.get(name);
+      if (known) { entries.set(name, known); continue; }
+      const item = await lstat(join(root, name)).catch(() => null);
+      if (item?.isFile() && !item.isSymbolicLink()) entries.set(name, { mtimeMs: item.mtimeMs, size: item.size });
+    }
+    this.dirs.set(root, { mtimeMs: info.mtimeMs, entries });
+    return entries;
+  }
+}
+
+/** Byte offset of the next newline at or after `from`, or -1 when the file ends first. */
+async function lineEnd(handle: Awaited<ReturnType<typeof open>>, from: number, size: number, cap = Infinity) {
+  const buffer = Buffer.alloc(STEP);
+  for (let at = from; at < size && at - from < cap; at += STEP) {
+    const { bytesRead } = await handle.read(buffer, 0, Math.min(STEP, size - at), at);
+    if (!bytesRead) break;
+    const nl = buffer.subarray(0, bytesRead).indexOf(10);
+    if (nl >= 0) return at + nl;
+  }
+  return -1;
+}
+async function readSpot(path: string, spot: Spot): Promise<Row | null> {
+  if (spot.length > MAX_ROW) return null;
+  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const buffer = Buffer.alloc(spot.length);
+    const { bytesRead } = await handle.read(buffer, 0, spot.length, spot.offset);
+    try { return JSON.parse(buffer.subarray(0, bytesRead).toString('utf8')); } catch { return null; }
+  } finally { await handle.close(); }
+}
+/** The record holding `needle`, searched backwards from `before` over at most `cap` bytes (events older than the index). */
+async function findBackwards(path: string, needle: string, before: number, cap = 64 * 1024 * 1024): Promise<Spot | null> {
+  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const size = (await handle.stat()).size;
+    const key = Buffer.from(needle);
+    const buffer = Buffer.alloc(STEP + key.length);
+    for (let end = Math.min(before, size); end > 0 && Math.min(before, size) - end < cap; end -= STEP) {
+      const start = Math.max(0, end - STEP);
+      const length = Math.min(end - start + key.length, size - start);
+      const { bytesRead } = await handle.read(buffer, 0, length, start);
+      const at = buffer.subarray(0, bytesRead).lastIndexOf(key);
+      if (at < 0) continue;
+      // the record runs from the newline before the match to the newline after it
+      let from = start + at;
+      for (let back = from; back > 0 && from - back < MAX_ROW;) {
+        const chunk = Math.min(STEP, back);
+        const piece = Buffer.alloc(chunk);
+        await handle.read(piece, 0, chunk, back - chunk);
+        const nl = piece.lastIndexOf(10);
+        if (nl >= 0) { from = back - chunk + nl + 1; break; }
+        back -= chunk; from = back;
       }
+      const stop = await lineEnd(handle, start + at, size, MAX_ROW);
+      const finish = stop < 0 ? size : stop;
+      return finish - from <= MAX_ROW ? { offset: from, length: finish - from } : null;
+    }
+    return null;
+  } finally { await handle.close(); }
+}
+
+const indexes = new Map<string, TranscriptIndex>();
+async function indexed(path: string) {
+  let index = indexes.get(path);
+  if (!index) { index = new TranscriptIndex(path); indexes.set(path, index); if (indexes.size > 16) indexes.delete(indexes.keys().next().value as string); }
+  else { indexes.delete(path); indexes.set(path, index); }
+  await index.update();
+  return index;
+}
+
+/** Every task of the session, the transcript's first; finished ones newest first. */
+async function inventory(file: Bound) {
+  const index = await indexed(file.path);
+  const shells = await index.entries(taskRoot(file));
+  const agents = await index.entries(childRoot(file));
+  const fileOf = (task: Task) => task.kind === 'agent' ? agents.get(`agent-${task.childId || task.id}.jsonl`) : shells.get(`${task.id}.output`) || (task.outputFile && dirname(task.outputFile) === taskRoot(file) ? shells.get(basename(task.outputFile)) : undefined);
+  const all: (Task & { recency: number })[] = [];
+  for (const task of index.tasks.values()) {
+    const entry = fileOf(task);
+    all.push({ ...task, status: task.status === 'running' && !entry ? 'unknown' : task.status, outputBytes: entry ? entry.size : null, recency: Date.parse(task.startedAt || '') || entry?.mtimeMs || 0 });
+  }
+  for (const [entries, pattern, kind] of [[shells, /^([A-Za-z0-9_-]{1,100})\.output$/, 'shell'], [agents, /^agent-([A-Za-z0-9_-]{1,100})\.jsonl$/, 'agent']] as const) {
+    for (const [name, entry] of entries) {
+      const id = pattern.exec(name)?.[1];
+      if (id && !index.tasks.has(id)) all.push({ id, kind, toolEventId: null, label: kind === 'agent' ? 'Agent' : 'Background shell', status: 'unknown', startedAt: null, elapsedMs: null, outputBytes: entry.size, childId: kind === 'agent' ? id : null, recency: entry.mtimeMs });
     }
   }
-  for (const task of tasks.values()) {
-    const path = task.kind === 'agent' ? join(childRoot(file), `agent-${task.childId || task.id}.jsonl`) : join(taskRoot(file), `${task.id}.output`);
-    const root = task.kind === 'agent' ? childRoot(file) : taskRoot(file);
-    let handle = await safeFile(path, root);
-    if (!handle && task.outputFile) handle = await safeFile(task.outputFile, taskRoot(file));
-    if (handle) { task.outputBytes = (await handle.stat()).size; await handle.close(); }
-    else if (task.status === 'running') task.status = 'unknown';
-    task.elapsedMs = task.startedAt ? Math.max(0, Date.now() - Date.parse(task.startedAt)) : null;
-  }
-  return [...tasks.values()];
+  return { index, all };
 }
+async function taskFile(file: Bound, task: Task) {
+  const agent = task.kind === 'agent';
+  const root = agent ? childRoot(file) : taskRoot(file);
+  const handle = await safeFile(agent ? join(root, `agent-${task.childId || task.id}.jsonl`) : join(root, `${task.id}.output`), root);
+  if (handle) return { handle, agent };
+  const other = task.outputFile ? await safeFile(task.outputFile, taskRoot(file)) : null;
+  return other ? { handle: other, agent: false } : null;
+}
+
+function modelLabel(value: string) {
+  if (/[A-Z\s]/.test(value)) return value;
+  const parts = value.replace(/^claude-/, '').split('-').filter(part => !/^\d{6,}$/.test(part));
+  return parts.reduce((out, part, i) => i === 0 ? part[0].toUpperCase() + part.slice(1) : /^\d+$/.test(part) && /^\d+$/.test(parts[i - 1]) ? `${out}.${part}` : `${out} ${part}`, '');
+}
+const sameModel = (row: string, want: string) => row.trim().toLowerCase() === want.trim().toLowerCase();
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+function pickerEffort(screen: ClaudeScreen) {
+  for (const line of screen.dialog?.lines || []) { const m = /^\s*(?:[^\p{L}\p{N}\s]\s+)?(Low|Medium|High|xHigh|Max) effort\b/u.exec(line); if (m) return m[1].toLowerCase(); }
+  return null;
+}
+const isPicker = (screen: ClaudeScreen) => screen.screen.kind === 'menu' && screen.dialog?.title === 'Select model';
+const isConfirm = (screen: ClaudeScreen) => screen.screen.kind === 'menu' && /^(?:Switch model|Change effort level)\?$/.test(screen.dialog?.title || '');
 
 export class ConversationParity {
   constructor(private board: BoardService) {}
+  private get config(): Config { return this.board.config; }
+  private async read(pane: string) { return parseClaudeScreen(await paneScreen(this.config, pane)); }
+  /** Reads the pane until `done` holds or `ms` pass; the last reading either way. */
+  private async settle(pane: string, done: (screen: ClaudeScreen) => boolean, ms: number) {
+    const deadline = Date.now() + ms;
+    let screen = await this.read(pane);
+    while (!done(screen) && Date.now() < deadline) { await wait(40); screen = await this.read(pane); }
+    return screen;
+  }
+
   async status(id: string) {
     const file = await bound(this.board, id);
     const pane = this.board.pane(id);
-    const parsed = parseClaudeScreen(pane ? await paneText(this.board.config, pane.id).catch(() => '') : '');
-    const records = await rows(file.path, 1024 * 1024);
-    const normalized = normalizeClaude(records);
-    const recordMode = [...records].reverse().find(row => row.type === 'permission-mode' && typeof row.permissionMode === 'string')?.permissionMode;
-    const mode = parsed.permissionMode || recordMode || null;
-    const effort = [...records].reverse().find(row => typeof row.effort === 'string')?.effort || null;
-    let queuedCount: number | null = null;
-    if ((await lstat(file.path)).size <= 1024 * 1024) queuedCount = records.filter(row => row.type === 'queue-operation').reduce((count, row) => row.operation === 'enqueue' ? count + 1 : row.operation === 'dequeue' || row.operation === 'remove' ? Math.max(0, count - 1) : count, 0);
-    return { cardId: id, sessionId: file.sessionId, agent: 'claude', model: { configured: parsed.model, actual: normalized.model || null }, effort, context: parsed.context, usage: parsed.usage, permissionMode: mode, phase: parsed.phase, working: parsed.working, branch: parsed.branch, cwd: pane?.path || null, queuedCount: parsed.queuedCount ?? queuedCount, screen: parsed.screen, observedAt: new Date().toISOString() };
+    const parsed = parseClaudeScreen(pane ? await paneScreen(this.config, pane.id).catch(() => '') : '');
+    const index = await indexed(file.path);
+    // The mode comes from the screen only: the transcript's last permission-mode row can be stale.
+    return { cardId: id, sessionId: file.sessionId, agent: 'claude', model: { configured: parsed.model, actual: index.model }, effort: index.effort, context: parsed.context, usage: parsed.usage, permissionMode: parsed.permissionMode, phase: parsed.phase, working: parsed.working, branch: parsed.branch, cwd: pane?.path || null, queuedCount: index.start === 0 ? index.queue : null, screen: parsed.screen, observedAt: new Date().toISOString() };
   }
-  async tasks(id: string) { const file = await bound(this.board, id); return { tasks: (await inventory(file)).map(({ outputFile, ...task }) => task), observedAt: new Date().toISOString() }; }
+
+  /** Running tasks and one page of finished ones (newest first). */
+  async tasks(id: string, page = 0) {
+    if (!Number.isInteger(page) || page < 0 || page > 10000) throw new Error('invalid page');
+    const file = await bound(this.board, id);
+    const { all } = await inventory(file);
+    const running = all.filter(task => task.status === 'running').sort((a, b) => b.recency - a.recency);
+    const finished = all.filter(task => task.status !== 'running').sort((a, b) => b.recency - a.recency);
+    const shown = [...(page === 0 ? running : []), ...finished.slice(page * TASK_PAGE, (page + 1) * TASK_PAGE)];
+    const now = Date.now();
+    for (const task of shown) {
+      if (task.status === 'running') {
+        // only a running task's output grows: its size is read on every pass, the others come from the listing
+        const path = task.kind === 'agent' ? join(childRoot(file), `agent-${task.childId || task.id}.jsonl`) : join(taskRoot(file), `${task.id}.output`);
+        const info = await lstat(path).catch(() => null);
+        if (info?.isFile() && !info.isSymbolicLink()) task.outputBytes = info.size;
+      }
+      task.elapsedMs = task.startedAt ? Math.max(0, now - Date.parse(task.startedAt)) : null;
+    }
+    return { tasks: shown.map(({ outputFile, recency, ...task }) => task), finishedTotal: finished.length, nextPage: (page + 1) * TASK_PAGE < finished.length ? page + 1 : null, observedAt: new Date().toISOString() };
+  }
+
   async task(id: string, taskId: string, after: string | null, requested: number) {
     if (!validId(taskId)) throw new Error('task not found');
     if (!Number.isInteger(requested) || requested < 1 || requested > MAX_DETAIL) throw new Error('invalid limitBytes');
     const file = await bound(this.board, id);
-    const task = (await inventory(file)).find(item => item.id === taskId);
+    const task = (await inventory(file)).all.find(item => item.id === taskId);
     if (!task) throw new Error('task not found');
-    let agent = task.kind === 'agent';
-    const root = agent ? childRoot(file) : taskRoot(file);
-    const path = agent ? join(root, `agent-${task.childId || taskId}.jsonl`) : join(root, `${taskId}.output`);
-    let handle = await safeFile(path, root);
-    if (!handle && task.outputFile) { handle = await safeFile(task.outputFile, taskRoot(file)); agent = false; }
-    if (!handle) throw new Error('task gone');
+    const opened = await taskFile(file, task);
+    if (!opened) throw new Error('task gone');
+    const { handle, agent } = opened;
     try {
       const size = (await handle.stat()).size;
-      let offset = after ? Number(Buffer.from(after, 'base64url').toString()) : Math.max(0, size - requested);
-      if (!Number.isSafeInteger(offset) || offset < 0 || offset > size) throw new Error('invalid after');
-      const start = offset;
-      const length = Math.min(requested, size - offset);
-      const buffer = Buffer.alloc(length);
-      const read = await handle.read(buffer, 0, length, offset);
-      offset += read.bytesRead;
-      let chunk = buffer.subarray(0, read.bytesRead).toString('utf8');
+      let start = after ? Number(Buffer.from(after, 'base64url').toString()) : Math.max(0, size - requested);
+      if (!Number.isSafeInteger(start) || start < 0 || start > size) throw new Error('invalid after');
+      const read = async (from: number, length: number) => { const buffer = Buffer.alloc(Math.max(0, length)); const { bytesRead } = await handle.read(buffer, 0, buffer.length, from); return buffer.subarray(0, bytesRead); };
+      // the first page of a tail starts at a whole line
+      if (!after && start > 0) { const nl = await lineEnd(handle, start - 1, size, LONG_LINE); start = nl < 0 ? size : nl + 1; }
+      const bytes = await read(start, Math.min(requested, size - start));
+      const status = task.status;
+      const base = { taskId, after: '', eof: false, truncated: size > requested && !after, status, observedAt: new Date().toISOString() };
       if (agent) {
-        const first = !after && start > 0 ? chunk.indexOf('\n') + 1 : 0;
-        const last = chunk.lastIndexOf('\n');
-        if (last < first) { offset = start; chunk = '[]'; }
-        else {
-          const records = chunk.slice(first, last).split('\n').flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } });
-          offset = start + Buffer.byteLength(chunk.slice(0, last + 1));
-          chunk = JSON.stringify(normalizeClaude(records).events.map(event => { const { text: thinking, ...rest } = event; return event.k === 'thinking' ? rest : event; }));
-        }
+        // whole records only; the subagent's steps go as `events`, normalized like the conversation, thinking text left out
+        const last = bytes.lastIndexOf(10);
+        const records = last < 0 ? [] : bytes.subarray(0, last).toString('utf8').split('\n').flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } });
+        const end = last < 0 ? start : start + last + 1;
+        const events = normalizeClaude(records).events.map(event => { if (event.k !== 'thinking') return event; const { text: _thinking, ...rest } = event; return rest; });
+        return { ...base, source: 'childRollout' as const, events, after: Buffer.from(String(end)).toString('base64url'), eof: end >= size };
       }
-      return { taskId, source: agent ? 'childRollout' : 'taskFile', chunk: clean(chunk, requested), after: Buffer.from(String(offset)).toString('base64url'), eof: offset >= size, truncated: size > requested && !after, status: task.status, observedAt: new Date().toISOString() };
+      // Pages end on a newline, so a secret is never split between two pages (each page is redacted on its own); an
+      // unfinished last line waits for its newline while the task runs. One line longer than a page is redacted as a
+      // whole up to LONG_LINE and the rest of it is skipped.
+      let text: string;
+      let end: number;
+      const last = bytes.lastIndexOf(10);
+      if (last >= 0) { text = bytes.subarray(0, last + 1).toString('utf8'); end = start + last + 1; }
+      else if (start + bytes.length >= size && status !== 'running') { text = bytes.toString('utf8'); end = start + bytes.length; }
+      else if (bytes.length < requested) { text = ''; end = start; }
+      else {
+        const nl = await lineEnd(handle, start, size, LONG_LINE);
+        // a long line still being written waits until it ends or passes the cap
+        if (nl < 0 && status === 'running' && start + LONG_LINE > size) return { ...base, source: 'taskFile' as const, chunk: '', after: Buffer.from(String(start)).toString('base64url'), eof: false };
+        const whole = await read(start, (nl < 0 ? Math.min(size, start + LONG_LINE) : nl) - start);
+        text = redact(whole.toString('utf8').replace(ANSI, '').replace(/\r/g, '')).slice(0, requested - 2) + '…\n';
+        const skip = nl >= 0 ? nl : await lineEnd(handle, start + whole.length, size, 64 * 1024 * 1024);
+        end = skip >= 0 ? skip + 1 : Math.min(size, start + whole.length + 64 * 1024 * 1024);
+        return { ...base, source: 'taskFile' as const, chunk: text, after: Buffer.from(String(end)).toString('base64url'), eof: end >= size };
+      }
+      return { ...base, source: 'taskFile' as const, chunk: redact(text.replace(ANSI, '').replace(/\r/g, '')), after: Buffer.from(String(end)).toString('base64url'), eof: end >= size };
     } finally { await handle.close(); }
   }
+
   async expand(id: string, eventId: string) {
     if (!/^[a-z]+:[A-Za-z0-9_-]+:\d+$/.test(eventId)) throw new Error('event not found');
     const file = await bound(this.board, id);
-    const all = await eventRows(file.path, eventId);
-    const event = normalizeClaude(all).events.find((item: { id: string }) => item.id === eventId);
-    if (!event) throw new Error('event not found');
+    const index = await indexed(file.path);
     const uuid = eventId.split(':')[1];
-    const call = all.find(row => row.uuid === uuid);
-    const part = call ? toolsIn(call).find(item => item.eventId === eventId)?.part : null;
-    const toolId = part?.type === 'tool_use' ? part.id : null;
-    const result = toolId ? all.find(row => row.type === 'user' && row.message?.content?.some?.((item: Row) => item?.tool_use_id === toolId)) : null;
+    // the call's record by its indexed offset; an event older than the index is searched backwards, bounded
+    const spot = index.events.get(eventId) || await findBackwards(file.path, `"uuid":"${uuid}"`, index.offset);
+    const call = spot ? await readSpot(file.path, spot) : null;
+    if (!call || call.uuid !== uuid) throw new Error('event not found');
+    const event = normalizeClaude([call]).events.find((item: { id: string }) => item.id === eventId);
+    if (!event) throw new Error('event not found');
+    const part = toolsIn(call).find(item => item.eventId === eventId)?.part;
+    const toolId = typeof part?.id === 'string' ? part.id : null;
+    let result: Row | null = null;
+    if (toolId) {
+      const at = index.results.get(toolId) || (spot!.offset < index.start ? await findBackwards(file.path, `"tool_use_id":"${toolId}"`, Math.min(index.start + MAX_ROW, index.offset)) : null);
+      result = at ? await readSpot(file.path, at) : null;
+      if (!result?.message?.content?.some?.((item: Row) => item?.tool_use_id === toolId)) result = null;
+    }
     const resultPart = result?.message?.content?.find?.((item: Row) => item?.tool_use_id === toolId);
     const rawOutput = typeof resultPart?.content === 'string' ? resultPart.content : Array.isArray(resultPart?.content) ? resultPart.content.filter((item: Row) => item.type === 'text').map((item: Row) => item.text).join('\n') : '';
     const structuredOutput = [result?.toolUseResult?.stdout, result?.toolUseResult?.stderr].filter(Boolean).join('\n');
@@ -261,58 +433,133 @@ export class ConversationParity {
     const rawDiff = event.k !== 'edit' ? '' : Array.isArray(patch) ? patch.flatMap((hunk: Row) => hunk.lines || []).join('\n') : part?.name === 'Edit' ? `-${part.input?.old_string || ''}\n+${part.input?.new_string || ''}` : part?.name === 'Write' && result?.toolUseResult?.type === 'create' ? String(part.input?.content || '').split('\n').map((line: string) => `+${line}`).join('\n') : '';
     return { id: eventId, kind: event.k, ...(command ? { command: clean(command) } : {}), ...(output ? { output: clean(output) } : {}), ...(rawDiff ? { diff: clean(rawDiff) } : {}), truncated: String(command || '').length > MAX_DETAIL || output.length > MAX_DETAIL || rawDiff.length > MAX_DETAIL, sourceAt: event.at || null };
   }
+
   async control(id: string, input: Row) {
     const file = await bound(this.board, id);
     const pane = this.board.pane(id);
     if (!pane || input.expectedSessionId !== file.sessionId) throw new Error('stale session');
-    const before = await this.status(id);
+    const before = await this.read(pane.id);
     if (input.expectedScreenNonce !== before.screen.nonce) throw new Error('stale screen');
+    const identity = async () => {
+      const actualSession = (await tmux(this.config, ['display-message', '-p', '-t', pane.id, '#{session_id}'])).trim();
+      if (actualSession !== pane.sessionId || (await bound(this.board, id)).sessionId !== input.expectedSessionId) throw new Error('stale session');
+    };
+    // Rechecked inside the pane's input queue, right before the keys: same session, same screen, the expected kind.
+    const guard = (kinds: string[], nonce = input.expectedScreenNonce, extra?: (screen: ClaudeScreen) => boolean) => async () => {
+      await identity();
+      const current = await this.read(pane.id);
+      if (current.screen.nonce !== nonce) throw new Error('stale screen');
+      if (!kinds.includes(current.screen.kind) || (extra && !extra(current))) throw new Error('screen blocked');
+    };
+    const accepted = (observed: Partial<{ permissionMode: string | null }> = {}) => ({ accepted: true, observed: { model: before.model, effort: null as string | null, permissionMode: before.permissionMode, screenKind: before.screen.kind, ...observed }, pending: true });
     const op = input.op;
+    const move = (from: number, to: number) => Array<string>(Math.abs(to - from)).fill(to > from ? 'Down' : 'Up');
+    // an open dialog takes only its own answer (any other op, known or not, is refused like a blocked screen)
+    if (DIALOGS.includes(before.screen.kind) && op !== 'answer' && op !== 'permission') throw new Error('screen blocked');
     if (op === 'answer' || op === 'permission') {
-      // Answer the question or permission prompt the client saw: the guard rechecks session, nonce and prompt kind
-      // inside the pane queue, and the keys follow in the same step.
       const want = op === 'answer' ? 'question' : 'permission';
-      if (before.screen.kind !== want) throw new Error('screen blocked');
+      if (before.screen.kind !== want || !before.dialog) throw new Error('screen blocked');
       // The web sends the 0-based option index as a string ("2"); an integer is accepted too.
       const option = typeof input.value === 'string' && /^\d{1,2}$/.test(input.value) ? Number(input.value) : input.value;
       if (op === 'answer' && (!Number.isInteger(option) || option < 0 || option > 19)) throw new Error('invalid option');
       if (op === 'permission' && input.value !== 'yes' && input.value !== 'no') throw new Error('invalid value');
-      const keys = op === 'answer' ? [...Array<string>(option).fill('Down'), 'Enter'] : [input.value === 'yes' ? 'Enter' : 'Escape'];
-      await guardedKeys(this.board.config, pane.id, keys, async () => {
-        const actualSession = (await tmux(this.board.config, ['display-message', '-p', '-t', pane.id, '#{session_id}'])).trim();
-        if (actualSession !== pane.sessionId || (await bound(this.board, id)).sessionId !== input.expectedSessionId) throw new Error('stale session');
-        const current = parseClaudeScreen(await paneText(this.board.config, pane.id));
-        if (current.screen.nonce !== input.expectedScreenNonce) throw new Error('stale screen');
-        if (current.screen.kind !== want) throw new Error('screen blocked');
-      });
-      return { accepted: true, observed: { model: before.model, effort: before.effort, permissionMode: before.permissionMode, screenKind: before.screen.kind }, pending: true };
+      if (op === 'answer' && option >= before.dialog.options.length) throw new Error('invalid option');
+      const selected = Math.max(0, before.dialog.selected);
+      // yes = the dialog's first option ("1. Yes"), no = the dialog's own "Esc to cancel"
+      const keys = op === 'answer' ? [...move(selected, option), 'Enter'] : input.value === 'yes' ? [...move(selected, 0), 'Enter'] : ['Escape'];
+      await guardedKeys(this.config, pane.id, keys, guard([want]));
+      return accepted();
     }
-    if (['menu', 'permission', 'question', 'planApproval', 'unknown'].includes(before.screen.kind)) throw new Error('screen blocked');
-    const guard = async () => {
-      const actualSession = (await tmux(this.board.config, ['display-message', '-p', '-t', pane.id, '#{session_id}'])).trim();
-      if (actualSession !== pane.sessionId || (await bound(this.board, id)).sessionId !== input.expectedSessionId) throw new Error('stale session');
-      const current = parseClaudeScreen(await paneText(this.board.config, pane.id));
-      if (current.screen.nonce !== input.expectedScreenNonce) throw new Error('stale screen');
-      if (['menu', 'permission', 'question', 'planApproval', 'unknown'].includes(current.screen.kind)) throw new Error('screen blocked');
-    };
-    if (op === 'interrupt') { await guardedKey(this.board.config, pane.id, 'Escape', guard); }
-    else if (op === 'model' || op === 'effort') {
-      if (before.screen.kind !== 'composer' || typeof input.value !== 'string' || !/^[\w.-]{1,64}$/.test(input.value)) throw new Error('screen blocked');
-      if (op === 'effort' && !['low', 'medium', 'high', 'xhigh', 'max', 'auto'].includes(input.value)) throw new Error('invalid effort');
-      await guardedSend(this.board.config, pane.id, `/${op} ${input.value}`, guard);
-    } else if (op === 'permissionMode') {
-      if (before.screen.kind !== 'composer' || !['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'].includes(input.value)) throw new Error('screen blocked');
+    if (op === 'interrupt') {
+      if (before.screen.kind !== 'running') throw new Error('screen blocked');
+      await guardedKey(this.config, pane.id, 'Escape', guard(['running']));
+      return accepted();
+    }
+    if (op === 'model' || op === 'effort') {
+      if (typeof input.value !== 'string' || !/^[\w .()-]{1,64}$/.test(input.value)) throw new Error('invalid value');
+      if (op === 'effort' && !EFFORTS.includes(input.value)) throw new Error('invalid effort');
+      // `/model <name>` and `/effort <level>` save the choice as the default for every new session of that Claude
+      // home. The picker's `s` keeps it to this session: open /model, move to the model row or the effort level, `s`.
+      if (before.screen.kind !== 'composer' || before.draft !== '') throw new Error('screen blocked');
+      const value = input.value;
+      await paneStep(this.config, pane.id, guard(['composer'], input.expectedScreenNonce, screen => screen.draft === ''), io => this.pick(pane.id, io, op === 'model' ? { model: modelLabel(value) } : { effort: value }));
+      return accepted();
+    }
+    if (op === 'permissionMode') {
+      const order: PermissionMode[] = ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'];
+      if (!order.includes(input.value)) throw new Error('invalid mode');
+      if (before.screen.kind !== 'composer' || !before.permissionMode) throw new Error('screen blocked');
       if (input.value === 'bypassPermissions' && !(await startedWithBypass(file.path))) throw new Error('screen blocked');
-      const order = ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'];
-      let current = before;
-      for (let i = 0; i < order.length && current.permissionMode !== input.value; i++) {
-        if (i === 0) await guardedKey(this.board.config, pane.id, 'BTab', guard);
-        else await key(this.board.config, pane.id, 'BTab');
-        current = await this.status(id);
-        if (current.screen.kind !== 'composer' || !current.permissionMode) throw new Error('screen blocked');
+      // One Shift+Tab at a time, each one guarded; then wait for the footer to show another mode and read it again.
+      let seen: PermissionMode = before.permissionMode;
+      let nonce = before.screen.nonce;
+      const visited = new Set<PermissionMode>([seen]);
+      while (seen !== input.value) {
+        const from = seen;
+        await paneStep(this.config, pane.id, guard(['composer'], nonce, screen => screen.permissionMode === from), io => io.press('BTab'));
+        const after = await this.settle(pane.id, screen => screen.screen.kind !== 'composer' || (!!screen.permissionMode && screen.permissionMode !== from), 1500);
+        if (after.screen.kind !== 'composer' || !after.permissionMode || after.permissionMode === from) throw new Error('screen blocked');
+        seen = after.permissionMode; nonce = after.screen.nonce;
+        if (seen !== input.value && visited.has(seen)) throw new Error('screen blocked');
+        visited.add(seen);
       }
-      if (current.permissionMode !== input.value) throw new Error('screen blocked');
-    } else throw new Error('invalid op');
-    return { accepted: true, observed: { model: before.model, effort: before.effort, permissionMode: before.permissionMode, screenKind: before.screen.kind }, pending: true };
+      return accepted({ permissionMode: seen });
+    }
+    throw new Error('invalid op');
   }
+
+  /** Inside one pane step: open the /model picker, select the model row and the effort level, keep them to this session. */
+  private async pick(pane: string, io: PaneIo, want: { model?: string; effort?: string }) {
+    await io.type('/model');
+    let screen = await this.settle(pane, isPicker, 3000);
+    if (!isPicker(screen)) throw new Error('screen blocked');
+    try {
+      if (want.model) {
+        for (let step = 0; ; step++) {
+          const options = screen.dialog!.options;
+          const target = options.findIndex(option => sameModel(option.label, want.model!));
+          const selected = screen.dialog!.selected;
+          if (target >= 0 && target === selected) break;
+          // a row below the visible list comes into view while moving down; give up after the list's length
+          if (step > 30 || target < 0 && !/\+\d+ models?/.test(screen.dialog!.lines.join('\n')) && selected === options.length - 1) throw new Error('model not offered');
+          await io.press(target >= 0 && target < selected ? 'Up' : 'Down');
+          const prev = JSON.stringify(screen.dialog!.lines);
+          screen = await this.settle(pane, next => !isPicker(next) || JSON.stringify(next.dialog!.lines) !== prev, 1000);
+          if (!isPicker(screen)) throw new Error('screen blocked');
+        }
+      }
+      if (want.effort) {
+        for (let step = 0; pickerEffort(screen) !== want.effort; step++) {
+          const now = pickerEffort(screen);
+          if (!now || step > EFFORTS.length) throw new Error('screen blocked');
+          await io.press(EFFORTS.indexOf(want.effort) > EFFORTS.indexOf(now) ? 'Right' : 'Left');
+          screen = await this.settle(pane, next => !isPicker(next) || pickerEffort(next) !== now, 1000);
+          if (!isPicker(screen) || pickerEffort(screen) === now) throw new Error('screen blocked');
+        }
+      }
+      await io.press('s');
+      const done = (next: ClaudeScreen) => next.screen.kind === 'composer' || next.screen.kind === 'running';
+      let closed = await this.settle(pane, next => done(next) || isConfirm(next), 3000);
+      // with history, Claude asks first ("Switch model?" / "Change effort level?", 1. Yes, switch to …)
+      if (isConfirm(closed) && closed.dialog!.selected === 0 && /^Yes\b/.test(closed.dialog!.options[0]?.label || '')) {
+        await io.press('Enter');
+        closed = await this.settle(pane, done, 3000);
+      }
+      if (!done(closed)) throw new Error('screen blocked');
+    } catch (error) {
+      // leave the pane as it was: close what this step opened (a confirmation goes back to the picker first)
+      for (let i = 0; i < 2; i++) { const now = await this.read(pane); if (!isPicker(now) && !isConfirm(now)) break; await io.press('Escape'); await this.settle(pane, next => !isPicker(next) && !isConfirm(next), 1000); }
+      throw error;
+    }
+  }
+}
+
+/** /send for a conversation client: refused (409) while the pane shows a dialog, where Enter would pick an option. */
+export function sendGuard(config: Config, pane: string, input: Row): (() => Promise<void>) | null {
+  if (input.requireComposer !== true && typeof input.expectedScreenNonce !== 'string') return null;
+  return async () => {
+    const screen = parseClaudeScreen(await paneScreen(config, pane));
+    if (typeof input.expectedScreenNonce === 'string' && screen.screen.nonce !== input.expectedScreenNonce) throw new Error('stale screen');
+    if (DIALOGS.includes(screen.screen.kind)) throw new Error('screen blocked');
+  };
 }
