@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink, FileCode2, FileText, Globe, Image, LoaderCircle, Maximize2, Monitor, Moon, PackageCheck, Pencil, RotateCcw } from 'lucide-react';
 import { api, ApiError, linkHref } from '../api';
 import { absolute, agentLine, cardName, cx, dayLabel, dueLocal, humanTitle, modelTag, relative, signalOf, whyText, type Signal } from '../format';
@@ -10,9 +10,9 @@ import { SignalMark } from './Board';
 import { GiveControl, makeActs, subjectFromCard, TeToca } from './TeToca';
 import { RoutineLine } from './RoutineLine';
 import { TerminalView } from './TerminalView';
-
-// Iteration 9: the conversation view loads only for a card that has it (its Markdown and code colors stay out of the board).
-const Conversation = lazy(() => import('../chat/Conversation'));
+// Iteration 9: in the same bundle on purpose. A separate chunk imports the entry chunk by name, so a tab that outlived
+// a deploy (or a renamed entry) would load the app twice or fail to load the chunk and go blank.
+import Conversation from '../chat/Conversation';
 
 interface Props {
   card: Card | undefined;
@@ -186,9 +186,7 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
           {hasTerminal ? (
             <>
               {c.conversation ? (
-                <Suspense fallback={<div className="chatwrap"><div className="chatv empty">{m.chat.loading}</div></div>}>
-                  <Conversation card={c} terminal={terminal} seenAtOpen={seenAtOpen.current ?? null} models={agents.find((a) => a.id === c.agent)?.models ?? []} toast={toast} />
-                </Suspense>
+                <Conversation card={c} terminal={terminal} seenAtOpen={seenAtOpen.current ?? null} models={agents.find((a) => a.id === c.agent)?.models ?? []} toast={toast} />
               ) : (
                 terminal()
               )}

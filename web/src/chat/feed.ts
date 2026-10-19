@@ -151,10 +151,8 @@ export function useConversationFeed(cardId: string): Feed {
               },
               (err) => {
                 if (closed || stream !== mine) return;
-                if (err instanceof ApiError && err.status === 409) {
-                  setPhase('unavailable');
-                  closed = true;
-                }
+                // not ready yet (the board has not bound the session's transcript): said, and asked again
+                if (err instanceof ApiError && err.status === 409 && !opened) setPhase('unavailable');
                 mine.abort();
               },
             );
@@ -182,11 +180,19 @@ export function useConversationFeed(cardId: string): Feed {
           alive,
         });
       } catch (err) {
-        if (err instanceof ApiError && (err.status === 409 || err.status === 404)) {
-          if (!closed) setPhase(err.status === 409 ? 'unavailable' : 'failed');
+        if (err instanceof ApiError && err.status === 401) return;
+        if (err instanceof ApiError && err.status === 404) {
+          if (!closed) setPhase('failed');
           return;
         }
-        if (err instanceof ApiError && err.status === 401) return;
+        // 409: the card has no conversation yet (its switch just turned on, or the board has not bound the
+        // session's transcript): said, and asked again more slowly; the switch turning off unmounts this view
+        if (err instanceof ApiError && err.status === 409) {
+          if (closed || stream !== mine) return;
+          if (!opened) setPhase('unavailable');
+          retryTimer = window.setTimeout(connect, Math.min(3000 * 2 ** tries++, 15000));
+          return;
+        }
       }
       if (closed || stream !== mine || gen !== generation.current) return;
       window.clearTimeout(watchdog);
