@@ -68,14 +68,17 @@ export async function claimFitClient(config: Config, pane: string, pid?: number)
   await tmux(config, ['send-keys', '-K', '-c', client.tty, 'User999']);
 }
 export function send(config: Config, pane: string, value: string) { return enqueuePane(pane, () => sendNow(config, pane, value)); }
-export function guardedSend(config: Config, pane: string, value: string, guard: () => Promise<void>) { return enqueuePane(pane, async () => { await guard(); await sendNow(config, pane, value); }); }
+/** A send checked twice inside one step of the pane's queue: `before` ahead of the paste, `beforeEnter` between the
+ * paste and the Enter (it throws, and may clear what was pasted, when the screen no longer takes the text). */
+export function guardedSend(config: Config, pane: string, value: string, guard: { before: () => Promise<void>; beforeEnter: () => Promise<void> }) { return enqueuePane(pane, async () => { await guard.before(); await sendNow(config, pane, value, guard.beforeEnter); }); }
 export function paste(config: Config, pane: string, value: string) { return enqueuePane(pane, async () => { await leaveMode(config, pane); await pasteBuffer(config, pane, value); await claimFitClient(config, pane); }); }
 // A pane left in copy or view mode (a mouse wheel does that) would swallow the Enter that submits the text.
 async function leaveMode(config: Config, pane: string) { if ((await tmux(config, ['display-message', '-p', '-t', pane, '#{pane_in_mode}'])).trim() === '1') await tmux(config, ['send-keys', '-t', pane, '-X', 'cancel']); }
-async function sendNow(config: Config, pane: string, value: string) {
+async function sendNow(config: Config, pane: string, value: string, beforeEnter?: () => Promise<void>) {
   await leaveMode(config, pane);
   await pasteBuffer(config, pane, value);
   await new Promise(resolve => setTimeout(resolve, 400));
+  if (beforeEnter) await beforeEnter();
   await tmux(config, ['send-keys', '-t', pane, 'Enter']);
   await claimFitClient(config, pane);
 }
@@ -93,13 +96,13 @@ export async function guardedKeys(config: Config, pane: string, names: string[],
 export async function paneScreen(config: Config, pane: string) { return tmux(config, ['capture-pane', '-p', '-e', '-t', pane]); }
 // Keys a guarded step may press inside a dialog it opened itself (`s` keeps a /model choice to this session only).
 const stepKeys = new Set(['Escape', 'Up', 'Down', 'Left', 'Right', 'Enter', 'BTab', 's']);
-export interface PaneIo { type: (text: string) => Promise<void>; press: (name: string) => Promise<void> }
+export interface PaneIo { type: (text: string, beforeEnter?: () => Promise<void>) => Promise<void>; press: (name: string) => Promise<void> }
 /** One step of the pane's input queue: the guard, then whatever the steps type and press; nothing else reaches the
  * pane in between (a /model picker is opened, driven and closed inside one step). */
 export async function paneStep<T>(config: Config, pane: string, guard: () => Promise<void>, steps: (io: PaneIo) => Promise<T>): Promise<T> {
   let result!: T;
   const io: PaneIo = {
-    type: value => sendNow(config, pane, value),
+    type: (value, beforeEnter) => sendNow(config, pane, value, beforeEnter),
     press: async name => { if (!stepKeys.has(name)) throw new Error('invalid key'); await tmux(config, ['send-keys', '-t', pane, name]); },
   };
   await enqueuePane(pane, async () => { await guard(); await leaveMode(config, pane); result = await steps(io); await claimFitClient(config, pane); });

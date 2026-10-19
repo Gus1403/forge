@@ -279,6 +279,9 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           const pane = board.pane(id); if (!pane) throw new Error('session not running');
           if (match[2] === 'send') {
             if (typeof input.text !== 'string') throw new Error('text required');
+            // `/model <name>` and `/effort <level>` rewrite the default of every new session of that Claude home; the
+            // conversation control route changes them for this session only (the picker's `s`). Bare /model opens the picker.
+            if (/^\s*\/(?:model|effort)\s+\S/.test(input.text)) throw new Error('use the model control');
             let composed = input.text;
             if (input.uploadIds !== undefined) {
               if (!Array.isArray(input.uploadIds) || input.uploadIds.length > 20 || input.uploadIds.some((value: unknown) => typeof value !== 'string')) throw new Error('invalid uploadIds');
@@ -290,7 +293,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
               composed = `${paths.join('\n')}${paths.length && input.text ? '\n' : ''}${input.text}`;
             }
             // a conversation client asks for a guard: nothing is typed while the pane shows a dialog (Enter would pick)
-            const guard = sendGuard(board.config, pane.id, input);
+            const guard = sendGuard(board.config, pane.id, input, composed, board.conversationSource(id));
             if (guard) await guardedSend(board.config, pane.id, composed, guard);
             else await send(board.config, pane.id, composed);
             if (input.uploadIds) for (const uploadId of input.uploadIds) pendingUploads.delete(uploadId);

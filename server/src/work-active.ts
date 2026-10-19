@@ -4,12 +4,9 @@ import { open, readdir, readFile, readlink } from 'node:fs/promises';
 import { processes, type Process } from './agents.js';
 import { transcriptLaunchedUnits } from './links.js';
 import type { Config } from './config.js';
+import { isLiveStatus, livePhrase } from './live-status.js';
 
 const execFileAsync = promisify(execFile);
-// Any spinner glyph (✻ ✽ ✶ ✳ ✢ · * …), a present-tense verb with an ellipsis and a running timer. A finished turn reads
-// "✻ Churned for 26s · done 1:09 AM" (no ellipsis, no timer in parentheses) and never matches.
-const statusLine = /^[ \t]*[^\w\s]\s+[A-Z][A-Za-z-]*…\s+\(\d+[hms]\b/m;
-const waitingLine = /^[ \t]*(?:[^\w\s]\s+)?Waiting for \d+ background agents? to finish\b/m;
 
 // Only the current status block describes the turn: the line Claude draws just above the input box and everything
 // below the box. Older output further up can contain the same words.
@@ -31,14 +28,14 @@ export function screenWork(text: string, pattern?: string) {
   const lines = text.trimEnd().split('\n');
   const { prompt, status } = boxAndStatus(lines);
   const scanned = prompt >= 0 ? [status >= 0 ? lines[status] : '', ...lines.slice(prompt)] : lines.slice(Math.max(0, lines.length - 18));
-  const bottom = scanned.join('\n');
-  return statusLine.test(bottom) || waitingLine.test(bottom) || !!(pattern && new RegExp(pattern).test(bottom));
+  // the live status line (live-status.ts: column 0, spinner glyph, any phrase, ellipsis, timer)
+  return scanned.some(isLiveStatus) || !!(pattern && new RegExp(pattern).test(scanned.join('\n')));
 }
 
-/** Index of the live spinner status line (verb, ellipsis, running timer) just above the input box, or -1. */
+/** Index of the live spinner status line (live-status.ts) just above the input box, or -1. */
 export function liveStatusIndex(lines: string[]) {
   const { status } = boxAndStatus(lines);
-  return status >= 0 && statusLine.test(lines[status]) ? status : -1;
+  return status >= 0 && livePhrase(lines[status]) !== null ? status : -1;
 }
 
 // A rollout must still be held open by this very Codex process. Its last task event determines whether the turn ended.

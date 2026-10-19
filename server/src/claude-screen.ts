@@ -1,15 +1,17 @@
 import { createHash } from 'node:crypto';
+import { isLiveStatus, livePhrase } from './live-status.js';
 
 // What a Claude Code pane shows, read from the screen's structure (Claude Code 2.1.303 layouts captured from a real
 // session: server/test/fixtures/claude-screens/). Words near the bottom of the screen prove nothing: an answer, a
 // footer ("bypass permissions on") or a quoted dialog can contain any of them. Only these shapes count:
 // - the input box: a column-0 rule, a column-0 `❯` line (continuation lines indented), a column-0 rule, then the
-//   footer (status line, permission-mode line, agent list);
+//   footer (status line, permission-mode line, agent list) with no dialog hint. What is typed in it can be anything,
+//   "1. revisa esto" included: the borders and the footer say it is the box, not the text;
 // - the live status line: the first column-0 line above the box's top rule (indented tips, todos and hints are
-//   skipped), a spinner glyph, a capitalised verb with an ellipsis and an optional "(12s · ↓ 3k tokens)". A finished
-//   "✻ Brewed for 11s · done 8:02 AM" has no ellipsis and is not running. While text streams Claude hides that line;
-//   then only the footer's "esc to interrupt" says it (shown in default, acceptEdits, plan and auto, never next to
-//   "bypass permissions on");
+//   skipped), as live-status.ts defines it (spinner glyph that is not the "●" bullet, any phrase, ellipsis, timer).
+//   A finished "✻ Brewed for 11s · done 8:02 AM" has no ellipsis and is not running. While text streams Claude hides
+//   that line; then the footer's "esc to interrupt" says it (default, acceptEdits, plan and auto, never next to
+//   "bypass permissions on"), and in bypass mode only the session registry's `busy` does (the `busy` option);
 // - a dialog: no input box, numbered options with one `❯`, and the dialog's own last line: "Esc to cancel · Tab to
 //   amend" under "Do you want to …?" (tool permission), "Enter to select · ↑/↓ to navigate · Esc to cancel" (question),
 //   "ctrl+g to edit in Vim" (plan approval). Any other screen with a selected option and no box is a menu.
@@ -21,8 +23,6 @@ const ESCAPES = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()]
 // The empty box's placeholder ('Try "…"', "Press up to edit queued messages") is drawn dim; typed text never is.
 const DIM = /\x1b\[2m[\s\S]*?(?=\x1b\[(?:0|22)?m|$)/g;
 const RULE = /^─{3,}(?: .+ ─+)?$/;
-const LIVE = /^[^\p{L}\p{N}\s]\s+\p{Lu}[\p{L}\p{M}'’-]*…(?:\s|$)/u;
-const WAITING = /^(?:[^\p{L}\p{N}\s]\s+)?Waiting for \d+ background agents? to finish\b/u;
 const OPTION = /^(\s*)(?:(❯)\s+)?(?:[↓↑]\s+)?(\d{1,2})\.\s+(\S.*)$/;
 const MODE_LINE = /^\s*(?:⏵⏵|⏸)\s+(accept edits|plan mode|auto mode|bypass permissions|manual mode) on\b/;
 const MODES: Record<string, PermissionMode> = { 'accept edits': 'acceptEdits', 'plan mode': 'plan', 'auto mode': 'auto', 'bypass permissions': 'bypassPermissions', 'manual mode': 'default' };
@@ -34,7 +34,7 @@ const strip = (text: string) => text.replace(ESCAPES, '').replace(/ /g, ' ');
 /** The input box, when the screen ends with one: its rows and what is typed in it (placeholder excluded). */
 function inputBox(lines: string[], raw: string[]) {
   for (let i = lines.length - 1; i > 0; i--) {
-    if (!/^❯(?: |$)/.test(lines[i]) || !RULE.test(lines[i - 1]) || OPTION.test(lines[i])) continue;
+    if (!/^❯(?: |$)/.test(lines[i]) || !RULE.test(lines[i - 1])) continue;
     let bottom = -1;
     for (let j = i + 1; j < lines.length; j++) {
       if (RULE.test(lines[j])) { bottom = j; break; }
@@ -108,14 +108,16 @@ function footerMode(footer: string[]): PermissionMode | null {
 }
 
 function working(line: string) {
-  const verb = /^[^\p{L}\p{N}\s]\s+(\p{Lu}[\p{L}\p{M}'’-]*)…/u.exec(line)?.[1] || null;
+  const verb = livePhrase(line);
   const time = /\((?:(\d+)h\s*)?(?:(\d+)m\s*)?(\d+)s\b/.exec(line);
   const count = /[↓↑]\s*([\d.]+[kKm]?)\s*tokens?\b/.exec(line);
   return { verb, elapsedMs: time ? ((Number(time[1] || 0) * 60 + Number(time[2] || 0)) * 60 + Number(time[3])) * 1000 : null, tokens: count ? tokens(count[1]) : null };
 }
 
-/** Structural reading of one pane capture (`capture-pane -p`, with `-e` when the placeholder must be told apart). */
-export function parseClaudeScreen(screen: string) {
+/** Structural reading of one pane capture (`capture-pane -p`, with `-e` when the placeholder must be told apart).
+ * `busy`: the session registry (sessions/<pid>.json of its Claude home, validated) says a turn runs; it covers the frames
+ * where Claude hides the status line while text streams and the footer cannot say it (bypass mode). */
+export function parseClaudeScreen(screen: string, opts: { busy?: boolean } = {}) {
   const raw = screen.replace(/\r/g, '').split('\n');
   while (raw.length && !strip(raw[raw.length - 1]).trim()) raw.pop();
   const lines = raw.map(line => strip(line).trimEnd());
@@ -125,16 +127,18 @@ export function parseClaudeScreen(screen: string) {
   let work: { verb: string | null; elapsedMs: number | null; tokens: number | null } | null = null;
   let menu: ReturnType<typeof dialog> = null;
   let fingerprint: unknown;
+  let body: string | null = null;
   if (box) {
     mode = footerMode(box.footer);
     const status = statusAbove(lines, box.top);
-    const live = LIVE.test(status) || WAITING.test(status);
-    if (live || box.footer.some(line => /\besc to interrupt\b/.test(line))) {
+    const live = isLiveStatus(status);
+    if (live || opts.busy || box.footer.some(line => /\besc to interrupt\b/.test(line))) {
       kind = 'running';
-      work = live && LIVE.test(status) ? working(status) : { verb: null, elapsedMs: null, tokens: null };
+      work = livePhrase(status) !== null ? working(status) : { verb: null, elapsedMs: null, tokens: null };
     } else kind = 'composer';
     // the spinner glyph, verb, timer and token count change every frame: only the box and the mode identify it
     fingerprint = { kind, mode, draft: box.draft };
+    body = createHash('sha256').update(lines.slice(0, box.top).join('\n')).digest('hex').slice(0, 16);
   } else if ((menu = dialog(lines))) {
     kind = menu.kind;
     fingerprint = { kind, region: menu.region };
@@ -149,6 +153,9 @@ export function parseClaudeScreen(screen: string) {
     screen: { kind, nonce },
     /** What is typed in the input box (null without a box); controls that type a command need it empty. */
     draft: box ? box.draft : null,
+    /** A hash of everything above the input box (null without a box): two readings that differ mean text is still
+     * being drawn there, as while Claude streams an answer with its status line hidden. */
+    bodyHash: body,
     /** The open dialog's options, selected index, title and hint line (null without one). */
     dialog: menu ? { options: menu.options, selected: menu.selected, title: menu.title, hint: menu.hint, lines: menu.region } : null,
   };

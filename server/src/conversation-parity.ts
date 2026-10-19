@@ -6,6 +6,7 @@ import type { BoardService } from './cards.js';
 import type { Config } from './config.js';
 import { conversationFiles } from './links.js';
 import { guardedKey, guardedKeys, paneScreen, paneStep, tmux, type PaneIo } from './tmux.js';
+import { claudeRegistry } from './agents.js';
 import { normalizeClaude, clip, redact } from '../../shared/transcript.mjs';
 import { parseClaudeScreen, type ClaudeScreen, type PermissionMode } from './claude-screen.js';
 
@@ -31,6 +32,49 @@ const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 // eslint-disable-next-line no-control-regex
 const ANSI = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g;
 const DIALOGS = ['menu', 'permission', 'question', 'planApproval'];
+/** The only screens a message may be typed into: the input box idle, or while a turn runs (the CLI queues it). */
+const SENDABLE = ['composer', 'running'];
+/** How long a typed /model may take to open its picker, and how long a picker that did not open in time is still
+ * watched so it can be closed when it opens late. */
+const PICKER_OPEN_MS = 6000;
+const PICKER_LATE_MS = 4000;
+/** How long a Shift+Tab may take to redraw the footer (a real 2.1.303 session redraws in well under a second). */
+const MODE_REDRAW_MS = 4000;
+/** How long the screen above an idle input box must hold still before a control opens a picker or presses Shift+Tab. */
+const STILL_MS = 300;
+/** How long a pasted text may take to show in the input box before Enter. */
+const PASTE_SHOW_MS = 1500;
+// The CLI shows a long paste, an image path or a truncated paste as one of these tokens instead of the text.
+const PASTE_TOKEN = /\[(?:Pasted text #\d+(?: \+\d+ lines)?|Image #\d+|\.\.\.Truncated text #\d+ \+\d+ lines\.\.\.)\]/;
+
+/** The pane's screen. A composer while the session's own registry (validated: pid, process start, pane) says busy is
+ * a running turn whose status line Claude hides while text streams (claude-screen.ts). */
+async function readScreen(config: Config, pane: string, source?: { home: string; pid?: number } | null) {
+  const [text, state] = await Promise.all([paneScreen(config, pane), source?.pid ? claudeRegistry(source.home, source.pid, { id: pane }) : null]);
+  return parseClaudeScreen(text, { busy: state === 'busy' });
+}
+
+/** Run right before the Enter that submits a pasted text: the screen must still be one that takes a message and show
+ * what was pasted at the end of the input box. A dialog that opened meanwhile gets no key at all (any key would answer
+ * it); a box that shows something else is cleared with the CLI's own Ctrl+U (delete to line start, then the newline)
+ * when it was empty before the paste. Either way the Enter is not pressed. */
+async function confirmTyped(config: Config, pane: string, source: { home: string; pid?: number } | null | undefined, text: string, prior: string, kinds = SENDABLE) {
+  const squash = (value: string) => value.replace(/\s+/g, '');
+  const landed = (screen: ClaudeScreen) => !!screen.draft && (PASTE_TOKEN.test(screen.draft) || squash(screen.draft).endsWith(squash(text)));
+  const deadline = Date.now() + PASTE_SHOW_MS;
+  let screen = await readScreen(config, pane, source);
+  while (kinds.includes(screen.screen.kind) && !landed(screen) && Date.now() < deadline) { await wait(50); screen = await readScreen(config, pane, source); }
+  if (!kinds.includes(screen.screen.kind)) throw new Error('screen blocked');
+  if (landed(screen)) return;
+  if (prior === '') {
+    for (let i = 0; i < 2 * (screen.draft || '').split('\n').length + 4 && screen.draft && kinds.includes(screen.screen.kind); i++) {
+      await tmux(config, ['send-keys', '-t', pane, 'C-u']);
+      await wait(60);
+      screen = await readScreen(config, pane, source);
+    }
+  }
+  throw new Error('screen blocked');
+}
 
 async function startedWithBypass(path: string) {
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -316,19 +360,19 @@ const isConfirm = (screen: ClaudeScreen) => screen.screen.kind === 'menu' && /^(
 export class ConversationParity {
   constructor(private board: BoardService) {}
   private get config(): Config { return this.board.config; }
-  private async read(pane: string) { return parseClaudeScreen(await paneScreen(this.config, pane)); }
+  private read(pane: string, source: Bound) { return readScreen(this.config, pane, source); }
   /** Reads the pane until `done` holds or `ms` pass; the last reading either way. */
-  private async settle(pane: string, done: (screen: ClaudeScreen) => boolean, ms: number) {
+  private async settle(pane: string, source: Bound, done: (screen: ClaudeScreen) => boolean, ms: number) {
     const deadline = Date.now() + ms;
-    let screen = await this.read(pane);
-    while (!done(screen) && Date.now() < deadline) { await wait(40); screen = await this.read(pane); }
+    let screen = await this.read(pane, source);
+    while (!done(screen) && Date.now() < deadline) { await wait(40); screen = await this.read(pane, source); }
     return screen;
   }
 
   async status(id: string) {
     const file = await bound(this.board, id);
     const pane = this.board.pane(id);
-    const parsed = parseClaudeScreen(pane ? await paneScreen(this.config, pane.id).catch(() => '') : '');
+    const parsed = pane ? await readScreen(this.config, pane.id, file).catch(() => parseClaudeScreen('')) : parseClaudeScreen('');
     const index = await indexed(file.path);
     // The mode comes from the screen only: the transcript's last permission-mode row can be stale.
     return { cardId: id, sessionId: file.sessionId, agent: 'claude', model: { configured: parsed.model, actual: index.model }, effort: index.effort, context: parsed.context, usage: parsed.usage, permissionMode: parsed.permissionMode, phase: parsed.phase, working: parsed.working, branch: parsed.branch, cwd: pane?.path || null, queuedCount: index.start === 0 ? index.queue : null, screen: parsed.screen, observedAt: new Date().toISOString() };
@@ -438,18 +482,26 @@ export class ConversationParity {
     const file = await bound(this.board, id);
     const pane = this.board.pane(id);
     if (!pane || input.expectedSessionId !== file.sessionId) throw new Error('stale session');
-    const before = await this.read(pane.id);
+    const before = await this.read(pane.id, file);
     if (input.expectedScreenNonce !== before.screen.nonce) throw new Error('stale screen');
     const identity = async () => {
       const actualSession = (await tmux(this.config, ['display-message', '-p', '-t', pane.id, '#{session_id}'])).trim();
       if (actualSession !== pane.sessionId || (await bound(this.board, id)).sessionId !== input.expectedSessionId) throw new Error('stale session');
     };
     // Rechecked inside the pane's input queue, right before the keys: same session, same screen, the expected kind.
-    const guard = (kinds: string[], nonce = input.expectedScreenNonce, extra?: (screen: ClaudeScreen) => boolean) => async () => {
+    // `still`: a composer must also hold still for STILL_MS above its box. While Claude streams an answer it hides the
+    // status line, and in bypass mode nothing else on screen says a turn runs; a session without a valid registry
+    // entry would read as an idle composer there, and /model would open its picker over the running turn.
+    const guard = (kinds: string[], nonce = input.expectedScreenNonce, extra?: (screen: ClaudeScreen) => boolean, still = false) => async () => {
       await identity();
-      const current = await this.read(pane.id);
+      const current = await this.read(pane.id, file);
       if (current.screen.nonce !== nonce) throw new Error('stale screen');
       if (!kinds.includes(current.screen.kind) || (extra && !extra(current))) throw new Error('screen blocked');
+      if (still) {
+        await wait(STILL_MS);
+        const again = await this.read(pane.id, file);
+        if (again.screen.nonce !== nonce || again.bodyHash !== current.bodyHash) throw new Error('screen blocked');
+      }
     };
     const accepted = (observed: Partial<{ permissionMode: string | null }> = {}) => ({ accepted: true, observed: { model: before.model, effort: null as string | null, permissionMode: before.permissionMode, screenKind: before.screen.kind, ...observed }, pending: true });
     const op = input.op;
@@ -482,7 +534,7 @@ export class ConversationParity {
       // home. The picker's `s` keeps it to this session: open /model, move to the model row or the effort level, `s`.
       if (before.screen.kind !== 'composer' || before.draft !== '') throw new Error('screen blocked');
       const value = input.value;
-      await paneStep(this.config, pane.id, guard(['composer'], input.expectedScreenNonce, screen => screen.draft === ''), io => this.pick(pane.id, io, op === 'model' ? { model: modelLabel(value) } : { effort: value }));
+      await paneStep(this.config, pane.id, guard(['composer'], input.expectedScreenNonce, screen => screen.draft === '', true), io => this.pick(pane.id, file, io, op === 'model' ? { model: modelLabel(value) } : { effort: value }));
       return accepted();
     }
     if (op === 'permissionMode') {
@@ -496,8 +548,9 @@ export class ConversationParity {
       const visited = new Set<PermissionMode>([seen]);
       while (seen !== input.value) {
         const from = seen;
-        await paneStep(this.config, pane.id, guard(['composer'], nonce, screen => screen.permissionMode === from), io => io.press('BTab'));
-        const after = await this.settle(pane.id, screen => screen.screen.kind !== 'composer' || (!!screen.permissionMode && screen.permissionMode !== from), 1500);
+        await paneStep(this.config, pane.id, guard(['composer'], nonce, screen => screen.permissionMode === from, true), io => io.press('BTab'));
+        // a slow redraw is waited for (bounded); no second press goes before this one shows
+        const after = await this.settle(pane.id, file, screen => screen.screen.kind !== 'composer' || (!!screen.permissionMode && screen.permissionMode !== from), MODE_REDRAW_MS);
         if (after.screen.kind !== 'composer' || !after.permissionMode || after.permissionMode === from) throw new Error('screen blocked');
         seen = after.permissionMode; nonce = after.screen.nonce;
         if (seen !== input.value && visited.has(seen)) throw new Error('screen blocked');
@@ -508,12 +561,18 @@ export class ConversationParity {
     throw new Error('invalid op');
   }
 
-  /** Inside one pane step: open the /model picker, select the model row and the effort level, keep them to this session. */
-  private async pick(pane: string, io: PaneIo, want: { model?: string; effort?: string }) {
-    await io.type('/model');
-    let screen = await this.settle(pane, isPicker, 3000);
-    if (!isPicker(screen)) throw new Error('screen blocked');
+  /** Inside one pane step: open the /model picker, select the model row and the effort level, keep them to this session.
+   * Whatever fails after /model was submitted, the picker (or its confirmation) is closed again, also when it opens
+   * only after this step stopped waiting for it. */
+  private async pick(pane: string, source: Bound, io: PaneIo, want: { model?: string; effort?: string }) {
+    let submitted = false;
+    let opened = false;
     try {
+      await io.type('/model', () => confirmTyped(this.config, pane, source, '/model', '', ['composer']));
+      submitted = true;
+      let screen = await this.settle(pane, source, isPicker, PICKER_OPEN_MS);
+      if (!isPicker(screen)) throw new Error('screen blocked');
+      opened = true;
       if (want.model) {
         for (let step = 0; ; step++) {
           const options = screen.dialog!.options;
@@ -524,7 +583,7 @@ export class ConversationParity {
           if (step > 30 || target < 0 && !/\+\d+ models?/.test(screen.dialog!.lines.join('\n')) && selected === options.length - 1) throw new Error('model not offered');
           await io.press(target >= 0 && target < selected ? 'Up' : 'Down');
           const prev = JSON.stringify(screen.dialog!.lines);
-          screen = await this.settle(pane, next => !isPicker(next) || JSON.stringify(next.dialog!.lines) !== prev, 1000);
+          screen = await this.settle(pane, source, next => !isPicker(next) || JSON.stringify(next.dialog!.lines) !== prev, 1000);
           if (!isPicker(screen)) throw new Error('screen blocked');
         }
       }
@@ -533,33 +592,51 @@ export class ConversationParity {
           const now = pickerEffort(screen);
           if (!now || step > EFFORTS.length) throw new Error('screen blocked');
           await io.press(EFFORTS.indexOf(want.effort) > EFFORTS.indexOf(now) ? 'Right' : 'Left');
-          screen = await this.settle(pane, next => !isPicker(next) || pickerEffort(next) !== now, 1000);
+          screen = await this.settle(pane, source, next => !isPicker(next) || pickerEffort(next) !== now, 1000);
           if (!isPicker(screen) || pickerEffort(screen) === now) throw new Error('screen blocked');
         }
       }
       await io.press('s');
       const done = (next: ClaudeScreen) => next.screen.kind === 'composer' || next.screen.kind === 'running';
-      let closed = await this.settle(pane, next => done(next) || isConfirm(next), 3000);
+      let closed = await this.settle(pane, source, next => done(next) || isConfirm(next), 3000);
       // with history, Claude asks first ("Switch model?" / "Change effort level?", 1. Yes, switch to …)
       if (isConfirm(closed) && closed.dialog!.selected === 0 && /^Yes\b/.test(closed.dialog!.options[0]?.label || '')) {
         await io.press('Enter');
-        closed = await this.settle(pane, done, 3000);
+        closed = await this.settle(pane, source, done, 3000);
       }
       if (!done(closed)) throw new Error('screen blocked');
     } catch (error) {
-      // leave the pane as it was: close what this step opened (a confirmation goes back to the picker first)
-      for (let i = 0; i < 2; i++) { const now = await this.read(pane); if (!isPicker(now) && !isConfirm(now)) break; await io.press('Escape'); await this.settle(pane, next => !isPicker(next) && !isConfirm(next), 1000); }
+      if (submitted) await this.closePicker(pane, source, io, opened);
       throw error;
+    }
+  }
+
+  /** Leave the pane as it was: close the picker this step opened (a confirmation goes back to the picker first). One
+   * that has not opened yet is watched for PICKER_LATE_MS and closed when it shows. */
+  private async closePicker(pane: string, source: Bound, io: PaneIo, opened: boolean) {
+    const open = (next: ClaudeScreen) => isPicker(next) || isConfirm(next);
+    if (!opened && !open(await this.settle(pane, source, open, PICKER_LATE_MS))) return;
+    for (let i = 0; i < 3; i++) {
+      if (!open(await this.read(pane, source))) return;
+      await io.press('Escape');
+      await this.settle(pane, source, next => !open(next), 1000);
     }
   }
 }
 
-/** /send for a conversation client: refused (409) while the pane shows a dialog, where Enter would pick an option. */
-export function sendGuard(config: Config, pane: string, input: Row): (() => Promise<void>) | null {
+/** /send for a conversation client: text and Enter go only into the input box, idle or while a turn runs (the CLI
+ * queues it); any other screen (a dialog, a menu, an unknown selector) is refused with 409. Checked before the paste
+ * and again right before the Enter (confirmTyped). */
+export function sendGuard(config: Config, pane: string, input: Row, text: string, source?: { home: string; pid?: number } | null) {
   if (input.requireComposer !== true && typeof input.expectedScreenNonce !== 'string') return null;
-  return async () => {
-    const screen = parseClaudeScreen(await paneScreen(config, pane));
-    if (typeof input.expectedScreenNonce === 'string' && screen.screen.nonce !== input.expectedScreenNonce) throw new Error('stale screen');
-    if (DIALOGS.includes(screen.screen.kind)) throw new Error('screen blocked');
+  let prior = '';
+  return {
+    before: async () => {
+      const screen = await readScreen(config, pane, source);
+      if (typeof input.expectedScreenNonce === 'string' && screen.screen.nonce !== input.expectedScreenNonce) throw new Error('stale screen');
+      if (!SENDABLE.includes(screen.screen.kind)) throw new Error('screen blocked');
+      prior = screen.draft ?? '';
+    },
+    beforeEnter: () => confirmTyped(config, pane, source, text, prior),
   };
 }
