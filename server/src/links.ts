@@ -105,13 +105,43 @@ async function transcriptHandle(config: Config, home: string, id: string) {
       handle = await open(path, 'r');
       const details = await verified(handle, root);
       if (!details) throw new Error('invalid transcript');
-      const fingerprint = `${details.dev}:${details.ino}:${details.size}:${details.mtimeMs}`;
+      // Appends change size and mtime constantly; only inode replacement requires rebuilding the path index.
+      const fingerprint = `${details.dev}:${details.ino}`;
       if (cached && cached.fingerprint !== fingerprint) { pathCache.delete(key); projectIndexes.delete(home); await handle.close(); continue; }
       pathCache.set(key, { path, fingerprint });
       return { handle, size: details.size };
     } catch { await handle?.close(); pathCache.delete(key); projectIndexes.delete(home); }
   }
   return null;
+}
+// Reuse the same verified PID registry and project index as card facts. A continuation is a new main JSONL;
+// only an explicit `continued-in` record may extend this conversation.
+export async function conversationFiles(config: Config, home: string, pid?: number, knownId?: string) {
+  let id = pid ? await sessionId(config, home, pid) : null;
+  if (!pid) id = knownId && /^[\w-]+$/.test(knownId) ? knownId : null;
+  if (id && !(await projectIndex(home)).has(id)) projectIndexes.delete(home);
+  const files: { path: string; id: string }[] = [];
+  const seen = new Set<string>();
+  while (id && !seen.has(id) && files.length < 8) {
+    seen.add(id);
+    const found = await transcriptHandle(config, home, id);
+    if (!found) break;
+    try {
+      const path = await realpath(`/proc/self/fd/${found.handle.fd}`);
+      files.push({ path, id });
+      const length = Math.min(found.size, 256 * 1024);
+      let tail = (await readBounded(found.handle, length, found.size - length)).toString('utf8');
+      if (found.size > length) tail = tail.slice(tail.indexOf('\n') + 1);
+      let next: string | null = null;
+      for (const line of tail.split('\n')) {
+        if (!line.includes('continued-in')) continue;
+        try { const row = JSON.parse(line); if (row.type === 'continued-in' && typeof row.continuedInSessionId === 'string' && /^[\w-]+$/.test(row.continuedInSessionId)) next = row.continuedInSessionId; } catch { /* incomplete line */ }
+      }
+      if (next && !(await projectIndex(home)).has(next)) projectIndexes.delete(home);
+      id = next;
+    } finally { await found.handle.close(); }
+  }
+  return files;
 }
 // A detached lane has no durable parent PID. Only a tool call in this conversation can establish ownership.
 export async function transcriptLaunchedUnits(config: Config, home: string, pid: number): Promise<string[]> {

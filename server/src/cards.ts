@@ -73,10 +73,10 @@ function boardFor(config: Config, name: string, customers?: Set<string>): BoardC
 // The owner names a card by its customer, what the session works on, or its title (same rule as the web's cardName).
 const name = (card: Card) => (card.customer?.name || (card.kind === 'session' ? card.work || card.summary : '') || card.title).split('\n')[0].slice(0, 120);
 function baseCard(id: string, kind: Card['kind'], board: BoardConfig, title: string): Card {
-  return { id, kind, session: kind === 'session' ? id : null, board: board.id, column: column(board, 'rest'), title, work: '', touches: [], crosses: [], requestedBy: null, agent: null, model: null, account: null, agentState: null, need: null, needReason: '', questions: [], questionsOpen: 0, thread: [], awaitingReply: false, summary: '', contextPct: null, activityAt: null, size: null, updatedAt: iso(), delivery: null, closedAt: null, customer: null, links: [], turn: 'rest', dot: false, why: null, line: '', since: null, lastSaid: '', asleep: false, canWake: false, seenAt: null };
+  return { id, kind, session: kind === 'session' ? id : null, board: board.id, column: column(board, 'rest'), conversation: false, title, work: '', touches: [], crosses: [], requestedBy: null, agent: null, model: null, account: null, agentState: null, need: null, needReason: '', questions: [], questionsOpen: 0, thread: [], awaitingReply: false, summary: '', contextPct: null, activityAt: null, size: null, updatedAt: iso(), delivery: null, closedAt: null, customer: null, links: [], turn: 'rest', dot: false, why: null, line: '', since: null, lastSaid: '', asleep: false, canWake: false, seenAt: null };
 }
 // The persisted part of a card, compared to decide whether the store needs a write.
-const STORED = ['board', 'title', 'work', 'touches', 'requestedBy', 'delivery', 'closedAt', 'customer', 'links', 'workedAt', 'lastSaid', 'replyKey', 'seenAt', 'resumeId', 'resumeHome', 'resumeCwd', 'need', 'needReason', 'agent', 'model', 'account', 'sessionId', 'sessionCreated', 'createdBy', 'createdAt', 'thread', 'awaitingReply', 'replyWorkSeen', 'replyBaselineHash', 'replyBaselineKey', 'replyEchoText', 'repliedAt', 'givenTo'] as const;
+const STORED = ['board', 'title', 'work', 'touches', 'requestedBy', 'delivery', 'closedAt', 'customer', 'links', 'workedAt', 'lastSaid', 'replyKey', 'seenAt', 'resumeId', 'resumeHome', 'resumeCwd', 'need', 'needReason', 'agent', 'model', 'account', 'sessionId', 'sessionCreated', 'createdBy', 'createdAt', 'thread', 'awaitingReply', 'replyWorkSeen', 'replyBaselineHash', 'replyBaselineKey', 'replyEchoText', 'repliedAt', 'givenTo', 'conversation'] as const;
 // A refresh pass awaits tmux and transcripts between reading a stored card and writing it back; meanwhile an action
 // (seen, ask, answer, done, PATCH, wake) may have written. The pass writes only the fields it changed itself, onto the
 // latest stored card; links it found are added to the links already there.
@@ -129,6 +129,7 @@ export class BoardService {
   private screens = new Map<string, { text: string; at: string }>();
   private screenVersion = new Map<string, number>();
   private resume = new Map<string, { id: string; home: string; cwd: string }>();
+  private conversationAgents = new Map<string, { home: string; pid: number }>();
   private screenSeen = new Map<string, { activity: number; at: number; working: boolean }>();
   private resumeLooked = new Map<string, { activity: number; at: number }>();
   private hookAt = { external: -Infinity, customer: -Infinity };
@@ -149,6 +150,12 @@ export class BoardService {
   pane(id: string) { return this.paneByCard.get(id); }
   now() { return this.clock(); }
   card(id: string) { return this.state.cards.find(card => card.id === id); }
+  conversationSource(id: string) {
+    const agent = this.conversationAgents.get(id);
+    const saved = this.store.cards[id];
+    return agent ? { home: agent.home, pid: agent.pid, id: saved?.resumeId } : saved?.resumeHome && saved.resumeId ? { home: saved.resumeHome, id: saved.resumeId } : null;
+  }
+  liveClaudeSources() { return [...this.conversationAgents].map(([id, source]) => ({ id, ...source })); }
   private resolveSession(session: string) {
     const seen = new Set<string>();
     while (this.store.sessionAliases[session] && !seen.has(session)) { seen.add(session); session = this.store.sessionAliases[session]; }
@@ -301,6 +308,7 @@ export class BoardService {
     let capturesRemaining = Math.max(1, Math.ceil(active.length / 12));
     // Built aside and swapped in whole: an open terminal polls pane() and must never see a half-built pass.
     const paneByCard = new Map<string, Pane>();
+    const conversationAgents = new Map<string, { home: string; pid: number }>();
     let dirty = false;
     for (const pane of active) {
       if (this.config.routines?.some(routine => routine.session === pane.session)) continue;
@@ -338,6 +346,7 @@ export class BoardService {
       const { lastSeenAt: _lastSeenAt, resumeId: _resumeId, resumeHome: _resumeHome, resumeCwd: _resumeCwd, ...publicSaved } = saved || {};
       const board = boardFor(this.config, pane.session, this.customerMembers);
       const card: Card = { ...baseCard(pane.session, 'session', board, pane.session), ...publicSaved, id: pane.session, kind: 'session', board: board.id, session: pane.session, sessionId: pane.sessionId, sessionCreated: pane.sessionCreated, agent: agent?.kind || saved?.agent || null, model: agent?.model || saved?.model || null, account: agent?.account || saved?.account || null, size: { cols: pane.cols, rows: pane.rows } };
+      if (agent?.kind === 'claude' && agent.home) conversationAgents.set(card.id, { home: agent.home, pid: agent.pid });
       paneByCard.set(card.id, pane);
       const paneActivity = pane.activity > 0 ? new Date(pane.activity * 1000).toISOString() : null;
       card.activityAt = paneActivity || this.activity.get(card.id) || card.activityAt || iso();
@@ -493,7 +502,8 @@ export class BoardService {
     for (const card of cards) if (!archivedColumn(this.config, card)) card.crosses = cards.filter(other => other.id !== card.id && !archivedColumn(this.config, other) && crosses(card.touches, other.touches)).map(other => other.title);
     if (dirty) await this.store.save();
     this.paneByCard = paneByCard;
-    this.state = { ...this.state, cards: cards.map(card => card.kind === 'routine' ? { ...card, history: card.history?.slice(0, 14) } : card), inbox: this.makeInbox(cards), others, now: this.clock().toISOString() };
+    this.conversationAgents = conversationAgents;
+    this.state = { ...this.state, cards: cards.map(card => ({ ...card, conversation: !!this.config.conversation?.enabled && !!card.conversation, ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}) })), inbox: this.makeInbox(cards), others, now: this.clock().toISOString() };
     this.publish();
     return this.state;
   }
@@ -665,6 +675,15 @@ export class BoardService {
     const at = this.clock().toISOString();
     if (saved) await this.store.set({ ...saved, seenAt: at, repliedAt: undefined }); else await this.store.set({ ...card, seenAt: at, repliedAt: undefined });
     await this.refresh(); return this.card(id)!;
+  }
+  async setConversation(id: string, on: unknown) {
+    const card = this.card(id);
+    if (!card) throw new Error('card not found');
+    if (!this.config.conversation?.enabled || card.kind !== 'session' || card.agent !== 'claude') throw new Error('conversation unavailable');
+    if (typeof on !== 'boolean') throw new Error('invalid conversation switch');
+    await this.store.set({ ...(this.store.cards[id] || card), conversation: on });
+    await this.refresh();
+    return this.card(id)!;
   }
   async wake(id: string) {
     const card = this.card(id); if (!card) throw new Error('card not found');

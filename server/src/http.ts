@@ -11,6 +11,7 @@ import { createSession, options } from './sessions.js';
 import { key, send, paste } from './tmux.js';
 import { linkedFile } from './links.js';
 import type { PushService } from './push.js';
+import { ConversationService } from './conversation.js';
 
 const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' };
 function json(res: ServerResponse, status: number, value: unknown) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); }
@@ -19,7 +20,7 @@ async function body(req: IncomingMessage, max = 64 * 1024): Promise<Buffer> {
   for await (const chunk of req) { length += chunk.length; if (length > max) throw new Error('body too large'); chunks.push(chunk); }
   return Buffer.concat(chunks);
 }
-function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /upload quota/.test(message) ? 507 : /body too large/.test(message) ? 413 : /not found|not running|not a note|cannot wake/.test(message) ? 404 : /exists|already answered|stale session|session running/.test(message) ? 409 : /hook unavailable|did not start|hook failed/.test(message) ? 502 : 400; }
+function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /upload quota/.test(message) ? 507 : /body too large/.test(message) ? 413 : /not found|not running|not a note|cannot wake/.test(message) ? 404 : /exists|already answered|stale session|stale cursor|session running|conversation unavailable/.test(message) ? 409 : /hook unavailable|did not start|hook failed/.test(message) ? 502 : 400; }
 function originAllowed(req: IncomingMessage, websocket = false, publicOrigin?: string) {
   try {
     if (!req.headers.origin) return !websocket && (!req.headers['sec-fetch-site'] || ['same-origin', 'none'].includes(String(req.headers['sec-fetch-site'])));
@@ -66,6 +67,7 @@ async function expireUploads(root: string, now: Date) {
 }
 export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, push?: PushService) {
   const auth = new Auth(board.config, keySource);
+  const conversation = new ConversationService(board);
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
   const clients = new Map<ServerResponse, { stable: string; timer?: { timer?: NodeJS.Timeout } }>();
   const terminals = new Map<import('ws').WebSocket, string>();
@@ -88,11 +90,13 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       if (req.method === 'GET' && path === '/api/audit') { json(res, 200, board.auditSummary()); return; }
       if (req.method === 'GET' && path === '/api/events') {
         if (clients.size >= (board.config.maxSseClients || 20)) { json(res, 503, { error: 'unavailable' }); return; }
+        const cardId = new URL(req.url || '/', 'http://localhost').searchParams.get('conversation');
+        const unwatch = cardId ? await conversation.watch(cardId, value => res.write(`event: conversation\ndata: ${JSON.stringify(value)}\n\n`)) : null;
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
         const state = board.state;
         const timer = expiryTimer(identity.exp, () => res.end());
         clients.set(res, { stable: JSON.stringify({ ...state, now: undefined }), timer });
-        res.on('close', () => { if (timer) clearTimeout(timer.timer); clients.delete(res); });
+        res.on('close', () => { if (timer) clearTimeout(timer.timer); clients.delete(res); unwatch?.(); });
         res.write(`event: state\ndata: ${JSON.stringify(state)}\n\n`); return;
       }
       if (req.method === 'GET' && path === '/api/options') { json(res, 200, await options(board)); return; }
@@ -133,13 +137,18 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         else await board.dismissExternal([id]);
         json(res, 200, { ok: true }); return;
       }
-      const match = path.match(/^\/api\/cards\/([^/]+)(?:\/(send|key|answer|message|close|reopen|missing|history|file|upload|seen|wake|screen|give|give-options))?$/);
+      const match = path.match(/^\/api\/cards\/([^/]+)(?:\/(send|key|answer|message|close|reopen|missing|history|file|upload|seen|wake|screen|give|give-options|conversation))?$/);
       if (match) {
         const id = decodeURIComponent(match[1]);
         // A full pass costs hundreds of ms with many sessions; the poll keeps the snapshot current and sends target the exact pane id.
         if (!board.card(id)) await board.refresh();
         if (!board.card(id)) { json(res, 404, { error: 'card not found' }); return; }
         sessionMatches(board, id, req.headers['x-forja-session-id']);
+        if (req.method === 'GET' && match[2] === 'conversation') {
+          const query = new URL(req.url || '/', 'http://localhost').searchParams;
+          const limit = query.has('limit') ? Number(query.get('limit')) : 60;
+          json(res, 200, await conversation.page(id, query.get('before'), limit)); return;
+        }
         if (req.method === 'GET' && match[2] === 'history') { json(res, 200, board.history(id)); return; }
         if (req.method === 'GET' && match[2] === 'screen') { json(res, 200, await board.screen(id)); return; }
         if (req.method === 'GET' && match[2] === 'give-options') { json(res, 200, board.giveOptions(id)); return; }
@@ -189,6 +198,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           const raw = (await body(req)).toString();
           const input = raw.trim() ? JSON.parse(raw) : {};
           sessionMatches(board, id, input.sessionId);
+          if (match[2] === 'conversation') { if (identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; } json(res, 200, await board.setConversation(id, input.on)); return; }
           if (match[2] === 'answer') { if (typeof input.questionId !== 'string' || typeof input.text !== 'string' || (input.affirm !== undefined && typeof input.affirm !== 'boolean')) throw new Error('questionId and text required'); json(res, 200, await board.answer(id, input.questionId, input.text, input.affirm === true)); return; }
           if (match[2] === 'message') { json(res, 200, await board.message(id, input.text)); return; }
           if (match[2] === 'give') { json(res, 200, await board.give(id, input.cardId)); return; }
@@ -264,6 +274,6 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
   const runAudit = () => { void board.audit().catch(() => console.error('audit failed')); };
   const firstAudit = setTimeout(runAudit, 60000);
   const audit = setInterval(runAudit, 5 * 60000);
-  server.on('close', () => { clearInterval(heartbeat); clearInterval(poll); clearInterval(questions); clearInterval(audit); clearTimeout(firstAudit); unsubscribe(); push?.close(); wss.close(); });
+  server.on('close', () => { clearInterval(heartbeat); clearInterval(poll); clearInterval(questions); clearInterval(audit); clearTimeout(firstAudit); unsubscribe(); conversation.close(); push?.close(); wss.close(); });
   return server;
 }
