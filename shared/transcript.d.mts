@@ -1,4 +1,14 @@
 export interface ConversationEvent { id: string; k: string; at?: string; [key: string]: unknown }
+export class ClaudeNormalizer {
+  constructor(window?: number);
+  readonly events: ConversationEvent[];
+  readonly model?: string;
+  readonly effort?: string;
+  /** Byte offset of the oldest event still in the window. */
+  readonly oldest: number;
+  offsetOf(event: ConversationEvent): { src?: number; upd?: number } | undefined;
+  push(records: unknown[], offsets?: number[]): { changed: ConversationEvent[]; evicted: string[] };
+}
 export function normalizeClaude(records: unknown[]): { events: ConversationEvent[]; model?: string; effort?: string };
 export function normalizeCodex(records: unknown[]): { events: ConversationEvent[]; model?: string; effort?: string };
 export function lastTurns(events: ConversationEvent[], turns: number): ConversationEvent[];
