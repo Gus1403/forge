@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { readFile, stat, mkdir, writeFile, readdir, lstat, rm, unlink } from 'node:fs/promises';
+import { readFile, stat, mkdir, writeFile, readdir, lstat, rm, unlink, realpath } from 'node:fs/promises';
 import { resolve, extname, dirname, join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { WebSocketServer } from 'ws';
@@ -209,7 +209,14 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       let file = resolve(dist, '.' + decodeURIComponent(path));
       if (!file.startsWith(dist + '/') && file !== dist) throw new Error('invalid path');
       // A directory with its own index.html is its own app (the maqueta under /maqueta/); anything else is the board's SPA.
-      try { const info = await stat(file); if (info.isDirectory() && (await stat(resolve(file, 'index.html')).catch(() => null))?.isFile()) file = resolve(file, 'index.html'); else if (!info.isFile()) file = resolve(dist, 'index.html'); }
+      // The build's own asset folder is never an app. A symlink is followed only when its target stays inside the dist.
+      try {
+        const info = await stat(file);
+        if (info.isDirectory() && file !== resolve(dist, 'assets') && (await stat(resolve(file, 'index.html')).catch(() => null))?.isFile()) file = resolve(file, 'index.html');
+        else if (!info.isFile()) file = resolve(dist, 'index.html');
+        const real = await realpath(file), root = await realpath(dist);
+        if (!real.startsWith(root + '/')) file = resolve(dist, 'index.html');
+      }
       catch { file = resolve(dist, 'index.html'); }
       try { const content = await readFile(file); res.writeHead(200, { 'Content-Type': mime[extname(file)] || 'application/octet-stream', 'Cache-Control': /[\\/]assets[\\/]/.test(file) ? 'public, max-age=31536000, immutable' : 'no-cache', 'X-Content-Type-Options': 'nosniff' }); res.end(req.method === 'HEAD' ? undefined : content); }
       catch { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(req.method === 'HEAD' ? undefined : 'Forja server running'); }
