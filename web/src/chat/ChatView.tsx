@@ -497,8 +497,24 @@ interface Attachment {
 }
 let attachSeq = 0;
 const attach = (file: File): Attachment => ({ key: `f${++attachSeq}`, file, url: file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined });
+const named = (list: File[]) => {
+  const at = new Date();
+  return list.map((f, i) => pastedName(f, i, at));
+};
 
-function Composer({ name, files, setFiles, disabled, blocked, onTerminal, queue, working, onSend, onPicker, restore }: { name: string; files: Attachment[]; setFiles: (fn: (f: Attachment[]) => Attachment[]) => void; disabled: boolean; blocked: string | null; onTerminal: () => void; queue: boolean; working?: React.ReactNode; onSend: (text: string) => boolean; onPicker: () => void; restore: { text: string; seq: number } | null }) {
+/** Where the keys belong to what has the focus: a text field (the terminal's included), a menu or a dialog. */
+const ownsKeys = (el: EventTarget | null) => el instanceof Element && !!el.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), .xterm, [role="dialog"], [role="menu"], [role="listbox"], [aria-modal="true"]');
+// Option on a Mac and AltGr elsewhere type characters (accents, @), they are not shortcuts
+const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+/** A key that types text: one character (or a dead key, the first half of an accent), with no shortcut modifier. */
+function typesText(e: KeyboardEvent): boolean {
+  if (e.isComposing || e.key === 'Process' || e.metaKey) return false;
+  const altGr = e.getModifierState?.('AltGraph');
+  if (!altGr && (e.ctrlKey || (e.altKey && !MAC))) return false;
+  return [...e.key].length === 1 || e.key === 'Dead';
+}
+
+function Composer({ name, files, setFiles, disabled, blocked, onTerminal, queue, working, onSend, onPicker, restore, active, touch }: { active: boolean; touch: boolean; name: string; files: Attachment[]; setFiles: (fn: (f: Attachment[]) => Attachment[]) => void; disabled: boolean; blocked: string | null; onTerminal: () => void; queue: boolean; working?: React.ReactNode; onSend: (text: string) => boolean; onPicker: () => void; restore: { text: string; seq: number } | null }) {
   const [text, setText] = useState('');
   // a send that failed gives its text back (ahead of anything typed since)
   useEffect(() => {
@@ -508,6 +524,47 @@ function Composer({ name, files, setFiles, disabled, blocked, onTerminal, queue,
   const [slashOff, setSlashOff] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
+  /** The focus in the box with the caret at the end of what it holds. */
+  const focusEnd = useCallback(() => {
+    const el = box.current;
+    if (!el || el.disabled) return;
+    el.focus({ preventScroll: true });
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, []);
+  // The conversation shown (the card opened on it, or back from the terminal): the box has the focus, except on a
+  // touch screen (it would pop the keyboard) or while another text field or a menu has it
+  useEffect(() => {
+    if (active && !touch && !blocked && !ownsKeys(document.activeElement)) focusEnd();
+  }, [active, touch, blocked, focusEnd]);
+  // Like Slack: what is typed anywhere on the page goes here. The focus moves on the keydown, so the browser puts
+  // the key's own text (the first one, an accent, everything typed fast) in the box. Text fields, the terminal,
+  // menus and dialogs keep their keys; Esc, arrows, Tab and shortcuts are not text. Space stays a button's own.
+  // A paste goes here too: Cmd/Ctrl+V moves the focus first (the box's own paste then runs), and a paste that
+  // still lands on the page (the Edit menu) is put in by hand, its files through the same naming.
+  useEffect(() => {
+    if (!active || blocked) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || ownsKeys(e.target)) return;
+      const paste = (e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'v';
+      if (paste || (typesText(e) && (e.key !== ' ' || e.target === document.body))) focusEnd();
+    };
+    const onPaste = (e: ClipboardEvent) => {
+      if (e.defaultPrevented || ownsKeys(e.target) || !e.clipboardData) return;
+      const pasted = Array.from(e.clipboardData.files);
+      const words = pasted.length ? '' : e.clipboardData.getData('text/plain');
+      if (!pasted.length && !words) return;
+      e.preventDefault();
+      if (pasted.length) setFiles((f) => [...f, ...named(pasted).map(attach)]);
+      else setText((now) => now + words);
+      requestAnimationFrame(focusEnd);
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('paste', onPaste);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('paste', onPaste);
+    };
+  }, [active, blocked, setFiles, focusEnd]);
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
@@ -522,7 +579,10 @@ function Composer({ name, files, setFiles, disabled, blocked, onTerminal, queue,
   };
   const send = () => {
     if (disabled || blocked || (!text.trim() && !files.length)) return;
-    if (onSend(text.trim())) setText('');
+    if (!onSend(text.trim())) return;
+    setText('');
+    // sent with the button: the focus comes back to the box (Enter never left it)
+    if (!touch) box.current?.focus();
   };
   const choose = (s: Slash) => {
     if (s.picker) {
@@ -583,8 +643,7 @@ function Composer({ name, files, setFiles, disabled, blocked, onTerminal, queue,
             const pasted = Array.from(e.clipboardData?.files ?? []);
             if (!pasted.length || blocked) return;
             e.preventDefault();
-            const at = new Date();
-            add(pasted.map((f, i) => pastedName(f, i, at)));
+            add(named(pasted));
           }}
           onKeyDown={(e) => {
             if (slash.length) {
@@ -669,7 +728,7 @@ function useElapsed(base: { ms: number; at: string } | null, since: string | nul
   return Number.isFinite(at) ? Math.max(0, now - at) : null;
 }
 
-export function ChatView({ card, feed, models, active, seenAtOpen, onTerminal, toast }: { card: Card; feed: Feed; models: string[]; active: boolean; seenAtOpen: string | null; onTerminal: () => void; toast: (text: string) => void }) {
+export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerminal, toast }: { card: Card; feed: Feed; models: string[]; active: boolean; touch: boolean; seenAtOpen: string | null; onTerminal: () => void; toast: (text: string) => void }) {
   const { events, live, phase: status, status: line, tasks, tasksNext } = feed;
   const [tasksOpen, setTasksOpen] = useState(false);
   const [drawer, setDrawer] = useState<Task | null>(null);
@@ -1173,7 +1232,7 @@ export function ChatView({ card, feed, models, active, seenAtOpen, onTerminal, t
       <div className="csr-only" role="status" aria-live="assertive">
         {screen === 'permission' ? t.permTitle : screen === 'planApproval' ? t.planTitle : screen === 'question' ? t.blockedQuestion : screen === 'menu' ? t.menuTitle : ''}
       </div>
-      <Composer name={name} files={files} setFiles={setFiles} disabled={!card.session} blocked={dialog ? (screen === 'question' || screen === 'permission' ? t.blockedQuestion : t.blockedMenu) : null} onTerminal={onTerminal} queue={working} working={working ? <WorkingLine status={line} elapsed={elapsed} onStop={() => void control('interrupt')} /> : undefined} onSend={send} onPicker={() => setStripMenu('model')} restore={restore} />
+      <Composer name={name} files={files} setFiles={setFiles} disabled={!card.session} blocked={dialog ? (screen === 'question' || screen === 'permission' ? t.blockedQuestion : t.blockedMenu) : null} onTerminal={onTerminal} queue={working} working={working ? <WorkingLine status={line} elapsed={elapsed} onStop={() => void control('interrupt')} /> : undefined} onSend={send} onPicker={() => setStripMenu('model')} restore={restore} active={active} touch={touch} />
       {drawer && <TaskDrawer cardId={card.id} task={tasks?.find((x) => x.id === drawer.id) ?? drawer} onClose={() => setDrawer(null)} onTerminal={onTerminal} subscribe={feed.onTask} watch={feed.watchTask} renderSteps={(evs) => <Steps events={evs} />} />}
       {dropping && (
         <div className="cdrop" aria-hidden="true">

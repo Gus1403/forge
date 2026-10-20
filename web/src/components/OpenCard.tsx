@@ -187,7 +187,7 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
           {hasTerminal ? (
             <>
               {c.conversation ? (
-                <Conversation card={c} terminal={terminal} seenAtOpen={seenAtOpen.current ?? null} models={agents.find((a) => a.id === c.agent)?.models ?? []} toast={toast} />
+                <Conversation card={c} terminal={terminal} touch={touch} seenAtOpen={seenAtOpen.current ?? null} models={agents.find((a) => a.id === c.agent)?.models ?? []} toast={toast} />
               ) : (
                 terminal()
               )}
