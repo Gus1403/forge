@@ -10,6 +10,7 @@ export class ClaudeNormalizer {
   push(records: unknown[], offsets?: number[]): { changed: ConversationEvent[]; evicted: string[] };
 }
 export function normalizeClaude(records: unknown[]): { events: ConversationEvent[]; model?: string; effort?: string };
+export function claudeTaskNotice(row: unknown): { id: string | null; tool: string | null; status: string | null; summary: string | null; result: string | null } | null;
 export function normalizeCodex(records: unknown[]): { events: ConversationEvent[]; model?: string; effort?: string };
 export function lastTurns(events: ConversationEvent[], turns: number): ConversationEvent[];
 export function redact(text: string): string;

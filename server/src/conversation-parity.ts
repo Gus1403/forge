@@ -6,8 +6,8 @@ import type { BoardService } from './cards.js';
 import type { Config } from './config.js';
 import { conversationFiles } from './links.js';
 import { guardedKey, guardedKeys, paneScreen, paneStep, tmux, type PaneIo } from './tmux.js';
-import { claudeRegistry } from './agents.js';
-import { normalizeClaude, clip, redact } from '../../shared/transcript.mjs';
+import { claudeRegistry, claudeRegistryStartedAt } from './agents.js';
+import { normalizeClaude, claudeTaskNotice, clip, redact } from '../../shared/transcript.mjs';
 import { parseClaudeScreen, type ClaudeScreen, type PermissionMode } from './claude-screen.js';
 
 export { parseClaudeScreen } from './claude-screen.js';
@@ -24,7 +24,7 @@ export const TASK_PAGE = 50;
 /** A task output line longer than this is redacted as far as this and the rest of it is skipped. */
 const LONG_LINE = 1024 * 1024;
 type Row = Record<string, any>;
-type Bound = { sessionId: string; path: string; home: string; pid?: number };
+type Bound = { sessionId: string; path: string; home: string; pid?: number; paneId?: string };
 type Spot = { offset: number; length: number };
 const clean = (value: unknown, limit = MAX_DETAIL) => clip(String(value ?? ''), limit, limit);
 const validId = (value: string) => /^[A-Za-z0-9_-]{1,100}$/.test(value);
@@ -98,7 +98,7 @@ async function bound(board: BoardService, id: string): Promise<Bound> {
   const files = await conversationFiles(board.config, source.home, source.pid, source.id);
   const file = files.at(-1);
   if (!file) throw new Error('conversation unavailable');
-  return { sessionId: file.id, path: file.path, home: source.home, pid: source.pid };
+  return { sessionId: file.id, path: file.path, home: source.home, pid: source.pid, paneId: board.pane(id)?.id };
 }
 async function safeFile(path: string, root: string) {
   if (!path.startsWith(root + '/')) return null;
@@ -125,7 +125,6 @@ const remember = <K, V>(map: Map<K, V>, key: K, value: V) => { map.delete(key); 
 
 type Task = { id: string; kind: 'shell' | 'monitor' | 'agent'; toolEventId: string | null; label: string; status: 'running' | 'done' | 'failed' | 'stopped' | 'unknown'; startedAt: string | null; elapsedMs: number | null; outputBytes: number | null; childId: string | null; outputFile?: string };
 type Entry = { mtimeMs: number; size: number };
-function notification(text: string) { const tag = (name: string) => new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(text)?.[1]?.trim() || null; return { id: tag('task-id'), tool: tag('tool-use-id'), status: tag('status') }; }
 
 /**
  * What the parity routes need from one transcript, kept up to date by reading only the bytes appended since the last
@@ -138,6 +137,7 @@ class TranscriptIndex {
   model: string | null = null; effort: string | null = null; queue = 0;
   tasks = new Map<string, Task>();
   calls = new Map<string, { id: string; eventId: string }>();
+  stops = new Map<string, string>();
   events = new Map<string, Spot>();
   results = new Map<string, Spot>();
   dirs = new Map<string, { mtimeMs: number; entries: Map<string, Entry> }>();
@@ -149,7 +149,7 @@ class TranscriptIndex {
   private reset(dev: number, ino: number, size: number) {
     Object.assign(this, { dev, ino, start: Math.max(0, size - TAIL), model: null, effort: null, queue: 0 });
     this.offset = this.start;
-    this.tasks.clear(); this.calls.clear(); this.events.clear(); this.results.clear();
+    this.tasks.clear(); this.calls.clear(); this.stops.clear(); this.events.clear(); this.results.clear();
   }
 
   private async read() {
@@ -207,15 +207,25 @@ class TranscriptIndex {
       for (const { part, eventId } of toolsIn(row)) {
         if (!eventId) continue;
         remember(this.events, eventId, spot);
+        if (part.name === 'TaskStop' || part.name === 'KillShell') {
+          const target = taskIdFrom(part.input?.task_id || part.input?.shell_id);
+          const stopId = taskIdFrom(part.id);
+          if (target && stopId) remember(this.stops, stopId, target);
+          continue;
+        }
         if (!['Bash', 'Monitor', 'Agent', 'Task'].includes(part.name)) continue;
         const id = taskIdFrom(part.id); if (!id) continue;
         remember(this.calls, id, { id, eventId });
         if (part.name === 'Agent' || part.name === 'Task' || part.input?.run_in_background) this.tasks.set(id, { id, kind: part.name === 'Agent' || part.name === 'Task' ? 'agent' : part.name === 'Monitor' ? 'monitor' : 'shell', toolEventId: eventId, label: clean(part.input?.description || part.name, 140), status: 'running', startedAt: row.timestamp || null, elapsedMs: null, outputBytes: null, childId: null });
       }
     }
-    if (row.type !== 'user') return;
-    for (const part of Array.isArray(row.message?.content) ? row.message.content : []) if (part?.type === 'tool_result') {
+    if (row.type === 'user') for (const part of Array.isArray(row.message?.content) ? row.message.content : []) if (part?.type === 'tool_result') {
       if (typeof part.tool_use_id === 'string') remember(this.results, part.tool_use_id, spot);
+      const stopped = this.stops.get(part.tool_use_id);
+      if (stopped && !part.is_error) {
+        const target = this.tasks.get(stopped);
+        if (target) target.status = 'stopped';
+      }
       const call = this.calls.get(part.tool_use_id); if (!call) continue;
       const result = row.toolUseResult || {};
       const bg = taskIdFrom(result.backgroundTaskId || result.agentId);
@@ -226,9 +236,8 @@ class TranscriptIndex {
       if (item && typeof result.outputFile === 'string') item.outputFile = result.outputFile;
       if (item && (part.is_error || result.status === 'completed' || result.status === 'failed' || result.status === 'killed')) item.status = part.is_error || result.status === 'failed' ? 'failed' : result.status === 'killed' ? 'stopped' : 'done';
     }
-    const content = typeof row.message?.content === 'string' ? row.message.content : '';
-    if (content.startsWith('<task-notification>')) {
-      const notice = notification(content);
+    const notice = claudeTaskNotice(row);
+    if (notice) {
       const item = this.tasks.get(notice.id || '') || [...this.tasks.values()].find(task => task.toolEventId === this.calls.get(notice.tool || '')?.eventId);
       if (item) item.status = notice.status === 'completed' ? 'done' : notice.status === 'failed' ? 'failed' : notice.status === 'killed' || notice.status === 'stopped' ? 'stopped' : item.status;
     }
@@ -318,13 +327,16 @@ async function indexed(path: string) {
 /** Every task of the session, the transcript's first; finished ones newest first. */
 async function inventory(file: Bound) {
   const index = await indexed(file.path);
+  const processStart = file.pid && file.paneId ? await claudeRegistryStartedAt(file.home, file.pid, file.paneId) : null;
   const shells = await index.entries(taskRoot(file));
   const agents = await index.entries(childRoot(file));
   const fileOf = (task: Task) => task.kind === 'agent' ? agents.get(`agent-${task.childId || task.id}.jsonl`) : shells.get(`${task.id}.output`) || (task.outputFile && dirname(task.outputFile) === taskRoot(file) ? shells.get(basename(task.outputFile)) : undefined);
   const all: (Task & { recency: number })[] = [];
   for (const task of index.tasks.values()) {
     const entry = fileOf(task);
-    all.push({ ...task, status: task.status === 'running' && !entry ? 'unknown' : task.status, outputBytes: entry ? entry.size : null, recency: Date.parse(task.startedAt || '') || entry?.mtimeMs || 0 });
+    const taskStart = Date.parse(task.startedAt || '');
+    const live = !!entry && processStart !== null && Number.isFinite(taskStart) && taskStart >= processStart;
+    all.push({ ...task, status: task.status === 'running' && !live ? 'unknown' : task.status, outputBytes: entry ? entry.size : null, recency: taskStart || entry?.mtimeMs || 0 });
   }
   for (const [entries, pattern, kind] of [[shells, /^([A-Za-z0-9_-]{1,100})\.output$/, 'shell'], [agents, /^agent-([A-Za-z0-9_-]{1,100})\.jsonl$/, 'agent']] as const) {
     for (const [name, entry] of entries) {

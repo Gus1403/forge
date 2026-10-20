@@ -63,7 +63,7 @@ export async function procStart(pid: number): Promise<string | null> {
     return raw.slice(raw.lastIndexOf(')') + 2).split(' ')[19] || null;
   } catch { return null; }
 }
-export async function claudeRegistry(home: string, pid: number, pane: { session?: string; id?: string }): Promise<AgentState> {
+async function validatedClaudeRegistry(home: string, pid: number, pane: { session?: string; id?: string }) {
   try {
     const raw = await readFile(join(home, 'sessions', `${pid}.json`), 'utf8');
     if (raw.length > 65536) return null;
@@ -71,9 +71,19 @@ export async function claudeRegistry(home: string, pid: number, pane: { session?
     if (Number(entry.pid) !== pid || String(entry.procStart) !== await procStart(pid)) return null;
     // The pane id (%N) is unique on the tmux server; a session can be renamed after the agent started, so its name is not checked.
     if (pane.id && !String(entry.tmux || '').endsWith(`.${pane.id}`)) return null;
-    const status = String(entry.status || '').toLowerCase();
-    return status === 'busy' ? 'busy' : status === 'waiting' ? 'waiting' : status === 'idle' || status === 'shell' ? 'idle' : null;
+    return entry;
   } catch { return null; }
+}
+export async function claudeRegistry(home: string, pid: number, pane: { session?: string; id?: string }): Promise<AgentState> {
+  const entry = await validatedClaudeRegistry(home, pid, pane);
+  const status = String(entry?.status || '').toLowerCase();
+  return status === 'busy' ? 'busy' : status === 'waiting' ? 'waiting' : status === 'idle' || status === 'shell' ? 'idle' : null;
+}
+/** Wall-clock start of this verified Claude process, or null when identity is not proven. */
+export async function claudeRegistryStartedAt(home: string, pid: number, paneId: string): Promise<number | null> {
+  const entry = await validatedClaudeRegistry(home, pid, { id: paneId });
+  const startedAt = Number(entry?.startedAt);
+  return Number.isSafeInteger(startedAt) && startedAt > 0 ? startedAt : null;
 }
 export async function detectAgents(config: Config, paneRoots: { pid: number; command: string; session?: string; id?: string }[], all: Process[]): Promise<Map<number, Detected>> {
   const children = new Map<number, Process[]>();

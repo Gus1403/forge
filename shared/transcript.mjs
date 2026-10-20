@@ -235,6 +235,22 @@ function resultText(content) {
 }
 
 const TAG = (name, s) => new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(s)?.[1]?.trim();
+/** Claude writes task notices in user text/blocks and queued-command attachments. */
+export function claudeTaskNotice(row) {
+  const content = row?.type === 'attachment' && row.attachment?.type === 'queued_command' ? row.attachment.prompt
+    : row?.type === 'user' ? row.message?.content : null;
+  return taskNotice(content);
+}
+function taskNotice(content) {
+  const raw = resultText(content);
+  const start = raw.indexOf('<task-notification>');
+  if (start < 0) return null;
+  const end = raw.indexOf('</task-notification>', start);
+  if (end < 0) return null;
+  const text = raw.slice(start, end + '</task-notification>'.length);
+  return { id: TAG('task-id', text) ?? null, tool: TAG('tool-use-id', text) ?? null,
+    status: TAG('status', text) ?? null, summary: TAG('summary', text) ?? null, result: TAG('result', text) ?? null };
+}
 const CMUX_DROP = /\/tmp\/cmux-drop-[0-9a-f-]+\.(?:png|jpe?g|gif|webp)/gi;
 const IMAGE_REF = /\[Image #\d+\]/g;
 
@@ -459,11 +475,9 @@ export class ClaudeNormalizer {
   /** What a human record (or a queued command) contributes. True when it produced a human `user` event. */
   human(content, at, id, add, touch) {
     const raw = typeof content === 'string' ? content : resultText(content);
-    if (raw.startsWith('<task-notification>')) {
-      const toolId = TAG('tool-use-id', raw);
-      const status = TAG('status', raw);
-      const summary = TAG('summary', raw);
-      const result = TAG('result', raw);
+    const notice = taskNotice(content);
+    if (notice) {
+      const { tool: toolId, status, summary, result } = notice;
       const ev = toolId ? this.byTool.get(toolId) : undefined;
       if (ev?.k === 'agent') {
         ev.status = status === 'completed' ? 'done' : status === 'failed' || status === 'killed' ? 'failed' : ev.status;
