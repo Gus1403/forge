@@ -502,6 +502,31 @@ const named = (list: File[]) => {
   return list.map((f, i) => pastedName(f, i, at));
 };
 
+/** What is written and not sent, per card, for this browser session: in memory, and in sessionStorage so a reload keeps
+ * it too (a private window or blocked site data keeps it in memory only). A send clears it. */
+const drafts = new Map<string, string>();
+const draftKey = (cardId: string) => `forja.draft.${cardId}`;
+const draft = {
+  get: (cardId: string): string => {
+    const now = drafts.get(cardId);
+    if (now !== undefined) return now;
+    try {
+      return sessionStorage.getItem(draftKey(cardId)) ?? '';
+    } catch {
+      return '';
+    }
+  },
+  set: (cardId: string, text: string) => {
+    drafts.set(cardId, text);
+    try {
+      if (text) sessionStorage.setItem(draftKey(cardId), text);
+      else sessionStorage.removeItem(draftKey(cardId));
+    } catch {
+      /* kept in memory only */
+    }
+  },
+};
+
 /** Where the keys belong to what has the focus: a text field (the terminal's included), a menu or a dialog. */
 const ownsKeys = (el: EventTarget | null) => el instanceof Element && !!el.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), .xterm, [role="dialog"], [role="menu"], [role="listbox"], [aria-modal="true"]');
 // Option on a Mac and AltGr elsewhere type characters (accents, @), they are not shortcuts
@@ -514,8 +539,9 @@ function typesText(e: KeyboardEvent): boolean {
   return [...e.key].length === 1 || e.key === 'Dead';
 }
 
-function Composer({ name, files, setFiles, disabled, blocked, onTerminal, queue, working, onSend, onPicker, restore, active, touch }: { active: boolean; touch: boolean; name: string; files: Attachment[]; setFiles: (fn: (f: Attachment[]) => Attachment[]) => void; disabled: boolean; blocked: string | null; onTerminal: () => void; queue: boolean; working?: React.ReactNode; onSend: (text: string) => boolean; onPicker: () => void; restore: { text: string; seq: number } | null }) {
-  const [text, setText] = useState('');
+function Composer({ cardId, name, files, setFiles, disabled, blocked, onTerminal, queue, working, onSend, onPicker, restore, active, touch }: { cardId: string; active: boolean; touch: boolean; name: string; files: Attachment[]; setFiles: (fn: (f: Attachment[]) => Attachment[]) => void; disabled: boolean; blocked: string | null; onTerminal: () => void; queue: boolean; working?: React.ReactNode; onSend: (text: string) => boolean; onPicker: () => void; restore: { text: string; seq: number } | null }) {
+  const [text, setText] = useState(() => draft.get(cardId));
+  useEffect(() => draft.set(cardId, text), [cardId, text]);
   // a send that failed gives its text back (ahead of anything typed since)
   useEffect(() => {
     if (restore) setText((now) => (now.trim() ? `${restore.text}\n${now}` : restore.text));
@@ -662,6 +688,12 @@ function Composer({ name, files, setFiles, disabled, blocked, onTerminal, queue,
                 setSlashOff(true);
                 return;
               }
+            }
+            // like Slack: Esc with something written leaves the box and keeps it; the next Esc closes the card
+            if (e.key === 'Escape' && text.trim() && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              e.currentTarget.blur();
+              return;
             }
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
@@ -1232,7 +1264,7 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
       <div className="csr-only" role="status" aria-live="assertive">
         {screen === 'permission' ? t.permTitle : screen === 'planApproval' ? t.planTitle : screen === 'question' ? t.blockedQuestion : screen === 'menu' ? t.menuTitle : ''}
       </div>
-      <Composer name={name} files={files} setFiles={setFiles} disabled={!card.session} blocked={dialog ? (screen === 'question' || screen === 'permission' ? t.blockedQuestion : t.blockedMenu) : null} onTerminal={onTerminal} queue={working} working={working ? <WorkingLine status={line} elapsed={elapsed} onStop={() => void control('interrupt')} /> : undefined} onSend={send} onPicker={() => setStripMenu('model')} restore={restore} active={active} touch={touch} />
+      <Composer cardId={card.id} name={name} files={files} setFiles={setFiles} disabled={!card.session} blocked={dialog ? (screen === 'question' || screen === 'permission' ? t.blockedQuestion : t.blockedMenu) : null} onTerminal={onTerminal} queue={working} working={working ? <WorkingLine status={line} elapsed={elapsed} onStop={() => void control('interrupt')} /> : undefined} onSend={send} onPicker={() => setStripMenu('model')} restore={restore} active={active} touch={touch} />
       {drawer && <TaskDrawer cardId={card.id} task={tasks?.find((x) => x.id === drawer.id) ?? drawer} onClose={() => setDrawer(null)} onTerminal={onTerminal} subscribe={feed.onTask} watch={feed.watchTask} renderSteps={(evs) => <Steps events={evs} />} />}
       {dropping && (
         <div className="cdrop" aria-hidden="true">
