@@ -216,7 +216,8 @@ class TranscriptIndex {
         if (!['Bash', 'Monitor', 'Agent', 'Task'].includes(part.name)) continue;
         const id = taskIdFrom(part.id); if (!id) continue;
         remember(this.calls, id, { id, eventId });
-        if (part.name === 'Agent' || part.name === 'Task' || part.input?.run_in_background) this.tasks.set(id, { id, kind: part.name === 'Agent' || part.name === 'Task' ? 'agent' : part.name === 'Monitor' ? 'monitor' : 'shell', toolEventId: eventId, label: clean(part.input?.description || part.name, 140), status: 'running', startedAt: row.timestamp || null, elapsedMs: null, outputBytes: null, childId: null });
+        // a Monitor always runs in the background (its input has no run_in_background flag)
+        if (part.name === 'Agent' || part.name === 'Task' || part.name === 'Monitor' || part.input?.run_in_background) this.tasks.set(id, { id, kind: part.name === 'Agent' || part.name === 'Task' ? 'agent' : part.name === 'Monitor' ? 'monitor' : 'shell', toolEventId: eventId, label: clean(part.input?.description || part.name, 140), status: 'running', startedAt: row.timestamp || null, elapsedMs: null, outputBytes: null, childId: null });
       }
     }
     if (row.type === 'user') for (const part of Array.isArray(row.message?.content) ? row.message.content : []) if (part?.type === 'tool_result') {
@@ -228,7 +229,7 @@ class TranscriptIndex {
       }
       const call = this.calls.get(part.tool_use_id); if (!call) continue;
       const result = row.toolUseResult || {};
-      const bg = taskIdFrom(result.backgroundTaskId || result.agentId);
+      const bg = taskIdFrom(result.backgroundTaskId || result.agentId || result.taskId); // Monitor results carry taskId
       let task = this.tasks.get(call.id);
       if (bg && !task) { task = { id: bg, kind: 'shell', toolEventId: call.eventId, label: 'Bash', status: 'running', startedAt: row.timestamp || null, elapsedMs: null, outputBytes: null, childId: null }; this.tasks.set(bg, task); }
       if (bg && task) { this.tasks.delete(call.id); task.id = bg; task.childId = task.kind === 'agent' ? bg : null; this.tasks.set(bg, task); }

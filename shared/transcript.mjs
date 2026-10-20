@@ -235,16 +235,18 @@ function resultText(content) {
 }
 
 const TAG = (name, s) => new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(s)?.[1]?.trim();
-/** Claude writes task notices in user text/blocks and queued-command attachments. */
+/** Claude writes task notices as a user row or a queued-command attachment whose text STARTS with the tag (measured
+ *  2026-10-21: 297k user strings, 91k attachments with commandMode 'task-notification', none elsewhere). Text that only
+ *  quotes a notice (a relayed customer message, a paste) is a human message, never a notice. */
 export function claudeTaskNotice(row) {
-  const content = row?.type === 'attachment' && row.attachment?.type === 'queued_command' ? row.attachment.prompt
+  const content = row?.type === 'attachment' && row.attachment?.type === 'queued_command' ? (row.attachment.commandMode === 'task-notification' ? row.attachment.prompt : null)
     : row?.type === 'user' ? row.message?.content : null;
   return taskNotice(content);
 }
 function taskNotice(content) {
-  const raw = resultText(content);
-  const start = raw.indexOf('<task-notification>');
-  if (start < 0) return null;
+  const raw = resultText(content).trimStart();
+  if (!raw.startsWith('<task-notification>')) return null;
+  const start = 0;
   const end = raw.indexOf('</task-notification>', start);
   if (end < 0) return null;
   const text = raw.slice(start, end + '</task-notification>'.length);
