@@ -18,9 +18,11 @@ interface Props {
   /** The models the "Modelo" picker offers (the agent's list in /api/options). */
   models: string[];
   toast: (text: string) => void;
+  /** A touch screen: opening the card does not put the focus in the composer (it would pop the keyboard). */
+  touch: boolean;
 }
 
-export default function Conversation({ card, terminal, seenAtOpen, models, toast }: Props) {
+export default function Conversation({ card, terminal, seenAtOpen, models, toast, touch }: Props) {
   const [tab, setTab] = useState<'chat' | 'term'>('chat');
   const feed = useConversationFeed(card.id);
   const wrap = useRef<HTMLDivElement>(null);
@@ -55,7 +57,7 @@ export default function Conversation({ card, terminal, seenAtOpen, models, toast
         </button>
       </div>
       <div className="chatpane" hidden={tab !== 'chat'}>
-        <ChatView card={card} feed={feed} models={models} active={tab === 'chat'} seenAtOpen={seenAtOpen} onTerminal={() => setTab('term')} toast={toast} />
+        <ChatView card={card} feed={feed} models={models} active={tab === 'chat'} touch={touch} seenAtOpen={seenAtOpen} onTerminal={() => setTab('term')} toast={toast} />
       </div>
       {tab === 'term' && terminal()}
     </div>
