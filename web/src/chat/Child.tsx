@@ -61,22 +61,22 @@ export function ChildDrawer({ cardId, task, prompt, onClose, onTerminal, subscri
   const prevHeight = useRef<number | null>(null);
   const ready = useRef(false);
 
+  /** Ids already shown: a step that is not among them, arriving while the owner reads further up, is unseen. */
+  const known = useRef(new Set<string>());
   /** One page or pushed frame into what is shown: events by id, the newest prompt, result and status. */
   const apply = useCallback((page: TaskChunk) => {
-    setD((s) => {
-      const incoming = page.events ?? [];
-      const have = new Set(s.events.map((e) => e.id));
-      const added = ready.current ? incoming.filter((e) => !have.has(e.id)).map((e) => e.id) : [];
-      if (added.length && !follow.current) setUnseen((u) => [...u, ...added.filter((id) => !u.includes(id))]);
-      return {
-        events: upsert(s.events, incoming),
-        header: page.header ?? s.header,
-        result: page.result !== undefined ? page.result : s.result,
-        status: page.status ?? s.status,
-        hasMore: s.hasMore,
-        phase: 'ready',
-      };
-    });
+    const incoming = page.events ?? [];
+    const added = incoming.filter((e) => !known.current.has(e.id)).map((e) => e.id);
+    for (const id of added) known.current.add(id);
+    if (ready.current && added.length && !follow.current) setUnseen((u) => [...u, ...added]);
+    setD((s) => ({
+      events: upsert(s.events, incoming),
+      header: page.header ?? s.header,
+      result: page.result !== undefined ? page.result : s.result,
+      status: page.status ?? s.status,
+      hasMore: s.hasMore,
+      phase: 'ready',
+    }));
   }, []);
 
   useEffect(() => {
@@ -157,6 +157,7 @@ export function ChildDrawer({ cardId, task, prompt, onClose, onTerminal, subscri
       setD((s) => {
         const have = new Set(s.events.map((e) => e.id));
         const older = (page.events ?? []).filter((e) => !have.has(e.id));
+        for (const e of older) known.current.add(e.id);
         return { ...s, events: older.length ? [...older, ...s.events] : s.events, hasMore: !!page.hasMore && !!page.before };
       });
     } catch {
