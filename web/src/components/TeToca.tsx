@@ -507,6 +507,9 @@ export function PagePreview({ q, page, subject, acts, phone }: PageProps) {
 const SANDBOX = 'allow-scripts allow-forms allow-popups allow-modals allow-downloads';
 /** Per question: settles once its frame has no draft in flight or waiting ("Enviar respuestas" reads after it). */
 const draftsSettled = new Map<string, Promise<void>>();
+/** Per question: edits the page reported (`forja-page-edit`) and how many of them the newest draft already carries. */
+const draftEdits = new Map<string, { edits: number; drafted: number; wake?: () => void }>();
+const editsOf = (id: string) => draftEdits.get(id) ?? draftEdits.set(id, { edits: 0, drafted: 0 }).get(id)!;
 
 /**
  * A stored page in a sandboxed frame (opaque origin, never allow-same-origin): it cannot read the board or call its API.
@@ -545,10 +548,15 @@ export function PageFrame({ q, url, title, acts, onStatus }: { q: Question; url:
       const own = ref.current?.contentWindow;
       if (!own || e.source !== own) return;
       const data = e.data as { type?: unknown; text?: unknown } | null;
+      if (data?.type === 'forja-page-edit') return void editsOf(latest.current.q.id).edits++;
       if (!data || typeof data !== 'object' || (data.type !== 'forja-page-answer' && data.type !== 'forja-page-draft')) return;
       const source = e.source as Window;
       const text = typeof data.text === 'string' ? data.text.trim() : '';
       if (data.type === 'forja-page-draft') {
+        // this draft is the whole page as of now: it carries every edit reported before it
+        const edits = editsOf(latest.current.q.id);
+        edits.drafted = edits.edits;
+        edits.wake?.();
         const refuse = (error: string) => source.postMessage({ type: 'forja-page-drafted', ok: false, error }, '*');
         if (!text) return refuse(m.pageAnswerEmpty);
         if (text.length > PAGE_TEXT_MAX) return refuse(m.pageAnswerLong);
@@ -582,6 +590,10 @@ export function PageFrame({ q, url, title, acts, onStatus }: { q: Question; url:
 function SendSaved({ q, acts, busy, onStatus }: { q: Question; acts: Acts; busy: boolean; onStatus: (status: 'sending' | 'ok' | 'failed' | null) => void }) {
   const send = async () => {
     onStatus('sending');
+    // an edit the page has not autosaved yet (it waits ~3 s after a change) first, 5 s at most
+    const edits = editsOf(q.id);
+    if (edits.drafted < edits.edits) await new Promise<void>((resolve) => { const timer = window.setTimeout(resolve, 5000); edits.wake = () => { if (edits.drafted >= edits.edits) { window.clearTimeout(timer); resolve(); } }; });
+    edits.wake = undefined;
     // the last autosave first (a draft that never answers holds the answer back 10 s at most)
     await Promise.race([draftsSettled.get(q.id), new Promise((resolve) => window.setTimeout(resolve, 10000))]);
     const text = await acts.saved(q);

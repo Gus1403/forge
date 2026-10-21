@@ -73,7 +73,7 @@ export function BoardView({ hidden, state, cards, waiting, board, inbox, phone, 
         const at = here.findIndex((c) => c.id === id);
         if ((here[at + 1]?.id ?? null) === over.before) return;
       }
-      if (to === 'archived' && card.kind === 'session' && card.turn === 'working' && !dropRefusal(card, board, to)) return setConfirmEnd({ card, before: over.before });
+      if (to === 'archived' && card.kind === 'session' && card.workActive && !dropRefusal(card, board, to)) return setConfirmEnd({ card, before: over.before });
       void moveCard(card, board, to, over.before, toast);
     },
     [onBoard, groups, board, toast],

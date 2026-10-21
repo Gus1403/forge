@@ -68,7 +68,10 @@ function refused(err: unknown, toast: Toast) {
   toast(no ? m.dropNo[no] : m.actionFailed);
 }
 
-async function run(id: string, place: Pending | null, call: () => Promise<unknown>, toast: Toast, done?: string): Promise<boolean> {
+const isWorking = (err: unknown) => err instanceof ApiError && err.status === 409 && err.reason === 'working';
+
+/** `quiet`: a refusal the caller answers itself (no toast). */
+async function run(id: string, place: Pending | null, call: () => Promise<unknown>, toast: Toast, done?: string, quiet?: (err: unknown) => boolean): Promise<boolean> {
   if (place) {
     pending.set(id, place);
     bump();
@@ -84,7 +87,7 @@ async function run(id: string, place: Pending | null, call: () => Promise<unknow
       pending.delete(id);
       bump();
     }
-    refused(err, toast);
+    if (!quiet?.(err)) refused(err, toast);
     return false;
   }
 }
@@ -103,7 +106,7 @@ async function endCall(c: Card, force: boolean) {
  * Drops a card in a column (group), before another card of it (null = last). The same column reorders; another one
  * does that column's action. Refused moves only say why. `force`: the owner confirmed closing a working session.
  */
-export function moveCard(c: Card, board: Board, to: Group, before: string | null, toast: Toast, force = false): Promise<boolean> {
+export function moveCard(c: Card, board: Board, to: Group, before: string | null, toast: Toast, force = false, done?: () => void): Promise<boolean> {
   const no = dropRefusal(c, board, to);
   if (no) {
     toast(m.dropNo[no]);
@@ -112,13 +115,16 @@ export function moveCard(c: Card, board: Board, to: Group, before: string | null
   const place = { board: board.id, group: to, before: before === c.id ? null : before };
   if (to === groupOfCard(c, board)) return run(c.id, place, () => api.order(c.id, place.before), toast);
   if (to === 'archived' && c.kind === 'session' && force) return run(c.id, place, () => endCall(c, true), toast, m.ended);
-  return run(c.id, place, () => api.move(c, to as 'rest' | 'archived' | 'working', place.before), toast);
+  // a session that started working meanwhile: the server refuses, the board asks the working question
+  const working = (err: unknown) => to === 'archived' && isWorking(err) && (askWorking({ card: c, action: 'end', board, before: place.before, done }), true);
+  return run(c.id, place, () => api.move(c, to as 'rest' | 'archived' | 'working', place.before), toast, undefined, working);
 }
 
-/** Cerrar from the ⋯ menu. */
-export function endCard(c: Card, board: Board | undefined, toast: Toast, force = false): Promise<boolean> {
+/** Cerrar from the ⋯ menu. A session that started working meanwhile asks the working question (`done` after it). */
+export function endCard(c: Card, board: Board | undefined, toast: Toast, force = false, done?: () => void): Promise<boolean> {
   const place = board?.groups?.includes('archived') ? { board: board.id, group: 'archived' as Group, before: null } : null;
-  return run(c.id, place, () => endCall(c, force), toast, m.ended);
+  const working = (err: unknown) => !force && isWorking(err) && (askWorking({ card: c, action: 'end', board, done }), true);
+  return run(c.id, place, () => endCall(c, force), toast, m.ended, working);
 }
 
 /**
@@ -137,25 +143,29 @@ export async function deleteCard(c: Card, toast: Toast, force = false): Promise<
   } catch (err) {
     gone.delete(c.id);
     bump();
-    if (!force && err instanceof ApiError && err.status === 409 && err.reason === 'working') return 'working';
+    if (!force && isWorking(err)) return 'working';
     refused(err, toast);
     return false;
   }
 }
 
 /**
- * Borrar of a session that works asks its own question (it stops the session). The board asks it once, from App
- * (WorkingDelete), so it is still asked when the card's tile left the board optimistically and came back on 409.
+ * Borrar or Cerrar of a session that works asks its own question (it stops the session). The board asks it once, from
+ * App (WorkingConfirm), so it is still asked when the card's tile left the board optimistically and came back on 409.
  */
 export interface WorkingAsk {
   card: Card;
+  action: 'delete' | 'end';
+  /** Cerrar: the board it is archived on, and where in Archivadas when it was dropped there. */
+  board?: Board;
+  before?: string | null;
   /** After the card was removed (the open card goes on to the next one). */
   done?: () => void;
   /** Where the focus goes back on Cancelar. */
   back?: HTMLElement | null;
 }
 let workingAsk: WorkingAsk | null = null;
-export function askDeleteWorking(ask: WorkingAsk | null) {
+export function askWorking(ask: WorkingAsk | null) {
   workingAsk = ask;
   bump();
 }
