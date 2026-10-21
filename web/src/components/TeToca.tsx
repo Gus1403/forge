@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowUp, Check, ChevronDown, ExternalLink, FileText, FileX2, Maximize2, Minimize2, Square, X } from 'lucide-react';
 import { api, ApiError, linkHref } from '../api';
+import { writeClipboard } from '../clipboard';
 import { cx, framable, pageName, relative, whyText } from '../format';
 import { m } from '../messages';
 import { hide, href, isHiddenQuestion, useHiddenVersion, useNow } from '../store';
@@ -510,6 +511,10 @@ export function PagePreview({ q, page, subject, acts, phone }: PageProps) {
 }
 
 const SANDBOX = 'allow-scripts allow-forms allow-popups allow-modals allow-downloads';
+/** The page's own navigator.clipboard.writeText: `*` because a sandboxed frame's origin is opaque and matches no named one. */
+const PAGE_ALLOW = 'clipboard-write *';
+/** The longest text a page may ask the board to copy. */
+const PAGE_COPY_MAX = 200000;
 /** Per question: settles once its frame has no draft in flight or waiting ("Enviar respuestas" reads after it). */
 const draftsSettled = new Map<string, Promise<void>>();
 /** Per question: its page frame (to ask it to save now) and whether its newest draft failed to save. */
@@ -542,6 +547,8 @@ function flushPage(id: string): Promise<void> {
  * posts the answer itself and tells the page `{type: 'forja-page-answered', ok, error?}` (docs/ref-api.md §4).
  * A migrated walk page also autosaves `{type: 'forja-page-draft', text}`: the board stores it as a draft and tells it
  * `{type: 'forja-page-drafted', ok, error?}`; the question stays open (its answer is the board's "Enviar respuestas").
+ * Copying: the server puts a copy script in every page (server/src/page-copy.mjs); when the page's own clipboard call and
+ * execCommand both fail it posts `{type: 'forja-page-copy', text, id}` and the board answers `{type: 'forja-page-copied', ok, id}`.
  */
 export function PageFrame({ q, url, title, acts, onStatus }: { q: Question; url: string; title: string; acts: Acts; onStatus?: (status: 'sending' | 'ok' | 'failed') => void }) {
   const ref = useRef<HTMLIFrameElement>(null);
@@ -573,9 +580,16 @@ export function PageFrame({ q, url, title, acts, onStatus }: { q: Question; url:
     const onMessage = async (e: MessageEvent) => {
       const own = ref.current?.contentWindow;
       if (!own || e.source !== own) return;
-      const data = e.data as { type?: unknown; text?: unknown } | null;
-      if (!data || typeof data !== 'object' || (data.type !== 'forja-page-answer' && data.type !== 'forja-page-draft')) return;
+      const data = e.data as { type?: unknown; text?: unknown; id?: unknown } | null;
+      if (!data || typeof data !== 'object' || (data.type !== 'forja-page-answer' && data.type !== 'forja-page-draft' && data.type !== 'forja-page-copy')) return;
       const source = e.source as Window;
+      if (data.type === 'forja-page-copy') {
+        // the page's own clipboard call failed (its copy script asks the board): the board copies the text as it is
+        const id = typeof data.id === 'string' ? data.id : null;
+        const copied = (ok: boolean) => source.postMessage({ type: 'forja-page-copied', ok, id }, '*');
+        if (typeof data.text !== 'string' || !data.text || data.text.length > PAGE_COPY_MAX) return copied(false);
+        return void writeClipboard(data.text).then(copied);
+      }
       const text = typeof data.text === 'string' ? data.text.trim() : '';
       if (data.type === 'forja-page-draft') {
         const refuse = (error: string) => source.postMessage({ type: 'forja-page-drafted', ok: false, error }, '*');
@@ -607,7 +621,7 @@ export function PageFrame({ q, url, title, acts, onStatus }: { q: Question; url:
       if (own && pageFrames.get(id) === own) pageFrames.delete(id);
     };
   }, []);
-  return <iframe ref={ref} className="pgf" src={url} title={title} sandbox={SANDBOX} />;
+  return <iframe ref={ref} className="pgf" src={url} title={title} sandbox={SANDBOX} allow={PAGE_ALLOW} />;
 }
 
 /**

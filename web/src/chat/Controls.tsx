@@ -80,8 +80,9 @@ export function StatusStrip({ status, fallback, models, tasks, tasksOpen, onTask
   const [own, setOwn] = useState<'model' | 'mode' | null>(null);
   const menu = onMenu ? (shown ?? null) : own;
   const setMenu = onMenu ?? setOwn;
-  const model = status?.model?.actual || status?.model?.configured || fallback.model;
-  const configured = status?.model?.configured;
+  // the model the next turn uses (the status line's); the last response's own model is only a hint when it differs
+  const model = status?.model?.configured || status?.model?.actual || fallback.model;
+  const actual = status?.model?.actual;
   const ctx = pctOf(status?.context?.usedPercent ?? fallback.contextPct);
   const five = pctOf(status?.usage?.fiveHourPercent);
   const seven = pctOf(status?.usage?.sevenDayPercent);
@@ -93,12 +94,13 @@ export function StatusStrip({ status, fallback, models, tasks, tasksOpen, onTask
   const same = (id: string, other: string | null | undefined) => !!other && modelName(id) === modelName(other);
   const choices = [...models];
   if (model && !choices.some((id) => same(id, model))) choices.push(model);
+  const lastUsed = actual && model && !same(actual, model) ? t.modelLastUsed(modelName(actual)) : null;
   return (
     <div className="cstrip" role="group" aria-label={t.stripLabel}>
       {panel}
       <div className="csl">
         <span className="cchip-w">
-          <button className="cchip" aria-haspopup="menu" aria-expanded={menu === 'model'} data-slot="model" onClick={() => setMenu(menu === 'model' ? null : 'model')} title={configured && configured !== model ? t.modelFallback(modelName(configured)) : t.changeModel}>
+          <button className="cchip" aria-haspopup="menu" aria-expanded={menu === 'model'} data-slot="model" onClick={() => setMenu(menu === 'model' ? null : 'model')} title={lastUsed ? `${t.changeModel}. ${lastUsed}` : t.changeModel}>
             <span className="v">{modelName(model) || t.unknown}</span>
             {status?.effort && <span className="e">· {effortName(status.effort)}</span>}
             <ChevronDown size={13} aria-hidden="true" />
@@ -106,6 +108,7 @@ export function StatusStrip({ status, fallback, models, tasks, tasksOpen, onTask
           {menu === 'model' && (
             <Popover label={t.changeModel} onClose={close}>
               <div className="cph2">{t.model}</div>
+              {lastUsed && <div className="cpnote">{lastUsed}</div>}
               {choices.map((id) => (
                 <button key={id} role="menuitemradio" aria-checked={same(id, model)} onClick={() => (close(), onControl('model', id))}>
                   <span>{modelName(id)}</span>

@@ -357,7 +357,7 @@ export const m = {
     unknown: 'Modelo',
     model: 'Modelo',
     changeModel: 'Cambiar modelo y esfuerzo',
-    modelFallback: (configured: string) => `Elegido: ${configured}; este mensaje usó otro (respaldo)`,
+    modelLastUsed: (model: string) => `La última respuesta usó ${model}`,
     effortLabel: 'Esfuerzo',
     effort: { low: 'Bajo', medium: 'Medio', high: 'Alto', xhigh: 'Muy alto', max: 'Máximo' } as Record<string, string>,
     contextTokens: (used: string, size: string) => `Contexto: ${used} de ${size} tokens`,

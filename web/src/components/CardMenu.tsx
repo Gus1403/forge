@@ -5,6 +5,10 @@ import { m } from '../messages';
 import type { Board, Card, Group } from '../types';
 import { askWorking, deleteCard, endCard, moveCard, reopenCard, useWorkingAsk } from './actions';
 
+/** The menu keeps this far from the screen's edges, and this far from its button. */
+const EDGE = 8;
+const GAP = 4;
+
 interface Props {
   card: Card;
   board: Board | undefined;
@@ -25,7 +29,7 @@ export function CardMenu({ card: c, board, first, toast, upsert, onDone, classNa
   const [open, setOpen] = useState(false);
   const [sub, setSub] = useState(false);
   const [confirm, setConfirm] = useState<'end' | 'delete' | null>(null);
-  const [at, setAt] = useState<{ top: number; right: number } | null>(null);
+  const [at, setAt] = useState<{ top: number; right: number; maxHeight: number } | null>(null);
   const btn = useRef<HTMLButtonElement>(null);
   const pop = useRef<HTMLDivElement>(null);
   // the name on the tile
@@ -38,12 +42,23 @@ export function CardMenu({ card: c, board, first, toast, upsert, onDone, classNa
   const canReopen = archived && c.kind === 'session';
   const targets = board ? board.columns.map((label, i) => ({ label, group: groups[i] })).filter((t) => t.group && t.group !== group) : [];
 
-  // The menu sits on top of everything (a column scrolls and would cut it): fixed, under its button.
+  // The menu sits on top of everything (a column scrolls and would cut it): fixed, under its button, or above it when
+  // there is more room there; always inside the screen with 8 px to spare, and scrolling when taller than the screen.
   const placeMenu = () => {
     const r = btn.current?.getBoundingClientRect();
     if (!r) return false;
-    setAt({ top: r.bottom + 4, right: Math.max(8, window.innerWidth - r.right) });
-    return r.bottom > 0 && r.top < window.innerHeight;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const el = pop.current;
+    const maxHeight = vh - 2 * EDGE;
+    // its whole height (content and border), even while a smaller max-height cuts it
+    const h = Math.min(maxHeight, el ? el.scrollHeight + el.offsetHeight - el.clientHeight : 0);
+    const w = el?.offsetWidth ?? 0;
+    const below = vh - EDGE - (r.bottom + GAP);
+    const above = r.top - GAP - EDGE;
+    const top = h <= below || below >= above ? r.bottom + GAP : r.top - GAP - h;
+    setAt({ top: Math.max(EDGE, Math.min(top, vh - EDGE - h)), right: Math.max(EDGE, Math.min(vw - r.right, vw - EDGE - w)), maxHeight });
+    return r.bottom > 0 && r.top < vh;
   };
   useLayoutEffect(() => {
     if (!open) return setAt(null);
@@ -132,7 +147,7 @@ export function CardMenu({ card: c, board, first, toast, upsert, onDone, classNa
         <MoreHorizontal size={16} />
       </button>
       {open && (
-        <div ref={pop} className="cmpop" role="menu" aria-label={m.cardMenu(name)} style={at ? { top: at.top, right: at.right } : { visibility: 'hidden' }}>
+        <div ref={pop} className="cmpop" role="menu" aria-label={m.cardMenu(name)} style={at ? { top: at.top, right: at.right, maxHeight: at.maxHeight } : { visibility: 'hidden' }}>
           {sub ? (
             <>
               <button role="menuitem" className="mback" onClick={() => setSub(false)}>

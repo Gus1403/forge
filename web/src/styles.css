@@ -162,7 +162,7 @@ body.carddrag .nodrop, body.carddrag .nodrop * { cursor: not-allowed !important;
 .tile .card .top { padding-right: 26px; }
 .oh .cmenu { position: relative; top: auto; right: auto; width: 40px; height: 40px; opacity: 1; flex: none; }
 .oh .cmenu::after { display: none; }
-.cmpop { position: fixed; z-index: 60; min-width: 200px; max-width: min(300px, calc(100vw - 16px)); padding: 4px; background: var(--sf); border: 1px solid var(--bd); border-radius: 10px; box-shadow: 0 12px 32px var(--shadow2); display: flex; flex-direction: column; }
+.cmpop { position: fixed; z-index: 60; min-width: 200px; max-width: min(300px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow-y: auto; overscroll-behavior: contain; padding: 4px; background: var(--sf); border: 1px solid var(--bd); border-radius: 10px; box-shadow: 0 12px 32px var(--shadow2); display: flex; flex-direction: column; }
 .cmpop button { min-height: 40px; border: 0; background: transparent; border-radius: 6px; padding: 0 10px; display: flex; align-items: center; gap: 8px; text-align: left; font-size: 13.5px; white-space: nowrap; }
 .cmpop button:hover, .cmpop button:focus-visible { background: var(--bg3); outline: 0; }
 .cmpop button[aria-disabled="true"] { color: var(--tx3); }

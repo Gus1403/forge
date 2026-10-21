@@ -19,6 +19,7 @@ import { constants } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import { expand, homes } from './config.js';
 import { limitedResponse, walkAnswers, walkApi, walkHtml, walkLinks, walkPageId } from './erp-walk.js';
+import { withCopyShim } from './page-copy.mjs';
 
 const iso = () => new Date().toISOString();
 const replyHash = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -326,13 +327,14 @@ export class BoardService {
       this.store.walkPages[id].nativeSubmit = content.includes('forja-page-answer');
       await this.store.save();
     }
-    if (!this.store.walkPages[id] || !content.includes('walkSync')) return { status: 200 as const, content };
+    // every stored page copies through the copy script (server/src/page-copy.mjs), placed before its own scripts
+    if (!this.store.walkPages[id] || !content.includes('walkSync')) return { status: 200 as const, content: Buffer.from(withCopyShim(content.toString('utf8'))) };
     // The frame has an opaque origin. Its parent verifies the source window and saves drafts through the board API.
     const state = JSON.stringify(saved).replace(/[<>&\u2028\u2029]/g, char => `\\u${char.codePointAt(0)!.toString(16).padStart(4, '0')}`);
     const bridge = `<script>let __forjaSaves=0;window.walkSync={load:async()=>window.__forjaWalkAnswers,save:value=>(__forjaSaves++,new Promise((resolve,reject)=>{const done=e=>{if(e.source!==parent||e.data?.type!=='forja-page-drafted')return;removeEventListener('message',done);clearTimeout(timer);e.data.ok?(window.__forjaWalkAnswers=value,resolve(value)):reject(new Error('No se guardó el borrador'))};const timer=setTimeout(()=>{removeEventListener('message',done);reject(new Error('El borrador tardó demasiado'))},15000);addEventListener('message',done);parent.postMessage({type:'forja-page-draft',text:typeof value==='string'?value:JSON.stringify(value)},'*')}))};window.__forjaWalkAnswers=${state};addEventListener('message',e=>{if(e.source!==parent||e.data?.type!=='forja-page-flush')return;const before=__forjaSaves,own=Object.getOwnPropertyDescriptor(document,'hidden');try{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'))}finally{if(own)Object.defineProperty(document,'hidden',own);else delete document.hidden}parent.postMessage({type:'forja-page-flushed',saved:__forjaSaves>before},'*')});</script>`;
     // The public ERP page appends its own sync script near </body>. Remove that copy and install ours before page code runs.
     const html = content.toString('utf8').replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, script => /window\.walkSync\s*=/.test(script) ? '' : script);
-    return { status: 200 as const, content: Buffer.from(/<script\b/i.test(html) ? html.replace(/<script\b/i, `${bridge}<script`) : /<\/body\s*>/i.test(html) ? html.replace(/<\/body\s*>/i, `${bridge}</body>`) : `${html}${bridge}`) };
+    return { status: 200 as const, content: Buffer.from(withCopyShim(/<script\b/i.test(html) ? html.replace(/<script\b/i, `${bridge}<script`) : /<\/body\s*>/i.test(html) ? html.replace(/<\/body\s*>/i, `${bridge}</body>`) : `${html}${bridge}`)) };
   }
   savedPageAnswers(id: string) {
     if (this.store.walkPages[id] && this.walkPageReferenced(id)) return this.store.walkPages[id].savedAnswers;

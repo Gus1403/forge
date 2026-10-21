@@ -4,6 +4,7 @@ import { Paperclip, Upload } from 'lucide-react';
 import { m } from '../messages';
 import { sessionIdFor } from '../api';
 import { pastedName } from '../paste';
+import { writeClipboard } from '../clipboard';
 
 const FONT = '"Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
 const MIN_FONT = 7;
@@ -83,32 +84,6 @@ function decodeBase64Utf8(b64: string): string | null {
     return new TextDecoder().decode(bytes);
   } catch {
     return null;
-  }
-}
-
-/** Writes to the system clipboard; true when it landed. */
-async function writeClipboard(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    // older browsers, or a page without clipboard permission: the selection-and-copy fallback
-    const area = document.createElement('textarea');
-    area.value = text;
-    area.setAttribute('readonly', '');
-    area.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none';
-    const active = document.activeElement as HTMLElement | null;
-    document.body.appendChild(area);
-    area.select();
-    let ok = false;
-    try {
-      ok = document.execCommand('copy');
-    } catch {
-      ok = false;
-    }
-    area.remove();
-    active?.focus?.();
-    return ok;
   }
 }
 
