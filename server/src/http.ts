@@ -40,6 +40,7 @@ function destructiveMatches(board: BoardService, id: string, input: Record<strin
   const card = board.card(id);
   if (!card || card.kind !== 'session') return;
   const pane = board.pane(id);
+  if (!card.sessionId && !pane) return;
   if (typeof input.sessionId !== 'string' || typeof input.sessionCreated !== 'string' ||
       input.sessionId !== card.sessionId || input.sessionCreated !== card.sessionCreated ||
       (pane && (pane.sessionId !== input.sessionId || pane.sessionCreated !== input.sessionCreated))) throw new Error('stale session');
@@ -182,9 +183,11 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         res.writeHead(served.status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(served.content); return;
       }
       const pageAnswer = path.match(/^\/api\/pages\/([\w-]+)\/answers$/);
+      const pageDraft = path.match(/^\/api\/pages\/([\w-]+)\/draft$/);
       const savedPageAnswers = path.match(/^\/api\/pages\/([\w-]+)\/saved-answers$/);
       if (req.method === 'GET' && savedPageAnswers) { json(res, 200, board.savedPageAnswers(savedPageAnswers[1])); return; }
-      if (req.method === 'POST' && pageAnswer) { await board.answerPage(pageAnswer[1], JSON.parse((await body(req)).toString()).text); json(res, 200, { ok: true }); return; }
+      if (req.method === 'POST' && pageDraft) { await board.draftPage(pageDraft[1], JSON.parse((await body(req, 512 * 1024)).toString()).text); json(res, 200, { ok: true }); return; }
+      if (req.method === 'POST' && pageAnswer) { await board.answerPage(pageAnswer[1], JSON.parse((await body(req, 512 * 1024)).toString()).text); json(res, 200, { ok: true }); return; }
       const dismissQuestion = path.match(/^\/api\/questions\/([\w:-]+)\/dismiss$/);
       if (req.method === 'POST' && dismissQuestion) { await board.closeQuestion(dismissQuestion[1], 'dismissed'); json(res, 200, { ok: true }); return; }
       const answerQuestion = path.match(/^\/api\/questions\/([\w:-]+)\/answer$/);

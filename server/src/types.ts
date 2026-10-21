@@ -2,7 +2,7 @@ export type Need = 'ask' | 'stuck' | null;
 export type AgentState = 'busy' | 'idle' | 'waiting' | 'gone' | null;
 export type Turn = 'working' | 'you' | 'rest';
 export type Why = 'question' | 'replied' | 'finished' | 'stopped' | 'closed' | 'customer' | 'failed' | 'missed' | 'done' | 'note' | null;
-export interface Question { id: string; text: string; recommendation?: string; context?: string; askedAt: string; page?: { url?: string; state: 'tablero' | 'live' | 'expired' | 'unknown' }; old: boolean; via: 'board' | 'whatsapp'; answerable: boolean }
+export interface Question { id: string; text: string; recommendation?: string; context?: string; askedAt: string; page?: { url?: string; state: 'tablero' | 'live' | 'expired' | 'unknown'; drafts?: boolean }; old: boolean; via: 'board' | 'whatsapp'; answerable: boolean }
 export interface StoredQuestion { id: string; cardId: string | null; session: string; label?: string; text: string; recommendation?: string; context?: string; askedAt: string; url?: string; storedPage?: boolean; pageId?: string; savedAnswers?: unknown; republishRequestedAt?: string; pageUnrecoverable?: boolean; via: 'board' | 'whatsapp'; notifyId?: string; notifyAttempts?: number; notifyLastAttemptAt?: string; notifyError?: string; externalId?: string; legacyId?: string; closedAt?: string; closeReason?: string }
 export interface StoredWalkPage { id: string; erpId: string; sourceUrl?: string; savedAnswers: unknown; copiedAt: string; deletedAt?: string }
 export interface ThreadEntry { from: 'owner' | 'session'; text: string; at: string }

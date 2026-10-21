@@ -214,7 +214,7 @@ export class BoardService {
   private publicQuestion(q: StoredQuestion): Question {
     const url = this.questionUrl(q);
     const state = url ? q.storedPage ? 'tablero' as const : q.pageUnrecoverable ? 'expired' as const : this.pagePattern().test(url) ? this.pageChecks.get(url)?.state || 'unknown' as const : 'unknown' as const : undefined;
-    const page = state ? state === 'expired' ? { state } : { url, state } : undefined;
+    const page = state ? state === 'expired' ? { state } : { url, state, ...(q.pageId ? { drafts: true } : {}) } : undefined;
     return { id: q.id, text: pageAsk(q.text).text, ...(q.recommendation ? { recommendation: q.recommendation } : {}), ...(q.context ? { context: q.context } : {}), askedAt: q.askedAt, ...(page ? { page } : {}), old: this.oldAsk({ since: q.askedAt }), via: q.via, answerable: this.canAnswer(q) };
   }
   private pagePattern() { return new RegExp(this.config.pageCheck?.pattern || DEFAULT_PAGE_PATTERN, 'i'); }
@@ -291,10 +291,12 @@ export class BoardService {
     const content = await this.page(id);
     const saved = this.store.walkPages[id]?.savedAnswers;
     if (!this.store.walkPages[id] || !content.includes('walkSync')) return { status: 200 as const, content };
-    // The frame has an opaque origin. Its parent verifies the source window and submits through answerPage.
+    // The frame has an opaque origin. Its parent verifies the source window and saves drafts through the board API.
     const state = JSON.stringify(saved).replace(/[<>&\u2028\u2029]/g, char => `\\u${char.codePointAt(0)!.toString(16).padStart(4, '0')}`);
-    const bridge = `<script>window.walkSync={load:async()=>window.__forjaWalkAnswers,save:value=>new Promise((resolve,reject)=>{const done=e=>{if(e.source!==parent||e.data?.type!=='forja-page-answered')return;removeEventListener('message',done);clearTimeout(timer);e.data.ok?(window.__forjaWalkAnswers=value,resolve(value)):reject(new Error('No se guardó la respuesta'))};const timer=setTimeout(()=>{removeEventListener('message',done);reject(new Error('La respuesta tardó demasiado'))},15000);addEventListener('message',done);parent.postMessage({type:'forja-page-answer',text:typeof value==='string'?value:JSON.stringify(value)},'*')})};window.__forjaWalkAnswers=${state};</script>`;
-    return { status: 200 as const, content: Buffer.from(content.toString('utf8').replace(/<script\b/i, `${bridge}<script`)) };
+    const bridge = `<script>window.walkSync={load:async()=>window.__forjaWalkAnswers,save:value=>new Promise((resolve,reject)=>{const done=e=>{if(e.source!==parent||e.data?.type!=='forja-page-drafted')return;removeEventListener('message',done);clearTimeout(timer);e.data.ok?(window.__forjaWalkAnswers=value,resolve(value)):reject(new Error('No se guardó el borrador'))};const timer=setTimeout(()=>{removeEventListener('message',done);reject(new Error('El borrador tardó demasiado'))},15000);addEventListener('message',done);parent.postMessage({type:'forja-page-draft',text:typeof value==='string'?value:JSON.stringify(value)},'*')})};window.__forjaWalkAnswers=${state};</script>`;
+    // The public ERP page appends its own sync script near </body>. Remove that copy and install ours before page code runs.
+    const html = content.toString('utf8').replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, script => /window\.walkSync\s*=/.test(script) ? '' : script);
+    return { status: 200 as const, content: Buffer.from(/<script\b/i.test(html) ? html.replace(/<script\b/i, `${bridge}<script`) : /<\/body\s*>/i.test(html) ? html.replace(/<\/body\s*>/i, `${bridge}</body>`) : `${html}${bridge}`) };
   }
   savedPageAnswers(id: string) {
     if (this.store.walkPages[id] && this.walkPageReferenced(id)) return this.store.walkPages[id].savedAnswers;
@@ -352,6 +354,7 @@ export class BoardService {
   }
   private mergeWalkAnswers(previous: unknown, latest: unknown): unknown {
     if (!previous || !latest || typeof previous !== 'object' || typeof latest !== 'object' || Array.isArray(previous) || Array.isArray(latest)) return latest;
+    if (typeof (previous as Record<string, unknown>)._ts === 'number' && typeof (latest as Record<string, unknown>)._ts === 'number') return (previous as Record<string, number>)._ts > (latest as Record<string, number>)._ts ? previous : latest;
     const merged = { ...previous } as Record<string, unknown>;
     for (const [key, value] of Object.entries(latest)) merged[key] = key in merged ? this.mergeWalkAnswers(merged[key], value) : value;
     return merged;
@@ -1232,7 +1235,7 @@ export class BoardService {
   async answerQuestion(id: string, value: unknown) {
     const q = this.store.questions[id]; if (!q) throw new Error('question not found');
     if (q.closedAt || this.answering.has(id)) throw new Error('question already answered');
-    if (typeof value !== 'string' || !value.trim() || value.length > 10000) throw new Error('text required');
+    if (typeof value !== 'string' || !value.trim() || value.length > 65536) throw new Error('text required');
     this.answering.add(id);
     const text = value.trim(); const short = q.text.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 160);
     try {
@@ -1257,7 +1260,8 @@ export class BoardService {
   async answerPage(id: string, text: unknown) {
     const q = this.store.questions[id];
     if (!q?.storedPage) throw new Error('page not found');
-    if (typeof text !== 'string' || !text.trim() || text.length > 10000) throw new Error('text required');
+    if (q.closedAt) throw new Error('question already answered');
+    if (typeof text !== 'string' || !text.trim() || text.length > 65536) throw new Error('text required');
     if (q.pageId) {
       let saved: unknown = text;
       try { saved = JSON.parse(text); } catch { /* a plain answer is valid */ }
@@ -1266,6 +1270,17 @@ export class BoardService {
       await this.store.save();
     }
     return this.answerQuestion(id, text);
+  }
+  async draftPage(id: string, text: unknown) {
+    const q = this.store.questions[id];
+    if (!q?.pageId || !q.storedPage) throw new Error('page not found');
+    if (q.closedAt) throw new Error('question already answered');
+    if (typeof text !== 'string' || !text.trim() || text.length > 65536) throw new Error('text required');
+    let saved: unknown = text;
+    try { saved = JSON.parse(text); } catch { /* plain text is a valid draft */ }
+    q.savedAnswers = saved;
+    const page = this.store.walkPages[q.pageId]; if (page) page.savedAnswers = saved;
+    await this.store.save();
   }
   /** A question the owner was already told about on WhatsApp (an imported outside ask, or a silent move): no Web Push. */
   quietQuestion(id: string) { const q = this.store.questions[id]; return !!q && (q.via === 'whatsapp' || !!q.notifyError?.startsWith('silent')); }

@@ -310,7 +310,7 @@ async function laneRollout(home: string, launch: Launch, session: string | null,
   return null;
 }
 type LaneInfo = { status: Task['status']; file: LaneFile; startedAt: number; active: boolean };
-const laneChecks = new Map<string, { at: number; active: boolean; value: LaneInfo | null; pending?: Promise<LaneInfo | null> }>();
+const laneChecks = new Map<string, { at: number; active: boolean; value: LaneInfo | null; final: boolean; pending?: Promise<LaneInfo | null> }>();
 const lanePassCursor = new Map<string, number>();
 const lanePassAt = new Map<string, number>();
 let laneChecking = 0;
@@ -319,17 +319,17 @@ async function checkedLane(launch: Launch): Promise<LaneInfo | null> {
   const key = `${launch.unit}:${launch.calledAt}`;
   const prior = laneChecks.get(key);
   if (prior?.pending) return prior.pending;
-  if (prior && prior.value && (!prior.active || Date.now() - prior.at < 5000)) return prior.value;
-  if (Date.now() - launch.calledAt > 86400000 && !prior) return null;
+  if (prior && (prior.final || !prior.active || Date.now() - prior.at < 5000)) return prior.value;
+  const final = Date.now() - launch.calledAt > 86400000;
   const pending = (async () => {
     if (laneChecking >= 4) await new Promise<void>(resolve => laneWaiters.push(resolve));
     laneChecking++;
     try { return await laneFile(launch); }
     finally { laneChecking--; laneWaiters.shift()?.(); }
   })();
-  laneChecks.set(key, { at: Date.now(), active: true, value: prior?.value || null, pending });
+  laneChecks.set(key, { at: Date.now(), active: true, value: prior?.value || null, final, pending });
   const value = await pending;
-  laneChecks.set(key, { at: Date.now(), active: value?.active ?? true, value });
+  laneChecks.set(key, { at: Date.now(), active: value?.active ?? true, value, final });
   if (laneChecks.size > 2048) laneChecks.delete(laneChecks.keys().next().value as string);
   return value;
 }
@@ -626,12 +626,14 @@ async function inventory(file: Bound, config: Config) {
   }
   if (file.pid) {
     const launches = await transcriptLaunchedUnits(config, file.home, file.pid, true);
-    const recent = launches.filter(launch => Date.now() - launch.calledAt <= 86400000);
+    const eligible = launches.filter(launch => Date.now() - launch.calledAt <= 86400000 || !laneChecks.get(`${launch.unit}:${launch.calledAt}`)?.final);
+    const recent = eligible.filter(launch => Date.now() - launch.calledAt <= 86400000);
+    const candidates = [...recent, ...eligible.filter(launch => Date.now() - launch.calledAt > 86400000)];
     if (Date.now() - (lanePassAt.get(file.path) || 0) >= 1000) {
       lanePassAt.set(file.path, Date.now());
       const cursor = lanePassCursor.get(file.path) || 0;
-      const selected = recent.slice(cursor, cursor + 16);
-      lanePassCursor.set(file.path, cursor + 16 >= recent.length ? 0 : cursor + 16);
+      const selected = candidates.slice(cursor, cursor + 16);
+      lanePassCursor.set(file.path, cursor + 16 >= candidates.length ? 0 : cursor + 16);
       await Promise.all(selected.map(checkedLane));
     }
     const lanes = launches.map(launch => ({ launch, info: laneChecks.get(`${launch.unit}:${launch.calledAt}`)?.value || null }));
