@@ -98,6 +98,32 @@ async function activeUnit(unit: string): Promise<number | null> {
   } catch { return null; }
 }
 
+export async function laneUnitEvidence(unit: string) {
+  if (!/^cx-[A-Za-z0-9][A-Za-z0-9_-]*$/.test(unit)) return null;
+  try {
+    const { stdout } = await execFileAsync(process.env.FORJA_SYSTEMCTL_BIN || 'systemctl', ['--user', 'show', `${unit}.service`, '-p', 'ActiveState', '-p', 'MainPID', '-p', 'ControlGroup', '-p', 'ActiveEnterTimestamp', '-p', 'ExecMainStartTimestamp', '-p', 'Result', '--timestamp=unix'], { timeout: 1200, maxBuffer: 4096 });
+    const values = Object.fromEntries(stdout.trim().split('\n').map(line => line.split('=', 2)));
+    const startedAt = Number(/^@(\d+)$/.exec(values.ExecMainStartTimestamp || values.ActiveEnterTimestamp || '')?.[1]) * 1000;
+    if (!startedAt) return null;
+    const main = Number(values.MainPID);
+    let roots: number[] = [];
+    const cgroup = values.ControlGroup;
+    if (values.ActiveState === 'active' && cgroup?.startsWith('/') && !cgroup.includes('..')) {
+      const raw = await readFile(`/sys/fs/cgroup${cgroup}/cgroup.procs`, 'utf8').catch(() => '');
+      roots = raw.split(/\s+/).map(Number).filter(pid => pid > 0);
+    }
+    if (values.ActiveState === 'active' && main > 0) roots.push(main);
+    const codex = roots.length ? (await processes([...new Set(roots)])).find(proc => proc.comm === 'codex') : undefined;
+    let rollout: string | null = null;
+    if (codex) for (const fd of await readdir(`/proc/${codex.pid}/fd`).catch(() => [])) {
+      const target = await readlink(`/proc/${codex.pid}/fd/${fd}`).catch(() => '');
+      if (/\/rollout-[^/]+\.jsonl$/.test(target)) { rollout = target; break; }
+    }
+    return { startedAt, active: values.ActiveState === 'active', codexPid: codex?.pid || null, rollout,
+      failed: values.Result !== 'success' && values.Result !== '' };
+  } catch { return null; }
+}
+
 // systemctl reports whole seconds and the transcript stamps the call when it is written, so allow a little slack.
 const LAUNCH_SLACK_MS = 5000;
 export async function ownedLaneActive(agentPid: number, _all: Process[], checked = new Map<string, Promise<number | null>>(), config?: Config, home?: string | null) {

@@ -532,8 +532,9 @@ export function normalizeCodex(records) {
   let model;
   let effort;
   let n = 0;
-  const id = (p) => `${p}${++n}`;
   for (const r of records) {
+    let inRecord = 0;
+    const id = (p) => r.__forjaOffset === undefined ? `${p}${++n}` : `${p}:${r.__forjaOffset}:${inRecord++}`;
     const p = r?.payload ?? {};
     const at = r.timestamp;
     if (r.type === 'turn_context') {
