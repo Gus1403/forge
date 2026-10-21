@@ -3,13 +3,13 @@
 // 5 h / 7 d · permission mode · working), its pickers, the background tasks with their live output, the "/" menu
 // and the card for a prompt the pane is showing. Every control types into the same pane through the server.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Bot, Check, ChevronDown, CircleAlert, Eye, Layers, LoaderCircle, Radio, ShieldQuestion, Square, SquareTerminal, X } from 'lucide-react';
+import { Bot, Check, ChevronDown, CircleAlert, Cpu, Eye, Layers, LoaderCircle, Radio, ShieldQuestion, Square, SquareTerminal, X } from 'lucide-react';
 import { api, ApiError } from '../api';
 import { cx, modelName } from '../format';
 import { m } from '../messages';
 import { supported, unsupported } from './feed';
 import type { Slash } from './slash';
-import type { ChatEvent, ConversationStatus, ScreenKind, Task, TaskChunk } from './types';
+import type { ConversationStatus, ScreenKind, Task, TaskChunk } from './types';
 
 const t = m.chat;
 
@@ -204,10 +204,17 @@ export function fmtElapsed(ms: number): string {
   return `${Math.floor(min / 60)} h ${min % 60} min`;
 }
 
-const TASK_ICON = { shell: SquareTerminal, monitor: Radio, agent: Bot, exec: SquareTerminal } as const;
+export const TASK_ICON = { shell: SquareTerminal, monitor: Radio, agent: Bot, lane: Cpu } as const;
 
-/** The session's background shells, monitors and subagents: every running one, then the newest finished ones, a page
- * at a time (the server lists 50 finished per page). */
+/** What a task is called in a list: a Codex agent's label is "<unit> · <cx name>", and the name is what it was given. */
+export function taskName(task: Task): string {
+  if (task.kind !== 'lane') return task.label;
+  const at = task.label.indexOf(' · ');
+  return at >= 0 ? task.label.slice(at + 3) : task.label;
+}
+
+/** The session's background commands, monitors, subagents and Codex agents: every running one, then the newest
+ * finished ones, a page at a time (the server lists 50 finished per page). */
 export function TasksPanel({ cardId, tasks, nextPage, onOpen, onClose }: { cardId: string; tasks: Task[]; nextPage: number | null; onOpen: (task: Task) => void; onClose: () => void }) {
   const [more, setMore] = useState<{ tasks: Task[]; next: number | null; busy: boolean }>({ tasks: [], next: null, busy: false });
   const next = more.tasks.length ? more.next : nextPage;
@@ -237,11 +244,11 @@ export function TasksPanel({ cardId, tasks, nextPage, onOpen, onClose }: { cardI
           const Icon = TASK_ICON[task.kind] ?? SquareTerminal;
           return (
             <li key={task.id}>
-              <button onClick={() => onOpen(task)} data-task={task.id}>
+              <button onClick={() => onOpen(task)} data-task={task.id} data-kind={task.kind}>
                 <Icon size={15} aria-hidden="true" />
                 <span className="l">
-                  <span className="k">{t.taskKind[task.kind]}</span>
-                  <span className="n">{task.label}</span>
+                  <span className="k">{t.taskKind[task.kind] ?? task.kind}</span>
+                  <span className="n" title={task.label}>{taskName(task)}</span>
                 </span>
                 <TaskState task={task} />
               </button>
@@ -258,7 +265,7 @@ export function TasksPanel({ cardId, tasks, nextPage, onOpen, onClose }: { cardI
   );
 }
 
-function TaskState({ task }: { task: Task }) {
+export function TaskState({ task }: { task: Task }) {
   const live = useTicking(task.status === 'running' ? task : null);
   return (
     <span className={cx('cts', task.status)}>
@@ -287,12 +294,11 @@ function useTicking(task: Task | null): number | null {
 const TAIL_MAX = 200_000;
 
 /**
- * One task's live progress: a shell's or monitor's output as it grows, or a subagent's own steps. Read by page with
- * its cursor while it runs (a pushed chunk only asks for the next page sooner, so nothing is applied twice).
+ * A background command's or monitor's live output as it grows. Read by page with its cursor while it runs (a pushed
+ * chunk only asks for the next page sooner, so no text is applied twice). Subagents and Codex agents open ChildDrawer.
  */
-export function TaskDrawer({ cardId, task, onClose, onTerminal, renderSteps, subscribe, watch }: { cardId: string; task: Task; onClose: () => void; onTerminal: () => void; renderSteps: (events: ChatEvent[]) => React.ReactNode; subscribe: (fn: ((chunk: TaskChunk) => void) | null) => void; watch: (taskId: string | null) => void }) {
+export function TaskDrawer({ cardId, task, onClose, onTerminal, subscribe, watch }: { cardId: string; task: Task; onClose: () => void; onTerminal: () => void; subscribe: (fn: ((chunk: TaskChunk) => void) | null) => void; watch: (taskId: string | null) => void }) {
   const [text, setText] = useState('');
-  const [steps, setSteps] = useState<ChatEvent[]>([]);
   const [state, setState] = useState<{ status: Task['status']; eof: boolean; truncated: boolean; gone: boolean; failed: boolean }>({ status: task.status, eof: false, truncated: false, gone: false, failed: false });
   const body = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
@@ -310,17 +316,6 @@ export function TaskDrawer({ cardId, task, onClose, onTerminal, renderSteps, sub
         if (off) return;
         after = page.after ?? after;
         if (page.chunk) setText((x) => (x + page.chunk).slice(-TAIL_MAX));
-        if (page.events?.length)
-          setSteps((list) => {
-            const have = new Map(list.map((e, i) => [e.id, i]));
-            const out = list.slice();
-            for (const e of page.events!) {
-              const i = have.get(e.id);
-              if (i === undefined) out.push(e);
-              else out[i] = e;
-            }
-            return out;
-          });
         setState((s) => ({ ...s, status: page.status, eof: page.eof, truncated: s.truncated || page.truncated }));
         if (page.status === 'running' || !page.eof) timer = window.setTimeout(read, page.eof ? 1000 : 50);
       } catch (err) {
@@ -348,15 +343,15 @@ export function TaskDrawer({ cardId, task, onClose, onTerminal, renderSteps, sub
   useLayoutEffect(() => {
     const el = body.current;
     if (el && follow.current) el.scrollTop = el.scrollHeight;
-  }, [text, steps]);
+  }, [text]);
   const Icon = TASK_ICON[task.kind] ?? SquareTerminal;
   return (
     <div className="cdraw" role="dialog" aria-label={task.label}>
       <div className="cdh">
         <Icon size={16} aria-hidden="true" />
         <span className="l">
-          <span className="k">{t.taskKind[task.kind]}</span>
-          <span className="n">{task.label}</span>
+          <span className="k">{t.taskKind[task.kind] ?? task.kind}</span>
+          <span className="n">{taskName(task)}</span>
         </span>
         <TaskState task={{ ...task, status: state.status }} />
         <button className="cmc" aria-label={m.close} onClick={onClose}>
@@ -372,13 +367,7 @@ export function TaskDrawer({ cardId, task, onClose, onTerminal, renderSteps, sub
         }}
       >
         {state.truncated && <p className="cenone">{t.taskTruncated}</p>}
-        {task.kind === 'agent' ? (
-          steps.length ? <div className="ccol in">{renderSteps(steps)}</div> : <p className="cenone">{state.gone ? t.taskGone : t.taskNoSteps}</p>
-        ) : text ? (
-          <pre className="out tail">{text}</pre>
-        ) : (
-          <p className="cenone">{state.gone ? t.taskGone : state.failed ? t.taskFailedRead : state.eof && state.status !== 'running' ? t.taskNoOutput : m.loading}</p>
-        )}
+        {text ? <pre className="out tail">{text}</pre> : <p className="cenone">{state.gone ? t.taskGone : state.failed ? t.taskFailedRead : state.eof && state.status !== 'running' ? t.taskNoOutput : m.loading}</p>}
       </div>
       <div className="cdf">
         <button className="btn quiet sm" onClick={onTerminal}>

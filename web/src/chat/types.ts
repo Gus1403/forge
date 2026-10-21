@@ -81,7 +81,8 @@ export interface ConversationStatus {
   observedAt: string;
 }
 
-export type TaskKind = 'shell' | 'monitor' | 'agent' | 'exec';
+/** `lane`: a Codex agent (`cx-*` unit) this session launched; its id is the unit name. */
+export type TaskKind = 'shell' | 'monitor' | 'agent' | 'lane';
 export type TaskStatus = 'running' | 'done' | 'failed' | 'stopped' | 'unknown';
 
 export interface Task {
@@ -107,15 +108,24 @@ export interface TasksPayload {
   observedAt: string;
 }
 
-/** GET /api/cards/:id/conversation/tasks/:taskId?after=&limitBytes= and `event: conversation-task`. */
+/** GET /api/cards/:id/conversation/tasks/:taskId?after=&before=&limitEvents=&limitBytes= and `event: conversation-task`. */
 export interface TaskChunk {
   cardId?: string;
   taskId: string;
-  source: 'taskFile' | 'childRollout' | 'pane';
+  source: 'taskFile' | 'childRollout' | 'laneRollout' | 'pane';
   /** New output text (shells, monitors): whole lines, redacted. */
   chunk?: string;
-  /** A subagent's own steps, normalized like the conversation (childRollout). */
+  /** A subagent's or Codex agent's own steps, normalized like the conversation (childRollout, laneRollout), with
+   * stable ids: a later page replaces an event by id. */
   events?: ChatEvent[];
+  /** What it was asked (its first prompt), or null. */
+  header?: string | null;
+  /** Its final answer once finished, or null. */
+  result?: string | null;
+  /** Opaque cursor for the page of older events, and whether there is one. */
+  before?: string | null;
+  hasMore?: boolean;
+  /** File cursor: pass it (without `before`) to get only events created or updated since. */
   after: string | null;
   eof: boolean;
   truncated: boolean;

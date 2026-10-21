@@ -10,6 +10,7 @@ import type { Card } from '../types';
 import { pastedName } from '../paste';
 import { supported, unsupported, type Feed } from './feed';
 import { CLAUDE_MODELS, EFFORTS, PromptCard, SlashMenu, StatusStrip, TaskDrawer, TasksPanel, useExpand, WorkingLine } from './Controls';
+import { ChildDrawer } from './Child';
 import { matchSlash, pickerArg, slashOf, type Slash } from './slash';
 import type { AskQuestion, ChatEvent, ControlOp, Hunk, ScreenKind, Task } from './types';
 import { highlight, langOfFile, Markdown } from './Markdown';
@@ -73,23 +74,26 @@ const keyOf = (b: Block | undefined) => b?.key ?? null;
 // What deep rows need from the view: the card, the background task of a tool call, the screen, answering keys.
 interface Ctx {
   cardId: string;
+  /** false inside a task drawer: its events are not the main transcript's, so the expand route does not know them. */
+  expand: boolean;
   taskOf: (toolEventId: string) => Task | undefined;
   openTask: (task: Task) => void;
   screen: ScreenKind | null;
   answer: (option: number) => void;
   onTerminal: () => void;
 }
-const ChatCtx = createContext<Ctx>({ cardId: '', taskOf: () => undefined, openTask: () => {}, screen: null, answer: () => {}, onTerminal: () => {} });
+const ChatCtx = createContext<Ctx>({ cardId: '', expand: true, taskOf: () => undefined, openTask: () => {}, screen: null, answer: () => {}, onTerminal: () => {} });
 
-/** "Ver progreso": the live output of the background task a tool call started. */
+/** "Ver progreso": the background task a tool call started (its output, or a subagent's or Codex agent's steps). */
 function Progress({ eventId }: { eventId: string }) {
   const ctx = useContext(ChatCtx);
   const task = ctx.taskOf(eventId);
   if (!task) return null;
+  const child = task.kind === 'agent' || task.kind === 'lane';
   return (
     <button className="cprog" onClick={() => ctx.openTask(task)} data-task={task.id}>
       {task.status === 'running' ? <LoaderCircle size={13} className="spin" aria-hidden="true" /> : <ActivityIcon size={13} aria-hidden="true" />}
-      {t.viewProgress}
+      {child && task.status !== 'running' ? t.viewSteps : t.viewProgress}
     </button>
   );
 }
@@ -224,7 +228,7 @@ function ToolItem({ ev, open, toggle, live }: { ev: Ev<'tool'>; open: boolean; t
   const running = live && ev.status === 'running';
   // The public feed carries the command's description, its file and the first line of its output; opening the row
   // reads the full (capped, redacted) command and output from the expand route.
-  const full = useExpand(ctx.cardId, ev.id, open);
+  const full = useExpand(ctx.cardId, ev.id, open && ctx.expand);
   const cmd = full?.command || ev.cmd;
   const out = full?.output || ev.out || ev.summary;
   const has = true;
@@ -242,7 +246,7 @@ function ToolItem({ ev, open, toggle, live }: { ev: Ev<'tool'>; open: boolean; t
           {cmd && (ev.kind === 'bash' ? <pre className="cmd" dangerouslySetInnerHTML={{ __html: highlight(cmd, 'bash') }} /> : <pre className="cmd">{cmd}</pre>)}
           {!cmd && ev.path && <pre className="cmd">{ev.path}</pre>}
           {!cmd && !ev.path && <pre className="cmd">{ev.label || ev.name}</pre>}
-          {out ? <pre className="out">{out}</pre> : full === undefined && supported('expand') ? <p className="cenone">{m.loading}</p> : <p className="cenone">{running ? t.noOutputYet : t.noOutput}</p>}
+          {out ? <pre className="out">{out}</pre> : full === undefined && ctx.expand && supported('expand') ? <p className="cenone">{m.loading}</p> : <p className="cenone">{running ? t.noOutputYet : t.noOutput}</p>}
           {full?.truncated && <p className="cenone">{t.outputCut}</p>}
           <Progress eventId={ev.id} />
         </div>
@@ -343,6 +347,9 @@ function AgentBlock({ ev, open, toggle }: { ev: Ev<'agent'>; open: boolean; togg
         </span>
         {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
       </button>
+      <div className="cgx">
+        <Progress eventId={ev.id} />
+      </div>
       {open && (
         <div className="cgb">
           {ev.prompt && (
@@ -351,7 +358,6 @@ function AgentBlock({ ev, open, toggle }: { ev: Ev<'agent'>; open: boolean; togg
               <pre className="cgp">{ev.prompt}</pre>
             </>
           )}
-          <Progress eventId={ev.id} />
           {ev.result ? (
             <>
               <div className="lab">{t.result}</div>
@@ -1103,9 +1109,21 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
     }
     await menuKeys(keys, want);
   };
+  /** The Codex agent a command launched: the server lists it with no tool event, by its unit name, which the command's
+   * own output names when systemd started it. */
+  const laneOf = (eventId: string): Task | undefined => {
+    const lanes = tasks?.filter((x) => x.kind === 'lane');
+    if (!lanes?.length) return undefined;
+    const ev = events.find((e) => e.id === eventId);
+    if (ev?.k !== 'tool' || ev.kind !== 'bash') return undefined;
+    const said = `${ev.out ?? ''}\n${ev.summary ?? ''}`;
+    // unit names are [A-Za-z0-9_-] (the server validates them): a whole-word match, ".service" or not
+    return lanes.find((x) => new RegExp(`(^|[^\\w-])${x.id}(\\.service)?([^\\w-]|$)`).test(said));
+  };
   const ctx: Ctx = {
     cardId: card.id,
-    taskOf: (id) => tasks?.find((x) => x.toolEventId === id),
+    expand: true,
+    taskOf: (id) => tasks?.find((x) => x.toolEventId === id) ?? laneOf(id),
     openTask: (task) => {
       setTasksOpen(false);
       setDrawer(task);
@@ -1265,7 +1283,13 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
         {screen === 'permission' ? t.permTitle : screen === 'planApproval' ? t.planTitle : screen === 'question' ? t.blockedQuestion : screen === 'menu' ? t.menuTitle : ''}
       </div>
       <Composer cardId={card.id} name={name} files={files} setFiles={setFiles} disabled={!card.session} blocked={dialog ? (screen === 'question' || screen === 'permission' ? t.blockedQuestion : t.blockedMenu) : null} onTerminal={onTerminal} queue={working} working={working ? <WorkingLine status={line} elapsed={elapsed} onStop={() => void control('interrupt')} /> : undefined} onSend={send} onPicker={() => setStripMenu('model')} restore={restore} active={active} touch={touch} />
-      {drawer && <TaskDrawer cardId={card.id} task={tasks?.find((x) => x.id === drawer.id) ?? drawer} onClose={() => setDrawer(null)} onTerminal={onTerminal} subscribe={feed.onTask} watch={feed.watchTask} renderSteps={(evs) => <Steps events={evs} />} />}
+      {drawer &&
+        (() => {
+          const task = tasks?.find((x) => x.id === drawer.id) ?? drawer;
+          if (task.kind !== 'agent' && task.kind !== 'lane') return <TaskDrawer key={task.id} cardId={card.id} task={task} onClose={() => setDrawer(null)} onTerminal={onTerminal} subscribe={feed.onTask} watch={feed.watchTask} />;
+          const started = task.toolEventId ? events.find((e) => e.id === task.toolEventId) : undefined;
+          return <ChildDrawer key={task.id} cardId={card.id} task={task} prompt={started?.k === 'agent' ? started.prompt : null} onClose={() => setDrawer(null)} onTerminal={onTerminal} subscribe={feed.onTask} watch={feed.watchTask} renderSteps={(evs, running) => <Steps events={evs} running={running} ctx={ctx} />} />;
+        })()}
       {dropping && (
         <div className="cdrop" aria-hidden="true">
           <Upload size={22} />
@@ -1277,25 +1301,27 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
   );
 }
 
-/** A subagent's own steps, drawn like the conversation (in the task drawer). */
-function Steps({ events }: { events: ChatEvent[] }) {
-  // every step shows (its groups start open); a click flips one
+/** A subagent's or Codex agent's own steps, drawn with the Conversación's blocks (in the task drawer): its groups of
+ * tool calls start open so each step shows, a group that is only thinking starts closed; a click flips one. */
+function Steps({ events, running, ctx }: { events: ChatEvent[]; running: boolean; ctx: Ctx }) {
   const [flipped, setFlipped] = useState<Set<string>>(() => new Set());
   const toggle = useCallback((k: string) => setFlipped((s) => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; }), []);
   const { blocks } = useMemo(() => buildBlocks(events, null), [events]);
   const open = useMemo(() => {
     const out = new Set<string>();
-    for (const b of blocks) if (b.t === 'act' && !flipped.has(b.key)) out.add(b.key);
+    for (const b of blocks) if (b.t === 'act' && b.evs.some((e) => e.k !== 'thinking') !== flipped.has(b.key)) out.add(b.key);
     for (const k of flipped) if (!k.startsWith('g:')) out.add(k);
     return out;
   }, [blocks, flipped]);
+  // its rows are not the main transcript's: no expand route, no "Ver progreso" of the main session's tasks
+  const inner = useMemo<Ctx>(() => ({ ...ctx, expand: false, taskOf: () => undefined }), [ctx]);
   return (
-    <>
+    <ChatCtx.Provider value={inner}>
       {blocks.map((b, i) => (
-        <div key={b.key} className={cx('cbk', `k-${b.t === 'one' ? b.ev.k : b.t}`)}>
-          <BlockView b={b} open={open} toggle={toggle} pendingQ={null} live={i === blocks.length - 1} onTerminal={() => {}} />
+        <div key={b.key} className={cx('cbk', `k-${b.t === 'one' ? b.ev.k : b.t}`)} data-id={firstId(b) ?? undefined}>
+          <BlockView b={b} open={open} toggle={toggle} pendingQ={null} live={running && i === blocks.length - 1} onTerminal={ctx.onTerminal} />
         </div>
       ))}
-    </>
+    </ChatCtx.Provider>
   );
 }
