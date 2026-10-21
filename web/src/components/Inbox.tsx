@@ -144,8 +144,7 @@ function SessionRow({ item, card, cards, selected, acts, touch, phone, toast }: 
   const [say, setSay] = useState(false);
   const name = itemName(item, card);
   const s = subjectFromItem(item, card, name);
-  const open = s.questions.filter((q) => !q.old);
-  const questions = item.old ? s.questions : open.length ? open : [];
+  const questions = s.questions;
   const shown = questions.slice(0, ROW_QUESTIONS);
   const more = questions.length - shown.length;
   const note = card?.kind === 'note' ? card : undefined;
@@ -285,7 +284,7 @@ export function Detail({ item, card, cards, acts, touch, phone, toast, back }: D
   const s = subjectFromItem(item, card, name);
   const note = card?.kind === 'note' ? card : undefined;
   const talk = !!card && !note;
-  const n = s.questions.filter((q) => !q.old || item.old).length;
+  const n = s.questions.length;
   return (
     <section className="dt" aria-label={name}>
       <div className="oh dth">

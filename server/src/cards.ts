@@ -123,6 +123,7 @@ export class BoardService {
   private activity = new Map<string, string>();
   private paneHints = new Map<string, { at: number; summary: string; said?: string; saidKey?: string; contextPct: number | null }>();
   private listeners = new Set<(state: State) => void>();
+  private followers = new Map<string, string[]>();
   private answering = new Set<string>();
   private questionPoll: Promise<void> | null = null;
   private externalAsks: ExternalAsk[] = [];
@@ -673,6 +674,8 @@ export class BoardService {
     this.paneByCard = paneByCard;
     this.conversationAgents = conversationAgents;
     this.state = { ...this.state, cards: ordered.cards.map(card => ({ ...card, conversation: !!this.config.conversation?.enabled && !!card.conversation, ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}) })), inbox: this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, now: this.clock().toISOString() };
+    const inboxIds = this.state.inbox.filter(item => item.cardId && !item.old).map(item => item.cardId!);
+    inboxIds.forEach((id, index) => this.followers.set(id, inboxIds.slice(index + 1)));
     this.publish();
     return this.state;
   }
@@ -791,7 +794,8 @@ export class BoardService {
         const priority = rank(a) - rank(b); if (priority) return priority;
         return Date.parse(a.questions.at(-1)?.askedAt || a.since || a.updatedAt) - Date.parse(b.questions.at(-1)?.askedAt || b.since || b.updatedAt) || a.id.localeCompare(b.id);
       }
-      return Date.parse(a.createdAt || a.updatedAt) - Date.parse(b.createdAt || b.updatedAt) || a.id.localeCompare(b.id);
+      const activity = (card: Card) => Date.parse(card.kind === 'note' ? card.updatedAt || card.createdAt || '' : card.since || card.activityAt || card.updatedAt) || 0;
+      return activity(b) - activity(a) || a.id.localeCompare(b.id);
     };
     const result: Card[] = [];
     for (const board of this.config.boards) for (let index = 0; index < board.groups.length; index++) {
@@ -816,7 +820,11 @@ export class BoardService {
   next(after: string | null) {
     const ordered = this.state.inbox.filter(item => item.cardId && !item.old).map(item => item.cardId!);
     const index = after === null ? -1 : ordered.indexOf(after);
-    if (after !== null && index < 0) throw new Error('card not found');
+    if (after !== null && index < 0) {
+      const followers = this.followers.get(after);
+      if (!followers) throw new Error('card not found');
+      return { cardId: followers.find(id => ordered.includes(id)) || null };
+    }
     return { cardId: ordered[index + 1] || null };
   }
   private makeInbox(cards: Card[]): InboxItem[] {

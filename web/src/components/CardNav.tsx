@@ -24,6 +24,11 @@ export function useCardNav(cardId: string | undefined, inbox: InboxItem[], backH
   const next = useCallback(async () => {
     const { cardId: from, backHref: back } = live.current;
     if (!from) return;
+    // A card opened from a board column may never have been in Para ti. Closing or deleting it returns to that board.
+    if (!live.current.now.includes(from) && !order.current.includes(from)) {
+      go(back);
+      return;
+    }
     let to: string | null = null;
     try {
       to = (await api.next(from)).cardId;
