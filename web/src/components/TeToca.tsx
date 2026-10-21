@@ -169,12 +169,14 @@ interface TeTocaProps {
   extra?: React.ReactNode;
   /** Iteration 9: the card shows its Conversación, whose composer is the one text box (no "Escribirle a…" here). */
   noSay?: boolean;
+  /** Iteration 10, the open card: Visto goes on to the next card of Para ti. */
+  onVisto?: () => void;
 }
 
 const NOTICE_WHY = new Set<Why>(['replied', 'finished', 'stopped', 'closed', 'done', 'failed', 'missed', 'customer']);
 
 /** "Te toca" with what to do, "Trabajando" or "Nada pendiente"; then the questions or the last state, then the conversation. */
-export function TeToca({ subject: s, acts, touch, phone, inCard, extra, noSay }: TeTocaProps) {
+export function TeToca({ subject: s, acts, touch, phone, inCard, extra, noSay, onVisto }: TeTocaProps) {
   useHiddenVersion();
   const now = useNow();
   const questions = s.questions.filter((q) => !isHiddenQuestion(q.id));
@@ -187,7 +189,7 @@ export function TeToca({ subject: s, acts, touch, phone, inCard, extra, noSay }:
   const notice = !open.length && s.why && NOTICE_WHY.has(s.why) && s.why !== 'question' ? said : null;
   const canTalk = !!s.cardId && s.kind !== 'note';
   const open_ = s.url && s.cardId ? linkHref(s.cardId, s.url) : null;
-  const showVisto = !inCard && s.dot && !open.length && s.why !== 'customer' && s.kind !== 'note';
+  const showVisto = (!inCard || !!onVisto) && s.dot && !open.length && s.why !== 'customer' && s.kind !== 'note';
 
   const list = (qs: Question[], from: number) => (
     <ol className="tq">
@@ -230,7 +232,7 @@ export function TeToca({ subject: s, acts, touch, phone, inCard, extra, noSay }:
                 </a>
               )}
               {showVisto && (
-                <button className="btn sm" onClick={() => void acts.seen(s)}>
+                <button className="btn sm" onClick={() => void acts.seen(s).then((ok) => ok && onVisto?.())}>
                   {m.seenBtn}
                 </button>
               )}

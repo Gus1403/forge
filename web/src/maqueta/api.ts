@@ -6,7 +6,7 @@ import type { ConversationHandlers } from '../api';
 import type { ControlOp, ControlResult, ConversationPage, ConversationStatus, Expanded, TaskChunk, TasksPayload } from '../chat/types';
 
 export class ApiError extends Error {
-  constructor(public status: number) {
+  constructor(public status: number, public reason = '') {
     super(`HTTP ${status}`);
   }
 }
@@ -61,7 +61,7 @@ function boot(): Promise<Engine> {
 const snapshot = (e: Engine) => e.state(extra) as State;
 const changed = () => listeners.forEach((fn) => fn());
 function ok(r: Result): Card {
-  if (r.status !== 200) throw new ApiError(r.status);
+  if (r.status !== 200) throw new ApiError(r.status, r.error);
   return r.card as Card;
 }
 async function card(id: string): Promise<{ e: Engine; c: Card & Record<string, unknown> }> {
@@ -117,6 +117,19 @@ export const api = {
   seen: async (id: string) => {
     (await boot()).seen(id);
     return { ok: true as const };
+  },
+  // Iteration 10: the same engine as the mock API; a note dropped on Trabajando cannot start a session here.
+  end: async (id: string, force = false) => ok((await boot()).end(id, force)),
+  remove: async (id: string) => {
+    const r = (await boot()).remove(id);
+    if (r.status !== 204) throw new ApiError(r.status, r.error);
+  },
+  move: async (id: string, to: 'rest' | 'archived' | 'working', before: string | null) => ok((await boot()).move(id, to, before)),
+  order: async (id: string, before: string | null) => ok((await boot()).order(id, before)),
+  next: async (after: string) => {
+    const r = (await boot()).next(after);
+    if (r.status !== 200) throw new ApiError(r.status, r.error);
+    return { cardId: r.cardId ?? null };
   },
   wake: async (id: string) => {
     const { e, c } = await card(id);

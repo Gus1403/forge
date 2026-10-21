@@ -1,11 +1,13 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { Bell, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, Moon, Plus, Search, Share, X } from 'lucide-react';
-import { linkHref } from '../api';
-import { cardName, chatTime, cx, humanTitle, isArchived, matchCard, signalOf, sortCards, whyText, type Signal } from '../format';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Bell, ChevronDown, ChevronLeft, ChevronRight, Moon, Plus, Search, Share, X } from 'lucide-react';
+import { cx, dropRefusal, groupOfCard, isArchived, matchCard, signalOf, tileAge, tileLine, type Signal } from '../format';
 import { m } from '../messages';
-import { href, notifications, push, stored, useNow, usePushState } from '../store';
+import { href, notifications, push, stored, usePushState } from '../store';
 import type { Board, Card, State } from '../types';
 import { Ago } from './Ago';
+import { moveCard, placeCards, useMoves } from './actions';
+import { CardMenu, Confirm } from './CardMenu';
+import { useCardDrag, type DragOver } from './drag';
 
 interface Props {
   hidden: boolean;
@@ -17,53 +19,74 @@ interface Props {
   /** Show Para ti (the children) instead of the board. */
   inbox: boolean;
   phone: boolean;
+  toast: (text: string) => void;
+  upsert: (card: Card) => void;
   children: React.ReactNode;
 }
 
 /**
- * A board (docs/ref-api.md, "Iteration 7"): the server places every card in its column; nobody
- * drags. The archived column stays folded until it is opened.
+ * A board (docs/ref-api.md, "Iteration 10"): the server places every card and orders each column; the owner can drag a
+ * card to another column (that column's action) or another place in its column. The archived column stays folded
+ * until it is opened (dropping a card on it closes the card).
  */
-export function BoardView({ hidden, state, cards, waiting, board, inbox, phone, children }: Props) {
+export function BoardView({ hidden, state, cards, waiting, board, inbox, phone, toast, upsert, children }: Props) {
   const [pcol, setPcol] = useState(-1);
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
+  // a working session dropped on Archivadas: asks first
+  const [confirmEnd, setConfirmEnd] = useState<{ card: Card; before: string | null } | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     setPcol(-1);
     setArchivedOpen(false);
   }, [board.id]);
+  useMoves();
 
   const onBoard = useMemo(() => cards.filter((c) => c.board === board.id), [cards, board.id]);
   const q = query.trim();
-  const mine = useMemo(() => sortCards(q ? onBoard.filter((c) => matchCard(c, q)) : onBoard), [onBoard, q]);
-  const archivedCol = board.groups?.indexOf('archived') ?? -1;
-  // a card the owner archived sits in the archived column even while the server has not moved it yet
-  const colOf = (c: Card) => (archivedCol >= 0 && isArchived(c, board) ? archivedCol : c.column);
-  const columns = board.columns.map((_, i) => mine.filter((c) => colOf(c) === i));
-  // Sized from the whole board so the columns do not jump while a search narrows them.
-  const sizes = board.columns.map((_, i) => onBoard.filter((c) => colOf(c) === i).length);
+  const mine = useMemo(() => (q ? onBoard.filter((c) => matchCard(c, q)) : onBoard), [onBoard, q]);
+  const groups = board.groups ?? [];
+  const archivedCol = groups.indexOf('archived');
+  const columns = placeCards(mine, board);
+  // Sized from the whole board so the counts do not jump while a search narrows them.
+  const sizes = placeCards(onBoard, board).map((col) => col.length);
   const live = board.columns.map((_, i) => i).filter((i) => i !== archivedCol);
   const archived = archivedCol >= 0 ? columns[archivedCol] : [];
   const anyLive = live.some((i) => sizes[i] > 0);
   // A column that emptied (or was filtered out) cannot stay selected: its pill is gone.
   const col = pcol >= 0 && columns[pcol]?.length ? pcol : -1;
-  // Who wrote a note: the card of that session when there is one ("Tratos al día"), else its name.
-  const names = useMemo(() => {
-    const out = new Map<string, string>();
-    for (const c of cards) {
-      const name = cardName(c);
-      out.set(c.id, name);
-      if (c.session) out.set(c.session, name);
-    }
-    return out;
-  }, [cards]);
-  const noteFrom = (c: Card) => (c.kind !== 'note' || !c.createdBy ? '' : c.createdBy === 'owner' ? m.noteFromOwner : m.noteFrom(names.get(c.createdBy) ?? c.createdBy));
 
   const orchestrator = cards.find((c) => /orchestrator|orquestador/i.test(c.title));
   const isDefault = state.boards[0]?.id === board.id;
   const openCount = (b: Board) => cards.filter((c) => c.board === b.id && !isArchived(c, b)).length;
+
+  const onDrop = useCallback(
+    (id: string, over: DragOver) => {
+      const card = onBoard.find((c) => c.id === id);
+      const to = groups[over.col];
+      if (!card || !to) return;
+      const from = groupOfCard(card, board);
+      // dropped where it already was: nothing to do
+      if (to === from) {
+        const here = placeCards(onBoard, board)[over.col] ?? [];
+        const at = here.findIndex((c) => c.id === id);
+        if ((here[at + 1]?.id ?? null) === over.before) return;
+      }
+      if (to === 'archived' && card.kind === 'session' && card.turn === 'working' && !dropRefusal(card, board, to)) return setConfirmEnd({ card, before: over.before });
+      void moveCard(card, board, to, over.before, toast);
+    },
+    [onBoard, groups, board, toast],
+  );
+  const { drag, bind } = useCardDrag(onDrop);
+  const dragged = drag ? onBoard.find((c) => c.id === drag.id) : undefined;
+  // what the column under the card says: it takes it, or why not
+  const verdict = (i: number) => (!dragged || drag?.over?.col !== i ? null : dropRefusal(dragged, board, groups[i]) ? 'nodrop' : 'droptarget');
+  const dropMark = (i: number, c: Card, list: Card[]) => {
+    if (!drag?.over || drag.over.col !== i || verdict(i) !== 'droptarget' || c.id === drag.id) return undefined;
+    if (drag.over.before === c.id) return 'dropbefore';
+    return !drag.over.before && list.filter((x) => x.id !== drag.id).at(-1)?.id === c.id ? 'dropafter' : undefined;
+  };
 
   // "/" jumps to the search from anywhere on the board that is not a text field.
   useEffect(() => {
@@ -84,14 +107,12 @@ export function BoardView({ hidden, state, cards, waiting, board, inbox, phone, 
     setSearching(false);
   };
 
-  // An empty column is a slim rail; a crowded one gets more room and lays its cards side by side.
-  // The archived column is a rail until it is opened.
-  const track = (i: number) => {
-    if (i === archivedCol ? !archivedOpen || !sizes[i] : !sizes[i]) return '40px';
-    return `minmax(0,${Math.min(4, Math.ceil(sizes[i] / 6))}fr)`;
-  };
-  const tracks = board.columns.map((_, i) => track(i)).join(' ');
-  const tile = (c: Card) => <CardTile key={c.id} card={c} from={noteFrom(c)} />;
+  // the same board object while its columns do not change, so a state event re-renders only the tiles that changed
+  const boardKey = JSON.stringify(board);
+  const stable = useMemo(() => board, [boardKey]);
+  const firsts = placeCards(onBoard, board).map((list) => list[0]?.id ?? null);
+  const tiles = (i: number, list: Card[]) =>
+    list.map((c) => <CardTile key={c.id} card={c} board={stable} first={firsts[i]} toast={toast} upsert={upsert} dragging={drag?.id === c.id} mark={dropMark(i, c, list)} bind={bind} />);
 
   const search = (
     <div className="search">
@@ -221,45 +242,47 @@ export function BoardView({ hidden, state, cards, waiting, board, inbox, phone, 
         </div>
       )}
 
-      <div className="scroll">
+      <div className={cx('scroll', !inbox && !phone && onBoard.length > 0 && 'cscroll-board')}>
         {inbox ? (
           children
         ) : onBoard.length === 0 ? (
           <p className="empty">{m.emptyBoard}</p>
         ) : phone ? (
-          // stacked: one section per column, in the board's order; the archived ones folded at the end
+          // stacked: one section per column, in the board's order; the archived ones folded at the end. While a card is
+          // held, every column shows so it can be dropped in an empty one too.
           <div className="plist">
-            {(col < 0 ? live : [col]).map((i) =>
-              columns[i].length ? (
-                <section key={i} className="psec" aria-label={board.columns[i]}>
-                  {col < 0 && (
+            {(col < 0 || drag ? live : [col]).map((i) =>
+              columns[i].length || drag ? (
+                <section key={i} className={cx('psec', verdict(i))} data-drop={i} aria-label={board.columns[i]}>
+                  {(col < 0 || drag) && (
                     <h4>
                       {board.columns[i]}
                       <span>{columns[i].length}</span>
                     </h4>
                   )}
-                  {columns[i].map(tile)}
+                  {columns[i].length ? tiles(i, columns[i]) : <div className="pdrop" />}
                 </section>
               ) : null,
             )}
             {q && mine.length === 0 && <p className="empty small">{m.searchNone(q)}</p>}
-            {col < 0 && archived.length > 0 && (
-              <section className="psec parch" aria-label={m.archived(archived.length)}>
+            {(col < 0 || drag) && archivedCol >= 0 && (archived.length > 0 || drag) && (
+              <section className={cx('psec parch', verdict(archivedCol))} data-drop={archivedCol} aria-label={m.archived(archived.length)}>
                 {archivedToggle}
-                {archivedOpen && archived.map(tile)}
+                {archivedOpen && tiles(archivedCol, archived)}
+                {drag && !archivedOpen && <div className="pdrop" />}
               </section>
             )}
           </div>
         ) : (
           <>
             {q && mine.length === 0 && <p className="empty small found">{m.searchNone(q)}</p>}
-            <div className="cols" style={{ gridTemplateColumns: tracks }}>
+            <div className="cols">
               {board.columns.map((name, i) => {
                 const inCol = columns[i];
                 if (i === archivedCol) {
                   const open = archivedOpen && sizes[i] > 0;
                   return (
-                    <section key={i} className={cx('col', 'archcol', !open && 'rail none')} data-col={i} aria-label={name}>
+                    <section key={i} className={cx('col', 'archcol', !open && 'rail', verdict(i))} data-col={i} data-drop={i} aria-label={name}>
                       {open ? (
                         <>
                           <h4>
@@ -269,7 +292,7 @@ export function BoardView({ hidden, state, cards, waiting, board, inbox, phone, 
                               <ChevronLeft size={14} aria-hidden="true" />
                             </button>
                           </h4>
-                          <div className="stack">{inCol.map(tile)}</div>
+                          <div className="stack">{tiles(i, inCol)}</div>
                         </>
                       ) : (
                         <button className="railbtn" aria-expanded="false" disabled={!sizes[i]} title={`${name} (${sizes[i]})`} onClick={() => setArchivedOpen(true)}>
@@ -280,14 +303,13 @@ export function BoardView({ hidden, state, cards, waiting, board, inbox, phone, 
                     </section>
                   );
                 }
-                const rail = sizes[i] === 0;
                 return (
-                  <section key={i} className={cx('col', rail && 'none rail')} data-col={i} aria-label={name}>
+                  <section key={i} className={cx('col', !sizes[i] && 'none', verdict(i))} data-col={i} data-drop={i} aria-label={name}>
                     <h4>
                       {name}
-                      {!rail && <span>{inCol.length}</span>}
+                      {sizes[i] > 0 && <span>{inCol.length}</span>}
                     </h4>
-                    {!rail && inCol.length > 0 && <div className="stack">{inCol.map(tile)}</div>}
+                    <div className="stack">{tiles(i, inCol)}</div>
                   </section>
                 );
               })}
@@ -303,6 +325,19 @@ export function BoardView({ hidden, state, cards, waiting, board, inbox, phone, 
           <Plus size={22} />
         </a>
       )}
+      {confirmEnd && (
+        <Confirm
+          title={m.confirmEnd(confirmEnd.card.title)}
+          body={m.confirmEndBody}
+          action={m.endCard}
+          onCancel={() => setConfirmEnd(null)}
+          onConfirm={() => {
+            const { card, before } = confirmEnd;
+            setConfirmEnd(null);
+            void moveCard(card, board, 'archived', before, toast, true);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -316,94 +351,52 @@ export function SignalMark({ signal }: { signal: Signal }) {
 
 interface TileProps {
   card: Card;
-  /** Notes: who wrote it, already in words ("De Tratos al día"). */
-  from: string;
+  board: Board;
+  /** The first card of its column (the menu's "Al principio"). */
+  first: string | null;
+  toast: (text: string) => void;
+  upsert: (card: Card) => void;
+  dragging: boolean;
+  /** Where a held card would land: before this one, or after it (the column's last). */
+  mark?: 'dropbefore' | 'dropafter';
+  bind: ReturnType<typeof useCardDrag>['bind'];
 }
 
-/** Memoized: the store keeps the same card object until its content changes (store.share). */
-const CardTile = memo(function CardTile({ card: c, from }: TileProps) {
-  const now = useNow();
+/**
+ * Iteration 10: a card says three things: its name, one line of what it needs from the owner (or what it works on),
+ * and how long ago. The spinner, the dot and "1 pregunta para ti" stay. Memoized: the store keeps the same card
+ * object until its content changes (store.share).
+ */
+const CardTile = memo(function CardTile({ card: c, board, first, toast, upsert, dragging, mark, bind }: TileProps) {
   // Render counter for verify.mjs (only counts when the check asks for it).
   const perf = (window as { __forjaPerf?: { tiles: number } }).__forjaPerf;
   if (perf) perf.tiles++;
   const signal = signalOf(c);
-  // A session is known by what it works on; its tmux name becomes the quiet label above.
-  const human = c.customer ? '' : humanTitle(c);
-  const main = c.customer?.name || human || c.title;
-  const why = whyText(c.why, c.line, c.since, now);
-  // working with nothing new to say: the title already says what it works on
-  const text = why.text && why.text !== main ? why.text : '';
-  const chat = c.customer && !c.why;
-  const resultUrl = c.kind === 'routine' && c.resultUrl ? linkHref(c.id, c.resultUrl) : null;
-  // A quiet time where it helps: not while it works (the spinner says it), not twice for a customer.
-  const when = c.kind === 'note' ? c.createdAt : signal === 'working' || c.why === 'customer' || chat ? null : (c.since ?? c.activityAt);
+  const name = c.customer?.name || c.title;
+  const line = tileLine(c);
+  const when = tileAge(c);
   return (
-    <a className={cx('card', signal && `s-${signal}`)} href={href.card(c.id)} data-id={c.id} data-signal={signal ?? 'none'}>
-      {human && (
-        <div className="sub" title={c.title}>
-          {c.title}
+    <div className={cx('tile', dragging && 'dragging', mark)} {...bind(c.id)}>
+      <a className={cx('card', signal && `s-${signal}`)} href={href.card(c.id)} data-id={c.id} data-signal={signal ?? 'none'}>
+        <div className="top">
+          <span className="nm">{name}</span>
+          {c.asleep && <Moon className="asleep" size={13} role="img" aria-label={m.signal.asleep} />}
+          <SignalMark signal={signal} />
         </div>
-      )}
-      <div className="top">
-        <span className="nm">{main}</span>
-        {c.asleep && <Moon className="asleep" size={13} role="img" aria-label={m.signal.asleep} />}
-        <SignalMark signal={signal} />
-      </div>
-      {signal === 'working' && !!c.questionsOpen && <div className="qopen">{m.questionsOpen(c.questionsOpen)}</div>}
-      {/* a resting customer's line is its last text, which the chat line already shows with who and when */}
-      {text && !(chat && c.customer?.lastText && text.includes(c.customer.lastText)) && <div className="why">{text}</div>}
-      {why.quote && <div className="quote">«{why.quote}»</div>}
-      {chat && <ChatLine card={c} />}
-      {(from || when || resultUrl) && (
-        <div className="ft">
-          {(from || when) && (
+        {signal === 'working' && !!c.questionsOpen && <div className="qopen">{m.questionsOpen(c.questionsOpen)}</div>}
+        {line && line !== name && <div className="why">{line}</div>}
+        {when && (
+          <div className="ft">
             <span className="meta">
-              {from}
-              {from && when && ' · '}
               <Ago at={when} />
             </span>
-          )}
-          {resultUrl && (
-            // the card itself is a link: this one opens the result without opening the card
-            <span
-              className="rlink"
-              role="link"
-              tabIndex={0}
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                window.open(resultUrl, '_blank', 'noopener,noreferrer');
-              }}
-              onKeyDown={(e) => {
-                if (e.key !== 'Enter') return;
-                e.preventDefault();
-                e.stopPropagation();
-                window.open(resultUrl, '_blank', 'noopener,noreferrer');
-              }}
-            >
-              {m.viewResult}
-              <ExternalLink size={12} />
-            </span>
-          )}
-        </div>
-      )}
-    </a>
-  );
-});
-
-/** "Cliente · 10:42 · «¿Tienen envío?»", in this screen's time zone. */
-function ChatLine({ card }: { card: Card }) {
-  const now = useNow();
-  const cu = card.customer;
-  if (!cu?.lastAt) return null;
-  return (
-    <div className="why chat">
-      {m.customerFrom[cu.lastFrom] ?? m.customerFrom.us}
-      {` · ${chatTime(cu.lastAt, now)}`}
-      {cu.lastText && ` · «${cu.lastText}»`}
+          </div>
+        )}
+      </a>
+      <CardMenu card={c} board={board} first={first} toast={toast} upsert={upsert} />
     </div>
   );
-}
+});
 
 function Others({ sessions }: { sessions: string[] }) {
   const [open, setOpen] = useState(false);

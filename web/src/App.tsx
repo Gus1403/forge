@@ -107,6 +107,8 @@ export function App() {
           board={board}
           inbox={route.name === 'inbox' || (route.name !== 'board' && fromInbox)}
           phone={phone}
+          toast={show}
+          upsert={forja.upsert}
         >
           <ParaTi inbox={inbox} cards={cards} touch={touch} phone={phone} wide={wide} selected={route.name === 'inbox' ? route.item : null} toast={show} upsert={forja.upsert} />
         </BoardView>
@@ -124,6 +126,8 @@ export function App() {
             toast={show}
             upsert={forja.upsert}
             features={state?.features}
+            inbox={inbox}
+            boards={boards}
           />
         )}
         {route.name === 'page' && <PageScreen key={route.id} id={route.id} cards={cards} inbox={inbox} acts={pageActs} />}
@@ -174,7 +178,7 @@ function Skeleton({ phone }: { phone: boolean }) {
         <span className="sk" style={{ width: 90, height: 18 }} />
       </div>
       <div className="scroll">
-        <div className={phone ? 'plist' : 'cols'} style={phone ? undefined : { gridTemplateColumns: 'repeat(4,minmax(0,1fr))' }}>
+        <div className={phone ? 'plist' : 'cols'}>
           {Array.from({ length: phone ? 4 : 4 }, (_, i) => (
             <div key={i} className={phone ? undefined : 'col'}>
               {Array.from({ length: phone ? 1 : 3 - (i % 2) }, (_, j) => (

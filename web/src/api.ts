@@ -2,7 +2,8 @@ import type { Card, GiveOption, KeyName, Options, State } from './types';
 import type { ControlOp, ControlResult, ConversationFrame, ConversationPage, ConversationStatus, Expanded, TaskChunk, TasksPayload } from './chat/types';
 
 export class ApiError extends Error {
-  constructor(public status: number) {
+  /** The server's short machine reason (`{ error }`), e.g. "has open questions". */
+  constructor(public status: number, public reason = '') {
     super(`HTTP ${status}`);
   }
 }
@@ -67,7 +68,10 @@ async function request<T>(method: string, path: string, body?: unknown, raw?: { 
     onUnauthorized();
     throw new ApiError(401);
   }
-  if (!res.ok) throw new ApiError(res.status);
+  if (!res.ok) {
+    const reason = await res.json().then((b: { error?: unknown }) => (typeof b?.error === 'string' ? b.error : ''), () => '');
+    throw new ApiError(res.status, reason);
+  }
   if (res.status === 204) return undefined as T;
   // some actions answer with an empty body
   const text = await res.text();
@@ -103,6 +107,19 @@ export const api = {
   answer: (id: string, questionId: string, text: string, affirm = false) => request<Card>('POST', `${card(id)}/answer`, { questionId, text, affirm }),
   close: (id: string) => request<Card>('POST', `${card(id)}/close`, {}),
   reopen: (id: string) => request<Card>('POST', `${card(id)}/reopen`, {}),
+  /** Iteration 10: Cerrar ends the session's CLI and archives the card; 409 `working` unless `force`. */
+  end: (id: string, force = false) => request<Card>('POST', `${card(id)}/end`, force ? { force: true } : {}),
+  /** Iteration 10: Borrar removes the card for good (the transcript stays on disk). */
+  remove: (id: string) => request<void>('DELETE', card(id)),
+  /** Iteration 10: dropping a card in another column does that column's action; `before` places it (null = last). */
+  move: (id: string, to: 'rest' | 'archived' | 'working', before: string | null) => request<Card>('POST', `${card(id)}/move`, { to, before }),
+  /** Iteration 10: places the card before another card of its column (null = last). */
+  order: (id: string, before: string | null) => request<Card>('POST', `${card(id)}/order`, { before }),
+  /** Iteration 10: the next card in Para ti order after `after` (null at the end). */
+  next: async (after: string) => {
+    const out = await request<{ cardId?: string | null } | null>('GET', `/api/next?after=${encodeURIComponent(after)}`);
+    return { cardId: typeof out?.cardId === 'string' ? out.cardId : null };
+  },
   /** Iteration 7: the owner opened the card (clears its dot unless a question or a customer waits). */
   seen: (id: string) => request<{ ok: true }>('POST', `${card(id)}/seen`, {}),
   /** Starts the card's session again; 409 when it is running, 404 when it cannot be woken. */

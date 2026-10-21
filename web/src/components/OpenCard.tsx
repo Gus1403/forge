@@ -4,12 +4,14 @@ import { api, ApiError, linkHref } from '../api';
 import { absolute, agentLine, cardName, cx, dayLabel, dueLocal, humanTitle, modelTag, relative, signalOf, whyText, type Signal } from '../format';
 import { m } from '../messages';
 import { go, href, stored, useNow } from '../store';
-import type { AgentOption, Card, CardLink, KeyName, State } from '../types';
+import type { AgentOption, Board, Card, CardLink, InboxItem, KeyName, State } from '../types';
 import { Ago } from './Ago';
 import { SignalMark } from './Board';
 import { GiveControl, makeActs, subjectFromCard, TeToca } from './TeToca';
 import { RoutineLine } from './RoutineLine';
 import { TerminalView } from './TerminalView';
+import { CardMenu } from './CardMenu';
+import { NextButton, useCardNav } from './CardNav';
 // Iteration 9: in the same bundle on purpose. A separate chunk imports the entry chunk by name, so a tab that outlived
 // a deploy (or a renamed entry) would load the app twice or fail to load the chunk and go blank.
 import Conversation from '../chat/Conversation';
@@ -27,12 +29,15 @@ interface Props {
   upsert: (card: Card) => void;
   /** Iteration 9: what the server says it has on (absent on a server that does not say). */
   features?: State['features'];
+  /** Iteration 10: Para ti (Siguiente walks it) and the boards (the ⋯ menu's columns). */
+  inbox: InboxItem[];
+  boards: Board[];
 }
 
 const FIT = 'forja.term.fit';
 const FIT_HINT = 'forja.term.fit.hint';
 
-export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHref, toast, upsert, features }: Props) {
+export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHref, toast, upsert, features, inbox, boards }: Props) {
   // Fit the remote window to this screen: the default on every device, remembered per device once changed.
   const [fit, setFit] = useState(() => stored.get(FIT) !== '0');
   const [hintOff, setHintOff] = useState(() => !!stored.get(FIT_HINT));
@@ -76,6 +81,7 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
   useEffect(() => {
     if (hint) stored.set(FIT_HINT, '1');
   }, [hint]);
+  const nav = useCardNav(cardId, inbox, backHref, toast);
 
   if (!c) {
     return (
@@ -154,6 +160,7 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
         inCard
         noSay={!!c.conversation && hasTerminal}
         extra={delivered ? <ArchiveButton card={c} toast={toast} upsert={upsert} /> : undefined}
+        onVisto={() => void nav.next()}
       />
     );
   const details = <Panel card={c} cards={cards} agents={agents} patch={patch} toast={toast} upsert={upsert} features={features} />;
@@ -180,6 +187,8 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
             {!phone && !compact && <span>{fit ? m.fitOff : m.fitOn}</span>}
           </button>
         )}
+        <NextButton phone={phone} onClick={() => void nav.next()} />
+        <CardMenu card={c} board={boards.find((b) => b.id === c.board)} first={cards.find((x) => x.board === c.board && x.column === c.column)?.id ?? null} toast={toast} upsert={upsert} onDone={() => void nav.next()} />
       </Header>
       <div className={cx('ob', wide && c.kind !== 'note' && 'side', !phone && compact && hasTerminal && 'stack')}>
         <div className={cx('om', hasTerminal && 'live')}>
