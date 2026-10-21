@@ -4,7 +4,6 @@ import { dirname } from 'node:path';
 import type { BoardService } from './cards.js';
 import { socketPath } from './config.js';
 import { send, tmux } from './tmux.js';
-import { createSession } from './sessions.js';
 
 // $TMUX is "<socket>,<server pid>,<session number>" (the number has no "$"); $TMUX_PANE ("%N") is the most exact target.
 export function tmuxTarget(raw: string, pane?: unknown): string | null {
@@ -36,10 +35,7 @@ async function runRoutine(board: BoardService, id: unknown, context: unknown) {
     const prompt = `${routine.prompt ?? 'Corre tu rutina de hoy.'}${context ? `\n${context}` : ''}`;
     const pane = board.pane(card.id);
     if (pane) await send(board.config, pane.id, prompt);
-    else {
-      const agentId = routine.agent ?? Object.keys(board.config.agents)[0];
-      await createSession(board, { name: routine.session, task: prompt, agent: agentId, model: routine.model ?? board.config.agents[agentId].models[0], account: 'auto' }, card.id);
-    }
+    else await board.startRoutineSession(routine.id, prompt);
     return await board.routine('start', routine.id, undefined, undefined, undefined);
   } finally { active.delete(routine.id); }
 }

@@ -75,13 +75,19 @@ export interface StripProps {
   onMenu?: (menu: 'model' | 'mode' | null) => void;
 }
 
+/** The model the next turn uses: the status line's configured one; the last response's, then the card's, when it says none.
+ * The model chip and the open card's header badge both show this one. */
+export function nextModel(status: ConversationStatus | null, fallback: string | null): string | null {
+  return status?.model?.configured || status?.model?.actual || fallback;
+}
+
 /** The terminal's status line, as chips: each one that the CLI lets change opens its picker. */
 export function StatusStrip({ status, fallback, models, tasks, tasksOpen, onTasks, onControl, panel, menu: shown, onMenu }: StripProps) {
   const [own, setOwn] = useState<'model' | 'mode' | null>(null);
   const menu = onMenu ? (shown ?? null) : own;
   const setMenu = onMenu ?? setOwn;
   // the model the next turn uses (the status line's); the last response's own model is only a hint when it differs
-  const model = status?.model?.configured || status?.model?.actual || fallback.model;
+  const model = nextModel(status, fallback.model);
   const actual = status?.model?.actual;
   const ctx = pctOf(status?.context?.usedPercent ?? fallback.contextPct);
   const five = pctOf(status?.usage?.fiveHourPercent);

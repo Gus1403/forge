@@ -1,11 +1,12 @@
 // Iteration 9: the open card of a session with its Conversación switch on. Two views of the same session:
 // Conversación (the default, owner 2026-10-19) and Terminal, one tap away. The conversation stays mounted
 // behind the terminal (its stream and scroll position survive the switch); the terminal mounts when shown.
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { cx } from '../format';
 import { m } from '../messages';
 import type { Card } from '../types';
 import { ChatView } from './ChatView';
+import { nextModel } from './Controls';
 import { useConversationFeed } from './feed';
 import './chat.css';
 
@@ -20,11 +21,15 @@ interface Props {
   toast: (text: string) => void;
   /** A touch screen: opening the card does not put the focus in the composer (it would pop the keyboard). */
   touch: boolean;
+  /** The model the next turn uses, as the model chip shows it (null while the status line has not said): the card's header shows the same. */
+  onModel?: (model: string | null) => void;
 }
 
-export default function Conversation({ card, terminal, seenAtOpen, models, toast, touch }: Props) {
+export default function Conversation({ card, terminal, seenAtOpen, models, toast, touch, onModel }: Props) {
   const [tab, setTab] = useState<'chat' | 'term'>('chat');
   const feed = useConversationFeed(card.id);
+  const model = nextModel(feed.status, null);
+  useEffect(() => onModel?.(model), [model, onModel]);
   const wrap = useRef<HTMLDivElement>(null);
   // On the phone the conversation takes the whole screen under the card's header (the page scrolls to it;
   // Te toca stays above, one swipe up), with the composer pinned at its bottom.

@@ -150,7 +150,7 @@ function SessionRow({ item, card, cards, selected, acts, touch, phone, toast }: 
   const note = card?.kind === 'note' ? card : undefined;
   const said = whyText(item.why, item.line, item.since, now);
   const select = () => go(href.item(item.id));
-  const canTalk = !!item.cardId && !note;
+  const canTalk = !!item.cardId && !note && !!card?.canMessage;
   const notice = !questions.length && !note;
   // a row whose turn is the owner's says so with the dot; one only waiting for the session's reply does not
   const dot = s.dot;

@@ -100,7 +100,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       emailHash = createHash('sha256').update(identity.email).digest('hex').slice(0, 10);
       if (forbidden) { json(res, 403, { error: 'forbidden' }); return; }
       if (req.method === 'GET' && path === '/api/me') { json(res, 200, { email: identity.email }); return; }
-      if (req.method === 'GET' && path === '/api/state') { json(res, 200, board.state); return; }
+      if (req.method === 'GET' && path === '/api/state') { void board.freshenOutside(); json(res, 200, board.state); return; }
       if (req.method === 'GET' && path === '/api/next') { json(res, 200, board.next(new URL(req.url || '/', 'http://localhost').searchParams.get('after'))); return; }
       if (req.method === 'GET' && path === '/api/audit') { json(res, 200, board.auditSummary()); return; }
       if (req.method === 'GET' && path === '/api/events') {

@@ -29,6 +29,8 @@ export interface Subject {
   dot: boolean;
   kind: Card['kind'] | 'outside';
   canWake?: boolean;
+  /** The server can deliver a message to it (the card's `canMessage`): otherwise no text box and no message actions. */
+  canMessage?: boolean;
   old?: boolean;
 }
 
@@ -53,6 +55,7 @@ export function subjectFromItem(item: InboxItem, card: Card | undefined, name: s
     dot: !item.old && !waitingOnly,
     kind: card?.kind ?? 'outside',
     canWake: card?.canWake,
+    canMessage: !!card?.canMessage,
     old: item.old,
   };
 }
@@ -73,6 +76,7 @@ export function subjectFromCard(card: Card, name: string, openedWithDot = false)
     dot: !!card.dot || (openedWithDot && card.turn !== 'working'),
     kind: card.kind,
     canWake: card.canWake,
+    canMessage: !!card.canMessage,
   };
 }
 
@@ -283,7 +287,7 @@ export function TeToca({ subject: s, acts, touch, phone, inCard, extra, noSay, o
           {oldOpen && list(old, open.length)}
         </div>
       )}
-      {canTalk && <Conversation subject={s} acts={acts} touch={touch} noSay={noSay} />}
+      {canTalk && <Conversation subject={s} acts={acts} touch={touch} noSay={noSay || !s.canMessage} />}
     </div>
   );
 }
@@ -401,7 +405,7 @@ export function PagePreview({ q, page, subject, acts, phone }: PageProps) {
           <b>{m.pageExpired}</b>
           <span>{m.pageExpiredHint}</span>
         </div>
-        {subject.cardId && (
+        {subject.cardId && subject.canMessage && (
           <button
             className="btn sm"
             disabled={asked}

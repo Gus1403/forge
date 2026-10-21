@@ -82,6 +82,8 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
     if (hint) stored.set(FIT_HINT, '1');
   }, [hint]);
   const nav = useCardNav(cardId, inbox, backHref, toast);
+  // the model the Conversación's chip shows (the next turn's): the header badge and the details show the same one
+  const [chatModel, setChatModel] = useState<string | null>(null);
 
   if (!c) {
     return (
@@ -98,7 +100,8 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
       </div>
     );
   }
-  const tag = modelTag(c, agents);
+  const shown = chatModel && c.conversation && hasTerminal ? { ...c, model: chatModel } : c;
+  const tag = modelTag(shown, agents);
 
   const sendKey = async (key: KeyName) => {
     try {
@@ -165,7 +168,7 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
         onVisto={() => void nav.next()}
       />
     );
-  const details = <Panel card={c} cards={cards} agents={agents} patch={patch} toast={toast} upsert={upsert} features={features} />;
+  const details = <Panel card={shown} cards={cards} agents={agents} patch={patch} toast={toast} upsert={upsert} features={features} />;
   const attached = (folded: boolean) => (
     <>
       {!ttTop && tt}
@@ -198,7 +201,7 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
           {hasTerminal ? (
             <>
               {c.conversation ? (
-                <Conversation card={c} terminal={terminal} touch={touch} seenAtOpen={seenAtOpen.current ?? null} models={agents.find((a) => a.id === c.agent)?.models ?? []} toast={toast} />
+                <Conversation card={c} terminal={terminal} touch={touch} seenAtOpen={seenAtOpen.current ?? null} models={agents.find((a) => a.id === c.agent)?.models ?? []} toast={toast} onModel={setChatModel} />
               ) : (
                 terminal()
               )}

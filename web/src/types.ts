@@ -115,6 +115,8 @@ export interface Card {
   asleep?: boolean;
   /** No running session, and the board knows how to start it again (POST /wake). */
   canWake?: boolean;
+  /** Something receives a message written to it (POST /message): without it the board offers no text box. */
+  canMessage?: boolean;
   seenAt?: string | null;
   /** Notes: who wrote it (a session name or "owner"), when, and the full text a new session receives. */
   createdBy?: string;

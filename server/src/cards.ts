@@ -77,7 +77,7 @@ function boardFor(config: Config, name: string, customers?: Set<string>): BoardC
 // The owner names a card by its customer, what the session works on, or its title (same rule as the web's cardName).
 const name = (card: Card) => (card.customer?.name || (card.kind === 'session' ? card.work || card.summary : '') || card.title).split('\n')[0].slice(0, 120);
 function baseCard(id: string, kind: Card['kind'], board: BoardConfig, title: string): Card {
-  return { id, kind, session: kind === 'session' ? id : null, board: board.id, column: column(board, 'rest'), conversation: false, title, work: '', touches: [], crosses: [], requestedBy: null, agent: null, model: null, account: null, agentState: null, need: null, needReason: '', questions: [], questionsOpen: 0, thread: [], awaitingReply: false, summary: '', contextPct: null, activityAt: null, size: null, updatedAt: iso(), delivery: null, closedAt: null, customer: null, links: [], turn: 'rest', dot: false, why: null, line: '', since: null, lastSaid: '', asleep: false, canWake: false, seenAt: null };
+  return { id, kind, session: kind === 'session' ? id : null, board: board.id, column: column(board, 'rest'), conversation: false, title, work: '', touches: [], crosses: [], requestedBy: null, agent: null, model: null, account: null, agentState: null, need: null, needReason: '', questions: [], questionsOpen: 0, thread: [], awaitingReply: false, summary: '', contextPct: null, activityAt: null, size: null, updatedAt: iso(), delivery: null, closedAt: null, customer: null, links: [], turn: 'rest', dot: false, why: null, line: '', since: null, lastSaid: '', asleep: false, canWake: false, canMessage: false, seenAt: null };
 }
 // The persisted part of a card, compared to decide whether the store needs a write.
 const STORED = ['board', 'title', 'work', 'touches', 'requestedBy', 'delivery', 'closedAt', 'customer', 'links', 'republishRequestedWalks', 'workedAt', 'lastSaid', 'replyKey', 'seenAt', 'resumeId', 'resumeHome', 'resumeCwd', 'need', 'needReason', 'agent', 'model', 'account', 'sessionId', 'sessionCreated', 'createdBy', 'createdAt', 'thread', 'awaitingReply', 'replyWorkSeen', 'replyBaselineHash', 'replyBaselineKey', 'replyEchoText', 'repliedAt', 'givenTo', 'conversation'] as const;
@@ -141,6 +141,9 @@ export class BoardService {
   private hookAt = { external: -Infinity, customer: -Infinity };
   /** The outside list was read since the last question sync: what left it was answered or closed elsewhere. */
   private externalFetched = false;
+  /** A fresh page load asked for the outside list (read again once it is 10 s old instead of 60 s). */
+  private externalWanted = false;
+  private externalFreshening: Promise<unknown> | null = null;
   private externalConfirmAt = new Map<string, number>();
   private linkAt = new Map<string, number>();
   private pageChecks = new Map<string, { at: number; state: 'live' | 'expired' | 'unknown'; status?: number; body?: Buffer }>();
@@ -186,13 +189,22 @@ export class BoardService {
     if (this.refreshPromise) { this.rerun ||= this.refreshPromise.catch(() => undefined).then(() => { this.rerun = null; return this.refresh(); }); return this.rerun; }
     this.refreshPromise = this.rebuild().then(state => { void this.migratePass(); return state; }).finally(() => { this.refreshPromise = null; }); return this.refreshPromise;
   }
+  // A fresh page load (GET /api/state) reads the outside list again when the last read is older than 10 s, so a question
+  // answered elsewhere leaves at once instead of after the 60 s cache; the new state reaches the page through its
+  // stream. One read at a time: loads during a read, or within 10 s of one, start nothing.
+  freshenOutside() {
+    if (!this.config.hooks?.externalAsks || this.externalFreshening || this.clock().getTime() - this.hookAt.external < 10000) return this.externalFreshening;
+    this.externalWanted = true;
+    this.externalFreshening = this.refresh().catch(() => console.error('board refresh failed')).finally(() => { this.externalFreshening = null; });
+    return this.externalFreshening;
+  }
   private day() { return new Intl.DateTimeFormat('en-CA', { timeZone: this.config.timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(this.clock()); }
   private async pollDerived() {
     const now = this.clock().getTime();
     if (!this.config.hooks?.externalAsks) this.externalAsks = [];
     if (!this.config.hooks?.customerStatus) this.customerStatuses = {};
-    if (this.config.hooks?.externalAsks && now - this.hookAt.external >= 60000) {
-      this.hookAt.external = now;
+    if (this.config.hooks?.externalAsks && now - this.hookAt.external >= (this.externalWanted ? 10000 : 60000)) {
+      this.hookAt.external = now; this.externalWanted = false;
       try {
         const rows = JSON.parse(await runHook(this.config.hooks.externalAsks, [], 15000));
         if (!Array.isArray(rows)) throw new Error('invalid external asks');
@@ -749,7 +761,7 @@ export class BoardService {
     if (dirty) await this.store.save();
     this.paneByCard = paneByCard;
     this.conversationAgents = conversationAgents;
-    this.state = { ...this.state, cards: ordered.cards.map(card => ({ ...card, conversation: !!this.config.conversation?.enabled && !!card.conversation, ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}) })), inbox: this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, now: this.clock().toISOString() };
+    this.state = { ...this.state, cards: ordered.cards.map(card => ({ ...card, conversation: !!this.config.conversation?.enabled && !!card.conversation, canMessage: !!this.messageRoute(card), ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}) })), inbox: this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, now: this.clock().toISOString() };
     const inboxIds = this.state.inbox.filter(item => item.cardId && !item.old).map(item => item.cardId!);
     inboxIds.forEach((id, index) => this.followers.set(id, inboxIds.slice(index + 1)));
     this.publish();
@@ -1264,11 +1276,30 @@ export class BoardService {
     if (this.config.hooks?.messageSession) { await runHook(this.config.hooks.messageSession, [session, line], 20000); return; }
     throw new Error('session not running');
   }
+  // How a message reaches the card's session, or null when nothing can receive one (the card's `canMessage`: the web
+  // offers no composer then): its running pane, the customer delivery hook, or a routine's own session, started with
+  // the message as its first task when it is not running (the same start as `forja routine run`).
+  private messageRoute(card: Card): 'pane' | 'hook' | 'routine' | null {
+    if (card.kind === 'note') return null;
+    const pane = this.pane(card.id);
+    if (pane && card.agentState !== 'gone') return 'pane';
+    if (this.config.boards.find(board => board.id === card.board)?.customers && this.config.hooks?.messageSession) return 'hook';
+    if (card.kind === 'routine' && !pane && this.config.routines?.some(routine => `routine-${routine.id}` === card.id && routine.session)) return 'routine';
+    return null;
+  }
+  /** Starts a routine's session with its first task, or fails when it cannot. */
+  async startRoutineSession(id: string, task: string) {
+    const routine = this.config.routines?.find(item => item.id === id);
+    if (!routine?.session) throw new Error('routine has no session');
+    const agentId = routine.agent ?? Object.keys(this.config.agents)[0];
+    return createSession(this, { name: routine.session, task, agent: agentId, model: routine.model ?? this.config.agents[agentId].models[0], account: 'auto' }, `routine-${routine.id}`);
+  }
   private async messageToSession(id: string, line: string) {
     const card = this.card(id); if (!card) throw new Error('card not found');
-    const pane = this.pane(id);
-    if (pane && card.agentState !== 'gone') { await send(this.config, pane.id, line); return; }
-    if (this.config.boards.find(board => board.id === card.board)?.customers && this.config.hooks?.messageSession) { await runHook(this.config.hooks.messageSession, [card.session || card.id, line], 20000); return; }
+    const route = this.messageRoute(card);
+    if (route === 'pane') { await send(this.config, this.pane(id)!.id, line); return; }
+    if (route === 'hook') { await runHook(this.config.hooks!.messageSession!, [card.session || card.id, line], 20000); return; }
+    if (route === 'routine') { await this.startRoutineSession(id.slice('routine-'.length), line); return; }
     throw new Error('session not running');
   }
   async answerQuestion(id: string, value: unknown) {
