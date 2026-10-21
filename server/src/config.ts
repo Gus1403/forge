@@ -17,6 +17,7 @@ export interface Config {
   autoCloseIdleDays?: number; externalMaxAgeDays?: number;
   linkHosts?: string[]; fileRoots?: string[];
   pageCheck?: { pattern: string };
+  erpWalk?: { keyFile?: string; keyName?: string; apiUrl?: string; registryFile?: string };
   hooks?: { pendingQuestions?: string; answerQuestion?: string; pickAccount?: string; externalAsks?: string; answerExternalAsk?: string; customerStatus?: string; wakeCustomer?: string; messageSession?: string; notifyQuestion?: string };
   timezone?: string;
   sessionCwd?: string;
@@ -54,6 +55,7 @@ export function validate(config: Config): Config {
     if (typeof config.pageCheck?.pattern !== 'string' || !config.pageCheck.pattern.trim()) throw new Error('Invalid pageCheck.pattern');
     try { new RegExp(config.pageCheck.pattern, 'i'); } catch { throw new Error('Invalid pageCheck.pattern'); }
   }
+  if (config.erpWalk !== undefined && (typeof config.erpWalk !== 'object' || config.erpWalk === null || Object.entries(config.erpWalk).some(([key, value]) => !['keyFile', 'keyName', 'apiUrl', 'registryFile'].includes(key) || typeof value !== 'string' || !value))) throw new Error('Invalid erpWalk config');
   const bound = new Set<string>();
   for (const routine of config.routines || []) {
     if (routine.session !== undefined) {

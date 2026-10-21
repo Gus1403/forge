@@ -3,7 +3,8 @@ export type AgentState = 'busy' | 'idle' | 'waiting' | 'gone' | null;
 export type Turn = 'working' | 'you' | 'rest';
 export type Why = 'question' | 'replied' | 'finished' | 'stopped' | 'closed' | 'customer' | 'failed' | 'missed' | 'done' | 'note' | null;
 export interface Question { id: string; text: string; recommendation?: string; context?: string; askedAt: string; page?: { url?: string; state: 'tablero' | 'live' | 'expired' | 'unknown' }; old: boolean; via: 'board' | 'whatsapp'; answerable: boolean }
-export interface StoredQuestion { id: string; cardId: string | null; session: string; label?: string; text: string; recommendation?: string; context?: string; askedAt: string; url?: string; storedPage?: boolean; via: 'board' | 'whatsapp'; notifyId?: string; notifyAttempts?: number; notifyLastAttemptAt?: string; notifyError?: string; externalId?: string; legacyId?: string; closedAt?: string; closeReason?: string }
+export interface StoredQuestion { id: string; cardId: string | null; session: string; label?: string; text: string; recommendation?: string; context?: string; askedAt: string; url?: string; storedPage?: boolean; pageId?: string; savedAnswers?: unknown; republishRequestedAt?: string; pageUnrecoverable?: boolean; via: 'board' | 'whatsapp'; notifyId?: string; notifyAttempts?: number; notifyLastAttemptAt?: string; notifyError?: string; externalId?: string; legacyId?: string; closedAt?: string; closeReason?: string }
+export interface StoredWalkPage { id: string; erpId: string; savedAnswers: unknown; copiedAt: string; deletedAt?: string }
 export interface ThreadEntry { from: 'owner' | 'session'; text: string; at: string }
 export interface HistoryEntry { date: string; status: 'ok' | 'needs' | 'failed' | 'missed'; summary: string; result: string; startedAt: string | null; endedAt: string }
 export interface InboxItem { id: string; cardId: string | null; title: string; priority: 'customer' | 'decision' | 'notice'; why: Why; line: string; questions: Question[]; thread: ThreadEntry[]; awaitingReply: boolean; since: string; url?: string; old?: boolean }
@@ -21,6 +22,7 @@ export interface Card {
   delivery: { reason: string; result?: string; at: string } | null; closedAt: string | null;
   customer: CustomerStatus | null;
   links: { title: string; url: string; at: string }[]; history?: HistoryEntry[];
+  republishRequestedWalks?: string[];
   activityAt: string | null; size: { cols: number; rows: number } | null; updatedAt: string;
   turn: Turn; dot: boolean; why: Why; line: string; since: string | null; lastSaid: string; asleep: boolean; canWake: boolean; seenAt: string | null;
   workedAt?: string | null; createdBy?: string; createdAt?: string; brief?: string; givenTo?: string; repliedAt?: string; replyWorkSeen?: boolean; replyBaselineHash?: string; replyKey?: string; replyBaselineKey?: string; replyEchoText?: string;

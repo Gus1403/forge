@@ -165,14 +165,16 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       if (req.method === 'POST' && path === '/api/sessions') { json(res, 201, await createSession(board, JSON.parse((await body(req)).toString()))); return; }
       const page = path.match(/^\/pages\/([\w-]+)$/);
       if (req.method === 'GET' && page) {
-        const content = await board.page(page[1]);
+        const served = await board.servedPage(page[1]);
         // Agent-supplied HTML runs sandboxed in an opaque origin (never allow-same-origin): it cannot read the board or call
         // its API. It answers by postMessage to the board, which posts /api/pages/:id/answers itself (docs/ref-api.md §4).
         res.setHeader('Content-Security-Policy', pageCsp);
         res.removeHeader('X-Frame-Options');
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(content); return;
+        res.writeHead(served.status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(served.content); return;
       }
       const pageAnswer = path.match(/^\/api\/pages\/([\w-]+)\/answers$/);
+      const savedPageAnswers = path.match(/^\/api\/pages\/([\w-]+)\/saved-answers$/);
+      if (req.method === 'GET' && savedPageAnswers) { json(res, 200, board.savedPageAnswers(savedPageAnswers[1])); return; }
       if (req.method === 'POST' && pageAnswer) { await board.answerPage(pageAnswer[1], JSON.parse((await body(req)).toString()).text); json(res, 200, { ok: true }); return; }
       const dismissQuestion = path.match(/^\/api\/questions\/([\w:-]+)\/dismiss$/);
       if (req.method === 'POST' && dismissQuestion) { await board.closeQuestion(dismissQuestion[1], 'dismissed'); json(res, 200, { ok: true }); return; }
