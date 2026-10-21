@@ -125,6 +125,7 @@ export class BoardService {
   private listeners = new Set<(state: State) => void>();
   private followers = new Map<string, string[]>();
   private answering = new Set<string>();
+  private pageAnswering = new Set<string>();
   private questionPoll: Promise<void> | null = null;
   private externalAsks: ExternalAsk[] = [];
   private customerStatuses: Record<string, CustomerStatus> = {};
@@ -139,6 +140,7 @@ export class BoardService {
   private hookAt = { external: -Infinity, customer: -Infinity };
   /** The outside list was read since the last question sync: what left it was answered or closed elsewhere. */
   private externalFetched = false;
+  private externalConfirmAt = new Map<string, number>();
   private linkAt = new Map<string, number>();
   private pageChecks = new Map<string, { at: number; state: 'live' | 'expired' | 'unknown'; status?: number; body?: Buffer }>();
   private pageQueue: string[] = [];
@@ -217,7 +219,7 @@ export class BoardService {
   private publicQuestion(q: StoredQuestion): Question {
     const url = this.questionUrl(q);
     const state = url ? q.storedPage ? 'tablero' as const : q.pageUnrecoverable ? 'expired' as const : this.pagePattern().test(url) ? this.pageChecks.get(url)?.state || 'unknown' as const : 'unknown' as const : undefined;
-    const page = state ? state === 'expired' ? { state } : { url, state, ...(q.pageId ? { drafts: true } : {}) } : undefined;
+    const page = state ? state === 'expired' ? { state } : { url, state, ...(q.pageId && this.store.walkPages[q.pageId]?.nativeSubmit === false ? { drafts: true } : {}) } : undefined;
     return { id: q.id, text: pageAsk(q.text).text, ...(q.recommendation ? { recommendation: q.recommendation } : {}), ...(q.context ? { context: q.context } : {}), askedAt: q.askedAt, ...(page ? { page } : {}), old: this.oldAsk({ since: q.askedAt }), via: q.via, answerable: this.canAnswer(q) };
   }
   private pagePattern() { return new RegExp(this.config.pageCheck?.pattern || DEFAULT_PAGE_PATTERN, 'i'); }
@@ -232,6 +234,10 @@ export class BoardService {
   }
   private async syncQuestions() {
     let changed = false;
+    for (const page of Object.values(this.store.walkPages)) if (page.nativeSubmit === undefined) {
+      const html = await readFile(this.pagePath(page.id), 'utf8').catch(() => '');
+      if (html) { page.nativeSubmit = html.includes('forja-page-answer'); changed = true; }
+    }
     // One-time migration of stored board questions and the old queue.
     for (const card of Object.values(this.store.cards)) {
       for (const q of [card.question, ...(card.laterQuestions || [])]) if (q?.id && !this.store.questions[q.id] && !this.store.answers.some(answer => answer.questionId === q.id)) {
@@ -243,6 +249,8 @@ export class BoardService {
     this.legacyQuestions.clear();
     for (const ask of this.externalAsks) {
       if (this.store.tombstones[this.resolveSession(ask.session)]) continue;
+      const existing = this.store.questions[`x:${ask.id}`];
+      if (existing?.closeReason === 'answered outside') { delete existing.closedAt; delete existing.closeReason; changed = true; }
       if (this.store.dismissed.includes(ask.id) || this.store.questions[`x:${ask.id}`] || this.store.answers.some(answer => answer.questionId === `x:${ask.id}`)) continue;
       this.store.questions[`x:${ask.id}`] = { id: `x:${ask.id}`, cardId: this.store.cards[this.resolveSession(ask.session)] ? this.resolveSession(ask.session) : null, session: ask.session, label: ask.label, text: ask.text, recommendation: ask.recommendation, context: ask.context, askedAt: ask.since, url: ask.url, via: 'whatsapp', externalId: ask.id }; changed = true;
     }
@@ -250,9 +258,21 @@ export class BoardService {
     if (this.externalFetched) {
       this.externalFetched = false;
       const open = new Set(this.externalAsks.map(ask => ask.id));
+      let confirmations = 0;
       for (const q of Object.values(this.store.questions)) if (q.externalId && !q.closedAt && !open.has(q.externalId) && !this.answering.has(q.id)) {
-        this.notifyAborts.get(q.id)?.abort();
-        q.closedAt = this.clock().toISOString(); q.closeReason = 'answered outside'; changed = true;
+        if (!this.config.hooks?.answerExternalAsk || confirmations >= 4) break;
+        const now = this.clock().getTime();
+        if (now - (this.externalConfirmAt.get(q.externalId) ?? -Infinity) < 600000) continue;
+        this.externalConfirmAt.set(q.externalId, now); confirmations++;
+        if (this.externalConfirmAt.size > 2048) this.externalConfirmAt.delete(this.externalConfirmAt.keys().next().value as string);
+        try { await runHook(this.config.hooks.answerExternalAsk, [q.externalId, '--close', 'check'], 20000, undefined, { FORJA_HOOK_DRY_RUN: '1' }); }
+        catch (error) {
+          const message = (error as Error).message;
+          if (!this.answering.has(q.id) && !q.closedAt && (message === `ask ${q.externalId} was already answered` || message === `unknown ask id ${q.externalId}`)) {
+            this.notifyAborts.get(q.id)?.abort();
+            q.closedAt = this.clock().toISOString(); q.closeReason = 'answered outside'; changed = true;
+          }
+        }
       }
     }
     const cutoff = this.clock().getTime() - 30 * 86400000;
@@ -302,10 +322,14 @@ export class BoardService {
   async servedPage(id: string) {
     const content = await this.page(id);
     const saved = this.store.walkPages[id]?.savedAnswers;
+    if (this.store.walkPages[id] && this.store.walkPages[id].nativeSubmit === undefined) {
+      this.store.walkPages[id].nativeSubmit = content.includes('forja-page-answer');
+      await this.store.save();
+    }
     if (!this.store.walkPages[id] || !content.includes('walkSync')) return { status: 200 as const, content };
     // The frame has an opaque origin. Its parent verifies the source window and saves drafts through the board API.
     const state = JSON.stringify(saved).replace(/[<>&\u2028\u2029]/g, char => `\\u${char.codePointAt(0)!.toString(16).padStart(4, '0')}`);
-    const bridge = `<script>window.walkSync={load:async()=>window.__forjaWalkAnswers,save:value=>new Promise((resolve,reject)=>{const done=e=>{if(e.source!==parent||e.data?.type!=='forja-page-drafted')return;removeEventListener('message',done);clearTimeout(timer);e.data.ok?(window.__forjaWalkAnswers=value,resolve(value)):reject(new Error('No se guardó el borrador'))};const timer=setTimeout(()=>{removeEventListener('message',done);reject(new Error('El borrador tardó demasiado'))},15000);addEventListener('message',done);parent.postMessage({type:'forja-page-draft',text:typeof value==='string'?value:JSON.stringify(value)},'*')})};window.__forjaWalkAnswers=${state};for(const type of['input','change','click'])addEventListener(type,()=>parent.postMessage({type:'forja-page-edit'},'*'),true);</script>`;
+    const bridge = `<script>let __forjaSaves=0;window.walkSync={load:async()=>window.__forjaWalkAnswers,save:value=>(__forjaSaves++,new Promise((resolve,reject)=>{const done=e=>{if(e.source!==parent||e.data?.type!=='forja-page-drafted')return;removeEventListener('message',done);clearTimeout(timer);e.data.ok?(window.__forjaWalkAnswers=value,resolve(value)):reject(new Error('No se guardó el borrador'))};const timer=setTimeout(()=>{removeEventListener('message',done);reject(new Error('El borrador tardó demasiado'))},15000);addEventListener('message',done);parent.postMessage({type:'forja-page-draft',text:typeof value==='string'?value:JSON.stringify(value)},'*')}))};window.__forjaWalkAnswers=${state};addEventListener('message',e=>{if(e.source!==parent||e.data?.type!=='forja-page-flush')return;const before=__forjaSaves,own=Object.getOwnPropertyDescriptor(document,'hidden');try{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'))}finally{if(own)Object.defineProperty(document,'hidden',own);else delete document.hidden}parent.postMessage({type:'forja-page-flushed',saved:__forjaSaves>before},'*')});</script>`;
     // The public ERP page appends its own sync script near </body>. Remove that copy and install ours before page code runs.
     const html = content.toString('utf8').replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, script => /window\.walkSync\s*=/.test(script) ? '' : script);
     return { status: 200 as const, content: Buffer.from(/<script\b/i.test(html) ? html.replace(/<script\b/i, `${bridge}<script`) : /<\/body\s*>/i.test(html) ? html.replace(/<\/body\s*>/i, `${bridge}</body>`) : `${html}${bridge}`) };
@@ -436,7 +460,7 @@ export class BoardService {
         }
         await mkdir(dirname(this.pagePath(pageId)), { recursive: true, mode: 0o700 });
         await this.adoptWalkCopy(pageId, html.body!);
-        page = { id: pageId, erpId: id, sourceUrl: url, savedAnswers, copiedAt: this.clock().toISOString(), ...(alreadyGone ? { deletedAt: this.clock().toISOString() } : {}) };
+        page = { id: pageId, erpId: id, sourceUrl: url, savedAnswers, nativeSubmit: html.body!.includes('forja-page-answer'), copiedAt: this.clock().toISOString(), ...(alreadyGone ? { deletedAt: this.clock().toISOString() } : {}) };
         this.store.walkPages[pageId] = page;
         await this.store.save();
       }
@@ -1022,7 +1046,7 @@ export class BoardService {
   async endCard(id: string, force = false, expected?: { sessionId: string; sessionCreated: string }) {
     await this.refresh();
     const card = this.archivable(id);
-    if (expected && (card.sessionId !== expected.sessionId || card.sessionCreated !== expected.sessionCreated)) throw new Error('stale session');
+    if (expected ? card.sessionId !== expected.sessionId || card.sessionCreated !== expected.sessionCreated : !!card.sessionId || !!this.pane(id)) throw new Error('stale session');
     if (card.workActive && !force) throw new Error('working');
     await this.stopSession(card);
     await this.closeCardQuestions(id, 'closed');
@@ -1062,7 +1086,7 @@ export class BoardService {
     const card = this.card(id); if (!card) return;
     if (card.kind === 'note') { await this.removeNote(id); return; }
     this.archivable(id);
-    if (expected && (card.sessionId !== expected.sessionId || card.sessionCreated !== expected.sessionCreated)) throw new Error('stale session');
+    if (expected ? card.sessionId !== expected.sessionId || card.sessionCreated !== expected.sessionCreated : !!card.sessionId || !!this.pane(id)) throw new Error('stale session');
     if (card.workActive && !force) throw new Error('working');
     const panePid = this.pane(id)?.pid;
     await this.stopSession(card);
@@ -1272,21 +1296,24 @@ export class BoardService {
   async answerPage(id: string, text: unknown) {
     const q = this.store.questions[id];
     if (!q?.storedPage) throw new Error('page not found');
-    if (q.closedAt) throw new Error('question already answered');
+    if (q.closedAt || this.pageAnswering.has(id) || this.answering.has(id)) throw new Error('question already answered');
     if (typeof text !== 'string' || !text.trim() || text.length > 65536) throw new Error('text required');
-    if (q.pageId) {
-      let saved: unknown = text;
-      try { saved = JSON.parse(text); } catch { /* a plain answer is valid */ }
-      q.savedAnswers = saved;
-      const page = this.store.walkPages[q.pageId]; if (page) page.savedAnswers = saved;
-      await this.store.save();
-    }
-    return this.answerQuestion(id, text);
+    this.pageAnswering.add(id);
+    try {
+      if (q.pageId) {
+        let saved: unknown = text;
+        try { saved = JSON.parse(text); } catch { /* a plain answer is valid */ }
+        q.savedAnswers = saved;
+        const page = this.store.walkPages[q.pageId]; if (page) page.savedAnswers = saved;
+        await this.store.save();
+      }
+      return await this.answerQuestion(id, text);
+    } finally { this.pageAnswering.delete(id); }
   }
   async draftPage(id: string, text: unknown) {
     const q = this.store.questions[id];
     if (!q?.pageId || !q.storedPage) throw new Error('page not found');
-    if (q.closedAt) throw new Error('question already answered');
+    if (q.closedAt || this.pageAnswering.has(id) || this.answering.has(id)) throw new Error('question already answered');
     if (typeof text !== 'string' || !text.trim() || text.length > 65536) throw new Error('text required');
     let saved: unknown = text;
     try { saved = JSON.parse(text); } catch { /* plain text is a valid draft */ }

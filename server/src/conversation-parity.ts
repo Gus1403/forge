@@ -319,17 +319,17 @@ async function checkedLane(launch: Launch): Promise<LaneInfo | null> {
   const key = `${launch.unit}:${launch.calledAt}`;
   const prior = laneChecks.get(key);
   if (prior?.pending) return prior.pending;
-  if (prior && (prior.final || !prior.active || Date.now() - prior.at < 5000)) return prior.value;
-  const final = Date.now() - launch.calledAt > 86400000;
+  const old = Date.now() - launch.calledAt > 86400000;
+  if (prior && (prior.final || Date.now() - prior.at < (old ? 600000 : 5000))) return prior.value;
   const pending = (async () => {
     if (laneChecking >= 4) await new Promise<void>(resolve => laneWaiters.push(resolve));
     laneChecking++;
     try { return await laneFile(launch); }
     finally { laneChecking--; laneWaiters.shift()?.(); }
   })();
-  laneChecks.set(key, { at: Date.now(), active: true, value: prior?.value || null, final, pending });
+  laneChecks.set(key, { at: Date.now(), active: true, value: prior?.value || null, final: false, pending });
   const value = await pending;
-  laneChecks.set(key, { at: Date.now(), active: value?.active ?? true, value, final });
+  laneChecks.set(key, { at: Date.now(), active: value?.active ?? true, value, final: value?.status === 'done' || value?.status === 'failed' });
   if (laneChecks.size > 2048) laneChecks.delete(laneChecks.keys().next().value as string);
   return value;
 }
