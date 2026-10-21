@@ -133,6 +133,8 @@ export class BoardService {
   private screenSeen = new Map<string, { activity: number; at: number; working: boolean }>();
   private resumeLooked = new Map<string, { activity: number; at: number }>();
   private hookAt = { external: -Infinity, customer: -Infinity };
+  /** The outside list was read since the last question sync: what left it was answered or closed elsewhere. */
+  private externalFetched = false;
   private linkAt = new Map<string, number>();
   private pageChecks = new Map<string, { at: number; state: 'live' | 'expired' | 'unknown' }>();
   private pageQueue: string[] = [];
@@ -186,6 +188,7 @@ export class BoardService {
         const rows = JSON.parse(await runHook(this.config.hooks.externalAsks, [], 15000));
         if (!Array.isArray(rows)) throw new Error('invalid external asks');
         this.externalAsks = rows.filter(row => row && typeof row.id === 'string' && typeof row.session === 'string' && typeof row.label === 'string' && typeof row.text === 'string' && Number.isFinite(Date.parse(row.since)));
+        this.externalFetched = true;
       } catch { console.error('externalAsks hook failed'); }
     }
     if (this.config.hooks?.customerStatus && now - this.hookAt.customer >= 60000) {
@@ -235,6 +238,15 @@ export class BoardService {
     for (const ask of this.externalAsks) {
       if (this.store.dismissed.includes(ask.id) || this.store.questions[`x:${ask.id}`] || this.store.answers.some(answer => answer.questionId === `x:${ask.id}`)) continue;
       this.store.questions[`x:${ask.id}`] = { id: `x:${ask.id}`, cardId: this.store.cards[this.resolveSession(ask.session)] ? this.resolveSession(ask.session) : null, session: ask.session, label: ask.label, text: ask.text, recommendation: ask.recommendation, context: ask.context, askedAt: ask.since, url: ask.url, via: 'whatsapp', externalId: ask.id }; changed = true;
+    }
+    // An outside ask answered or closed elsewhere (its session, or a WhatsApp reply) leaves the open list, so it leaves the board too.
+    if (this.externalFetched) {
+      this.externalFetched = false;
+      const open = new Set(this.externalAsks.map(ask => ask.id));
+      for (const q of Object.values(this.store.questions)) if (q.externalId && !q.closedAt && !open.has(q.externalId) && !this.answering.has(q.id)) {
+        this.notifyAborts.get(q.id)?.abort();
+        q.closedAt = this.clock().toISOString(); q.closeReason = 'answered outside'; changed = true;
+      }
     }
     const cutoff = this.clock().getTime() - 30 * 86400000;
     for (const q of Object.values(this.store.questions)) if (q.closedAt && Date.parse(q.closedAt) < cutoff) {
@@ -934,7 +946,9 @@ export class BoardService {
     if (typeof reason !== 'string' || !reason.trim() || reason.length > 10000) throw new Error('reason required');
     if (q.externalId) {
       if (!this.config.hooks?.answerExternalAsk) throw new Error('hook unavailable');
-      await runHook(this.config.hooks.answerExternalAsk, [q.externalId, '--close', reason.trim()], 20000);
+      // Already answered or closed outside: closing it here is all that is left to do.
+      try { await runHook(this.config.hooks.answerExternalAsk, [q.externalId, '--close', reason.trim()], 20000); }
+      catch (error) { if (!(error instanceof Error && /already answered|unknown ask id/.test(error.message))) throw error; }
     }
     this.notifyAborts.get(id)?.abort();
     q.closedAt = this.clock().toISOString(); q.closeReason = reason.trim();
