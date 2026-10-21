@@ -12,10 +12,11 @@ import { Store } from './store.js';
 import { runHook } from './hooks.js';
 import { addLink, lastSentence, transcriptById, transcriptFacts, validManualLink } from './links.js';
 import { column, place, type Facts } from './turns.js';
-import { mkdir, open, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, open, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import { expand, homes } from './config.js';
+import { limitedResponse, walkAnswers, walkApi, walkHtml, walkLinks, walkPageId } from './erp-walk.js';
 
 const iso = () => new Date().toISOString();
 const replyHash = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -58,7 +59,7 @@ export function paneHints(text: string, agent: string | null) {
 // A question that is only "name: link" (a page to decide on) reads as what it is, and its link becomes the page button.
 // An ask is a question to the owner, so a link that is its whole content is the page to decide on.
 export function pageAsk(text: string): { text: string; url?: string } {
-  const page = text.trim().match(/^([^\n]{1,400}?):\s*(https?:\/\/\S+)$/);
+  const page = text.trim().match(/^([^\n]{1,400}?):\s*((?:https?:\/\/\S+)|(?:\/pages\/[\w-]+))$/);
   if (!page || /https?:\/\//.test(page[1])) return { text };
   const name = page[1].trim();
   return { text: `Página para decidir: ${/\s/.test(name) ? name : name.replace(/(?<=\p{L})-(?=\p{L})/gu, ' ')}`, url: page[2] };
@@ -76,7 +77,7 @@ function baseCard(id: string, kind: Card['kind'], board: BoardConfig, title: str
   return { id, kind, session: kind === 'session' ? id : null, board: board.id, column: column(board, 'rest'), conversation: false, title, work: '', touches: [], crosses: [], requestedBy: null, agent: null, model: null, account: null, agentState: null, need: null, needReason: '', questions: [], questionsOpen: 0, thread: [], awaitingReply: false, summary: '', contextPct: null, activityAt: null, size: null, updatedAt: iso(), delivery: null, closedAt: null, customer: null, links: [], turn: 'rest', dot: false, why: null, line: '', since: null, lastSaid: '', asleep: false, canWake: false, seenAt: null };
 }
 // The persisted part of a card, compared to decide whether the store needs a write.
-const STORED = ['board', 'title', 'work', 'touches', 'requestedBy', 'delivery', 'closedAt', 'customer', 'links', 'workedAt', 'lastSaid', 'replyKey', 'seenAt', 'resumeId', 'resumeHome', 'resumeCwd', 'need', 'needReason', 'agent', 'model', 'account', 'sessionId', 'sessionCreated', 'createdBy', 'createdAt', 'thread', 'awaitingReply', 'replyWorkSeen', 'replyBaselineHash', 'replyBaselineKey', 'replyEchoText', 'repliedAt', 'givenTo', 'conversation'] as const;
+const STORED = ['board', 'title', 'work', 'touches', 'requestedBy', 'delivery', 'closedAt', 'customer', 'links', 'republishRequestedWalks', 'workedAt', 'lastSaid', 'replyKey', 'seenAt', 'resumeId', 'resumeHome', 'resumeCwd', 'need', 'needReason', 'agent', 'model', 'account', 'sessionId', 'sessionCreated', 'createdBy', 'createdAt', 'thread', 'awaitingReply', 'replyWorkSeen', 'replyBaselineHash', 'replyBaselineKey', 'replyEchoText', 'repliedAt', 'givenTo', 'conversation'] as const;
 // A refresh pass awaits tmux and transcripts between reading a stored card and writing it back; meanwhile an action
 // (seen, ask, answer, done, PATCH, wake) may have written. The pass writes only the fields it changed itself, onto the
 // latest stored card; links it found are added to the links already there.
@@ -134,16 +135,18 @@ export class BoardService {
   private resumeLooked = new Map<string, { activity: number; at: number }>();
   private hookAt = { external: -Infinity, customer: -Infinity };
   private linkAt = new Map<string, number>();
-  private pageChecks = new Map<string, { at: number; state: 'live' | 'expired' | 'unknown' }>();
+  private pageChecks = new Map<string, { at: number; state: 'live' | 'expired' | 'unknown'; status?: number; body?: Buffer }>();
   private pageQueue: string[] = [];
   private pageRunning = 0;
+  private migrating = false;
+  private migrationRetry = new Map<string, number>();
   private notifying = new Set<string>();
   private notifyQueue: StoredQuestion[] = [];
   private notifyRunning = 0;
   private notifyAborts = new Map<string, AbortController>();
   private legacyQuestions: Set<string>;
   private refreshPromise: Promise<State> | null = null;
-  constructor(public config: Config, public store: Store, private clock: () => Date = () => new Date(), private pageFetch: typeof fetch = fetch) {
+  constructor(public config: Config, public store: Store, private clock: () => Date = () => new Date(), private pageFetch: typeof fetch = fetch, private apiFetch: typeof fetch = fetch) {
     this.legacyQuestions = new Set(Object.values(store.questions).filter(q => q.via === 'board' && !q.notifyId && !q.notifyError && !q.notifyAttempts).map(q => q.id));
     this.state = { boards: config.boards.map(({ id, name, columns, groups, routines, customers }) => ({ id, name, columns, groups, ...(routines ? { routines } : {}), ...(customers ? { customers } : {}) })), cards: [], inbox: [], others: [], tool: { name: config.toolName || 'Forja' }, features: { conversation: !!config.conversation?.enabled }, now: this.clock().toISOString() };
   }
@@ -173,7 +176,7 @@ export class BoardService {
   private rerun: Promise<State> | null = null;
   async refresh(): Promise<State> {
     if (this.refreshPromise) { this.rerun ||= this.refreshPromise.catch(() => undefined).then(() => { this.rerun = null; return this.refresh(); }); return this.rerun; }
-    this.refreshPromise = this.rebuild().finally(() => { this.refreshPromise = null; }); return this.refreshPromise;
+    this.refreshPromise = this.rebuild().then(state => { void this.migratePass(); return state; }).finally(() => { this.refreshPromise = null; }); return this.refreshPromise;
   }
   private day() { return new Intl.DateTimeFormat('en-CA', { timeZone: this.config.timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(this.clock()); }
   private async pollDerived() {
@@ -207,12 +210,12 @@ export class BoardService {
   openQuestions(id: string) { return this.questionsFor(id).map(q => ({ id: q.id, askedAt: q.askedAt, text: q.text })); }
   private publicQuestion(q: StoredQuestion): Question {
     const url = this.questionUrl(q);
-    const state = url ? q.storedPage ? 'tablero' as const : this.pagePattern().test(url) ? this.pageChecks.get(url)?.state || 'unknown' as const : 'unknown' as const : undefined;
+    const state = url ? q.storedPage ? 'tablero' as const : q.pageUnrecoverable ? 'expired' as const : this.pagePattern().test(url) ? this.pageChecks.get(url)?.state || 'unknown' as const : 'unknown' as const : undefined;
     const page = state ? state === 'expired' ? { state } : { url, state } : undefined;
     return { id: q.id, text: pageAsk(q.text).text, ...(q.recommendation ? { recommendation: q.recommendation } : {}), ...(q.context ? { context: q.context } : {}), askedAt: q.askedAt, ...(page ? { page } : {}), old: this.oldAsk({ since: q.askedAt }), via: q.via, answerable: this.canAnswer(q) };
   }
   private pagePattern() { return new RegExp(this.config.pageCheck?.pattern || DEFAULT_PAGE_PATTERN, 'i'); }
-  private questionUrl(q: StoredQuestion) { return q.storedPage ? `/pages/${q.id}` : q.url || pageAsk(q.text).url || q.text.match(/https?:\/\/\S+/g)?.find(url => this.pagePattern().test(url)); }
+  private questionUrl(q: StoredQuestion) { return q.storedPage ? `/pages/${q.pageId || q.id}` : q.url || pageAsk(q.text).url || q.text.match(/https?:\/\/\S+/g)?.find(url => this.pagePattern().test(url)); }
   private canAnswer(q: StoredQuestion) {
     if (q.externalId) return !!this.config.hooks?.answerExternalAsk;
     const session = this.resolveSession(q.session);
@@ -238,11 +241,15 @@ export class BoardService {
     }
     const cutoff = this.clock().getTime() - 30 * 86400000;
     for (const q of Object.values(this.store.questions)) if (q.closedAt && Date.parse(q.closedAt) < cutoff) {
-      if (q.storedPage) await unlink(this.pagePath(q.id)).catch(() => {});
+      if (q.storedPage && !q.pageId) await unlink(this.pagePath(q.id)).catch(() => {});
       delete this.store.questions[q.id]; changed = true;
     }
+    for (const page of Object.values(this.store.walkPages)) if (page.deletedAt && !this.walkPageReferenced(page.id)) {
+      await unlink(this.pagePath(page.id)).catch(() => {});
+      delete this.store.walkPages[page.id]; changed = true;
+    }
     if (changed) await this.store.save();
-    const urls = [...new Set(Object.values(this.store.questions).filter(q => !q.closedAt && !q.storedPage).map(q => this.questionUrl(q)).filter((url): url is string => !!url && this.pagePattern().test(url)))];
+    const urls = [...new Set(Object.values(this.store.questions).filter(q => !q.closedAt && !q.storedPage).flatMap(q => [q.text, q.context, q.recommendation, q.url].flatMap(value => walkLinks(value || '', this.config).map(link => link.url))))];
     for (const url of urls) {
       if (this.clock().getTime() - (this.pageChecks.get(url)?.at ?? -Infinity) < 3600000) continue;
       this.pageChecks.set(url, { at: this.clock().getTime(), state: 'unknown' });
@@ -256,7 +263,12 @@ export class BoardService {
       const url = this.pageQueue.shift()!;
       this.pageRunning++;
       void (async () => {
-        try { const res = await this.pageFetch(url, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(10000) }); this.pageChecks.set(url, { at: this.clock().getTime(), state: res.ok ? 'live' : 'expired' }); }
+        try {
+          const res = await this.pageFetch(url, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(10000) });
+          let body: Buffer | undefined;
+          if (res.ok && res.body && res.headers) body = await limitedResponse(res, 5 * 1024 * 1024).catch(() => undefined);
+          this.pageChecks.set(url, { at: this.clock().getTime(), state: res.ok ? 'live' : 'expired', status: res.status, body });
+        }
         catch { /* failed checks stay unknown for one hour */ }
         finally { this.pageRunning--; this.startPageChecks(); void this.refresh().catch(() => {}); }
       })();
@@ -264,9 +276,151 @@ export class BoardService {
   }
   private pagePath(id: string) { return join(dirname(this.store.path), 'pages', `${id}.html`); }
   async page(id: string) {
-    const q = this.store.questions[id]; if (!q?.storedPage || !/^[\w-]+$/.test(id)) throw new Error('page not found');
-    if (q.closedAt && this.clock().getTime() - Date.parse(q.closedAt) > 30 * 86400000) throw new Error('page not found');
+    if (!/^[\w-]+$/.test(id)) throw new Error('page not found');
+    const q = this.store.questions[id];
+    if (q?.storedPage && !q.pageId) {
+      if (q.closedAt && this.clock().getTime() - Date.parse(q.closedAt) > 30 * 86400000) throw new Error('page not found');
+    } else if (!this.store.walkPages[id] || !this.walkPageReferenced(id)) throw new Error('page not found');
     return readFile(this.pagePath(id));
+  }
+  async servedPage(id: string) {
+    const content = await this.page(id);
+    const saved = this.store.walkPages[id]?.savedAnswers;
+    if (!saved || !content.includes('walkSync')) return { status: 200 as const, content };
+    // Older ERP pages call walkSync.load() on DOMContentLoaded. Seed that bridge from the copied answers,
+    // keeping drafts in this sandboxed frame's memory; the original stored HTML stays untouched.
+    const state = JSON.stringify(saved).replace(/[<>&\u2028\u2029]/g, char => `\\u${char.codePointAt(0)!.toString(16).padStart(4, '0')}`);
+    const bridge = `<script>window.walkSync={load:async()=>window.__forjaWalkAnswers,save:value=>{window.__forjaWalkAnswers=value}};window.__forjaWalkAnswers=${state};</script>`;
+    return { status: 200 as const, content: Buffer.from(content.toString('utf8').replace(/<script\b/i, `${bridge}<script`)) };
+  }
+  savedPageAnswers(id: string) {
+    if (this.store.walkPages[id] && this.walkPageReferenced(id)) return this.store.walkPages[id].savedAnswers;
+    const q = this.store.questions[id];
+    if (q?.pageId && this.walkPageReferenced(q.pageId)) return q.savedAnswers || this.store.walkPages[q.pageId]?.savedAnswers || {};
+    if (q?.storedPage && !q.pageId) return q.savedAnswers || {};
+    throw new Error('page not found');
+  }
+  private walkPageReferenced(id: string) {
+    const url = `/pages/${id}`;
+    return Object.values(this.store.questions).some(q => q.pageId === id && (!q.closedAt || this.clock().getTime() - Date.parse(q.closedAt) <= 30 * 86400000)) ||
+      Object.values(this.store.cards).some(card => card.links?.some(link => link.url === url) || card.resultUrl === url || card.history?.some(row => row.result === url) || card.delivery?.result === url);
+  }
+  private walkCandidates() {
+    const found = new Map<string, string>();
+    const add = (value?: string) => { for (const link of walkLinks(value || '', this.config)) if (!found.has(link.id)) found.set(link.id, link.url); };
+    for (const q of Object.values(this.store.questions)) if (!q.closedAt) {
+      for (const field of [q.text, q.context, q.recommendation, q.url]) add(field);
+    }
+    for (const card of Object.values(this.store.cards)) {
+      for (const link of card.links || []) add(link.url);
+      add(card.resultUrl); add(card.delivery?.result);
+      for (const row of card.history || []) add(row.result);
+    }
+    return found;
+  }
+  private async migrationLog(action: 'migrated' | 'deleted' | 'unrecoverable' | 'failed', id: string, counts: { questions: number; cards: number; routines: number }) {
+    await appendFile(join(dirname(this.store.path), 'page-migrate.jsonl'), JSON.stringify({ at: this.clock().toISOString(), action, id, ...counts }) + '\n', { mode: 0o600 });
+  }
+  private async requestRepublish(id: string) {
+    const text = 'La página de tu pregunta expiró. Vuelve a publicarla en el tablero con forja ask --page.';
+    const notified = new Set<string>();
+    for (const q of Object.values(this.store.questions)) {
+      if (q.closedAt || q.republishRequestedAt || ![q.text, q.context, q.recommendation, q.url].some(value => walkLinks(value || '', this.config).some(link => link.id === id))) continue;
+      try {
+        const cardId = q.cardId || this.cardForSession(this.resolveSession(q.session));
+        if (!notified.has(cardId)) {
+          if (this.pane(cardId) && this.card(cardId)) await this.messageToSession(cardId, `[OWNER] ${text}`);
+          else if (this.config.hooks?.messageSession) await runHook(this.config.hooks.messageSession, [this.resolveSession(q.session), `[OWNER] ${text}`], 20000);
+          else if (this.card(cardId)) await this.messageToSession(cardId, `[OWNER] ${text}`);
+          else await this.deliverLine(q, `[OWNER] ${text}`, text);
+        }
+        q.republishRequestedAt = this.clock().toISOString();
+        notified.add(cardId);
+      } catch { /* an asleep session without a delivery hook can be retried later */ }
+      q.pageUnrecoverable = true;
+    }
+    for (const card of Object.values(this.store.cards)) {
+      if (card.republishRequestedWalks?.includes(id) || ![...(card.links || []).map(link => link.url), card.resultUrl, card.delivery?.result, ...(card.history || []).map(row => row.result)].some(value => walkLinks(value || '', this.config).some(link => link.id === id))) continue;
+      if (!notified.has(card.id)) try {
+        const session = card.kind === 'session' ? card.id : card.session || this.config.routines?.find(routine => `routine-${routine.id}` === card.id)?.session;
+        if (this.pane(card.id) && this.card(card.id)) await this.messageToSession(card.id, `[OWNER] ${text}`);
+        else if (session && this.config.hooks?.messageSession) await runHook(this.config.hooks.messageSession, [session, `[OWNER] ${text}`], 20000);
+        else continue;
+      } catch { continue; }
+      card.republishRequestedWalks = [...(card.republishRequestedWalks || []), id];
+    }
+    await this.store.save();
+  }
+  private rewriteWalk(id: string, pageId: string, savedAnswers: unknown) {
+    const url = `/pages/${pageId}`;
+    const replace = (value: string | undefined) => value === undefined ? value : walkLinks(value, this.config).filter(link => link.id === id).reduce((text, link) => text.replaceAll(link.url, url), value);
+    let questions = 0, cards = 0, routines = 0;
+    for (const q of Object.values(this.store.questions)) if (!q.closedAt) {
+      const fields = [q.text, q.context, q.recommendation, q.url];
+      if (!fields.some(value => walkLinks(value || '', this.config).some(link => link.id === id))) continue;
+      q.text = replace(q.text)!; q.context = replace(q.context); q.recommendation = replace(q.recommendation); q.url = url;
+      q.storedPage = true; q.pageId = pageId; q.savedAnswers = savedAnswers; q.pageUnrecoverable = false; questions++;
+    }
+    for (const card of Object.values(this.store.cards)) {
+      let touched = false;
+      for (const link of card.links || []) { const next = replace(link.url)!; if (next !== link.url) { link.url = next; touched = true; } }
+      for (const key of ['resultUrl'] as const) { const next = replace(card[key]); if (next !== card[key]) { card[key] = next; touched = true; } }
+      if (card.delivery?.result) { const next = replace(card.delivery.result)!; if (next !== card.delivery.result) { card.delivery.result = next; touched = true; } }
+      for (const row of card.history || []) { const next = replace(row.result)!; if (next !== row.result) { row.result = next; touched = true; } }
+      if (touched) { cards++; if (card.kind === 'routine') routines++; }
+    }
+    return { questions, cards, routines };
+  }
+  private async migratePass() {
+    if (this.migrating) return;
+    const found = this.walkCandidates();
+    const pendingDelete = Object.values(this.store.walkPages).find(page => !page.deletedAt && this.walkPageReferenced(page.id) && (this.migrationRetry.get(page.erpId) || 0) <= this.clock().getTime());
+    const candidate = pendingDelete ? { id: pendingDelete.erpId, url: found.get(pendingDelete.erpId) || '' } : [...found].map(([id, url]) => ({ id, url })).find(item => (this.migrationRetry.get(item.id) || 0) <= this.clock().getTime() && (!Object.values(this.store.questions).some(q => !q.closedAt && [q.text, q.context, q.recommendation, q.url].some(value => walkLinks(value || '', this.config).some(link => link.id === item.id))) || this.pageChecks.get(item.url)?.state !== 'unknown' && !!this.pageChecks.get(item.url)));
+    if (!candidate) return;
+    this.migrating = true;
+    const { id, url } = candidate;
+    let counts = { questions: 0, cards: 0, routines: 0 };
+    try {
+      const pageId = walkPageId(id);
+      let page = this.store.walkPages[pageId];
+      if (!page) {
+        const checked = this.pageChecks.get(url);
+        const html = await walkHtml(id, url, this.config, this.pageFetch, checked && checked.state !== 'unknown' ? checked : undefined);
+        if (html.missing) {
+          // A denied public GET can be an access gate rather than expiry. The API must also say the walk is gone.
+          if (html.status === 401 || html.status === 403) {
+            const probe = await walkApi(id, 'GET', this.config, this.apiFetch);
+            if (probe.status !== 404 && probe.status !== 410) throw new Error('walk may still be live');
+          }
+          await this.requestRepublish(id);
+          await this.migrationLog('unrecoverable', id, counts);
+          this.migrationRetry.set(id, this.clock().getTime() + 3600000);
+          return;
+        }
+        const savedAnswers = await walkAnswers(id, this.config, this.apiFetch);
+        await mkdir(dirname(this.pagePath(pageId)), { recursive: true, mode: 0o700 });
+        await writeFile(this.pagePath(pageId), html.body!, { flag: 'wx', mode: 0o600 });
+        page = { id: pageId, erpId: id, savedAnswers, copiedAt: this.clock().toISOString() };
+        this.store.walkPages[pageId] = page;
+        await this.store.save();
+      }
+      counts = this.rewriteWalk(id, pageId, page.savedAnswers);
+      if (counts.questions || counts.cards) await this.store.save();
+      // GET /pages/:id uses this exact handler result and returns 200 only after it resolves.
+      if ((await this.servedPage(pageId)).status !== 200) throw new Error('walk page unavailable');
+      if (counts.questions || counts.cards) await this.migrationLog('migrated', id, counts);
+      if (!page.deletedAt) {
+        const response = await walkApi(id, 'DELETE', this.config, this.apiFetch);
+        if (response.status !== 204 && response.status !== 404) throw new Error('ERP delete failed');
+        page.deletedAt = this.clock().toISOString();
+        await this.store.save();
+        await this.migrationLog('deleted', id, counts);
+      }
+      void this.refresh().catch(() => {});
+    } catch {
+      this.migrationRetry.set(id, this.clock().getTime() + 3600000);
+      await this.migrationLog('failed', id, counts).catch(() => {});
+    } finally { this.migrating = false; }
   }
   private historyEntry(card: Card, status: HistoryEntry['status'], summary: string, result: string, end: string): HistoryEntry { return { date: this.day(), status, summary, result, startedAt: card.runningSince || null, endedAt: end }; }
   private recordHistory(card: Card, entry: HistoryEntry) { card.history = [entry, ...(card.history || []).filter(row => row.date !== entry.date)].slice(0, 60); }
@@ -364,7 +518,11 @@ export class BoardService {
       if (agent?.home && (justStopped || card.awaitingReply && !workActive || this.clock().getTime() - (this.linkAt.get(card.id) || -Infinity) >= 120000)) {
         this.linkAt.set(card.id, this.clock().getTime());
         const facts = await transcriptFacts(this.config, agent.home, agent.pid);
-        for (const link of facts.links) if (!card.links.some(saved => saved.url === link.url)) addLink(card, link.title, link.url, this.clock().toISOString());
+        for (const link of facts.links) {
+          const migrated = walkLinks(link.url, this.config).find(item => !!this.store.walkPages[walkPageId(item.id)]);
+          const url = migrated ? `/pages/${walkPageId(migrated.id)}` : link.url;
+          if (!card.links.some(saved => saved.url === url)) addLink(card, link.title, url, this.clock().toISOString());
+        }
         card.lastSaid = facts.lastText || this.paneHints.get(card.id)?.said || card.lastSaid;
         if (facts.lastMessageKey) card.replyKey = facts.lastMessageKey;
         else if (this.paneHints.get(card.id)?.saidKey) card.replyKey = this.paneHints.get(card.id)!.saidKey;
