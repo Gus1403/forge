@@ -24,6 +24,8 @@ interface Props {
 }
 
 const ORDER: Priority[] = ['customer', 'decision', 'notice'];
+/** Iteration 10: the sections follow the server's Para ti order (the one "Siguiente" walks); ORDER only fills in. */
+const sectionOrder = (items: InboxItem[]): Priority[] => [...new Set([...items.map((i) => i.priority), ...ORDER])];
 const ROW_QUESTIONS = 3;
 
 /** The name the owner knows a row's session by. */
@@ -66,7 +68,7 @@ export function ParaTi({ inbox, cards, touch, phone, wide, selected, toast, upse
   const list = (
     <div className="ptl">
       {fresh.length === 0 && <p className="empty">{m.inboxEmpty}</p>}
-      {ORDER.map((p) => {
+      {sectionOrder(fresh).map((p) => {
         const items = fresh.filter((i) => i.priority === p);
         if (!items.length) return null;
         return (

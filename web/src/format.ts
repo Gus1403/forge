@@ -165,18 +165,53 @@ export function whyText(why: Why | null | undefined, line: string | undefined, s
   }
 }
 
-/** The time a card's order uses: when its turn started, else its last activity. */
-const at = (c: Card) => {
-  const t = Date.parse(c.since ?? c.customer?.lastAt ?? c.activityAt ?? c.createdAt ?? c.updatedAt);
-  return Number.isNaN(t) ? 0 : t;
-};
-/** Cards with the blue dot first, the one waiting longest on top; then the rest, newest first. */
-export function sortCards(cards: Card[]): Card[] {
-  return cards.slice().sort((a, b) => {
-    if (!!a.dot !== !!b.dot) return a.dot ? -1 : 1;
-    const d = a.dot ? at(a) - at(b) : at(b) - at(a);
-    return d || a.title.localeCompare(b.title, 'es');
-  });
+/**
+ * Iteration 10: the one line a tile says. What the card needs from the owner ("Te pregunta: …", "Terminó: …", a
+ * customer waiting), else what it works on. Nothing else: the name and the age are the tile's other two things.
+ */
+export function tileLine(c: Card): string {
+  const said = (c.line ?? '').replace(/\s+/g, ' ').trim();
+  const join = (prefix: string) => (said ? `${prefix}: ${said}` : prefix);
+  const yours = c.turn === 'you' && !c.closedAt;
+  if (yours && c.why === 'question') return join(m.why.question);
+  if (yours && (c.why === 'finished' || c.why === 'done')) return join(m.why.finished);
+  if (yours && c.why === 'customer') return join(m.why.customer);
+  if (yours && c.why === 'replied') return join(m.why.replied);
+  if (c.kind === 'routine') return c.why === 'missed' ? m.why.missed : said;
+  return humanTitle(c);
+}
+
+/** The time a tile shows: when its note was written, else when its turn started; none while it works (the spinner says it). */
+export function tileAge(c: Card): string | null {
+  if (c.kind === 'note') return c.createdAt ?? null;
+  if (c.turn === 'working' && !c.closedAt) return null;
+  return c.since ?? c.customer?.lastAt ?? c.activityAt;
+}
+
+/** The column a card shows in: the archived one as soon as the owner closed it, even before the server moved it. */
+export const groupOfCard = (c: Card, board: Board | undefined): Group | null => (c.closedAt && board?.groups?.includes('archived') ? 'archived' : groupOf(board, c.column));
+
+/**
+ * Iteration 10: why a card cannot be dropped in a column (docs/ref-api.md, "move"); null when it can. The same column
+ * reorders; Para ti and Trabajando are the session's to decide; En reposo takes what the owner has seen.
+ */
+export type DropNo = 'working' | 'questions' | 'you' | 'customer' | 'waiting' | 'other';
+export function dropRefusal(c: Card, board: Board, to: Group | null): DropNo | null {
+  const from = groupOfCard(c, board);
+  if (!to || !from) return 'other';
+  if (to === from) return null;
+  if (to === 'you') return 'you';
+  if (to === 'working') return c.kind === 'note' ? null : 'working';
+  if (to === 'archived') {
+    if (c.kind === 'note') return null;
+    if (c.kind !== 'session' || board.routines) return 'other';
+    return board.customers ? 'customer' : null;
+  }
+  if (to === 'rest' && from === 'you') {
+    if ((c.questions?.length ?? 0) > 0 || (c.questionsOpen ?? 0) > 0) return 'questions';
+    return c.why === 'customer' ? 'waiting' : null;
+  }
+  return 'other';
 }
 
 const fold = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();

@@ -143,6 +143,32 @@ export const m = {
   archive: 'Archivar',
   actionFailed: 'No se pudo. Intenta de nuevo.',
 
+  // Iteration 10: the card's ⋯ menu, dragging between columns, Siguiente
+  cardMenu: (name: string) => `Acciones de ${name}`,
+  endCard: 'Cerrar',
+  deleteCard: 'Borrar',
+  moveTo: 'Mover a…',
+  moveTop: 'Al principio',
+  ended: 'Sesión cerrada.',
+  deleted: 'Quitada del tablero.',
+  reopened: 'Reabierta.',
+  moved: (column: string) => `Movida a ${column}.`,
+  confirmDelete: (name: string) => `¿Borrar «${name}»?`,
+  confirmDeleteBody: 'Se quita del tablero; su historial queda guardado.',
+  confirmEnd: (name: string) => `¿Cerrar «${name}»?`,
+  confirmEndBody: 'Está trabajando. Si la cierras, se detiene ahora.',
+  dropNo: {
+    working: 'Solo la sesión decide cuándo trabaja.',
+    questions: 'Tiene preguntas abiertas: contéstalas o quítalas primero.',
+    you: 'Aquí solo llega lo que te necesita.',
+    customer: 'Un cliente no se cierra desde aquí.',
+    waiting: 'Sigue aquí hasta que alguien le conteste al cliente.',
+    other: 'No se puede mover ahí.',
+  },
+  next: 'Siguiente',
+  nextHint: 'Siguiente pendiente (J)',
+  nextNone: 'No hay más pendientes.',
+
   // card view: files dropped on the terminal
   dropHere: 'Suelta para enviar a la sesión',
   attach: 'Enviar archivos a la sesión',
