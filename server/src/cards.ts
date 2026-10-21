@@ -12,6 +12,8 @@ import { Store } from './store.js';
 import { runHook } from './hooks.js';
 import { addLink, lastSentence, transcriptById, transcriptFacts, validManualLink } from './links.js';
 import { column, place, type Facts } from './turns.js';
+import { createSession } from './sessions.js';
+import { normalizeSessionName } from './config.js';
 import { mkdir, open, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
@@ -233,6 +235,7 @@ export class BoardService {
     for (const id of this.legacyQuestions) { const q = this.store.questions[id]; if (q && !q.notifyId && !q.notifyAttempts && !q.notifyError) { q.notifyError = 'silent migration'; changed = true; } }
     this.legacyQuestions.clear();
     for (const ask of this.externalAsks) {
+      if (this.store.tombstones[this.resolveSession(ask.session)]) continue;
       if (this.store.dismissed.includes(ask.id) || this.store.questions[`x:${ask.id}`] || this.store.answers.some(answer => answer.questionId === `x:${ask.id}`)) continue;
       this.store.questions[`x:${ask.id}`] = { id: `x:${ask.id}`, cardId: this.store.cards[this.resolveSession(ask.session)] ? this.resolveSession(ask.session) : null, session: ask.session, label: ask.label, text: ask.text, recommendation: ask.recommendation, context: ask.context, askedAt: ask.since, url: ask.url, via: 'whatsapp', externalId: ask.id }; changed = true;
     }
@@ -342,6 +345,11 @@ export class BoardService {
         dirty = true;
       }
       if (this.hiddenSessions.has(pane.session)) continue;
+      if (this.store.tombstones[pane.session]) {
+        const tombstone = this.store.tombstones[pane.session];
+        if (tombstone.sessionId === pane.sessionId && tombstone.sessionCreated === pane.sessionCreated && tombstone.panePid === pane.pid) continue;
+        delete this.store.tombstones[pane.session]; dirty = true;
+      }
       if (!agent && saved?.kind !== 'session') { others.push({ session: pane.session }); continue; }
       const { lastSeenAt: _lastSeenAt, resumeId: _resumeId, resumeHome: _resumeHome, resumeCwd: _resumeCwd, ...publicSaved } = saved || {};
       const board = boardFor(this.config, pane.session, this.customerMembers);
@@ -402,6 +410,7 @@ export class BoardService {
       // Exited but its pane is still open: Despertar resumes it in that same pane.
       card.canWake = agentGone && !!(resume?.id || saved?.resumeId) && !!(card.agent && this.config.agents[card.agent]?.resume); card.asleep = false;
       const persisted = { ...card, thread: threadHistory, crosses: [], lastSeenAt: saved?.lastSeenAt, resumeId: resume?.id || saved?.resumeId, resumeHome: resume?.home || saved?.resumeHome, resumeCwd: resume?.cwd || saved?.resumeCwd, goneSince };
+      if (this.store.tombstones[card.id]?.sessionId === pane.sessionId && this.store.tombstones[card.id]?.sessionCreated === pane.sessionCreated && this.store.tombstones[card.id]?.panePid === pane.pid) continue;
       if (!saved || stored(saved) !== stored(persisted) || !saved.lastSeenAt || this.clock().getTime() - Date.parse(saved.lastSeenAt) > 60000) {
         this.store.cards[card.id] = mergePass(saved, { ...persisted, lastSeenAt: this.clock().toISOString() } as StoredCard, this.store.cards[card.id]); dirty = true;
         // What the owner did meanwhile (opened it, archived it) is what the board shows now, not the pass's older view.
@@ -463,7 +472,7 @@ export class BoardService {
       if (!saved || routineChanged || pane && (saved.sessionId !== card.sessionId || saved.activityAt !== card.activityAt) || !pane && saved?.session) { this.store.cards[id] = mergePass(saved, { ...card, lastStartedAt: saved?.lastStartedAt } as StoredCard, this.store.cards[id]); dirty = true; }
     }
     // Registry customers the board has never seen running get a card too: asleep, placed by their chat.
-    for (const session of this.customerMembers) if (!this.hiddenSessions.has(session) && !this.store.cards[session] && !this.store.cards[this.resolveSession(session)] && !cards.some(card => card.id === this.resolveSession(session)) && !this.config.routines?.some(routine => routine.session === session)) {
+    for (const session of this.customerMembers) if (!this.hiddenSessions.has(session) && !this.store.tombstones[session] && !this.store.cards[session] && !this.store.cards[this.resolveSession(session)] && !cards.some(card => card.id === this.resolveSession(session)) && !this.config.routines?.some(routine => routine.session === session)) {
       const board = boardFor(this.config, session, this.customerMembers);
       this.store.cards[session] = { ...baseCard(session, 'session', board, session), session: null, agentState: 'gone', goneSince: this.clock().toISOString() }; dirty = true;
     }
@@ -500,10 +509,12 @@ export class BoardService {
       }
     }
     for (const card of cards) if (!archivedColumn(this.config, card)) card.crosses = cards.filter(other => other.id !== card.id && !archivedColumn(this.config, other) && crosses(card.touches, other.touches)).map(other => other.title);
+    const ordered = this.orderCards(cards);
+    if (ordered.changed) dirty = true;
     if (dirty) await this.store.save();
     this.paneByCard = paneByCard;
     this.conversationAgents = conversationAgents;
-    this.state = { ...this.state, cards: cards.map(card => ({ ...card, conversation: !!this.config.conversation?.enabled && !!card.conversation, ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}) })), inbox: this.makeInbox(cards), others, features: { conversation: !!this.config.conversation?.enabled }, now: this.clock().toISOString() };
+    this.state = { ...this.state, cards: ordered.cards.map(card => ({ ...card, conversation: !!this.config.conversation?.enabled && !!card.conversation, ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}) })), inbox: this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, now: this.clock().toISOString() };
     this.publish();
     return this.state;
   }
@@ -574,18 +585,17 @@ export class BoardService {
     const board = this.config.boards.find(item => item.id === card.board);
     if (card.kind !== 'session' || !board || board.customers || board.routines || !board.groups.includes('archived')) return;
     if (card.closedAt) {
-      if (this.questionsFor(card.id).some(q => !this.oldAsk({ since: q.askedAt })) || card.workedAt && Date.parse(card.workedAt) > Date.parse(card.closedAt)) card.closedAt = null;
+      if (this.questionsFor(card.id).length || card.workedAt && Date.parse(card.workedAt) > Date.parse(card.closedAt)) card.closedAt = null;
       return;
     }
     const last = [card.workedAt ?? card.activityAt, card.delivery?.at, card.seenAt].filter((value): value is string => !!value).sort().at(-1);
-    if (last && this.clock().getTime() - Date.parse(last) >= (this.config.autoCloseIdleDays ?? 7) * 86400000 && !this.questionsFor(card.id).some(q => !this.oldAsk({ since: q.askedAt }))) card.closedAt = this.clock().toISOString();
+    if (last && this.clock().getTime() - Date.parse(last) >= (this.config.autoCloseIdleDays ?? 7) * 86400000 && !this.questionsFor(card.id).length) card.closedAt = this.clock().toISOString();
   }
   private placeCard(card: Card, live: Pick<Facts, 'running' | 'screenWorking' | 'terminalWaiting' | 'goneAt' | 'goneNoticedAt'> & { workActive?: boolean }) {
     const board = this.config.boards.find(item => item.id === card.board)!;
     card.questions = this.questionsFor(card.id).map(q => this.publicQuestion(q));
-    card.questionsOpen = card.questions.filter(q => !q.old).length;
-    const fresh = card.questions.find(q => !q.old);
-    const question = fresh ? { text: fresh.text, at: fresh.askedAt } : null;
+    card.questionsOpen = card.questions.length;
+    const question = card.questions[0] ? { text: card.questions[0].text, at: card.questions[0].askedAt } : null;
     const oldest = card.questions.length ? card.questions.at(-1)!.askedAt : undefined;
     card.thread = (card.thread || []).filter(entry => !oldest || Date.parse(entry.at) >= Date.parse(oldest)).slice(-3);
     const routineAt = card.lastStatus === 'failed' || card.lastStatus === 'missed'
@@ -594,14 +604,12 @@ export class BoardService {
     const placed = place(card.kind, board, {
       ...live, now: this.clock().getTime(), archived: !!card.closedAt, question, workedAt: card.workedAt ?? card.activityAt ?? null, workObserved: !!card.workedAt,
       delivery: card.delivery ? { reason: card.delivery.reason, at: card.delivery.at } : null, seenAt: card.seenAt ?? null,
-      lastSaid: card.lastSaid || card.summary || '', customer: card.customer,
+      lastSaid: card.lastSaid || card.summary || '', customer: card.customer, dismissedCustomerAt: this.store.customerDismissed[card.id] || null,
       routine: card.kind === 'routine' ? { running: !!card.runningSince, status: card.lastStatus ?? null, today: !!routineAt && this.dayOf(routineAt) === this.day(), at: card.runningSince || routineAt || null, summary: card.lastSummary || card.needReason || '' } : null,
       note: card.kind === 'note' ? { title: card.title, createdAt: card.createdAt || card.updatedAt } : null,
     });
     card.turn = placed.turn; card.dot = placed.dot; card.why = placed.why; card.line = placed.line; card.since = placed.since; card.column = column(board, placed.group);
-    if (!question && card.repliedAt) {
-      card.turn = 'you'; card.dot = true; card.why = 'replied'; card.line = card.thread.filter(entry => entry.from === 'session').at(-1)?.text || card.lastSaid; card.since = card.repliedAt; card.column = column(board, 'you');
-    }
+    // A reply without an open question or delivery is conversation history, not an owner action.
   }
   private deriveCustomer(card: Card) {
     const board = this.config.boards.find(item => item.id === card.board);
@@ -610,22 +618,68 @@ export class BoardService {
     card.customer = this.customerStatuses[session] || Object.entries(this.customerStatuses).find(([key]) => this.resolveSession(key) === session)?.[1] || null;
     if (card.customer?.name) card.title = card.customer.name;
   }
+  private orderKey(card: Card) { return `${card.board}:${card.column}`; }
+  private orderCards(cards: Card[]) {
+    let changed = false;
+    const groups = new Map<string, Card[]>();
+    for (const card of cards) { const key = this.orderKey(card); groups.set(key, [...(groups.get(key) || []), card]); }
+    for (const [key, ids] of Object.entries(this.store.order)) {
+      const kept = ids.filter(id => groups.get(key)?.some(card => card.id === id));
+      if (kept.length !== ids.length) { if (kept.length) this.store.order[key] = kept; else delete this.store.order[key]; changed = true; }
+    }
+    const rank = (card: Card) => card.questionsOpen || card.why === 'question' ? 0 : card.why === 'finished' || card.why === 'done' ? 1 : card.why === 'customer' ? 2 : 3;
+    const compare = (a: Card, b: Card) => {
+      if (this.config.boards.find(board => board.id === a.board)?.groups[a.column] === 'you') {
+        const priority = rank(a) - rank(b); if (priority) return priority;
+        return Date.parse(a.questions.at(-1)?.askedAt || a.since || a.updatedAt) - Date.parse(b.questions.at(-1)?.askedAt || b.since || b.updatedAt) || a.id.localeCompare(b.id);
+      }
+      return Date.parse(a.createdAt || a.updatedAt) - Date.parse(b.createdAt || b.updatedAt) || a.id.localeCompare(b.id);
+    };
+    const result: Card[] = [];
+    for (const board of this.config.boards) for (let index = 0; index < board.groups.length; index++) {
+      const key = `${board.id}:${index}`, group = (groups.get(key) || []).sort(compare);
+      const explicit = this.store.order[key] || [];
+      const byId = new Map(group.map(card => [card.id, card]));
+      result.push(...explicit.map(id => byId.get(id)).filter((card): card is Card => !!card), ...group.filter(card => !explicit.includes(card.id)));
+    }
+    return { cards: result, changed };
+  }
+  async order(id: string, before: unknown) {
+    const card = this.card(id); if (!card) throw new Error('card not found');
+    if (before !== null && typeof before !== 'string') throw new Error('invalid before');
+    const same = this.state.cards.filter(other => other.board === card.board && other.column === card.column);
+    if (before !== null && !same.some(other => other.id === before)) throw new Error('different column');
+    if (before === id) return card;
+    const ids = same.map(other => other.id).filter(other => other !== id);
+    ids.splice(before === null ? ids.length : ids.indexOf(before), 0, id);
+    this.store.order[this.orderKey(card)] = ids;
+    await this.store.save(); await this.refresh(); return this.card(id)!;
+  }
+  next(after: string | null) {
+    const ordered = this.state.inbox.filter(item => item.cardId && !item.old).map(item => item.cardId!);
+    const index = after === null ? -1 : ordered.indexOf(after);
+    if (after !== null && index < 0) throw new Error('card not found');
+    return { cardId: ordered[index + 1] || null };
+  }
   private makeInbox(cards: Card[]): InboxItem[] {
     const items: InboxItem[] = [];
     for (const card of cards) {
-      // After the owner writes, the row stays (it reads "Pensando…") until the session answers.
-      const old = !card.dot && !card.awaitingReply && card.questions.length > 0 && card.questions.every(q => q.old);
-      if (!card.dot && !old && !card.awaitingReply && !card.questionsOpen) continue;
-      const priority = this.config.boards.find(board => board.id === card.board)?.customers && (card.why === 'customer' || card.questions.some(q => !q.old)) ? 'customer' : card.questions.some(q => !q.old) || card.why === 'replied' || card.awaitingReply ? 'decision' : 'notice';
-      const waitingSince = card.questions.filter(q => !q.old).at(-1)?.askedAt;
-      items.push({ id: `c:${card.id}`, cardId: card.id, title: name(card), priority, why: old ? 'question' : card.why, line: old ? card.questions[0].text : card.line, questions: card.questions, thread: card.thread, awaitingReply: card.awaitingReply, since: old ? card.questions.at(-1)!.askedAt : waitingSince || card.since || card.updatedAt, ...(old ? { old: true } : {}), ...(card.questions[0]?.page?.state === 'expired' ? {} : card.why === 'finished' && card.delivery?.result ? { url: card.delivery.result } : card.questions[0]?.page?.url ? { url: card.questions[0].page.url } : card.kind === 'routine' && card.resultUrl ? { url: card.resultUrl } : {}) });
+      if (card.kind === 'note') continue;
+      const inYou = card.column === column(this.config.boards.find(board => board.id === card.board)!, 'you');
+      const questionSignal = !!card.questionsOpen || inYou && card.why === 'question';
+      if (card.closedAt || !questionSignal && !(inYou && ['finished', 'customer', 'done'].includes(card.why || ''))) continue;
+      const priority = questionSignal ? 'decision' : card.why === 'customer' ? 'customer' : 'notice';
+      const since = card.questions.at(-1)?.askedAt || card.since || card.updatedAt;
+      items.push({ id: `c:${card.id}`, cardId: card.id, title: name(card), priority, why: questionSignal ? 'question' : card.why, line: card.questionsOpen ? card.questions[0].text : card.line, questions: card.questions, thread: card.thread, awaitingReply: card.awaitingReply, since, ...(card.questions[0]?.page?.state === 'expired' ? {} : card.why === 'finished' && card.delivery?.result ? { url: card.delivery.result } : card.questions[0]?.page?.url ? { url: card.questions[0].page.url } : card.kind === 'routine' && card.resultUrl ? { url: card.resultUrl } : {}) });
     }
-    for (const q of Object.values(this.store.questions)) if (!q.closedAt && !cards.some(card => card.id === this.questionCard(q.id))) {
+    for (const q of Object.values(this.store.questions)) if (!q.closedAt && !this.store.tombstones[q.cardId || q.session] && !cards.some(card => card.id === this.questionCard(q.id))) {
       const question = this.publicQuestion(q);
-      items.push({ id: q.id, cardId: null, title: q.label || q.session, priority: 'decision', why: 'question', line: question.text, questions: [question], thread: [], awaitingReply: false, since: q.askedAt, ...(question.old ? { old: true } : {}), ...(question.page?.url ? { url: question.page.url } : {}) });
+      items.push({ id: q.id, cardId: null, title: q.label || q.session, priority: 'decision', why: 'question', line: question.text, questions: [question], thread: [], awaitingReply: false, since: q.askedAt, ...(question.page?.url ? { url: question.page.url } : {}) });
     }
-    const rank = { customer: 0, decision: 1, notice: 2 };
-    return items.sort((a, b) => Number(!!a.old) - Number(!!b.old) || rank[a.priority] - rank[b.priority] || Date.parse(a.since) - Date.parse(b.since) || a.id.localeCompare(b.id));
+    const rank = { decision: 0, notice: 1, customer: 2 };
+    const positions = new Map(cards.map((card, index) => [card.id, index]));
+    const byId = new Map(cards.map(card => [card.id, card]));
+    return items.sort((a, b) => (a.cardId && b.cardId && byId.get(a.cardId)?.board === byId.get(b.cardId)?.board && byId.get(a.cardId)?.column === byId.get(b.cardId)?.column ? positions.get(a.cardId)! - positions.get(b.cardId)! : 0) || rank[a.priority] - rank[b.priority] || Date.parse(a.since) - Date.parse(b.since) || a.id.localeCompare(b.id));
   }
   // NEW MACHINERY, counter only (owner's GO 2026-10-17): every 5 min the board checks what it shows against facts it
   // reads again on its own, writes each difference to audit.log and never moves a card. Delete it if it counts 0 for
@@ -726,8 +780,78 @@ export class BoardService {
     await this.store.set(next); await this.refresh(); return this.card(id)!;
   }
   private archivable(id: string) { const card = this.card(id); if (!card) throw new Error('card not found'); const board = this.config.boards.find(item => item.id === card.board)!; if (card.kind !== 'session' || board.customers || board.routines || !board.groups.includes('archived')) throw new Error('cannot archive'); return card; }
-  async closeCard(id: string) { const card = this.archivable(id); await this.store.set({ ...(this.store.cards[id] || card), closedAt: this.clock().toISOString() }); await this.refresh(); return this.card(id)!; }
-  async reopenCard(id: string) { const card = this.archivable(id); await this.store.set({ ...(this.store.cards[id] || card), closedAt: null, seenAt: this.clock().toISOString(), updatedAt: this.clock().toISOString() }); await this.refresh(); return this.card(id)!; }
+  private async stopSession(card: Card) {
+    const pane = this.pane(card.id);
+    if (!pane || !card.sessionId) return;
+    const same = async () => (await panes(this.config)).find(item => item.session === card.id && item.sessionId === card.sessionId && item.sessionCreated === card.sessionCreated && item.pid === pane.pid);
+    if (!await same()) throw new Error('stale session');
+    if (card.agentState !== 'gone') await send(this.config, pane.id, '/exit');
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline) {
+      const current = await same(); if (!current) return;
+      const found = await detectAgents(this.config, [{ pid: current.pid, command: current.command, session: current.session, id: current.id }], await processes([current.pid]));
+      if (!found.has(current.pid)) break;
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+    if (await same()) await tmux(this.config, ['kill-session', '-t', exactSessionTarget(card.id)]);
+  }
+  private async closeCardQuestions(id: string, reason: string) {
+    for (const q of this.questionsFor(id)) {
+      this.notifyAborts.get(q.id)?.abort();
+      if (q.externalId && this.config.hooks?.answerExternalAsk) await runHook(this.config.hooks.answerExternalAsk, [q.externalId, '--close', reason], 20000).catch(() => {});
+      q.closedAt = this.clock().toISOString(); q.closeReason = reason;
+      if (q.externalId && !this.store.dismissed.includes(q.externalId)) this.store.dismissed.push(q.externalId);
+    }
+  }
+  async endCard(id: string, force = false) {
+    const card = this.archivable(id);
+    if (card.turn === 'working' && !force) throw new Error('working');
+    await this.stopSession(card);
+    await this.closeCardQuestions(id, 'closed');
+    await this.store.set({ ...(this.store.cards[id] || card), sessionId: card.sessionId, sessionCreated: card.sessionCreated, closedAt: this.clock().toISOString(), seenAt: this.clock().toISOString(), delivery: null, repliedAt: undefined });
+    await this.refresh(); return this.card(id)!;
+  }
+  async closeCard(id: string, force = false) { return this.endCard(id, force); }
+  async reopenCard(id: string) { const card = this.archivable(id); if (!card.closedAt) return card; return this.wake(id); }
+  async move(id: string, to: unknown, before: unknown = null) {
+    const card = this.card(id); if (!card) throw new Error('card not found');
+    if (before !== null && typeof before !== 'string') throw new Error('invalid before');
+    const board = this.config.boards.find(item => item.id === card.board)!;
+    const from = board.groups[card.column];
+    if (to === from) return this.order(id, before);
+    if (!['rest', 'archived', 'working'].includes(String(to))) throw new Error('invalid column');
+    if (before !== null && !this.state.cards.some(other => other.id === before && other.board === card.board && board.groups[other.column] === to)) throw new Error('different column');
+    if (to === 'rest' && from === 'you') {
+      if (card.questions.length || card.why === 'question') throw new Error('has open questions');
+      if (board.customers && card.customer?.waitingSince) this.store.customerDismissed[id] = card.customer.waitingSince;
+      await this.store.set({ ...(this.store.cards[id] || card), seenAt: this.clock().toISOString(), delivery: null, repliedAt: undefined });
+      await this.refresh();
+    } else if (to === 'archived' && card.kind === 'note') {
+      await this.store.set({ ...(this.store.cards[id] || card), closedAt: this.clock().toISOString() }); await this.refresh();
+    } else if (to === 'archived') { const ended = await this.endCard(id); return before !== null ? this.order(ended.id, before) : ended; }
+    else if (to === 'working' && card.kind === 'note') {
+      const agent = Object.entries(this.config.agents)[0]; if (!agent?.[1].models[0]) throw new Error('no agent');
+      const created = await createSession(this, { name: normalizeSessionName(card.title), agent: agent[0], model: agent[1].models[0], account: 'auto', fromNote: id });
+      if (before !== null) await this.order(created.id, before);
+      return created;
+    } else if (to === 'working') throw new Error('only the session decides it is working');
+    else throw new Error('invalid move');
+    if (before !== null) return this.order(id, before);
+    return this.card(id)!;
+  }
+  async deleteCard(id: string) {
+    const card = this.card(id); if (!card) return;
+    if (card.kind === 'note') { await this.removeNote(id); return; }
+    if (card.kind !== 'session') throw new Error('cannot delete');
+    const panePid = this.pane(id)?.pid;
+    await this.stopSession(card);
+    await this.closeCardQuestions(id, 'deleted');
+    if (card.sessionId && card.sessionCreated && panePid) this.store.tombstones[id] = { sessionId: card.sessionId, sessionCreated: card.sessionCreated, panePid };
+    delete this.store.customerDismissed[id];
+    delete this.store.cards[id];
+    for (const key of Object.keys(this.store.order)) this.store.order[key] = this.store.order[key].filter(item => item !== id);
+    await this.store.save(); await this.refresh();
+  }
   async missingCard(id: string, text: unknown) { const card = this.card(id); if (!card) throw new Error('card not found'); if (typeof text !== 'string' || !text.trim()) throw new Error('text required'); const pane = this.pane(id); if (!pane) throw new Error('session not running'); await send(this.config, pane.id, `[owner, revisando tu entrega] ${text}`); await this.refresh(); return this.card(id)!; }
   history(id: string) { const card = this.store.cards[id]; if (card?.kind !== 'routine') throw new Error('card not found'); return card.history || []; }
   async answerExternal(id: string, text: unknown) { await this.answerQuestion(id, text); }
@@ -836,6 +960,7 @@ export class BoardService {
   // their original time, send no WhatsApp notice (the owner already got one when they were asked), keep that notice's
   // id so a reply quoting it closes the moved question, and make a rerun return the question already moved.
   async ask(id: string, text: string, recommendation?: string, context?: string, page?: string, label?: string, options: { askedAt?: string; silent?: boolean; notifyId?: unknown; legacyId?: unknown } = {}) {
+    if (this.card(id)?.kind === 'note') throw new Error('notes cannot ask');
     // A moved legacy ask (legacyId) may belong to a session that is asleep or gone: it is kept like an imported ask, by
     // session name and without a card, until the session has one.
     if (!this.card(id) && options.legacyId === undefined) throw new Error('card not found');

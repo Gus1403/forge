@@ -21,7 +21,7 @@ async function body(req: IncomingMessage, max = 64 * 1024): Promise<Buffer> {
   for await (const chunk of req) { length += chunk.length; if (length > max) throw new Error('body too large'); chunks.push(chunk); }
   return Buffer.concat(chunks);
 }
-function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /task gone/.test(message) ? 410 : /upload quota/.test(message) ? 507 : /body too large/.test(message) ? 413 : /not found|not running|not a note|cannot wake/.test(message) ? 404 : /exists|already answered|stale session|stale upload|stale screen|screen blocked|stale cursor|session running|conversation unavailable/.test(message) ? 409 : /hook unavailable|did not start|hook failed/.test(message) ? 502 : 400; }
+function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /task gone/.test(message) ? 410 : /upload quota/.test(message) ? 507 : /body too large/.test(message) ? 413 : /not found|not running|not a note|cannot wake/.test(message) ? 404 : /exists|already answered|stale session|stale upload|stale screen|screen blocked|stale cursor|session running|conversation unavailable|working|has open questions|different column|invalid column|invalid move|only the session decides it is working|cannot archive|cannot delete/.test(message) ? 409 : /hook unavailable|did not start|hook failed/.test(message) ? 502 : 400; }
 function originAllowed(req: IncomingMessage, websocket = false, publicOrigin?: string) {
   try {
     if (!req.headers.origin) return !websocket && (!req.headers['sec-fetch-site'] || ['same-origin', 'none'].includes(String(req.headers['sec-fetch-site'])));
@@ -91,6 +91,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       if (forbidden) { json(res, 403, { error: 'forbidden' }); return; }
       if (req.method === 'GET' && path === '/api/me') { json(res, 200, { email: identity.email }); return; }
       if (req.method === 'GET' && path === '/api/state') { json(res, 200, board.state); return; }
+      if (req.method === 'GET' && path === '/api/next') { json(res, 200, board.next(new URL(req.url || '/', 'http://localhost').searchParams.get('after'))); return; }
       if (req.method === 'GET' && path === '/api/audit') { json(res, 200, board.auditSummary()); return; }
       if (req.method === 'GET' && path === '/api/events') {
         const query = new URL(req.url || '/', 'http://localhost').searchParams;
@@ -203,12 +204,13 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         else await board.dismissExternal([id]);
         json(res, 200, { ok: true }); return;
       }
-      const match = path.match(/^\/api\/cards\/([^/]+)(?:\/(send|key|answer|message|close|reopen|missing|history|file|upload|seen|wake|screen|give|give-options|conversation))?$/);
+      const match = path.match(/^\/api\/cards\/([^/]+)(?:\/(send|key|answer|message|close|end|move|order|reopen|missing|history|file|upload|seen|wake|screen|give|give-options|conversation))?$/);
       if (match) {
         const id = decodeURIComponent(match[1]);
+        if (identity.owner.startsWith('service:') && (req.method === 'DELETE' && !match[2] || req.method === 'POST' && ['order', 'move', 'end', 'close', 'reopen'].includes(match[2] || ''))) { json(res, 403, { error: 'forbidden' }); return; }
         // A full pass costs hundreds of ms with many sessions; the poll keeps the snapshot current and sends target the exact pane id.
         if (!board.card(id)) await board.refresh();
-        if (!board.card(id)) { json(res, 404, { error: 'card not found' }); return; }
+        if (!board.card(id)) { if (req.method === 'DELETE' && !match[2]) { res.writeHead(204); res.end(); return; } json(res, 404, { error: 'card not found' }); return; }
         sessionMatches(board, id, req.headers['x-forja-session-id']);
         if (req.method === 'GET' && match[2] === 'conversation') {
           const query = new URL(req.url || '/', 'http://localhost').searchParams;
@@ -262,19 +264,22 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           delete input.sessionId;
           json(res, 200, await board.patch(id, input)); return;
         }
-        if (req.method === 'DELETE' && !match[2]) { await board.removeNote(id); res.writeHead(204); res.end(); return; }
+        if (req.method === 'DELETE' && !match[2]) { await board.deleteCard(id); res.writeHead(204); res.end(); return; }
         if (req.method === 'POST' && match[2]) {
           // An action without fields (seen, wake, close, reopen) may come with an empty body.
           const raw = (await body(req)).toString();
           const input = raw.trim() ? JSON.parse(raw) : {};
           sessionMatches(board, id, input.sessionId);
+          if (match[2] === 'order') { json(res, 200, await board.order(id, input.before)); return; }
+          if (match[2] === 'move') { json(res, 200, await board.move(id, input.to, input.before)); return; }
+          if (match[2] === 'end') { if (input.force !== undefined && typeof input.force !== 'boolean') throw new Error('invalid force'); json(res, 200, await board.endCard(id, input.force === true)); return; }
           if (match[2] === 'conversation') { if (identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; } json(res, 200, await board.setConversation(id, input.on)); return; }
           if (match[2] === 'answer') { if (typeof input.questionId !== 'string' || typeof input.text !== 'string' || (input.affirm !== undefined && typeof input.affirm !== 'boolean')) throw new Error('questionId and text required'); json(res, 200, await board.answer(id, input.questionId, input.text, input.affirm === true)); return; }
           if (match[2] === 'message') { json(res, 200, await board.message(id, input.text)); return; }
           if (match[2] === 'give') { json(res, 200, await board.give(id, input.cardId)); return; }
           if (match[2] === 'seen') { await board.seen(id); json(res, 200, { ok: true }); return; }
           if (match[2] === 'wake') { json(res, 200, await board.wake(id)); return; }
-          if (match[2] === 'close') { json(res, 200, await board.closeCard(id)); return; }
+          if (match[2] === 'close') { json(res, 200, await board.closeCard(id, input.force === true)); return; }
           if (match[2] === 'reopen') { json(res, 200, await board.reopenCard(id)); return; }
           if (match[2] === 'missing') { json(res, 200, await board.missingCard(id, input.text)); return; }
           const pane = board.pane(id); if (!pane) throw new Error('session not running');
@@ -320,7 +325,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       catch { file = resolve(dist, 'index.html'); }
       try { const content = await readFile(file); res.writeHead(200, { 'Content-Type': mime[extname(file)] || 'application/octet-stream', 'Cache-Control': /[\\/]assets[\\/]/.test(file) ? 'public, max-age=31536000, immutable' : 'no-cache', 'X-Content-Type-Options': 'nosniff' }); res.end(req.method === 'HEAD' ? undefined : content); }
       catch { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(req.method === 'HEAD' ? undefined : 'Forja server running'); }
-    } catch (error) { if (!res.headersSent) json(res, badRequest(error), { error: error instanceof Error && error.message === 'derived board' ? 'derived board' : 'request failed' }); else res.end(); }
+    } catch (error) { if (!res.headersSent) { const reason = error instanceof Error ? error.message : ''; json(res, badRequest(error), { error: ['derived board', 'working', 'has open questions', 'different column', 'invalid column', 'invalid move', 'only the session decides it is working', 'cannot archive', 'cannot delete', 'stale session'].includes(reason) ? reason : 'request failed' }); } else res.end(); }
   });
   server.on('upgrade', async (req, socket, head) => {
     try {
