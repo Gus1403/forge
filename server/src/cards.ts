@@ -429,7 +429,8 @@ export class BoardService {
     return { questions, cards, routines };
   }
   private async migratePass() {
-    if (this.migrating) return;
+    // ERP pages move only when this server is configured for the ERP (a copy of the config without it never reaches it)
+    if (this.migrating || !this.config.erpWalk) return;
     const found = this.walkCandidates();
     const pendingDelete = Object.values(this.store.walkPages).find(page => !page.deletedAt && this.walkPageReferenced(page.id) && (this.migrationRetry.get(page.erpId) || 0) <= this.clock().getTime());
     const candidate = pendingDelete ? { id: pendingDelete.erpId, url: found.get(pendingDelete.erpId) || '' } : [...found].map(([id, url]) => ({ id, url })).find(item => (this.migrationRetry.get(item.id) || 0) <= this.clock().getTime() && (!Object.values(this.store.questions).some(q => !q.closedAt && [q.text, q.context, q.recommendation, q.url].some(value => walkLinks(value || '', this.config).some(link => link.id === item.id))) || this.pageChecks.get(item.url)?.state !== 'unknown' && !!this.pageChecks.get(item.url)));
