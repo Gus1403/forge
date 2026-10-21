@@ -105,14 +105,14 @@ export const api = {
   deleteNote: (id: string) => request<void>('DELETE', card(id)),
   key: (id: string, key: KeyName) => request<{ ok: true }>('POST', `${card(id)}/key`, { key }),
   answer: (id: string, questionId: string, text: string, affirm = false) => request<Card>('POST', `${card(id)}/answer`, { questionId, text, affirm }),
-  close: (id: string) => request<Card>('POST', `${card(id)}/close`, {}),
+  close: (c: Card, force = false) => request<Card>('POST', `${card(c.id)}/close`, { sessionId: c.sessionId, sessionCreated: c.sessionCreated, force }),
   reopen: (id: string) => request<Card>('POST', `${card(id)}/reopen`, {}),
   /** Iteration 10: Cerrar ends the session's CLI and archives the card; 409 `working` unless `force`. */
-  end: (id: string, force = false) => request<Card>('POST', `${card(id)}/end`, force ? { force: true } : {}),
+  end: (c: Card, force = false) => request<Card>('POST', `${card(c.id)}/end`, { sessionId: c.sessionId, sessionCreated: c.sessionCreated, force }),
   /** Iteration 10: Borrar removes the card for good (the transcript stays on disk). */
-  remove: (id: string) => request<void>('DELETE', card(id)),
+  remove: (c: Card, force = false) => request<void>('DELETE', card(c.id), c.kind === 'session' ? { sessionId: c.sessionId, sessionCreated: c.sessionCreated, force } : {}),
   /** Iteration 10: dropping a card in another column does that column's action; `before` places it (null = last). */
-  move: (id: string, to: 'rest' | 'archived' | 'working', before: string | null) => request<Card>('POST', `${card(id)}/move`, { to, before }),
+  move: (c: Card, to: 'rest' | 'archived' | 'working', before: string | null) => request<Card>('POST', `${card(c.id)}/move`, { to, before, ...(to === 'archived' && c.kind === 'session' ? { sessionId: c.sessionId, sessionCreated: c.sessionCreated } : {}) }),
   /** Iteration 10: places the card before another card of its column (null = last). */
   order: (id: string, before: string | null) => request<Card>('POST', `${card(id)}/order`, { before }),
   /** Iteration 10: the next card in Para ti order after `after` (null at the end). */

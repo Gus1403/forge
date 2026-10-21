@@ -262,24 +262,29 @@ async function artifactText(path: string | null, max = 128 * 1024) {
     return `${head.toString('utf8')}\n${tail.toString('utf8')}`;
   } finally { await handle.close(); }
 }
-async function laneArtifact(alias: string | null, launch: Launch) {
+async function laneArtifact(alias: string | null, launch: Launch, startedAt: number) {
   if (!alias || !isAbsolute(alias) || !['.log', '.answer', '.txt', '.md'].includes(extname(alias))) return null;
   const folder = dirname(alias), extension = extname(alias), stem = basename(alias).slice(0, -extension.length);
   const scoped = launch.runId ? join(folder, `${stem}.${launch.runId}${extension}`) : null;
-  const actual = scoped || await realpath(alias).catch(() => null);
-  if (actual && dirname(actual) === folder && new RegExp(`^${stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.[A-Za-z0-9_-]+${extension.replace('.', '\\.')}$`).test(basename(actual))) {
+  if (scoped) {
+    const actual = scoped;
     const handle = await safeFile(actual, folder);
     if (handle) { await handle.close(); return actual; }
+    return null;
   }
-  // A legacy alias can point to a later run. Find the run whose creation coincided with this unit's launch.
+  // Legacy aliases are mutable. Only a unique file born with this unit can be attributed to it.
   const names = await readdir(folder).catch(() => [] as string[]);
+  const candidates: string[] = [];
   for (const name of names) {
     if (!name.startsWith(stem + '.') || !name.endsWith(extension)) continue;
     const path = join(folder, name);
     const info = await lstat(path).catch(() => null);
-    if (info?.isFile() && !info.isSymbolicLink() && Math.abs(info.birthtimeMs - launch.calledAt) < 60000) return path;
+    if (info?.isFile() && !info.isSymbolicLink() && Math.abs(info.birthtimeMs - startedAt) <= 5000) candidates.push(path);
   }
-  return null;
+  if (candidates.length !== 1) return null;
+  const handle = await safeFile(candidates[0], folder);
+  if (!handle) return null;
+  await handle.close(); return candidates[0];
 }
 async function laneRollout(home: string, launch: Launch, session: string | null, start: number) {
   if (!isAbsolute(home) || !session || !/^[0-9a-f-]{36}$/i.test(session)) return null;
@@ -304,12 +309,36 @@ async function laneRollout(home: string, launch: Launch, session: string | null,
   }
   return null;
 }
-async function laneFile(launch: Launch): Promise<{ status: Task['status']; file: LaneFile; startedAt: number } | null> {
+type LaneInfo = { status: Task['status']; file: LaneFile; startedAt: number; active: boolean };
+const laneChecks = new Map<string, { at: number; active: boolean; value: LaneInfo | null; pending?: Promise<LaneInfo | null> }>();
+const lanePassCursor = new Map<string, number>();
+const lanePassAt = new Map<string, number>();
+let laneChecking = 0;
+const laneWaiters: (() => void)[] = [];
+async function checkedLane(launch: Launch): Promise<LaneInfo | null> {
+  const key = `${launch.unit}:${launch.calledAt}`;
+  const prior = laneChecks.get(key);
+  if (prior?.pending) return prior.pending;
+  if (prior && prior.value && (!prior.active || Date.now() - prior.at < 5000)) return prior.value;
+  if (Date.now() - launch.calledAt > 86400000 && !prior) return null;
+  const pending = (async () => {
+    if (laneChecking >= 4) await new Promise<void>(resolve => laneWaiters.push(resolve));
+    laneChecking++;
+    try { return await laneFile(launch); }
+    finally { laneChecking--; laneWaiters.shift()?.(); }
+  })();
+  laneChecks.set(key, { at: Date.now(), active: true, value: prior?.value || null, pending });
+  const value = await pending;
+  laneChecks.set(key, { at: Date.now(), active: value?.active ?? true, value });
+  if (laneChecks.size > 2048) laneChecks.delete(laneChecks.keys().next().value as string);
+  return value;
+}
+async function laneFile(launch: Launch): Promise<LaneInfo | null> {
   const unit = await laneUnitEvidence(launch.unit);
   if (!unit || unit.startedAt < launch.calledAt - 5000 || unit.startedAt > launch.answeredAt + 5000) return null;
-  const log = await laneArtifact(launch.log, launch);
+  const log = await laneArtifact(launch.log, launch, unit.startedAt);
   const logText = await artifactText(log);
-  const answer = await laneArtifact(launch.answer, launch);
+  const answer = await laneArtifact(launch.answer, launch, unit.startedAt);
   const answerText = await artifactText(answer, MAX_DETAIL);
   const marker = logText?.match(new RegExp(`(?:^|\\n)${(launch.name || launch.unit).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} EXIT:(\\d+)(?:\\s|$)`, 'm'));
   const home = logText?.match(/(?:^|\n)cx: attempt=\d+ home=(\/[^\s]+)/)?.[1] || null;
@@ -324,7 +353,7 @@ async function laneFile(launch: Launch): Promise<{ status: Task['status']; file:
     else rollout = null;
   }
   const status = unit.active && unit.codexPid ? 'running' : marker ? Number(marker[1]) === 0 ? 'done' : 'failed' : answerText?.trim() ? 'done' : unit.failed ? 'failed' : 'unknown';
-  return { status, file: { launch, rollout, answer, result: status === 'running' ? null : answerText?.trim() ? clean(answerText, MAX_DETAIL) : null }, startedAt: unit.startedAt };
+  return { status, file: { launch, rollout, answer, result: status === 'running' ? null : answerText?.trim() ? clean(answerText, MAX_DETAIL) : null }, startedAt: unit.startedAt, active: unit.active };
 }
 async function rolloutPrompt(handle: Awaited<ReturnType<typeof open>>) {
   const size = (await handle.stat()).size;
@@ -597,7 +626,15 @@ async function inventory(file: Bound, config: Config) {
   }
   if (file.pid) {
     const launches = await transcriptLaunchedUnits(config, file.home, file.pid, true);
-    const lanes = await Promise.all(launches.map(async launch => ({ launch, info: await laneFile(launch) })));
+    const recent = launches.filter(launch => Date.now() - launch.calledAt <= 86400000);
+    if (Date.now() - (lanePassAt.get(file.path) || 0) >= 1000) {
+      lanePassAt.set(file.path, Date.now());
+      const cursor = lanePassCursor.get(file.path) || 0;
+      const selected = recent.slice(cursor, cursor + 16);
+      lanePassCursor.set(file.path, cursor + 16 >= recent.length ? 0 : cursor + 16);
+      await Promise.all(selected.map(checkedLane));
+    }
+    const lanes = launches.map(launch => ({ launch, info: laneChecks.get(`${launch.unit}:${launch.calledAt}`)?.value || null }));
     for (const { launch, info } of lanes) if (info && !all.some(item => item.id === launch.unit)) all.push({
       id: launch.unit, kind: 'lane', toolEventId: null, label: clean(`${launch.unit}${launch.name ? ` · ${launch.name}` : ''}`, 140),
       status: info.status, startedAt: new Date(info.startedAt).toISOString(), elapsedMs: null, outputBytes: null,

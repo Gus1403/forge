@@ -54,7 +54,7 @@ export function place(kind: Card['kind'], board: BoardConfig, f: Facts): Placeme
     if (f.question && f.running && f.workActive) return working(null, r.summary, f.workedAt);
     if (f.question) return you('question', f.question.text, f.question.at, true);
     if (r.running) return working(null, r.summary, r.at);
-    if (r.today && r.status === 'needs') return rest(null, r.summary, r.at);
+    if (r.today && r.status === 'needs') return you('done', r.summary, r.at);
     if (r.today && (r.status === 'failed' || r.status === 'missed')) return rest(r.status, r.summary, r.at);
     if (r.today && r.status === 'ok') return settle(you('done', r.summary, r.at));
     return rest(null, r.summary, r.at);

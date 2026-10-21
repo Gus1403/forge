@@ -10,7 +10,7 @@ import { SignalMark } from './Board';
 import { GiveControl, makeActs, subjectFromCard, TeToca } from './TeToca';
 import { RoutineLine } from './RoutineLine';
 import { TerminalView } from './TerminalView';
-import { CardMenu } from './CardMenu';
+import { CardMenu, Confirm } from './CardMenu';
 import { NextButton, useCardNav } from './CardNav';
 // Iteration 9: in the same bundle on purpose. A separate chunk imports the entry chunk by name, so a tab that outlived
 // a deploy (or a renamed entry) would load the app twice or fail to load the chunk and go blank.
@@ -150,6 +150,8 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
   // On the phone and in a narrow window it sits above the terminal; on a wide screen it heads the side panel.
   const ttTop = c.kind !== 'note' && (phone || (compact && hasTerminal));
   const delivered = deliveryState(c) === 'review';
+  const board = boards.find((item) => item.id === c.board);
+  const canArchiveDelivery = delivered && c.kind === 'session' && !!board && !board.customers && !board.routines && !!board.groups?.includes('archived');
   const tt =
     c.kind === 'note' ? null : (
       <TeToca
@@ -159,7 +161,7 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
         phone={phone}
         inCard
         noSay={!!c.conversation && hasTerminal}
-        extra={delivered ? <ArchiveButton card={c} toast={toast} upsert={upsert} /> : undefined}
+        extra={canArchiveDelivery ? <ArchiveButton card={c} toast={toast} upsert={upsert} /> : undefined}
         onVisto={() => void nav.next()}
       />
     );
@@ -188,7 +190,7 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
           </button>
         )}
         <NextButton phone={phone} onClick={() => void nav.next()} />
-        <CardMenu card={c} board={boards.find((b) => b.id === c.board)} first={cards.find((x) => x.board === c.board && x.column === c.column)?.id ?? null} toast={toast} upsert={upsert} onDone={() => void nav.next()} />
+        <CardMenu card={c} board={board} first={cards.find((x) => x.board === c.board && x.column === c.column)?.id ?? null} toast={toast} upsert={upsert} onDone={() => void nav.next()} />
       </Header>
       <div className={cx('ob', wide && c.kind !== 'note' && 'side', !phone && compact && hasTerminal && 'stack')}>
         <div className={cx('om', hasTerminal && 'live')}>
@@ -739,22 +741,27 @@ function DeliveryBox({ card: c, toast, upsert }: { card: Card; toast: (t: string
 /** Archivar a finished delivery from the "Te toca" block. */
 function ArchiveButton({ card: c, toast, upsert }: { card: Card; toast: (t: string) => void; upsert: (c: Card) => void }) {
   const [busy, setBusy] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const archive = async (force: boolean) => {
+    setBusy(true);
+    try { upsert(await api.close(c, force)); }
+    catch (err) {
+      if (err instanceof ApiError && err.status === 409 && err.reason === 'working' && !force) setConfirm(true);
+      else if (!(err instanceof ApiError && err.status === 401)) toast(m.actionFailed);
+    }
+    finally { setBusy(false); }
+  };
   return (
-    <button
-      className="btn sm"
-      disabled={busy}
-      onClick={async () => {
-        setBusy(true);
-        try {
-          upsert(await api.close(c.id));
-        } catch (err) {
-          setBusy(false);
-          if (!(err instanceof ApiError && err.status === 401)) toast(m.actionFailed);
-        }
-      }}
-    >
-      {m.archive}
-    </button>
+    <>
+      <button
+        className="btn sm"
+        disabled={busy}
+        onClick={() => c.workActive ? setConfirm(true) : void archive(false)}
+      >
+        {m.archive}
+      </button>
+      {confirm && <Confirm title={m.confirmEnd(cardName(c))} body={m.confirmEndBody} action={m.archive} onCancel={() => setConfirm(false)} onConfirm={() => { setConfirm(false); void archive(true); }} />}
+    </>
   );
 }
 

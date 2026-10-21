@@ -14,7 +14,7 @@ import { addLink, lastSentence, transcriptById, transcriptFacts, validManualLink
 import { column, place, type Facts } from './turns.js';
 import { createSession } from './sessions.js';
 import { normalizeSessionName } from './config.js';
-import { appendFile, mkdir, open, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, open, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import { expand, homes } from './config.js';
@@ -290,11 +290,10 @@ export class BoardService {
   async servedPage(id: string) {
     const content = await this.page(id);
     const saved = this.store.walkPages[id]?.savedAnswers;
-    if (!saved || !content.includes('walkSync')) return { status: 200 as const, content };
-    // Older ERP pages call walkSync.load() on DOMContentLoaded. Seed that bridge from the copied answers,
-    // keeping drafts in this sandboxed frame's memory; the original stored HTML stays untouched.
+    if (!this.store.walkPages[id] || !content.includes('walkSync')) return { status: 200 as const, content };
+    // The frame has an opaque origin. Its parent verifies the source window and submits through answerPage.
     const state = JSON.stringify(saved).replace(/[<>&\u2028\u2029]/g, char => `\\u${char.codePointAt(0)!.toString(16).padStart(4, '0')}`);
-    const bridge = `<script>window.walkSync={load:async()=>window.__forjaWalkAnswers,save:value=>{window.__forjaWalkAnswers=value}};window.__forjaWalkAnswers=${state};</script>`;
+    const bridge = `<script>window.walkSync={load:async()=>window.__forjaWalkAnswers,save:value=>new Promise((resolve,reject)=>{const done=e=>{if(e.source!==parent||e.data?.type!=='forja-page-answered')return;removeEventListener('message',done);clearTimeout(timer);e.data.ok?(window.__forjaWalkAnswers=value,resolve(value)):reject(new Error('No se guardó la respuesta'))};const timer=setTimeout(()=>{removeEventListener('message',done);reject(new Error('La respuesta tardó demasiado'))},15000);addEventListener('message',done);parent.postMessage({type:'forja-page-answer',text:typeof value==='string'?value:JSON.stringify(value)},'*')})};window.__forjaWalkAnswers=${state};</script>`;
     return { status: 200 as const, content: Buffer.from(content.toString('utf8').replace(/<script\b/i, `${bridge}<script`)) };
   }
   savedPageAnswers(id: string) {
@@ -322,38 +321,53 @@ export class BoardService {
     }
     return found;
   }
-  private async migrationLog(action: 'migrated' | 'deleted' | 'unrecoverable' | 'failed', id: string, counts: { questions: number; cards: number; routines: number }) {
+  private async migrationLog(action: 'migrated' | 'deleted' | 'unrecoverable' | 'blocked' | 'failed', id: string, counts: { questions: number; cards: number; routines: number }) {
     await appendFile(join(dirname(this.store.path), 'page-migrate.jsonl'), JSON.stringify({ at: this.clock().toISOString(), action, id, ...counts }) + '\n', { mode: 0o600 });
   }
   private async requestRepublish(id: string) {
-    const text = 'La página de tu pregunta expiró. Vuelve a publicarla en el tablero con forja ask --page.';
+    const text = '[FORJA] La página de tu pregunta expiró. Vuelve a publicarla en el tablero con forja ask --page.';
     const notified = new Set<string>();
     for (const q of Object.values(this.store.questions)) {
       if (q.closedAt || q.republishRequestedAt || ![q.text, q.context, q.recommendation, q.url].some(value => walkLinks(value || '', this.config).some(link => link.id === id))) continue;
+      q.pageUnrecoverable = true;
       try {
         const cardId = q.cardId || this.cardForSession(this.resolveSession(q.session));
         if (!notified.has(cardId)) {
-          if (this.pane(cardId) && this.card(cardId)) await this.messageToSession(cardId, `[OWNER] ${text}`);
-          else if (this.config.hooks?.messageSession) await runHook(this.config.hooks.messageSession, [this.resolveSession(q.session), `[OWNER] ${text}`], 20000);
-          else if (this.card(cardId)) await this.messageToSession(cardId, `[OWNER] ${text}`);
-          else await this.deliverLine(q, `[OWNER] ${text}`, text);
+          if (this.pane(cardId) && this.card(cardId)?.agentState !== 'gone') await this.messageToSession(cardId, text);
+          else if (this.livePanes.get(this.resolveSession(q.session))) await send(this.config, this.livePanes.get(this.resolveSession(q.session))!.id, text);
+          else continue;
         }
         q.republishRequestedAt = this.clock().toISOString();
         notified.add(cardId);
       } catch { /* an asleep session without a delivery hook can be retried later */ }
-      q.pageUnrecoverable = true;
-    }
-    for (const card of Object.values(this.store.cards)) {
-      if (card.republishRequestedWalks?.includes(id) || ![...(card.links || []).map(link => link.url), card.resultUrl, card.delivery?.result, ...(card.history || []).map(row => row.result)].some(value => walkLinks(value || '', this.config).some(link => link.id === id))) continue;
-      if (!notified.has(card.id)) try {
-        const session = card.kind === 'session' ? card.id : card.session || this.config.routines?.find(routine => `routine-${routine.id}` === card.id)?.session;
-        if (this.pane(card.id) && this.card(card.id)) await this.messageToSession(card.id, `[OWNER] ${text}`);
-        else if (session && this.config.hooks?.messageSession) await runHook(this.config.hooks.messageSession, [session, `[OWNER] ${text}`], 20000);
-        else continue;
-      } catch { continue; }
-      card.republishRequestedWalks = [...(card.republishRequestedWalks || []), id];
     }
     await this.store.save();
+  }
+  private async walkGone(id: string, url: string) {
+    if (!url) return false;
+    const publicPage = await this.pageFetch(url, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(10000) });
+    if (![403, 404, 410].includes(publicPage.status)) return false;
+    const api = await walkApi(id, 'GET', this.config, this.apiFetch);
+    return api.status === 404 || api.status === 410;
+  }
+  private mergeWalkAnswers(previous: unknown, latest: unknown): unknown {
+    if (!previous || !latest || typeof previous !== 'object' || typeof latest !== 'object' || Array.isArray(previous) || Array.isArray(latest)) return latest;
+    const merged = { ...previous } as Record<string, unknown>;
+    for (const [key, value] of Object.entries(latest)) merged[key] = key in merged ? this.mergeWalkAnswers(merged[key], value) : value;
+    return merged;
+  }
+  private async adoptWalkCopy(pageId: string, body: Buffer) {
+    const path = this.pagePath(pageId);
+    try { await writeFile(path, body, { flag: 'wx', mode: 0o600 }); return; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    let existing: Buffer;
+    try { if (!(await file.stat()).isFile()) throw new Error('invalid walk copy'); existing = await file.readFile(); }
+    finally { await file.close(); }
+    if (existing.equals(body)) return;
+    const staged = `${path}.${randomUUID()}`;
+    await writeFile(staged, body, { flag: 'wx', mode: 0o600 });
+    try { await rename(staged, path); } catch (error) { await unlink(staged).catch(() => {}); throw error; }
   }
   private rewriteWalk(id: string, pageId: string, savedAnswers: unknown) {
     const url = `/pages/${pageId}`;
@@ -387,24 +401,27 @@ export class BoardService {
     try {
       const pageId = walkPageId(id);
       let page = this.store.walkPages[pageId];
+      let alreadyGone = false;
       if (!page) {
         const checked = this.pageChecks.get(url);
         const html = await walkHtml(id, url, this.config, this.pageFetch, checked && checked.state !== 'unknown' ? checked : undefined);
         if (html.missing) {
           // A denied public GET can be an access gate rather than expiry. The API must also say the walk is gone.
-          if (html.status === 401 || html.status === 403) {
-            const probe = await walkApi(id, 'GET', this.config, this.apiFetch);
-            if (probe.status !== 404 && probe.status !== 410) throw new Error('walk may still be live');
-          }
+          if (![403, 404, 410].includes(html.status || 0) || !await this.walkGone(id, url)) throw new Error('walk may still be live');
           await this.requestRepublish(id);
           await this.migrationLog('unrecoverable', id, counts);
           this.migrationRetry.set(id, this.clock().getTime() + 3600000);
           return;
         }
-        const savedAnswers = await walkAnswers(id, this.config, this.apiFetch);
+        let savedAnswers: unknown;
+        try { savedAnswers = await walkAnswers(id, this.config, this.apiFetch); }
+        catch (error) {
+          if ((error as Error).message === 'ERP answers missing' && await this.walkGone(id, url)) { savedAnswers = null; alreadyGone = true; }
+          else { if ((error as Error).message === 'ERP answers missing') await this.migrationLog('blocked', id, counts); throw error; }
+        }
         await mkdir(dirname(this.pagePath(pageId)), { recursive: true, mode: 0o700 });
-        await writeFile(this.pagePath(pageId), html.body!, { flag: 'wx', mode: 0o600 });
-        page = { id: pageId, erpId: id, savedAnswers, copiedAt: this.clock().toISOString() };
+        await this.adoptWalkCopy(pageId, html.body!);
+        page = { id: pageId, erpId: id, sourceUrl: url, savedAnswers, copiedAt: this.clock().toISOString(), ...(alreadyGone ? { deletedAt: this.clock().toISOString() } : {}) };
         this.store.walkPages[pageId] = page;
         await this.store.save();
       }
@@ -414,6 +431,23 @@ export class BoardService {
       if ((await this.servedPage(pageId)).status !== 200) throw new Error('walk page unavailable');
       if (counts.questions || counts.cards) await this.migrationLog('migrated', id, counts);
       if (!page.deletedAt) {
+        const sourceUrl = page.sourceUrl || url;
+        let latest: unknown;
+        try { latest = await walkAnswers(id, this.config, this.apiFetch); }
+        catch (error) {
+          if ((error as Error).message === 'ERP answers missing' && await this.walkGone(id, sourceUrl)) {
+            page.deletedAt = this.clock().toISOString(); await this.store.save(); await this.migrationLog('deleted', id, counts); return;
+          }
+          await this.migrationLog('blocked', id, counts); throw error;
+        }
+        const merged = this.mergeWalkAnswers(page.savedAnswers, latest);
+        if (JSON.stringify(merged) !== JSON.stringify(page.savedAnswers)) {
+          page.savedAnswers = merged;
+          for (const q of Object.values(this.store.questions)) if (q.pageId === pageId && !q.closedAt) q.savedAnswers = merged;
+          await this.store.save();
+        }
+        const stable = await walkAnswers(id, this.config, this.apiFetch);
+        if (JSON.stringify(stable) !== JSON.stringify(latest)) { await this.migrationLog('blocked', id, counts); throw new Error('ERP answers changed after merge'); }
         const response = await walkApi(id, 'DELETE', this.config, this.apiFetch);
         if (response.status !== 204 && response.status !== 404) throw new Error('ERP delete failed');
         page.deletedAt = this.clock().toISOString();
@@ -753,6 +787,7 @@ export class BoardService {
     if (last && this.clock().getTime() - Date.parse(last) >= (this.config.autoCloseIdleDays ?? 7) * 86400000 && !this.questionsFor(card.id).length) card.closedAt = this.clock().toISOString();
   }
   private placeCard(card: Card, live: Pick<Facts, 'running' | 'screenWorking' | 'terminalWaiting' | 'goneAt' | 'goneNoticedAt'> & { workActive?: boolean }) {
+    card.workActive = !!(live.workActive || live.screenWorking || card.agentState === 'busy');
     const board = this.config.boards.find(item => item.id === card.board)!;
     card.questions = this.questionsFor(card.id).map(q => this.publicQuestion(q));
     card.questionsOpen = card.questions.length;
@@ -959,7 +994,7 @@ export class BoardService {
       if (!found.has(current.pid)) break;
       await new Promise(resolve => setTimeout(resolve, 200));
     }
-    if (await same()) await tmux(this.config, ['kill-session', '-t', exactSessionTarget(card.id)]);
+    if (await same()) await tmux(this.config, ['kill-session', '-t', card.sessionId]);
   }
   private async closeCardQuestions(id: string, reason: string) {
     for (const q of this.questionsFor(id)) {
@@ -969,17 +1004,19 @@ export class BoardService {
       if (q.externalId && !this.store.dismissed.includes(q.externalId)) this.store.dismissed.push(q.externalId);
     }
   }
-  async endCard(id: string, force = false) {
+  async endCard(id: string, force = false, expected?: { sessionId: string; sessionCreated: string }) {
+    await this.refresh();
     const card = this.archivable(id);
-    if (card.turn === 'working' && !force) throw new Error('working');
+    if (expected && (card.sessionId !== expected.sessionId || card.sessionCreated !== expected.sessionCreated)) throw new Error('stale session');
+    if (card.workActive && !force) throw new Error('working');
     await this.stopSession(card);
     await this.closeCardQuestions(id, 'closed');
     await this.store.set({ ...(this.store.cards[id] || card), sessionId: card.sessionId, sessionCreated: card.sessionCreated, closedAt: this.clock().toISOString(), seenAt: this.clock().toISOString(), delivery: null, repliedAt: undefined });
     await this.refresh(); return this.card(id)!;
   }
-  async closeCard(id: string, force = false) { return this.endCard(id, force); }
+  async closeCard(id: string, force = false, expected?: { sessionId: string; sessionCreated: string }) { return this.endCard(id, force, expected); }
   async reopenCard(id: string) { const card = this.archivable(id); if (!card.closedAt) return card; return this.wake(id); }
-  async move(id: string, to: unknown, before: unknown = null) {
+  async move(id: string, to: unknown, before: unknown = null, expected?: { sessionId: string; sessionCreated: string }) {
     const card = this.card(id); if (!card) throw new Error('card not found');
     if (before !== null && typeof before !== 'string') throw new Error('invalid before');
     const board = this.config.boards.find(item => item.id === card.board)!;
@@ -994,7 +1031,7 @@ export class BoardService {
       await this.refresh();
     } else if (to === 'archived' && card.kind === 'note') {
       await this.store.set({ ...(this.store.cards[id] || card), closedAt: this.clock().toISOString() }); await this.refresh();
-    } else if (to === 'archived') { const ended = await this.endCard(id); return before !== null ? this.order(ended.id, before) : ended; }
+    } else if (to === 'archived') { const ended = await this.endCard(id, false, expected); return before !== null ? this.order(ended.id, before) : ended; }
     else if (to === 'working' && card.kind === 'note') {
       const agent = Object.entries(this.config.agents)[0]; if (!agent?.[1].models[0]) throw new Error('no agent');
       const created = await createSession(this, { name: normalizeSessionName(card.title), agent: agent[0], model: agent[1].models[0], account: 'auto', fromNote: id });
@@ -1005,10 +1042,13 @@ export class BoardService {
     if (before !== null) return this.order(id, before);
     return this.card(id)!;
   }
-  async deleteCard(id: string) {
+  async deleteCard(id: string, force = false, expected?: { sessionId: string; sessionCreated: string }) {
+    await this.refresh();
     const card = this.card(id); if (!card) return;
     if (card.kind === 'note') { await this.removeNote(id); return; }
-    if (card.kind !== 'session') throw new Error('cannot delete');
+    this.archivable(id);
+    if (expected && (card.sessionId !== expected.sessionId || card.sessionCreated !== expected.sessionCreated)) throw new Error('stale session');
+    if (card.workActive && !force) throw new Error('working');
     const panePid = this.pane(id)?.pid;
     await this.stopSession(card);
     await this.closeCardQuestions(id, 'deleted');
@@ -1215,7 +1255,16 @@ export class BoardService {
     if (!q) throw new Error('question not found'); return this.answerQuestion(q.id, text);
   }
   async answerPage(id: string, text: unknown) {
-    if (!this.store.questions[id]?.storedPage) throw new Error('page not found');
+    const q = this.store.questions[id];
+    if (!q?.storedPage) throw new Error('page not found');
+    if (typeof text !== 'string' || !text.trim() || text.length > 10000) throw new Error('text required');
+    if (q.pageId) {
+      let saved: unknown = text;
+      try { saved = JSON.parse(text); } catch { /* a plain answer is valid */ }
+      q.savedAnswers = saved;
+      const page = this.store.walkPages[q.pageId]; if (page) page.savedAnswers = saved;
+      await this.store.save();
+    }
     return this.answerQuestion(id, text);
   }
   /** A question the owner was already told about on WhatsApp (an imported outside ask, or a silent move): no Web Push. */

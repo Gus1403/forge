@@ -90,11 +90,11 @@ async function run(id: string, place: Pending | null, call: () => Promise<unknow
 }
 
 /** Cerrar: ends the session and archives the card. A server without /end still has /close. */
-async function endCall(id: string, force: boolean) {
+async function endCall(c: Card, force: boolean) {
   try {
-    return await api.end(id, force);
+    return await api.end(c, force);
   } catch (err) {
-    if (err instanceof ApiError && err.status === 404 && err.reason === 'not found') return api.close(id);
+    if (err instanceof ApiError && err.status === 404 && err.reason === 'not found') return api.close(c);
     throw err;
   }
 }
@@ -111,22 +111,22 @@ export function moveCard(c: Card, board: Board, to: Group, before: string | null
   }
   const place = { board: board.id, group: to, before: before === c.id ? null : before };
   if (to === groupOfCard(c, board)) return run(c.id, place, () => api.order(c.id, place.before), toast);
-  if (to === 'archived' && c.kind === 'session' && force) return run(c.id, place, () => endCall(c.id, true), toast, m.ended);
-  return run(c.id, place, () => api.move(c.id, to as 'rest' | 'archived' | 'working', place.before), toast);
+  if (to === 'archived' && c.kind === 'session' && force) return run(c.id, place, () => endCall(c, true), toast, m.ended);
+  return run(c.id, place, () => api.move(c, to as 'rest' | 'archived' | 'working', place.before), toast);
 }
 
 /** Cerrar from the ⋯ menu. */
 export function endCard(c: Card, board: Board | undefined, toast: Toast, force = false): Promise<boolean> {
   const place = board?.groups?.includes('archived') ? { board: board.id, group: 'archived' as Group, before: null } : null;
-  return run(c.id, place, () => endCall(c.id, force), toast, m.ended);
+  return run(c.id, place, () => endCall(c, force), toast, m.ended);
 }
 
 /** Borrar: the card leaves the board for good (its transcript stays on disk). */
-export async function deleteCard(c: Card, toast: Toast): Promise<boolean> {
+export async function deleteCard(c: Card, toast: Toast, force = false): Promise<boolean> {
   gone.add(c.id);
   bump();
   try {
-    await api.remove(c.id);
+    await api.remove(c, force);
     toast(m.deleted);
     window.setTimeout(() => gone.delete(c.id) && bump(), 800);
     return true;

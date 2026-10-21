@@ -34,7 +34,7 @@ export function CardMenu({ card: c, board, first, toast, upsert, onDone, classNa
   const archived = group === 'archived' || !!c.closedAt;
   const groups = board?.groups ?? [];
   const canEnd = !archived && c.kind === 'session' && !!board && !board.customers && !board.routines && groups.includes('archived');
-  const canDelete = c.kind === 'session' || c.kind === 'note';
+  const canDelete = c.kind === 'note' || c.kind === 'session' && !!board && !board.customers && !board.routines && groups.includes('archived');
   const canReopen = archived && c.kind === 'session';
   const targets = board ? board.columns.map((label, i) => ({ label, group: groups[i] })).filter((t) => t.group && t.group !== group) : [];
 
@@ -98,13 +98,13 @@ export function CardMenu({ card: c, board, first, toast, upsert, onDone, classNa
     if (await endCard(c, board, toast, force)) onDone?.('end');
   };
   const doDelete = async () => {
-    if (await deleteCard(c, toast)) onDone?.('delete');
+    if (await deleteCard(c, toast, true)) onDone?.('delete');
   };
   const moveTo = (to: Group, before: string | null) => {
     shut();
     if (!board) return;
     // Archivadas is Cerrar: a working session asks first, like the menu's own Cerrar
-    if (to === 'archived' && c.kind === 'session' && c.turn === 'working' && !dropRefusal(c, board, to)) return setConfirm('end');
+    if (to === 'archived' && c.kind === 'session' && c.workActive && !dropRefusal(c, board, to)) return setConfirm('end');
     void moveCard(c, board, to, before, toast).then((ok) => ok && to === 'archived' && onDone?.('end'));
   };
 
@@ -172,7 +172,7 @@ export function CardMenu({ card: c, board, first, toast, upsert, onDone, classNa
                   role="menuitem"
                   onClick={() => {
                     shut();
-                    if (c.turn === 'working') setConfirm('end');
+                    if (c.workActive) setConfirm('end');
                     else void end(false);
                   }}
                 >

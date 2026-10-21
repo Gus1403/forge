@@ -4,7 +4,7 @@ export type Turn = 'working' | 'you' | 'rest';
 export type Why = 'question' | 'replied' | 'finished' | 'stopped' | 'closed' | 'customer' | 'failed' | 'missed' | 'done' | 'note' | null;
 export interface Question { id: string; text: string; recommendation?: string; context?: string; askedAt: string; page?: { url?: string; state: 'tablero' | 'live' | 'expired' | 'unknown' }; old: boolean; via: 'board' | 'whatsapp'; answerable: boolean }
 export interface StoredQuestion { id: string; cardId: string | null; session: string; label?: string; text: string; recommendation?: string; context?: string; askedAt: string; url?: string; storedPage?: boolean; pageId?: string; savedAnswers?: unknown; republishRequestedAt?: string; pageUnrecoverable?: boolean; via: 'board' | 'whatsapp'; notifyId?: string; notifyAttempts?: number; notifyLastAttemptAt?: string; notifyError?: string; externalId?: string; legacyId?: string; closedAt?: string; closeReason?: string }
-export interface StoredWalkPage { id: string; erpId: string; savedAnswers: unknown; copiedAt: string; deletedAt?: string }
+export interface StoredWalkPage { id: string; erpId: string; sourceUrl?: string; savedAnswers: unknown; copiedAt: string; deletedAt?: string }
 export interface ThreadEntry { from: 'owner' | 'session'; text: string; at: string }
 export interface HistoryEntry { date: string; status: 'ok' | 'needs' | 'failed' | 'missed'; summary: string; result: string; startedAt: string | null; endedAt: string }
 export interface InboxItem { id: string; cardId: string | null; title: string; priority: 'customer' | 'decision' | 'notice'; why: Why; line: string; questions: Question[]; thread: ThreadEntry[]; awaitingReply: boolean; since: string; url?: string; old?: boolean }
@@ -16,6 +16,7 @@ export interface Card {
   sessionId?: string; sessionCreated?: string;
   title: string; work: string; touches: string[]; crosses: string[]; requestedBy: string | null;
   agent: string | null; model: string | null; account: string | null; agentState: AgentState;
+  workActive?: boolean;
   need: Need; needReason: string; questions: Question[]; questionsOpen: number; thread: ThreadEntry[]; awaitingReply: boolean; cadence?: string; resultUrl?: string;
   summary: string; contextPct: number | null; lastRunAt?: string | null;
   runningSince?: string | null; lastStatus?: 'ok' | 'needs' | 'failed' | 'missed' | null; lastSummary?: string; dueAt?: string;

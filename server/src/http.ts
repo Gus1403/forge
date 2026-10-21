@@ -36,6 +36,15 @@ const pageCsp = "sandbox allow-scripts allow-forms allow-popups allow-modals all
 function securityHeaders(res: ServerResponse) { res.setHeader('Content-Security-Policy', csp); res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('Referrer-Policy', 'no-referrer'); res.setHeader('X-Content-Type-Options', 'nosniff'); }
 function validType(req: IncomingMessage, path: string) { const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase(); return path.endsWith('/upload') ? true : type === 'application/json'; }
 function sessionMatches(board: BoardService, id: string, given: unknown) { const current = board.card(id); const pane = board.pane(id); if (current?.session && typeof given === 'string' && (given !== current.sessionId || (pane && given !== pane.sessionId))) throw new Error('stale session'); }
+function destructiveMatches(board: BoardService, id: string, input: Record<string, unknown>) {
+  const card = board.card(id);
+  if (!card || card.kind !== 'session') return;
+  const pane = board.pane(id);
+  if (typeof input.sessionId !== 'string' || typeof input.sessionCreated !== 'string' ||
+      input.sessionId !== card.sessionId || input.sessionCreated !== card.sessionCreated ||
+      (pane && (pane.sessionId !== input.sessionId || pane.sessionCreated !== input.sessionCreated))) throw new Error('stale session');
+  return { sessionId: input.sessionId, sessionCreated: input.sessionCreated };
+}
 // setTimeout silently turns a delay above 2^31-1 ms (24.8 days) into 1 ms, so a 30-day identity would be closed at once:
 // wait in chunks and re-check.
 const MAX_TIMER_MS = 2 ** 31 - 1;
@@ -266,22 +275,22 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           delete input.sessionId;
           json(res, 200, await board.patch(id, input)); return;
         }
-        if (req.method === 'DELETE' && !match[2]) { await board.deleteCard(id); res.writeHead(204); res.end(); return; }
+        if (req.method === 'DELETE' && !match[2]) { const raw = (await body(req)).toString(); const input = raw.trim() ? JSON.parse(raw) : {}; const expected = destructiveMatches(board, id, input); if (input.force !== undefined && typeof input.force !== 'boolean') throw new Error('invalid force'); await board.deleteCard(id, input.force === true, expected); res.writeHead(204); res.end(); return; }
         if (req.method === 'POST' && match[2]) {
           // An action without fields (seen, wake, close, reopen) may come with an empty body.
           const raw = (await body(req)).toString();
           const input = raw.trim() ? JSON.parse(raw) : {};
           sessionMatches(board, id, input.sessionId);
           if (match[2] === 'order') { json(res, 200, await board.order(id, input.before)); return; }
-          if (match[2] === 'move') { json(res, 200, await board.move(id, input.to, input.before)); return; }
-          if (match[2] === 'end') { if (input.force !== undefined && typeof input.force !== 'boolean') throw new Error('invalid force'); json(res, 200, await board.endCard(id, input.force === true)); return; }
+          if (match[2] === 'move') { const expected = input.to === 'archived' ? destructiveMatches(board, id, input) : undefined; json(res, 200, await board.move(id, input.to, input.before, expected)); return; }
+          if (match[2] === 'end') { const expected = destructiveMatches(board, id, input); if (input.force !== undefined && typeof input.force !== 'boolean') throw new Error('invalid force'); json(res, 200, await board.endCard(id, input.force === true, expected)); return; }
           if (match[2] === 'conversation') { if (identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; } json(res, 200, await board.setConversation(id, input.on)); return; }
           if (match[2] === 'answer') { if (typeof input.questionId !== 'string' || typeof input.text !== 'string' || (input.affirm !== undefined && typeof input.affirm !== 'boolean')) throw new Error('questionId and text required'); json(res, 200, await board.answer(id, input.questionId, input.text, input.affirm === true)); return; }
           if (match[2] === 'message') { json(res, 200, await board.message(id, input.text)); return; }
           if (match[2] === 'give') { json(res, 200, await board.give(id, input.cardId)); return; }
           if (match[2] === 'seen') { await board.seen(id); json(res, 200, { ok: true }); return; }
           if (match[2] === 'wake') { json(res, 200, await board.wake(id)); return; }
-          if (match[2] === 'close') { json(res, 200, await board.closeCard(id, input.force === true)); return; }
+          if (match[2] === 'close') { const expected = destructiveMatches(board, id, input); json(res, 200, await board.closeCard(id, input.force === true, expected)); return; }
           if (match[2] === 'reopen') { json(res, 200, await board.reopenCard(id)); return; }
           if (match[2] === 'missing') { json(res, 200, await board.missingCard(id, input.text)); return; }
           const pane = board.pane(id); if (!pane) throw new Error('session not running');
