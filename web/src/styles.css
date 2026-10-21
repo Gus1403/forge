@@ -608,6 +608,10 @@ a.tag:hover { color: var(--tx); }
 .pgscreen .pgbar .nm { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pgscreen .pgbar .ok { flex: none; display: inline-flex; align-items: center; gap: 4px; font-weight: 600; color: var(--tx); }
 .pgscreen .pgf { flex: 1; height: auto; }
+.pgsend { flex: none; display: flex; justify-content: flex-end; padding: 8px 10px; background: var(--bg2); border-top: 1px solid var(--bd); }
+.pg.sheet .pgsend, .pgscreen .pgsend { padding: 8px calc(12px + var(--sar)) calc(8px + var(--sab)) calc(12px + var(--sal)); }
+.pg.sheet .pgsend .btn { flex: 1; }
+@media (max-width: 640px) { .pgscreen .pgsend .btn { flex: 1; } }
 .full .bx .acts { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
 
 /* the open card: Te toca heads the side panel, or sits above the terminal */

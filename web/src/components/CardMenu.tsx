@@ -3,7 +3,7 @@ import { ArrowUpToLine, ChevronLeft, ChevronRight, MoreHorizontal } from 'lucide
 import { cx, dropRefusal, groupOfCard } from '../format';
 import { m } from '../messages';
 import type { Board, Card, Group } from '../types';
-import { deleteCard, endCard, moveCard, reopenCard } from './actions';
+import { askDeleteWorking, deleteCard, endCard, moveCard, reopenCard, useWorkingAsk } from './actions';
 
 interface Props {
   card: Card;
@@ -18,8 +18,8 @@ interface Props {
 }
 
 /**
- * Iteration 10: the card's ⋯ menu. Cerrar (asks first only while it works), Borrar (always asks), Reabrir an archived
- * card, and Mover a… (the keyboard's way to do what dragging does).
+ * Iteration 10: the card's ⋯ menu. Cerrar (asks first only while it works), Borrar (always asks, and says it stops a
+ * session that works), Reabrir an archived card, and Mover a… (the keyboard's way to do what dragging does).
  */
 export function CardMenu({ card: c, board, first, toast, upsert, onDone, className }: Props) {
   const [open, setOpen] = useState(false);
@@ -97,8 +97,12 @@ export function CardMenu({ card: c, board, first, toast, upsert, onDone, classNa
   const end = async (force: boolean) => {
     if (await endCard(c, board, toast, force)) onDone?.('end');
   };
+  // Borrar stops a working session only after its own question (like Cerrar); one that started working meanwhile asks then
+  const askWorking = () => askDeleteWorking({ card: c, done: () => onDone?.('delete'), back: btn.current });
   const doDelete = async () => {
-    if (await deleteCard(c, toast, true)) onDone?.('delete');
+    const out = await deleteCard(c, toast, false);
+    if (out === 'working') askWorking();
+    else if (out) onDone?.('delete');
   };
   const moveTo = (to: Group, before: string | null) => {
     shut();
@@ -185,7 +189,8 @@ export function CardMenu({ card: c, board, first, toast, upsert, onDone, classNa
                   className="danger"
                   onClick={() => {
                     shut();
-                    setConfirm('delete');
+                    if (c.kind === 'session' && c.workActive) askWorking();
+                    else setConfirm('delete');
                   }}
                 >
                   {m.deleteCard}
@@ -213,6 +218,28 @@ export function CardMenu({ card: c, board, first, toast, upsert, onDone, classNa
         />
       )}
     </>
+  );
+}
+
+/** Borrar of a session that works: "it stops now", then the DELETE with force (asked once for the whole board). */
+export function WorkingDelete({ toast }: { toast: (text: string) => void }) {
+  const ask = useWorkingAsk();
+  if (!ask) return null;
+  return (
+    <Confirm
+      title={m.confirmDelete(ask.card.customer?.name || ask.card.title)}
+      body={m.confirmDeleteWorkingBody}
+      action={m.deleteCard}
+      danger
+      onCancel={() => {
+        askDeleteWorking(null);
+        ask.back?.focus();
+      }}
+      onConfirm={() => {
+        askDeleteWorking(null);
+        void deleteCard(ask.card, toast, true).then((ok) => ok && ask.done?.());
+      }}
+    />
   );
 }
 

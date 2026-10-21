@@ -121,8 +121,12 @@ export function endCard(c: Card, board: Board | undefined, toast: Toast, force =
   return run(c.id, place, () => endCall(c, force), toast, m.ended);
 }
 
-/** Borrar: the card leaves the board for good (its transcript stays on disk). */
-export async function deleteCard(c: Card, toast: Toast, force = false): Promise<boolean> {
+/**
+ * Borrar: the card leaves the board for good (its transcript stays on disk). `force` only after the owner confirmed
+ * stopping a working session; without it a session that works answers 409 `working` and this returns 'working' (no
+ * toast), so the menu can ask that question instead.
+ */
+export async function deleteCard(c: Card, toast: Toast, force = false): Promise<boolean | 'working'> {
   gone.add(c.id);
   bump();
   try {
@@ -133,9 +137,31 @@ export async function deleteCard(c: Card, toast: Toast, force = false): Promise<
   } catch (err) {
     gone.delete(c.id);
     bump();
+    if (!force && err instanceof ApiError && err.status === 409 && err.reason === 'working') return 'working';
     refused(err, toast);
     return false;
   }
+}
+
+/**
+ * Borrar of a session that works asks its own question (it stops the session). The board asks it once, from App
+ * (WorkingDelete), so it is still asked when the card's tile left the board optimistically and came back on 409.
+ */
+export interface WorkingAsk {
+  card: Card;
+  /** After the card was removed (the open card goes on to the next one). */
+  done?: () => void;
+  /** Where the focus goes back on Cancelar. */
+  back?: HTMLElement | null;
+}
+let workingAsk: WorkingAsk | null = null;
+export function askDeleteWorking(ask: WorkingAsk | null) {
+  workingAsk = ask;
+  bump();
+}
+export function useWorkingAsk(): WorkingAsk | null {
+  useMoves();
+  return workingAsk;
 }
 
 /** Reabrir an archived card: the server resumes its session. */

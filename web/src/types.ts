@@ -25,6 +25,8 @@ export type Why = 'question' | 'replied' | 'finished' | 'stopped' | 'closed' | '
 export interface QuestionPage {
   url?: string;
   state: 'tablero' | 'live' | 'expired' | 'unknown';
+  /** A migrated walk page: it autosaves drafts and the board shows its own "Enviar respuestas". */
+  drafts?: boolean;
 }
 
 /** Iteration 8: every open question to the owner, whatever asked it (one store: Forja). */

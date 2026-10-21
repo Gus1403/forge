@@ -140,6 +140,10 @@ export const api = {
   answerQuestion: (questionId: string, text: string) => request<unknown>('POST', `/api/questions/${encodeURIComponent(questionId).replace(/%3A/gi, ':')}/answer`, { text }),
   /** A stored page's answer, relayed by the board from the page's postMessage (the page itself runs sandboxed). */
   answerPage: (questionId: string, text: string) => request<unknown>('POST', `/api/pages/${encodeURIComponent(questionId)}/answers`, { text }),
+  /** A migrated walk page autosaves drafts: stored with the page, the question stays open (docs/ref-api.md §4). */
+  pageDraft: (questionId: string, text: string) => request<unknown>('POST', `/api/pages/${encodeURIComponent(questionId)}/draft`, { text }),
+  /** What the page saved so far (its last draft); the board's own "Enviar respuestas" sends it as the answer. */
+  pageSaved: (questionId: string) => request<unknown>('GET', `/api/pages/${encodeURIComponent(questionId)}/saved-answers`),
   /** Gives a note's brief to an existing session as a message; the note is archived. */
   give: (noteId: string, cardId: string) => request<unknown>('POST', `${card(noteId)}/give`, { cardId }),
   giveOptions: async (noteId: string): Promise<GiveOption[]> => {
