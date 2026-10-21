@@ -10,8 +10,8 @@ const TRANSCRIPT_LIMIT = 2 * 1024 * 1024;
 const INDEX_TTL = 120000;
 const pathCache = new Map<string, { path: string; fingerprint: string }>();
 const projectIndexes = new Map<string, { at: number; paths: Map<string, string> }>();
-export type Launch = { unit: string; calledAt: number; answeredAt: number };
-const launchCache = new Map<string, { fingerprint: string; units: Launch[] }>();
+export type Launch = { unit: string; calledAt: number; answeredAt: number; name: string | null; log: string | null; answer: string | null; runId: string | null };
+const launchCache = new Map<string, { fingerprint: string; offset: number; mtimeMs: number; prefix: Buffer; units: Launch[]; attempted: Map<string, { named: string[]; calledAt: number; name: string | null; log: string | null; answer: string | null; runId: string | null }> }>();
 export function addLink(card: Card, title: string, url: string, at: string) {
   card.links = [{ title: title.slice(0, 240), url, at }, ...(card.links || []).filter(link => link.url !== url)].slice(0, 30);
 }
@@ -145,29 +145,31 @@ export async function conversationFiles(config: Config, home: string, pid?: numb
   return files;
 }
 // A detached lane has no durable parent PID. Only a tool call in this conversation can establish ownership.
-export async function transcriptLaunchedUnits(config: Config, home: string, pid: number): Promise<Launch[]> {
+export async function transcriptLaunchedUnits(config: Config, home: string, pid: number, history = false): Promise<Launch[]> {
   const id = await sessionId(config, home, pid);
   if (!id) return [];
   const transcript = await transcriptHandle(config, home, id);
   if (!transcript) return [];
-  const key = `${home}\0${id}`;
+  const key = `${home}\0${id}\0${history ? 'history' : 'recent'}`;
   try {
     const details = await transcript.handle.stat();
-    const fingerprint = `${details.dev}:${details.ino}:${details.size}:${details.mtimeMs}`;
-    const cached = launchCache.get(key);
-    if (cached?.fingerprint === fingerprint) return cached.units;
-    const length = Math.min(transcript.size, TRANSCRIPT_LIMIT);
-    let raw = (await readBounded(transcript.handle, length, transcript.size - length)).toString('utf8');
-    if (transcript.size > length) raw = raw.slice(raw.indexOf('\n') + 1);
+    const fingerprint = `${details.dev}:${details.ino}`;
+    let cached = launchCache.get(key);
+    const prefixChanged = cached?.prefix.length && !cached.prefix.equals(await readBounded(transcript.handle, cached.prefix.length));
+    if (!cached || cached.fingerprint !== fingerprint || details.size < cached.offset || prefixChanged || (details.size === cached.offset && details.mtimeMs !== cached.mtimeMs)) {
+      cached = { fingerprint, offset: history ? 0 : Math.max(0, details.size - TRANSCRIPT_LIMIT), mtimeMs: details.mtimeMs, prefix: await readBounded(transcript.handle, Math.min(details.size, 512)), units: [], attempted: new Map() };
+    }
+    launchCache.delete(key); launchCache.set(key, cached);
+    if (launchCache.size > 256) launchCache.delete(launchCache.keys().next().value as string);
+    if (cached.offset === details.size) return cached.units;
     // A unit is this session's only when one of its own commands launched it (systemd-run outside any here-document)
     // AND that same call's result says systemd started it ("Running as unit: cx-….service"): text that merely names a
     // unit, a here-document, or a launch that failed is not ownership. The call's and the answer's times travel along:
     // the caller still checks that the unit running now started between them, so an echoed line or a reused name is not.
-    const units: Launch[] = [];
-    const attempted = new Map<string, { named: string[]; calledAt: number }>();
-    for (const line of raw.split('\n')) {
-      let item: any; try { item = JSON.parse(line); } catch { continue; }
-      if (!Array.isArray(item?.message?.content)) continue;
+    const processLine = (line: string) => {
+      if (!line.includes('systemd-run') && !line.includes('Running as unit:')) return;
+      let item: any; try { item = JSON.parse(line); } catch { return; }
+      if (!Array.isArray(item?.message?.content)) return;
       for (const block of item.message.content) {
         if (item.type === 'assistant' && block?.type === 'tool_use' && typeof block.input === 'object' && block.input) {
           const command = withoutHeredocs(typeof block.input.command === 'string' ? block.input.command : typeof block.input.cmd === 'string' ? block.input.cmd : '');
@@ -175,17 +177,36 @@ export async function transcriptLaunchedUnits(config: Config, home: string, pid:
           for (const run of command.matchAll(/(?:^|[;&|]\s*|\n\s*)systemd-run\s+([^;\n]*)/g)) {
             for (const match of run[1].matchAll(/--unit(?:=|\s+)(cx-[A-Za-z0-9][A-Za-z0-9_-]*)(?=\s|["']|$)/g)) named.push(match[1]);
           }
-          if (named.length && typeof block.id === 'string') attempted.set(block.id, { named, calledAt: Date.parse(item.timestamp) });
-        } else if (item.type === 'user' && block?.type === 'tool_result' && attempted.has(block.tool_use_id)) {
+          const arg = (flag: string) => command.match(new RegExp(`(?:^|\\s)--${flag}(?:=|\\s+)["']?([^"'\\s;]+)`))?.[1] || null;
+          if (named.length && typeof block.id === 'string') cached!.attempted.set(block.id, { named, calledAt: Date.parse(item.timestamp), name: arg('name'), log: arg('log'), answer: arg('answer'), runId: command.match(/FORGE_LANE_RUN_ID=([A-Za-z0-9_-]+)/)?.[1] || null });
+        } else if (item.type === 'user' && block?.type === 'tool_result' && cached!.attempted.has(block.tool_use_id)) {
           const text = typeof block.content === 'string' ? block.content : Array.isArray(block.content) ? block.content.map((part: any) => typeof part?.text === 'string' ? part.text : '').join('\n') : '';
-          const { named, calledAt } = attempted.get(block.tool_use_id)!;
+          const { named, calledAt, name, log, answer, runId } = cached!.attempted.get(block.tool_use_id)!;
           const answeredAt = Date.parse(item.timestamp);
-          for (const unit of named) if (text.includes(`Running as unit: ${unit}.service`) && calledAt <= answeredAt) units.push({ unit, calledAt, answeredAt });
+          for (const unit of named) if (text.includes(`Running as unit: ${unit}.service`) && calledAt <= answeredAt) cached!.units.push({ unit, calledAt, answeredAt, name, log, answer, runId });
+          cached!.attempted.delete(block.tool_use_id);
         }
       }
+    };
+    // The board's activity check starts at a bounded tail. The task drawer asks for history and scans once from
+    // the beginning so older lanes remain visible; both paths then read only appended bytes.
+    let carry = Buffer.alloc(0), at = cached.offset;
+    const stream = transcript.handle.createReadStream({ start: at, end: details.size - 1, autoClose: false, highWaterMark: 1024 * 1024 });
+    for await (const chunk of stream) {
+      const raw = carry.length ? Buffer.concat([carry, chunk]) : chunk;
+      let from = 0, nl: number;
+      while ((nl = raw.indexOf(10, from)) >= 0) {
+        if (nl - from <= 20 * 1024 * 1024) processLine(raw.subarray(from, nl).toString('utf8'));
+        from = nl + 1;
+      }
+      carry = raw.subarray(from);
+      at += chunk.length;
+      if (carry.length > 20 * 1024 * 1024) carry = Buffer.alloc(0);
     }
-    launchCache.set(key, { fingerprint, units });
-    return units;
+    cached.offset = at - carry.length;
+    cached.mtimeMs = details.mtimeMs;
+    if (cached.prefix.length < 512) cached.prefix = await readBounded(transcript.handle, Math.min(details.size, 512));
+    return cached.units;
   } catch { return []; }
   finally { await transcript.handle.close(); }
 }

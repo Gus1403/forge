@@ -122,7 +122,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         streaming = true;
         for (const frame of queued.splice(0)) res.write(frame);
         if (cardId) {
-          let lastStatus = '', lastTasks = '', taskAfter: string | null = null, busy = false;
+          let lastStatus = '', lastTasks = '', taskAfter: string | null = null, lastTaskStable = '', busy = false;
           // Status and tasks are independent: one failing (no pane yet) never holds back the other. One pass at a time:
           // a tick that finds the previous pass still running is skipped, so a slow source never piles up work.
           const update = async () => {
@@ -143,7 +143,8 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
             } catch { /* source can disappear between ticks */ }
             if (watchedTask) try {
               const detail = await parity.task(cardId, watchedTask, taskAfter, 32768);
-              if ((detail.after !== taskAfter || !taskAfter) && !closed) { taskAfter = detail.after; res.write(`event: conversation-task\ndata: ${JSON.stringify(detail)}\n\n`); }
+              const stable = JSON.stringify({ after: detail.after, status: detail.status, result: 'result' in detail ? detail.result : undefined });
+              if ((stable !== lastTaskStable || !taskAfter) && !closed) { taskAfter = detail.after; lastTaskStable = stable; res.write(`event: conversation-task\ndata: ${JSON.stringify(detail)}\n\n`); }
             } catch { /* the task can disappear between ticks */ }
           };
           parityTimer = setInterval(() => void update(), 1000); parityTimer.unref(); void update();
@@ -190,7 +191,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         if (req.method === 'GET' && route === 'tasks') { json(res, 200, await parity.tasks(id, Number(new URL(req.url || '/', 'http://localhost').searchParams.get('page') || 0))); return; }
         if (req.method === 'GET' && route.startsWith('tasks/')) {
           const query = new URL(req.url || '/', 'http://localhost').searchParams;
-          json(res, 200, await parity.task(id, decodeURIComponent(route.slice(6)), query.get('after'), Number(query.get('limitBytes') || 32768))); return;
+          json(res, 200, await parity.task(id, decodeURIComponent(route.slice(6)), query.get('after'), Number(query.get('limitBytes') ?? 32768), query.get('before'), Number(query.get('limitEvents') ?? 60))); return;
         }
         if (req.method === 'GET' && route.endsWith('/expand')) { json(res, 200, await parity.expand(id, decodeURIComponent(route.slice(0, -7)))); return; }
         if (req.method === 'POST' && route === 'control') { json(res, 200, await parity.control(id, JSON.parse((await body(req)).toString()))); return; }

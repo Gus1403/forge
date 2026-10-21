@@ -1,13 +1,14 @@
 import { constants } from 'node:fs';
 import { open, lstat, realpath, readdir } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, extname, isAbsolute } from 'node:path';
 import { getuid } from 'node:process';
 import type { BoardService } from './cards.js';
 import type { Config } from './config.js';
-import { conversationFiles } from './links.js';
+import { conversationFiles, transcriptLaunchedUnits, type Launch } from './links.js';
+import { laneUnitEvidence } from './work-active.js';
 import { guardedKey, guardedKeys, paneScreen, paneStep, tmux, type PaneIo } from './tmux.js';
 import { claudeRegistry, claudeRegistryStartedAt } from './agents.js';
-import { normalizeClaude, claudeTaskNotice, clip, redact } from '../../shared/transcript.mjs';
+import { ClaudeNormalizer, normalizeClaude, normalizeCodex, claudeTaskNotice, clip, redact } from '../../shared/transcript.mjs';
 import { parseClaudeScreen, type ClaudeScreen, type PermissionMode } from './claude-screen.js';
 
 export { parseClaudeScreen } from './claude-screen.js';
@@ -23,6 +24,8 @@ const INDEXED = 20000;
 export const TASK_PAGE = 50;
 /** A task output line longer than this is redacted as far as this and the rest of it is skipped. */
 const LONG_LINE = 1024 * 1024;
+const DETAIL_EVENTS = 60;
+const DETAIL_BYTES = 8 * 1024 * 1024;
 type Row = Record<string, any>;
 type Bound = { sessionId: string; path: string; home: string; pid?: number; paneId?: string };
 type Spot = { offset: number; length: number };
@@ -123,8 +126,252 @@ function toolsIn(row: Row): { part: Row; eventId: string | null }[] {
 }
 const remember = <K, V>(map: Map<K, V>, key: K, value: V) => { map.delete(key); map.set(key, value); if (map.size > INDEXED) map.delete(map.keys().next().value as K); };
 
-type Task = { id: string; kind: 'shell' | 'monitor' | 'agent'; toolEventId: string | null; label: string; status: 'running' | 'done' | 'failed' | 'stopped' | 'unknown'; startedAt: string | null; elapsedMs: number | null; outputBytes: number | null; childId: string | null; outputFile?: string };
+type Task = { id: string; kind: 'shell' | 'monitor' | 'agent' | 'lane'; toolEventId: string | null; label: string; status: 'running' | 'done' | 'failed' | 'stopped' | 'unknown'; startedAt: string | null; elapsedMs: number | null; outputBytes: number | null; childId: string | null; outputFile?: string; result?: string; lane?: LaneFile };
 type Entry = { mtimeMs: number; size: number };
+type LaneFile = { launch: Launch; rollout: string | null; answer: string | null; result: string | null };
+type DetailRow = { row: Row; offset: number };
+const detailWindows = new Map<string, { dev: number; ino: number; mtimeMs: number; size: number; end: number; start: number; consumed: number; rows: DetailRow[] }>();
+
+/** A bounded tail ending at a record boundary, with one preceding oversized record retained. */
+async function detailRows(handle: Awaited<ReturnType<typeof open>>, path: string, end: number) {
+  const info = await handle.stat(), size = info.size;
+  const key = `${path}:${end}`;
+  const cached = detailWindows.get(key);
+  if (cached && cached.size === size && cached.dev === info.dev && cached.ino === info.ino && cached.mtimeMs === info.mtimeMs) return cached;
+  let start = Math.max(0, end - DETAIL_BYTES);
+  let oversizedAtEdge = false;
+  if (start) {
+    // Seek back to the start of the record crossing the window edge. A 150 KB Read result must not erase its call.
+    let at = start, found = false;
+    while (at > 0 && start - at < MAX_ROW) {
+      const from = Math.max(0, at - 65536);
+      const probe = Buffer.alloc(at - from);
+      await handle.read(probe, 0, probe.length, from);
+      const nl = probe.lastIndexOf(10);
+      if (nl >= 0) { start = from + nl + 1; found = true; break; }
+      at = from;
+    }
+    if (!found) { start = Math.max(0, end - DETAIL_BYTES); oversizedAtEdge = true; }
+  }
+  if (start && !oversizedAtEdge) {
+    // A result can be the first record in the byte window. Keep nearby preceding calls so the normalizer can
+    // attach that result; stop at a bounded context budget even if the preceding record is very large.
+    const floor = Math.max(0, start - Math.min(1024 * 1024, DETAIL_BYTES + MAX_ROW - (end - start)));
+    for (let records = 0; records < 32 && start > floor; records++) {
+      let at = start - 1, previous = -1;
+      while (at > floor) {
+        const from = Math.max(floor, at - 65536), probe = Buffer.alloc(at - from);
+        await handle.read(probe, 0, probe.length, from);
+        const nl = probe.lastIndexOf(10);
+        if (nl >= 0) { previous = from + nl + 1; break; }
+        at = from;
+      }
+      if (previous < 0) { if (floor === 0) start = 0; break; }
+      start = previous;
+    }
+  }
+  const length = Math.min(end - start, DETAIL_BYTES + MAX_ROW);
+  const buffer = Buffer.alloc(length);
+  let read = 0;
+  while (read < length) { const part = await handle.read(buffer, read, length - read, start + read); if (!part.bytesRead) break; read += part.bytesRead; }
+  const rows: DetailRow[] = [];
+  if (oversizedAtEdge) rows.push({ row: { type: 'assistant', uuid: `oversized-${start}`, message: { content: [{ type: 'text', text: 'Registro demasiado grande para mostrar' }] } }, offset: start });
+  let pos = 0;
+  if (oversizedAtEdge) { const nl = buffer.indexOf(10); pos = nl < 0 ? read : nl + 1; }
+  let consumed = start + pos;
+  while (pos < read) {
+    let nl = buffer.indexOf(10, pos);
+    if (nl < 0) break;
+    const bytes = nl - pos;
+    if (bytes > MAX_ROW) rows.push({ row: { type: 'assistant', uuid: `oversized-${start + pos}`, message: { content: [{ type: 'text', text: 'Registro demasiado grande para mostrar' }] } }, offset: start + pos });
+    else if (bytes) { try { rows.push({ row: JSON.parse(buffer.subarray(pos, nl).toString('utf8')), offset: start + pos }); } catch { /* incomplete record */ } }
+    pos = nl + 1;
+    consumed = start + pos;
+  }
+  const result = { dev: info.dev, ino: info.ino, mtimeMs: info.mtimeMs, size, end, start, consumed, rows };
+  detailWindows.set(key, result);
+  if (detailWindows.size > 4) detailWindows.delete(detailWindows.keys().next().value as string);
+  return result;
+}
+
+const cursor = (n: number) => Buffer.from(String(n)).toString('base64url');
+const olderCursor = (at: number, id: string) => Buffer.from(JSON.stringify([at, id])).toString('base64url');
+function offset(value: string | null, size: number) {
+  if (!value) return null;
+  if (!/^[A-Za-z0-9_-]+$/.test(value)) throw new Error('invalid after');
+  const decoded = Buffer.from(value, 'base64url').toString();
+  if (!/^\d+$/.test(decoded)) throw new Error('invalid after');
+  const n = Number(decoded);
+  if (!Number.isSafeInteger(n) || n < 0 || n > size) throw new Error('invalid after');
+  return n;
+}
+function older(value: string | null, size: number) {
+  if (!value) return null;
+  if (!/^[A-Za-z0-9_-]+$/.test(value)) throw new Error('invalid before');
+  let parsed: unknown;
+  try { parsed = JSON.parse(Buffer.from(value, 'base64url').toString()); } catch { throw new Error('invalid before'); }
+  if (!Array.isArray(parsed) || parsed.length !== 2 || !Number.isSafeInteger(parsed[0]) || parsed[0] < 0 || parsed[0] > size || typeof parsed[1] !== 'string' || parsed[1].length > 300) throw new Error('invalid before');
+  return { at: parsed[0] as number, id: parsed[1] as string };
+}
+type LiveDetail = { after: number; dev: number; ino: number; mtimeMs: number; kind: 'child' | 'lane'; header: string | null; claude?: InstanceType<typeof ClaudeNormalizer> };
+const liveDetails = new Map<string, LiveDetail>();
+function rememberLive(path: string, state: LiveDetail) {
+  liveDetails.delete(path); liveDetails.set(path, state);
+  if (liveDetails.size > 16) liveDetails.delete(liveDetails.keys().next().value as string);
+}
+async function appendedRows(handle: Awaited<ReturnType<typeof open>>, from: number, size: number): Promise<{ rows: DetailRow[]; consumed: number } | null> {
+  if (size - from > DETAIL_BYTES + MAX_ROW) return null;
+  const buffer = Buffer.alloc(size - from);
+  let read = 0;
+  while (read < buffer.length) { const part = await handle.read(buffer, read, buffer.length - read, from + read); if (!part.bytesRead) break; read += part.bytesRead; }
+  const rows: DetailRow[] = [];
+  let pos = 0;
+  while (pos < read) {
+    const nl = buffer.indexOf(10, pos);
+    if (nl < 0) break;
+    if (nl - pos > MAX_ROW) rows.push({ row: { type: 'assistant', uuid: `oversized-${from + pos}`, message: { content: [{ type: 'text', text: 'Registro demasiado grande para mostrar' }] } }, offset: from + pos });
+    else if (nl > pos) { try { rows.push({ row: JSON.parse(buffer.subarray(pos, nl).toString('utf8')), offset: from + pos }); } catch { /* invalid record */ } }
+    pos = nl + 1;
+  }
+  return { rows, consumed: from + pos };
+}
+async function firstPrompt(handle: Awaited<ReturnType<typeof open>>) {
+  const size = (await handle.stat()).size;
+  for (let length = Math.min(size, 256 * 1024); length > 0; length = Math.min(size, MAX_ROW, length * 2)) {
+    const buffer = Buffer.alloc(length);
+    await handle.read(buffer, 0, length, 0);
+    const records = buffer.toString('utf8').split('\n').slice(0, -1).flatMap(line => { try { return [{ ...JSON.parse(line), isSidechain: false }]; } catch { return []; } });
+    const prompt = normalizeClaude(records).events.find((event: Row) => event.k === 'user')?.text;
+    if (typeof prompt === 'string') return prompt;
+    if (length === size || length === MAX_ROW) break;
+  }
+  return null;
+}
+const laneRollouts = new Map<string, string>();
+async function artifactText(path: string | null, max = 128 * 1024) {
+  if (!path || !isAbsolute(path)) return null;
+  const handle = await safeFile(path, dirname(path));
+  if (!handle) return null;
+  try {
+    const size = (await handle.stat()).size;
+    const head = Buffer.alloc(Math.min(size, max / 2));
+    await handle.read(head, 0, head.length, 0);
+    if (size <= head.length) return head.toString('utf8');
+    const tail = Buffer.alloc(Math.min(size - head.length, max / 2));
+    await handle.read(tail, 0, tail.length, size - tail.length);
+    return `${head.toString('utf8')}\n${tail.toString('utf8')}`;
+  } finally { await handle.close(); }
+}
+async function laneArtifact(alias: string | null, launch: Launch) {
+  if (!alias || !isAbsolute(alias) || !['.log', '.answer', '.txt', '.md'].includes(extname(alias))) return null;
+  const folder = dirname(alias), extension = extname(alias), stem = basename(alias).slice(0, -extension.length);
+  const scoped = launch.runId ? join(folder, `${stem}.${launch.runId}${extension}`) : null;
+  const actual = scoped || await realpath(alias).catch(() => null);
+  if (actual && dirname(actual) === folder && new RegExp(`^${stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.[A-Za-z0-9_-]+${extension.replace('.', '\\.')}$`).test(basename(actual))) {
+    const handle = await safeFile(actual, folder);
+    if (handle) { await handle.close(); return actual; }
+  }
+  // A legacy alias can point to a later run. Find the run whose creation coincided with this unit's launch.
+  const names = await readdir(folder).catch(() => [] as string[]);
+  for (const name of names) {
+    if (!name.startsWith(stem + '.') || !name.endsWith(extension)) continue;
+    const path = join(folder, name);
+    const info = await lstat(path).catch(() => null);
+    if (info?.isFile() && !info.isSymbolicLink() && Math.abs(info.birthtimeMs - launch.calledAt) < 60000) return path;
+  }
+  return null;
+}
+async function laneRollout(home: string, launch: Launch, session: string | null, start: number) {
+  if (!isAbsolute(home) || !session || !/^[0-9a-f-]{36}$/i.test(session)) return null;
+  const root = join(home, 'sessions');
+  for (const delta of [-86400000, 0, 86400000]) {
+    const date = new Date(start + delta);
+    const day = join(root, String(date.getUTCFullYear()), String(date.getUTCMonth() + 1).padStart(2, '0'), String(date.getUTCDate()).padStart(2, '0'));
+    for (const name of await readdir(day).catch(() => [] as string[])) {
+      if (!name.startsWith('rollout-') || !name.endsWith(`${session}.jsonl`)) continue;
+      const path = join(day, name), handle = await safeFile(path, root);
+      if (!handle) continue;
+      try {
+        const end = await lineEnd(handle, 0, (await handle.stat()).size, 256 * 1024);
+        if (end < 0) continue;
+        const bytes = Buffer.alloc(end); await handle.read(bytes, 0, end, 0);
+        const meta = JSON.parse(bytes.toString('utf8'));
+        const at = Date.parse(meta.timestamp || meta.payload?.timestamp);
+        if (meta.type === 'session_meta' && (meta.payload?.id === session || meta.payload?.session_id === session) && at >= start - 5000 && at <= Date.now() + 5000) return path;
+      } catch { /* candidate did not belong to this launch */ }
+      finally { await handle.close(); }
+    }
+  }
+  return null;
+}
+async function laneFile(launch: Launch): Promise<{ status: Task['status']; file: LaneFile; startedAt: number } | null> {
+  const unit = await laneUnitEvidence(launch.unit);
+  if (!unit || unit.startedAt < launch.calledAt - 5000 || unit.startedAt > launch.answeredAt + 5000) return null;
+  const log = await laneArtifact(launch.log, launch);
+  const logText = await artifactText(log);
+  const answer = await laneArtifact(launch.answer, launch);
+  const answerText = await artifactText(answer, MAX_DETAIL);
+  const marker = logText?.match(new RegExp(`(?:^|\\n)${(launch.name || launch.unit).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} EXIT:(\\d+)(?:\\s|$)`, 'm'));
+  const home = logText?.match(/(?:^|\n)cx: attempt=\d+ home=(\/[^\s]+)/)?.[1] || null;
+  const session = logText?.match(/session id:\s*([0-9a-f-]{36})/i)?.[1] || null;
+  const rolloutKey = `${launch.unit}:${unit.startedAt}`;
+  let rollout = unit.rollout || laneRollouts.get(rolloutKey) || null;
+  if (!rollout && home) rollout = await laneRollout(home, launch, session, unit.startedAt);
+  if (rollout) {
+    const root = rollout.split('/sessions/')[0];
+    const handle = root && await safeFile(rollout, join(root, 'sessions'));
+    if (handle) { await handle.close(); laneRollouts.set(rolloutKey, rollout); }
+    else rollout = null;
+  }
+  const status = unit.active && unit.codexPid ? 'running' : marker ? Number(marker[1]) === 0 ? 'done' : 'failed' : answerText?.trim() ? 'done' : unit.failed ? 'failed' : 'unknown';
+  return { status, file: { launch, rollout, answer, result: status === 'running' ? null : answerText?.trim() ? clean(answerText, MAX_DETAIL) : null }, startedAt: unit.startedAt };
+}
+async function rolloutPrompt(handle: Awaited<ReturnType<typeof open>>) {
+  const size = (await handle.stat()).size;
+  const length = Math.min(size, 2 * 1024 * 1024);
+  const buffer = Buffer.alloc(length);
+  await handle.read(buffer, 0, length, 0);
+  const records = buffer.toString('utf8').split('\n').slice(0, -1).flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } });
+  const prompt = normalizeCodex(records).events.find((event: Row) => event.k === 'user')?.text;
+  return typeof prompt === 'string' ? prompt : null;
+}
+async function laneDetail(task: Task, after: string | null, before: string | null, limitEvents: number) {
+  const path = task.lane?.rollout;
+  const base = { taskId: task.id, source: 'laneRollout' as const, header: null as string | null, result: task.lane?.result || null,
+    before: null as string | null, after: cursor(0), hasMore: false, eof: task.status !== 'running', truncated: false, status: task.status, observedAt: new Date().toISOString() };
+  if (!path) return { ...base, events: task.status === 'failed' ? [{ k: 'error', id: `e:${task.id}:0`, text: 'El carril terminó con error; no hay registro de pasos disponible.' }] : [] };
+  const root = path.split('/sessions/')[0];
+  const handle = root && await safeFile(path, join(root, 'sessions'));
+  if (!handle) return { ...base, events: task.status === 'failed' ? [{ k: 'error', id: `e:${task.id}:0`, text: 'El carril terminó con error; no hay registro de pasos disponible.' }] : [] };
+  try {
+    const info = await handle.stat(), size = info.size;
+    const previous = older(before, size), streamed = offset(after, size);
+    if (previous !== null && streamed !== null) throw new Error('invalid cursor');
+    const live = liveDetails.get(path);
+    if (streamed !== null && live?.kind === 'lane' && live.dev === info.dev && live.ino === info.ino && live.after === streamed && (size > streamed || live.mtimeMs === info.mtimeMs)) {
+      const append = await appendedRows(handle, streamed, size);
+      if (append) {
+        live.after = append.consumed;
+        live.mtimeMs = info.mtimeMs;
+        const events = normalizeCodex(append.rows.map(item => ({ ...item.row, __forjaOffset: item.offset }))).events.filter((event: Row) => event.k !== 'thinking');
+        return { ...base, header: live.header, events, after: cursor(append.consumed) };
+      }
+    }
+    const last = previous ? await lineEnd(handle, previous.at, size, MAX_ROW) : -1;
+    const end = previous ? last < 0 ? size : last + 1 : size;
+    const window = await detailRows(handle, path, end);
+    const normalized = normalizeCodex(window.rows.map(item => ({ ...item.row, __forjaOffset: item.offset }))).events.filter((event: Row) => event.k !== 'thinking');
+    const eventOffset = (event: Row) => Number(String(event.id).split(':')[1]);
+    const previousIndex = previous ? normalized.findIndex((event: Row) => event.id === previous.id) : -1;
+    const eligible = normalized.filter((event: Row, index: number) => Number.isSafeInteger(eventOffset(event)) && (previous === null || (previousIndex >= 0 ? index < previousIndex : eventOffset(event) < previous.at)) && (streamed === null || eventOffset(event) >= streamed));
+    const events = streamed !== null ? eligible : eligible.slice(-limitEvents);
+    const first = events[0] ? eventOffset(events[0]) : null;
+    const header = await rolloutPrompt(handle);
+    if (previous === null && streamed === null) rememberLive(path, { after: window.consumed, dev: info.dev, ino: info.ino, mtimeMs: info.mtimeMs, kind: 'lane', header });
+    return { ...base, header, events, before: first === null ? null : olderCursor(first, events[0].id), after: cursor(window.consumed),
+      hasMore: eligible.length > events.length || window.start > 0, truncated: window.start > 0 };
+  } finally { await handle.close(); }
+}
 
 /**
  * What the parity routes need from one transcript, kept up to date by reading only the bytes appended since the last
@@ -240,7 +487,10 @@ class TranscriptIndex {
     const notice = claudeTaskNotice(row);
     if (notice) {
       const item = this.tasks.get(notice.id || '') || [...this.tasks.values()].find(task => task.toolEventId === this.calls.get(notice.tool || '')?.eventId);
-      if (item) item.status = notice.status === 'completed' ? 'done' : notice.status === 'failed' ? 'failed' : notice.status === 'killed' || notice.status === 'stopped' ? 'stopped' : item.status;
+      if (item) {
+        item.status = notice.status === 'completed' ? 'done' : notice.status === 'failed' ? 'failed' : notice.status === 'killed' || notice.status === 'stopped' ? 'stopped' : item.status;
+        if (notice.result) item.result = clean(notice.result, MAX_DETAIL);
+      }
     }
   }
 
@@ -326,7 +576,7 @@ async function indexed(path: string) {
 }
 
 /** Every task of the session, the transcript's first; finished ones newest first. */
-async function inventory(file: Bound) {
+async function inventory(file: Bound, config: Config) {
   const index = await indexed(file.path);
   const processStart = file.pid && file.paneId ? await claudeRegistryStartedAt(file.home, file.pid, file.paneId) : null;
   const shells = await index.entries(taskRoot(file));
@@ -344,6 +594,15 @@ async function inventory(file: Bound) {
       const id = pattern.exec(name)?.[1];
       if (id && !index.tasks.has(id)) all.push({ id, kind, toolEventId: null, label: kind === 'agent' ? 'Agent' : 'Background shell', status: 'unknown', startedAt: null, elapsedMs: null, outputBytes: entry.size, childId: kind === 'agent' ? id : null, recency: entry.mtimeMs });
     }
+  }
+  if (file.pid) {
+    const launches = await transcriptLaunchedUnits(config, file.home, file.pid, true);
+    const lanes = await Promise.all(launches.map(async launch => ({ launch, info: await laneFile(launch) })));
+    for (const { launch, info } of lanes) if (info && !all.some(item => item.id === launch.unit)) all.push({
+      id: launch.unit, kind: 'lane', toolEventId: null, label: clean(`${launch.unit}${launch.name ? ` · ${launch.name}` : ''}`, 140),
+      status: info.status, startedAt: new Date(info.startedAt).toISOString(), elapsedMs: null, outputBytes: null,
+      childId: null, lane: info.file, recency: info.startedAt,
+    });
   }
   return { index, all };
 }
@@ -395,13 +654,13 @@ export class ConversationParity {
   async tasks(id: string, page = 0) {
     if (!Number.isInteger(page) || page < 0 || page > 10000) throw new Error('invalid page');
     const file = await bound(this.board, id);
-    const { all } = await inventory(file);
+    const { all } = await inventory(file, this.config);
     const running = all.filter(task => task.status === 'running').sort((a, b) => b.recency - a.recency);
     const finished = all.filter(task => task.status !== 'running').sort((a, b) => b.recency - a.recency);
     const shown = [...(page === 0 ? running : []), ...finished.slice(page * TASK_PAGE, (page + 1) * TASK_PAGE)];
     const now = Date.now();
     for (const task of shown) {
-      if (task.status === 'running') {
+      if (task.status === 'running' && task.kind !== 'lane') {
         // only a running task's output grows: its size is read on every pass, the others come from the listing
         const path = task.kind === 'agent' ? join(childRoot(file), `agent-${task.childId || task.id}.jsonl`) : join(taskRoot(file), `${task.id}.output`);
         const info = await lstat(path).catch(() => null);
@@ -409,20 +668,65 @@ export class ConversationParity {
       }
       task.elapsedMs = task.startedAt ? Math.max(0, now - Date.parse(task.startedAt)) : null;
     }
-    return { tasks: shown.map(({ outputFile, recency, ...task }) => task), finishedTotal: finished.length, nextPage: (page + 1) * TASK_PAGE < finished.length ? page + 1 : null, observedAt: new Date().toISOString() };
+    return { tasks: shown.map(({ outputFile, recency, lane, result, ...task }) => task), finishedTotal: finished.length, nextPage: (page + 1) * TASK_PAGE < finished.length ? page + 1 : null, observedAt: new Date().toISOString() };
   }
 
-  async task(id: string, taskId: string, after: string | null, requested: number) {
+  async task(id: string, taskId: string, after: string | null, requested: number, before: string | null = null, limitEvents = DETAIL_EVENTS) {
     if (!validId(taskId)) throw new Error('task not found');
     if (!Number.isInteger(requested) || requested < 1 || requested > MAX_DETAIL) throw new Error('invalid limitBytes');
+    if (!Number.isInteger(limitEvents) || limitEvents < 1 || limitEvents > 200) throw new Error('invalid limitEvents');
     const file = await bound(this.board, id);
-    const task = (await inventory(file)).all.find(item => item.id === taskId);
+    const task = (await inventory(file, this.config)).all.find(item => item.id === taskId);
     if (!task) throw new Error('task not found');
+    if (task.kind === 'lane') return laneDetail(task, after, before, limitEvents);
     const opened = await taskFile(file, task);
     if (!opened) throw new Error('task gone');
     const { handle, agent } = opened;
     try {
       const size = (await handle.stat()).size;
+      if (agent) {
+        const info = await handle.stat();
+        const path = join(childRoot(file), `agent-${task.childId || task.id}.jsonl`);
+        const previous = older(before, size);
+        const streamed = offset(after, size);
+        if (previous !== null && streamed !== null) throw new Error('invalid cursor');
+        const live = liveDetails.get(path);
+        if (streamed !== null && live?.kind === 'child' && live.dev === info.dev && live.ino === info.ino && live.after === streamed && live.claude && (size > streamed || live.mtimeMs === info.mtimeMs)) {
+          const append = await appendedRows(handle, streamed, size);
+          if (append) {
+            live.after = append.consumed;
+            live.mtimeMs = info.mtimeMs;
+            const changed = live.claude.push(append.rows.map(item => ({ ...item.row, isSidechain: false })), append.rows.map(item => item.offset));
+            const events = changed.changed.filter(event => event.k !== 'thinking');
+            const last = live.claude.events.filter(event => event.k === 'text').at(-1);
+            return { taskId, source: 'childRollout' as const, events, header: live.header,
+              result: ['done', 'failed', 'stopped'].includes(task.status) ? task.result || last?.md || null : null,
+              before: null, after: cursor(append.consumed), hasMore: false, eof: task.status !== 'running' && append.consumed >= size,
+              truncated: false, status: task.status, observedAt: new Date().toISOString() };
+          }
+        }
+        const lastLine = previous ? await lineEnd(handle, previous.at, size, MAX_ROW) : -1;
+        const end = previous ? lastLine < 0 ? size : lastLine + 1 : size;
+        const window = await detailRows(handle, path, end);
+        const normalizer = new ClaudeNormalizer(2000);
+        // A child JSONL marks its own records as sidechain. That flag excludes them from the parent's main
+        // conversation; here the child itself is the requested conversation.
+        normalizer.push(window.rows.map(item => ({ ...item.row, isSidechain: false })), window.rows.map(item => item.offset));
+        const normalized = normalizer.events.filter(event => event.k !== 'thinking');
+        const previousIndex = previous ? normalized.findIndex(event => event.id === previous.id) : -1;
+        const eligible = normalized.filter((event, index) => {
+          const spot = normalizer.offsetOf(event);
+          return spot && typeof spot.src === 'number' && typeof spot.upd === 'number' && (previous === null || (previousIndex >= 0 ? index < previousIndex : spot.src < previous.at)) && (streamed === null || spot.upd >= streamed);
+        });
+        const events = streamed !== null ? eligible : eligible.slice(-limitEvents);
+        const first = events[0] ? normalizer.offsetOf(events[0])?.src : null;
+        const last = normalized.filter(event => event.k === 'text').at(-1);
+        const header = await firstPrompt(handle);
+        if (previous === null && streamed === null) rememberLive(path, { after: window.consumed, dev: info.dev, ino: info.ino, mtimeMs: info.mtimeMs, kind: 'child', header, claude: normalizer });
+        return { taskId, source: 'childRollout' as const, events, header, result: ['done', 'failed', 'stopped'].includes(task.status) ? task.result || last?.md || null : null,
+          before: typeof first === 'number' ? olderCursor(first, events[0].id) : null, after: cursor(window.consumed), hasMore: eligible.length > events.length || window.start > 0,
+          eof: task.status !== 'running' && window.consumed >= size, truncated: window.start > 0, status: task.status, observedAt: new Date().toISOString() };
+      }
       let start = after ? Number(Buffer.from(after, 'base64url').toString()) : Math.max(0, size - requested);
       if (!Number.isSafeInteger(start) || start < 0 || start > size) throw new Error('invalid after');
       const read = async (from: number, length: number) => { const buffer = Buffer.alloc(Math.max(0, length)); const { bytesRead } = await handle.read(buffer, 0, buffer.length, from); return buffer.subarray(0, bytesRead); };
@@ -431,14 +735,6 @@ export class ConversationParity {
       const bytes = await read(start, Math.min(requested, size - start));
       const status = task.status;
       const base = { taskId, after: '', eof: false, truncated: size > requested && !after, status, observedAt: new Date().toISOString() };
-      if (agent) {
-        // whole records only; the subagent's steps go as `events`, normalized like the conversation, thinking text left out
-        const last = bytes.lastIndexOf(10);
-        const records = last < 0 ? [] : bytes.subarray(0, last).toString('utf8').split('\n').flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } });
-        const end = last < 0 ? start : start + last + 1;
-        const events = normalizeClaude(records).events.map(event => { if (event.k !== 'thinking') return event; const { text: _thinking, ...rest } = event; return rest; });
-        return { ...base, source: 'childRollout' as const, events, after: Buffer.from(String(end)).toString('base64url'), eof: end >= size };
-      }
       // Pages end on a newline, so a secret is never split between two pages (each page is redacted on its own); an
       // unfinished last line waits for its newline while the task runs. One line longer than a page is redacted as a
       // whole up to LONG_LINE and the rest of it is skipped.
