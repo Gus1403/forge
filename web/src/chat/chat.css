@@ -341,6 +341,21 @@ button.cchip:hover { background: var(--bg2); color: var(--tx); }
 .cdf { flex: none; display: flex; justify-content: flex-end; padding: 6px 10px calc(8px + var(--sab)); border-top: 1px solid var(--bd); }
 .phone .ctasks { left: 0; right: 0; width: auto; }
 .phone .cdraw { width: 100%; border-left: 0; }
+.cgx:has(.cprog) { padding: 0 12px 10px 50px; margin-top: -4px; }
+/* a subagent's or Codex agent's own conversation in the drawer */
+.cdraw.child { width: min(640px, 100%); }
+.phone .cdraw.child { width: 100%; }
+.cdbw { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
+.cdraw.child .cdb { padding: 14px 16px 56px; }
+.cdraw.child .cnav { padding: 0 14px 10px; }
+.chask { margin: 0 0 16px; padding: 10px 12px; border: 1px solid var(--bd); border-radius: 12px; background: var(--sf); }
+.chask .lab { margin-bottom: 6px; }
+.chq { font-size: 13.5px; line-height: 1.55; color: var(--tx); white-space: pre-wrap; overflow-wrap: anywhere; }
+.chq.clamp { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.chmore { margin: 4px 0 0 -6px; min-height: 32px; padding: 0 6px; border: 0; border-radius: 6px; background: transparent; color: var(--pri); font-size: 13px; font-weight: 550; }
+.chmore:hover { background: var(--bg2); }
+.cres { margin: 6px 0 4px; padding: 10px 14px 4px; border: 1px solid var(--bd); border-left: 3px solid var(--c-add-tx); border-radius: 12px; background: var(--sf); }
+.cres .lab { margin: 2px 0 4px; }
 
 /* ---------- the "/" menu ---------- */
 .ccb { position: relative; }
