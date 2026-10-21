@@ -124,6 +124,7 @@ export const m = {
   pageAnswerLong: 'La respuesta es demasiado larga.',
   pageSend: 'Enviar respuestas',
   pageDraftFailed: 'No se guardó el borrador.',
+  pageNotSaved: 'Tu último cambio no se guardó. Intenta de nuevo.',
   openCard: 'Abrir tarjeta',
   pickOne: 'Elige una sesión de la lista.',
   giveTo: 'Dársela a',

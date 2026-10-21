@@ -88,8 +88,9 @@ export interface Acts {
   page: (q: Question, text: string, done?: string) => Promise<boolean>;
   /** A migrated walk page's autosave: stored as a draft, the question stays open and nothing is said. */
   draft: (q: Question, text: string) => Promise<boolean>;
-  /** What such a page saved so far, as the text to send; null (after saying why) when there is nothing to send. */
-  saved: (q: Question) => Promise<string | null>;
+  /** What such a page saved so far, as the text to send; null (after saying why) when there is nothing to send, or
+   * when its last change could not be saved (`unsaved`). */
+  saved: (q: Question, unsaved?: boolean) => Promise<string | null>;
 }
 
 /** The longest page answer or draft the server takes (docs/ref-api.md §4). */
@@ -157,7 +158,11 @@ export function makeActs(toast: (t: string) => void, upsert: (c: Card) => void):
         return false;
       }
     },
-    saved: async (q) => {
+    saved: async (q, unsaved) => {
+      if (unsaved) {
+        toast(m.pageNotSaved);
+        return null;
+      }
       try {
         const saved = await api.pageSaved(q.id);
         const text = typeof saved === 'string' ? saved : saved == null ? '' : JSON.stringify(saved);
@@ -507,9 +512,29 @@ export function PagePreview({ q, page, subject, acts, phone }: PageProps) {
 const SANDBOX = 'allow-scripts allow-forms allow-popups allow-modals allow-downloads';
 /** Per question: settles once its frame has no draft in flight or waiting ("Enviar respuestas" reads after it). */
 const draftsSettled = new Map<string, Promise<void>>();
-/** Per question: edits the page reported (`forja-page-edit`) and how many of them the newest draft already carries. */
-const draftEdits = new Map<string, { edits: number; drafted: number; wake?: () => void }>();
-const editsOf = (id: string) => draftEdits.get(id) ?? draftEdits.set(id, { edits: 0, drafted: 0 }).get(id)!;
+/** Per question: its page frame (to ask it to save now) and whether its newest draft failed to save. */
+const pageFrames = new Map<string, Window>();
+const draftFailed = new Map<string, boolean>();
+
+/**
+ * Asks a migrated walk page to save its pending autosave now (`forja-page-flush`; old ERP pages wait ~3 s after a
+ * change). The draft it posts is handled before its `forja-page-flushed` reply, so after this draftsSettled covers it.
+ */
+function flushPage(id: string): Promise<void> {
+  const win = pageFrames.get(id);
+  if (!win) return Promise.resolve();
+  return new Promise((resolve) => {
+    const finish = () => {
+      window.removeEventListener('message', heard);
+      window.clearTimeout(timer);
+      resolve();
+    };
+    const heard = (e: MessageEvent) => e.source === win && (e.data as { type?: unknown } | null)?.type === 'forja-page-flushed' && finish();
+    const timer = window.setTimeout(finish, 1500);
+    window.addEventListener('message', heard);
+    win.postMessage({ type: 'forja-page-flush' }, '*');
+  });
+}
 
 /**
  * A stored page in a sandboxed frame (opaque origin, never allow-same-origin): it cannot read the board or call its API.
@@ -537,6 +562,7 @@ export function PageFrame({ q, url, title, acts, onStatus }: { q: Question; url:
       if (!drafting) draftsSettled.set(question.id, new Promise((resolve) => (settle = resolve)));
       drafting = true;
       const ok = await now.draft(question, text);
+      draftFailed.set(question.id, !ok);
       drafted(source, ok, replies);
       const next = queued;
       queued = null;
@@ -548,15 +574,10 @@ export function PageFrame({ q, url, title, acts, onStatus }: { q: Question; url:
       const own = ref.current?.contentWindow;
       if (!own || e.source !== own) return;
       const data = e.data as { type?: unknown; text?: unknown } | null;
-      if (data?.type === 'forja-page-edit') return void editsOf(latest.current.q.id).edits++;
       if (!data || typeof data !== 'object' || (data.type !== 'forja-page-answer' && data.type !== 'forja-page-draft')) return;
       const source = e.source as Window;
       const text = typeof data.text === 'string' ? data.text.trim() : '';
       if (data.type === 'forja-page-draft') {
-        // this draft is the whole page as of now: it carries every edit reported before it
-        const edits = editsOf(latest.current.q.id);
-        edits.drafted = edits.edits;
-        edits.wake?.();
         const refuse = (error: string) => source.postMessage({ type: 'forja-page-drafted', ok: false, error }, '*');
         if (!text) return refuse(m.pageAnswerEmpty);
         if (text.length > PAGE_TEXT_MAX) return refuse(m.pageAnswerLong);
@@ -578,7 +599,13 @@ export function PageFrame({ q, url, title, acts, onStatus }: { q: Question; url:
       if (ok) hide.question(question.id, true);
     };
     window.addEventListener('message', onMessage);
-    return () => window.removeEventListener('message', onMessage);
+    const id = latest.current.q.id;
+    const own = ref.current?.contentWindow;
+    if (own) pageFrames.set(id, own);
+    return () => {
+      window.removeEventListener('message', onMessage);
+      if (own && pageFrames.get(id) === own) pageFrames.delete(id);
+    };
   }, []);
   return <iframe ref={ref} className="pgf" src={url} title={title} sandbox={SANDBOX} />;
 }
@@ -590,13 +617,11 @@ export function PageFrame({ q, url, title, acts, onStatus }: { q: Question; url:
 function SendSaved({ q, acts, busy, onStatus }: { q: Question; acts: Acts; busy: boolean; onStatus: (status: 'sending' | 'ok' | 'failed' | null) => void }) {
   const send = async () => {
     onStatus('sending');
-    // an edit the page has not autosaved yet (it waits ~3 s after a change) first, 5 s at most
-    const edits = editsOf(q.id);
-    if (edits.drafted < edits.edits) await new Promise<void>((resolve) => { const timer = window.setTimeout(resolve, 5000); edits.wake = () => { if (edits.drafted >= edits.edits) { window.clearTimeout(timer); resolve(); } }; });
-    edits.wake = undefined;
-    // the last autosave first (a draft that never answers holds the answer back 10 s at most)
-    await Promise.race([draftsSettled.get(q.id), new Promise((resolve) => window.setTimeout(resolve, 10000))]);
-    const text = await acts.saved(q);
+    // the page saves its pending change now, and that save lands before anything is read; a change that could not be
+    // saved (failed, or still on its way after 15 s) is never sent as an older answer
+    await flushPage(q.id);
+    const settled = await Promise.race([(draftsSettled.get(q.id) ?? Promise.resolve()).then(() => true), new Promise<boolean>((resolve) => window.setTimeout(() => resolve(false), 15000))]);
+    const text = await acts.saved(q, !settled || !!draftFailed.get(q.id));
     if (text === null) return onStatus(null);
     const ok = await acts.page(q, text, m.pageAnswered);
     onStatus(ok ? 'ok' : 'failed');
