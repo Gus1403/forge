@@ -158,6 +158,9 @@ export const api = {
     if (r.status !== 200) throw new ApiError(r.status);
     return { ok: true };
   },
+  // the maqueta serves no migrated walk page: no drafts to keep
+  pageDraft: async (_questionId: string, _text: string) => ({ ok: true }),
+  pageSaved: async (_questionId: string): Promise<unknown> => ({}),
   give: async (noteId: string, cardId: string) => {
     const r = (await boot()).give(noteId, cardId);
     if (r.status !== 200) throw new ApiError(r.status);

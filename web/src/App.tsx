@@ -7,6 +7,7 @@ import { DetailPage, ParaTi } from './components/Inbox';
 import { OpenCard } from './components/OpenCard';
 import { NewSession } from './components/NewSession';
 import { makeActs, PageScreen } from './components/TeToca';
+import { WorkingDelete } from './components/CardMenu';
 
 const MAQUETA = import.meta.env.MODE === 'maqueta';
 
@@ -162,6 +163,7 @@ export function App() {
       )}
       {body}
       {onList && phase === 'ready' && state && board && <InstallHint name={state.tool.name} />}
+      <WorkingDelete toast={show} />
       <div className={cx('toast', toast && 'show')} role="status" aria-live="polite">
         {toast?.text}
       </div>

@@ -121,7 +121,9 @@ export const m = {
   pageGone: 'Esta pregunta ya no está pendiente.',
   pageAnswered: 'Respuesta enviada',
   pageAnswerEmpty: 'La respuesta está vacía.',
-  pageAnswerLong: 'La respuesta pasa de 4000 caracteres.',
+  pageAnswerLong: 'La respuesta es demasiado larga.',
+  pageSend: 'Enviar respuestas',
+  pageDraftFailed: 'No se guardó el borrador.',
   openCard: 'Abrir tarjeta',
   pickOne: 'Elige una sesión de la lista.',
   giveTo: 'Dársela a',
@@ -155,6 +157,7 @@ export const m = {
   moved: (column: string) => `Movida a ${column}.`,
   confirmDelete: (name: string) => `¿Borrar «${name}»?`,
   confirmDeleteBody: 'Se quita del tablero; su historial queda guardado.',
+  confirmDeleteWorkingBody: 'Está trabajando. Si la borras, se detiene ahora.',
   confirmEnd: (name: string) => `¿Cerrar «${name}»?`,
   confirmEndBody: 'Está trabajando. Si la cierras, se detiene ahora.',
   dropNo: {

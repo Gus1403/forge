@@ -85,8 +85,15 @@ export interface Acts {
   message: (s: Subject, text: string, done?: string) => Promise<boolean>;
   seen: (s: Subject) => Promise<boolean>;
   /** A stored page's own answer, relayed by the board (the page runs sandboxed and cannot call the API). */
-  page: (q: Question, text: string) => Promise<boolean>;
+  page: (q: Question, text: string, done?: string) => Promise<boolean>;
+  /** A migrated walk page's autosave: stored as a draft, the question stays open and nothing is said. */
+  draft: (q: Question, text: string) => Promise<boolean>;
+  /** What such a page saved so far, as the text to send; null (after saying why) when there is nothing to send. */
+  saved: (q: Question) => Promise<string | null>;
 }
+
+/** The longest page answer or draft the server takes (docs/ref-api.md §4). */
+export const PAGE_TEXT_MAX = 65536;
 
 const quiet401 = (err: unknown) => err instanceof ApiError && err.status === 401;
 
@@ -132,15 +139,35 @@ export function makeActs(toast: (t: string) => void, upsert: (c: Card) => void):
       }
     },
     // the question leaves the screen only after the page heard back (PageFrame), so its frame is still there to tell it
-    page: async (q, text) => {
+    page: async (q, text, done) => {
       try {
         await api.answerPage(q.id, text);
-        toast(m.answered(text));
+        toast(done ?? m.answered(text));
         return true;
       } catch (err) {
         if (!quiet401(err)) toast(m.answerFailed);
         return false;
       }
+    },
+    draft: async (q, text) => {
+      try {
+        await api.pageDraft(q.id, text);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    saved: async (q) => {
+      try {
+        const saved = await api.pageSaved(q.id);
+        const text = typeof saved === 'string' ? saved : saved == null ? '' : JSON.stringify(saved);
+        if (!text.trim() || text === '{}' || text === '[]') toast(m.pageAnswerEmpty);
+        else if (text.length > PAGE_TEXT_MAX) toast(m.pageAnswerLong);
+        else return text;
+      } catch (err) {
+        if (!quiet401(err)) toast(m.answerFailed);
+      }
+      return null;
     },
     seen: async (s) => {
       if (!s.cardId) return false;
@@ -333,6 +360,7 @@ export function PagePreview({ q, page, subject, acts, phone }: PageProps) {
   const [size, setSize] = useState<'normal' | 'large'>('normal');
   const [sheet, setSheet] = useState(false);
   const [asked, setAsked] = useState(false);
+  const [sending, setSending] = useState(false);
   const name = pageName(q);
   const big = size === 'large' || sheet;
   const trigger = useRef<HTMLButtonElement>(null);
@@ -437,7 +465,12 @@ export function PagePreview({ q, page, subject, acts, phone }: PageProps) {
       )}
     </div>
   );
-  const frame = <PageFrame q={q} url={page.url} title={`${m.pageFor}: ${name}`} acts={acts} />;
+  const frame = (
+    <>
+      <PageFrame q={q} url={page.url} title={`${m.pageFor}: ${name}`} acts={acts} />
+      {page.drafts && <SendSaved q={q} acts={acts} busy={sending} onStatus={(st) => setSending(st === 'sending')} />}
+    </>
+  );
   if (phone) {
     return (
       <>
@@ -472,11 +505,15 @@ export function PagePreview({ q, page, subject, acts, phone }: PageProps) {
 }
 
 const SANDBOX = 'allow-scripts allow-forms allow-popups allow-modals allow-downloads';
+/** Per question: settles once its frame has no draft in flight or waiting ("Enviar respuestas" reads after it). */
+const draftsSettled = new Map<string, Promise<void>>();
 
 /**
  * A stored page in a sandboxed frame (opaque origin, never allow-same-origin): it cannot read the board or call its API.
  * It answers with `parent.postMessage({type: 'forja-page-answer', text}, '*')`; only this frame is heard, the board
  * posts the answer itself and tells the page `{type: 'forja-page-answered', ok, error?}` (docs/ref-api.md §4).
+ * A migrated walk page also autosaves `{type: 'forja-page-draft', text}`: the board stores it as a draft and tells it
+ * `{type: 'forja-page-drafted', ok, error?}`; the question stays open (its answer is the board's "Enviar respuestas").
  */
 export function PageFrame({ q, url, title, acts, onStatus }: { q: Question; url: string; title: string; acts: Acts; onStatus?: (status: 'sending' | 'ok' | 'failed') => void }) {
   const ref = useRef<HTMLIFrameElement>(null);
@@ -484,16 +521,44 @@ export function PageFrame({ q, url, title, acts, onStatus }: { q: Question; url:
   latest.current = { q, acts, onStatus };
   useEffect(() => {
     let busy = false;
+    // one draft in flight per frame; a newer one waits and replaces any older waiting one (each is the whole page), and
+    // every draft message still hears back once, with the result of the save that carried its content
+    let drafting = false;
+    let queued: { text: string; source: Window; replies: number } | null = null;
+    const drafted = (source: Window, ok: boolean, replies: number) => {
+      for (let i = 0; i < replies; i++) source.postMessage({ type: 'forja-page-drafted', ok, ...(ok ? {} : { error: m.pageDraftFailed }) }, '*');
+    };
+    let settle = () => {};
+    const saveDraft = async (text: string, source: Window, replies: number) => {
+      const { q: question, acts: now } = latest.current;
+      if (!drafting) draftsSettled.set(question.id, new Promise((resolve) => (settle = resolve)));
+      drafting = true;
+      const ok = await now.draft(question, text);
+      drafted(source, ok, replies);
+      const next = queued;
+      queued = null;
+      if (next) return void saveDraft(next.text, next.source, next.replies);
+      drafting = false;
+      settle();
+    };
     const onMessage = async (e: MessageEvent) => {
       const own = ref.current?.contentWindow;
       if (!own || e.source !== own) return;
       const data = e.data as { type?: unknown; text?: unknown } | null;
-      if (!data || typeof data !== 'object' || data.type !== 'forja-page-answer') return;
+      if (!data || typeof data !== 'object' || (data.type !== 'forja-page-answer' && data.type !== 'forja-page-draft')) return;
       const source = e.source as Window;
-      const reply = (ok: boolean, error?: string) => source.postMessage({ type: 'forja-page-answered', ok, ...(error ? { error } : {}) }, '*');
       const text = typeof data.text === 'string' ? data.text.trim() : '';
+      if (data.type === 'forja-page-draft') {
+        const refuse = (error: string) => source.postMessage({ type: 'forja-page-drafted', ok: false, error }, '*');
+        if (!text) return refuse(m.pageAnswerEmpty);
+        if (text.length > PAGE_TEXT_MAX) return refuse(m.pageAnswerLong);
+        if (!drafting) return void saveDraft(text, source, 1);
+        queued = { text, source, replies: (queued?.replies ?? 0) + 1 };
+        return;
+      }
+      const reply = (ok: boolean, error?: string) => source.postMessage({ type: 'forja-page-answered', ok, ...(error ? { error } : {}) }, '*');
       if (!text) return reply(false, m.pageAnswerEmpty);
-      if (text.length > 4000) return reply(false, m.pageAnswerLong);
+      if (text.length > PAGE_TEXT_MAX) return reply(false, m.pageAnswerLong);
       if (busy) return;
       busy = true;
       const { q: question, acts: now, onStatus: status } = latest.current;
@@ -508,6 +573,30 @@ export function PageFrame({ q, url, title, acts, onStatus }: { q: Question; url:
     return () => window.removeEventListener('message', onMessage);
   }, []);
   return <iframe ref={ref} className="pgf" src={url} title={title} sandbox={SANDBOX} />;
+}
+
+/**
+ * "Enviar respuestas" under a migrated walk page (its own autosave only keeps drafts): sends what the page saved as the
+ * question's answer, with the same sending / sent / failed states as an answer the page sends itself.
+ */
+function SendSaved({ q, acts, busy, onStatus }: { q: Question; acts: Acts; busy: boolean; onStatus: (status: 'sending' | 'ok' | 'failed' | null) => void }) {
+  const send = async () => {
+    onStatus('sending');
+    // the last autosave first (a draft that never answers holds the answer back 10 s at most)
+    await Promise.race([draftsSettled.get(q.id), new Promise((resolve) => window.setTimeout(resolve, 10000))]);
+    const text = await acts.saved(q);
+    if (text === null) return onStatus(null);
+    const ok = await acts.page(q, text, m.pageAnswered);
+    onStatus(ok ? 'ok' : 'failed');
+    if (ok) hide.question(q.id, true);
+  };
+  return (
+    <div className="pgsend">
+      <button className="btn p" disabled={busy} onClick={() => void send()}>
+        {m.pageSend}
+      </button>
+    </div>
+  );
 }
 
 /**
@@ -562,6 +651,7 @@ export function PageScreen({ id, cards, inbox, acts }: { id: string; cards: Card
         )}
       </div>
       <PageFrame q={q} url={url} title={`${m.pageFor}: ${name}`} acts={acts} onStatus={setStatus} />
+      {q.page?.drafts && !answered && <SendSaved q={q} acts={acts} busy={status === 'sending'} onStatus={setStatus} />}
     </div>
   );
 }
