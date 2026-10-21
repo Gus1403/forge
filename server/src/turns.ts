@@ -25,6 +25,7 @@ export interface Facts {
   seenAt: string | null;
   lastSaid: string;
   customer: { lastFrom: 'customer' | 'us'; lastAt: string; lastText: string; waitingSince?: string } | null;
+  dismissedCustomerAt?: string | null;
   routine: { running: boolean; status: Card['lastStatus']; today: boolean; at: string | null; summary: string } | null;
   note: { title: string; createdAt: string } | null;
 }
@@ -45,8 +46,7 @@ export function place(kind: Card['kind'], board: BoardConfig, f: Facts): Placeme
   const settle = (p: Placement): Placement => p.turn === 'you' && !p.dot ? { ...p, turn: 'rest', group: 'rest' } : p;
 
   if (kind === 'note' && f.note) {
-    const fresh = after(f.note.createdAt, f.seenAt);
-    return fresh ? you('note', f.note.title, f.note.createdAt) : { ...rest('note', f.note.title, f.note.createdAt), group: 'todo' };
+    return rest('note', f.note.title, f.note.createdAt, 'todo');
   }
 
   if (kind === 'routine' && f.routine) {
@@ -54,8 +54,8 @@ export function place(kind: Card['kind'], board: BoardConfig, f: Facts): Placeme
     if (f.question && f.running && f.workActive) return working(null, r.summary, f.workedAt);
     if (f.question) return you('question', f.question.text, f.question.at, true);
     if (r.running) return working(null, r.summary, r.at);
-    if (r.today && r.status === 'needs') return you('question', r.summary, r.at, true);
-    if (r.today && (r.status === 'failed' || r.status === 'missed')) return settle(you(r.status, r.summary, r.at));
+    if (r.today && r.status === 'needs') return rest(null, r.summary, r.at);
+    if (r.today && (r.status === 'failed' || r.status === 'missed')) return rest(r.status, r.summary, r.at);
     if (r.today && r.status === 'ok') return settle(you('done', r.summary, r.at));
     return rest(null, r.summary, r.at);
   }
@@ -67,7 +67,7 @@ export function place(kind: Card['kind'], board: BoardConfig, f: Facts): Placeme
     // Waiting needs a recent unanswered message (the hook gives waitingSince only within its window).
     const waiting = c?.lastFrom === 'customer' ? c.waitingSince || null : null;
     // Waiting means nobody acted on it: a session that worked after the message read it and chose ("Gracias" needs no reply).
-    if (waiting && f.now - Date.parse(waiting) >= REPLY_AFTER && (!f.workedAt || Date.parse(f.workedAt) < Date.parse(waiting))) return you('customer', c!.lastText, waiting, true);
+    if (waiting && (!f.dismissedCustomerAt || Date.parse(waiting) > Date.parse(f.dismissedCustomerAt)) && f.now - Date.parse(waiting) >= REPLY_AFTER && (!f.workedAt || Date.parse(f.workedAt) < Date.parse(waiting))) return you('customer', c!.lastText, waiting, true);
     if (f.running && (f.workActive || f.screenWorking)) return working(null, c?.lastText || '', f.workedAt);
     const last = c?.lastAt || f.workedAt;
     if (!last || f.now - Date.parse(last) >= DORMANT_AFTER) return rest(null, c?.lastText || '', last, 'archived');
@@ -75,18 +75,15 @@ export function place(kind: Card['kind'], board: BoardConfig, f: Facts): Placeme
   }
 
   // Programs.
-  if (f.archived && !f.question) return rest('closed', f.lastSaid, f.goneAt || f.workedAt, 'archived');
+  if (f.archived) return rest('closed', f.lastSaid, f.goneAt || f.workedAt, 'archived');
   if (f.question && f.running && f.workActive) return working(null, '', f.workedAt);
   if (f.question) return you('question', f.question.text, f.question.at, true);
   if (f.running && f.terminalWaiting) return you('question', f.lastSaid, f.workedAt, true);
   // Current work wins over completed output; the owner's turn begins as soon as all supported work signals end.
   if (f.running && (f.workActive || f.screenWorking)) return working(null, '', f.workedAt);
   if (f.delivery && (!f.workedAt || Date.parse(f.delivery.at) >= Date.parse(f.workedAt))) return settle(you('finished', f.delivery.reason, f.delivery.at));
-  if (!f.running) return settle(you('closed', f.lastSaid, f.goneAt || f.workedAt, false, f.goneNoticedAt || f.goneAt || f.workedAt));
-  // The dot needs work the owner has not seen. A session never seen working has only its pane's activity, which a
-  // status line redraw moves, so once opened it stays seen until the board sees it work again.
-  const stoppedAt = f.workObserved || !f.seenAt ? f.workedAt : null;
-  return settle(you('stopped', f.lastSaid, f.workedAt, false, stoppedAt));
+  if (!f.running) return rest('closed', f.lastSaid, f.goneAt || f.workedAt);
+  return rest('stopped', f.lastSaid, f.workedAt);
 }
 
 export function column(board: BoardConfig, group: Group) {

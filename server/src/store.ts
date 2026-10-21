@@ -13,13 +13,16 @@ export class Store {
   routineDay = '';
   dismissed: string[] = [];
   sessionAliases: Record<string, string> = Object.create(null);
+  order: Record<string, string[]> = Object.create(null);
+  tombstones: Record<string, { sessionId: string; sessionCreated: string; panePid: number }> = Object.create(null);
+  customerDismissed: Record<string, string> = Object.create(null);
   readonly path: string;
   private pending: Promise<void> = Promise.resolve();
   constructor(path = statePath()) { this.path = path; }
-  async load() { try { const data = JSON.parse(await readFile(this.path, 'utf8')); this.cards = Object.assign(Object.create(null), data.cards || {}); this.questions = Object.assign(Object.create(null), data.questions || {}); this.answers = data.answers || []; this.subscriptions = Array.isArray(data.subscriptions) ? data.subscriptions.slice(-20) : []; this.routineDay = data.routineDay || ''; this.dismissed = Array.isArray(data.dismissed) ? data.dismissed : []; this.sessionAliases = Object.assign(Object.create(null), data.sessionAliases || {}); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } }
+  async load() { try { const data = JSON.parse(await readFile(this.path, 'utf8')); this.cards = Object.assign(Object.create(null), data.cards || {}); this.questions = Object.assign(Object.create(null), data.questions || {}); this.answers = data.answers || []; this.subscriptions = Array.isArray(data.subscriptions) ? data.subscriptions.slice(-20) : []; this.routineDay = data.routineDay || ''; this.dismissed = Array.isArray(data.dismissed) ? data.dismissed : []; this.sessionAliases = Object.assign(Object.create(null), data.sessionAliases || {}); this.order = Object.assign(Object.create(null), data.order || {}); this.tombstones = Object.assign(Object.create(null), data.tombstones || {}); this.customerDismissed = Object.assign(Object.create(null), data.customerDismissed || {}); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } }
   save() {
     const cards = Object.fromEntries(Object.entries(this.cards).map(([id, card]) => { const { questions: _derived, ...saved } = card; return [id, saved]; }));
-    const data = JSON.stringify({ cards, questions: this.questions, answers: this.answers, subscriptions: this.subscriptions, routineDay: this.routineDay, dismissed: this.dismissed, sessionAliases: this.sessionAliases });
+    const data = JSON.stringify({ cards, questions: this.questions, answers: this.answers, subscriptions: this.subscriptions, routineDay: this.routineDay, dismissed: this.dismissed, sessionAliases: this.sessionAliases, order: this.order, tombstones: this.tombstones, customerDismissed: this.customerDismissed });
     this.pending = this.pending.catch(() => {}).then(async () => {
       await mkdir(dirname(this.path), { recursive: true });
       const tmp = `${this.path}.${randomUUID()}.tmp`;
