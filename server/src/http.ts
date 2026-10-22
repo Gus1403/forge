@@ -170,7 +170,12 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       const savedPageAnswers = path.match(/^\/api\/pages\/([\w-]+)\/saved-answers$/);
       if (req.method === 'GET' && savedPageAnswers) { json(res, 200, board.savedPageAnswers(savedPageAnswers[1])); return; }
       if (req.method === 'POST' && pageDraft) { await board.draftPage(pageDraft[1], JSON.parse((await body(req, 512 * 1024)).toString()).text); json(res, 200, { ok: true }); return; }
-      if (req.method === 'POST' && pageAnswer) { await board.answerPage(pageAnswer[1], JSON.parse((await body(req, 512 * 1024)).toString()).text); json(res, 200, { ok: true }); return; }
+      if (req.method === 'POST' && pageAnswer) {
+        // the page's own answer first; then any cards it carries for other sessions' questions (docs/ref-api.md §4)
+        const input = JSON.parse((await body(req, 512 * 1024)).toString());
+        await board.answerPage(pageAnswer[1], input.text);
+        json(res, 200, input.routes === undefined ? { ok: true } : { ok: true, routed: await board.routePageAnswers(input.routes) }); return;
+      }
       const dismissQuestion = path.match(/^\/api\/questions\/([\w:-]+)\/dismiss$/);
       if (req.method === 'POST' && dismissQuestion) { await board.closeQuestion(dismissQuestion[1], 'dismissed'); json(res, 200, { ok: true }); return; }
       const answerQuestion = path.match(/^\/api\/questions\/([\w:-]+)\/answer$/);

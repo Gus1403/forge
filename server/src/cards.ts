@@ -1404,6 +1404,22 @@ export class BoardService {
       return await this.answerQuestion(id, text);
     } finally { this.pageAnswering.delete(id); }
   }
+  /** A page's answer may carry cards that other sessions asked (`routes`): each text answers that open question through
+   * answerQuestion, as if the owner answered it on the board (docs/ref-api.md §4). A bad shape routes nothing; one
+   * route that cannot be answered is reported and never fails the others or the page's own answer. */
+  async routePageAnswers(routes: unknown) {
+    const routed: { questionId: string; ok: boolean; reason?: string }[] = [];
+    const valid = Array.isArray(routes) && routes.length <= 40 && routes.every(route => !!route && typeof route === 'object' && typeof route.questionId === 'string' && typeof route.text === 'string' && route.text.length <= 2000);
+    if (!valid) return routed;
+    for (const { questionId, text } of routes as { questionId: string; text: string }[]) {
+      const q = this.store.questions[questionId];
+      if (!q) { routed.push({ questionId, ok: false, reason: 'unknown' }); continue; }
+      if (q.closedAt) { routed.push({ questionId, ok: false, reason: q.closeReason === 'dismissed' ? 'dismissed' : 'closed' }); continue; }
+      try { await this.answerQuestion(questionId, text); routed.push({ questionId, ok: true }); }
+      catch (error) { routed.push({ questionId, ok: false, reason: (error instanceof Error ? error.message : String(error)).split(/\r?\n/)[0] }); }
+    }
+    return routed;
+  }
   async draftPage(id: string, text: unknown) {
     const q = this.store.questions[id];
     if (!q?.storedPage || !q.pageId && !q.pageDrafts) throw new Error('page not found');

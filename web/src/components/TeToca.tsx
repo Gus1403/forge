@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowUp, Check, ChevronDown, ExternalLink, FileText, FileX2, Maximize2, Minimize2, Square, X } from 'lucide-react';
-import { api, ApiError, linkHref } from '../api';
+import { api, ApiError, linkHref, type PageRouted } from '../api';
 import { linkAttrs } from '../links';
 import { writeClipboard } from '../clipboard';
 import { cx, framable, pageName, relative, whyText } from '../format';
@@ -90,8 +90,9 @@ export interface Acts {
   dismiss: (s: Subject, q: Question) => Promise<boolean>;
   message: (s: Subject, text: string, done?: string) => Promise<boolean>;
   seen: (s: Subject) => Promise<boolean>;
-  /** A stored page's own answer, relayed by the board (the page runs sandboxed and cannot call the API). */
-  page: (q: Question, text: string, done?: string) => Promise<boolean>;
+  /** A stored page's own answer, relayed by the board (the page runs sandboxed and cannot call the API); its `routes`
+   * answer other sessions' questions in the same call, and `routed` says which went through. */
+  page: (q: Question, text: string, done?: string, routes?: unknown[]) => Promise<{ ok: boolean; routed?: PageRouted[] }>;
   /** A migrated walk page's autosave: stored as a draft, the question stays open and nothing is said. */
   draft: (q: Question, text: string) => Promise<boolean>;
   /** What such a page saved so far, as the text to send; null (after saying why) when there is nothing to send, or
@@ -146,14 +147,14 @@ export function makeActs(toast: (t: string) => void, upsert: (c: Card) => void):
       }
     },
     // the question leaves the screen only after the page heard back (PageFrame), so its frame is still there to tell it
-    page: async (q, text, done) => {
+    page: async (q, text, done, routes) => {
       try {
-        await api.answerPage(q.id, text);
+        const { routed } = await api.answerPage(q.id, text, routes);
         toast(done ?? m.answered(text));
-        return true;
+        return { ok: true, routed };
       } catch (err) {
         if (!quiet401(err)) toast(m.answerFailed);
-        return false;
+        return { ok: false };
       }
     },
     draft: async (q, text) => {
@@ -548,8 +549,9 @@ function flushPage(id: string): Promise<void> {
 
 /**
  * A stored page in a sandboxed frame (opaque origin, never allow-same-origin): it cannot read the board or call its API.
- * It answers with `parent.postMessage({type: 'forja-page-answer', text}, '*')`; only this frame is heard, the board
- * posts the answer itself and tells the page `{type: 'forja-page-answered', ok, error?}` (docs/ref-api.md §4).
+ * It answers with `parent.postMessage({type: 'forja-page-answer', text, routes?}, '*')`; only this frame is heard, the
+ * board posts the answer (and its routes to other sessions' questions) itself and tells the page
+ * `{type: 'forja-page-answered', ok, routed?, error?}` (docs/ref-api.md §4).
  * A migrated walk page also autosaves `{type: 'forja-page-draft', text}`: the board stores it as a draft and tells it
  * `{type: 'forja-page-drafted', ok, error?}`; the question stays open (its answer is the board's "Enviar respuestas").
  * Copying: the server puts a copy script in every page (server/src/page-copy.mjs); when the page's own clipboard call and
@@ -585,7 +587,7 @@ export function PageFrame({ q, url, title, acts, onStatus }: { q: Question; url:
     const onMessage = async (e: MessageEvent) => {
       const own = ref.current?.contentWindow;
       if (!own || e.source !== own) return;
-      const data = e.data as { type?: unknown; text?: unknown; id?: unknown } | null;
+      const data = e.data as { type?: unknown; text?: unknown; id?: unknown; routes?: unknown } | null;
       if (!data || typeof data !== 'object' || (data.type !== 'forja-page-answer' && data.type !== 'forja-page-draft' && data.type !== 'forja-page-copy')) return;
       const source = e.source as Window;
       if (data.type === 'forja-page-copy') {
@@ -604,16 +606,17 @@ export function PageFrame({ q, url, title, acts, onStatus }: { q: Question; url:
         queued = { text, source, replies: (queued?.replies ?? 0) + 1 };
         return;
       }
-      const reply = (ok: boolean, error?: string) => source.postMessage({ type: 'forja-page-answered', ok, ...(error ? { error } : {}) }, '*');
+      const reply = (ok: boolean, error?: string, routed?: PageRouted[]) => source.postMessage({ type: 'forja-page-answered', ok, ...(routed ? { routed } : {}), ...(error ? { error } : {}) }, '*');
       if (!text) return reply(false, m.pageAnswerEmpty);
       if (text.length > PAGE_TEXT_MAX) return reply(false, m.pageAnswerLong);
       if (busy) return;
       busy = true;
       const { q: question, acts: now, onStatus: status } = latest.current;
       status?.('sending');
-      const ok = await now.page(question, text);
+      // the server checks each route's shape and question; the board only passes them on
+      const { ok, routed } = await now.page(question, text, undefined, Array.isArray(data.routes) ? data.routes : undefined);
       busy = false;
-      reply(ok, ok ? undefined : m.answerFailed);
+      reply(ok, ok ? undefined : m.answerFailed, routed);
       status?.(ok ? 'ok' : 'failed');
       if (ok) hide.question(question.id, true);
     };
@@ -642,7 +645,7 @@ function SendSaved({ q, acts, busy, onStatus }: { q: Question; acts: Acts; busy:
     const settled = await Promise.race([(draftsSettled.get(q.id) ?? Promise.resolve()).then(() => true), new Promise<boolean>((resolve) => window.setTimeout(() => resolve(false), 15000))]);
     const text = await acts.saved(q, !settled || !!draftFailed.get(q.id));
     if (text === null) return onStatus(null);
-    const ok = await acts.page(q, text, m.pageAnswered);
+    const { ok } = await acts.page(q, text, m.pageAnswered);
     onStatus(ok ? 'ok' : 'failed');
     if (ok) hide.question(q.id, true);
   };
