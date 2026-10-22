@@ -26,12 +26,22 @@ if (head === 'card' && ['note', 'done', 'clear', 'link'].includes(action)) {
   if (action === 'link' && (!flags.title || !flags.url)) { fail('card link needs --title and --url'); process.exit(); }
   if (args['requested-by'] !== undefined) { args.requestedBy = args['requested-by']; delete args['requested-by']; }
 } else if (head === 'ask') { cmd = flags.mine ? 'ask-mine' : flags.close ? 'ask-close' : 'ask'; if (flags.mine) { delete args.mine; delete args.json; } else if (flags.close) { args.questionId = flags.close; delete args.close; } else args.text = positionals.slice(1).join(' '); }
+else if (head === 'page' && action === 'publish') {
+  if (!flags.file || !flags.title) { fail('page publish needs --file and --title'); process.exit(); }
+  cmd = 'page-publish';
+} else if (head === 'page' && action === 'answers') {
+  if (!value) { fail('page answers needs a question id or URL'); process.exit(); }
+  cmd = 'page-answers'; args.ref = value; delete args.json;
+} else if (head === 'page' && action === 'close') {
+  if (!value || !flags.reason) { fail('page close needs a question id or URL and --reason'); process.exit(); }
+  cmd = 'page-close'; args.ref = value;
+}
 else if (head === 'answer') { cmd = 'answer'; args.text = positionals.slice(1).join(' '); }
 else if (head === 'board') cmd = 'board';
 else if (head === 'whoami') cmd = 'whoami';
 else if (head === 'routine' && ['start', 'done', 'run'].includes(action)) { cmd = 'routine'; args.action = action; args.id = value; }
 else if (head === 'note' && action === 'add') { cmd = 'note-add'; }
-else { fail('usage: forja card note|clear, card done --reason text [--result url-or-path], card link --title text --url url-or-path, ask [--recommendation text] [--context text] [--page file.html] [--label text] [--session name] question, ask --mine [--json] [--session name], ask --close id --reason text, answer --question-id id|--notify-id id text, board, whoami, routine start|run|done, note add'); process.exit(); }
+else { fail('usage: forja card note|clear|done|link, ask, page publish|answers|close, answer, board, whoami, routine start|run|done, note add'); process.exit(); }
 
 const socketPath = process.env.FORJA_AGENT_SOCKET || path.join(os.homedir(), '.local/state/forja/agent.sock');
 const socket = net.createConnection(socketPath);
@@ -46,6 +56,8 @@ socket.on('end', () => {
     const response = JSON.parse(output.trim());
     if (!response.ok) { fail(response.error || 'server error', ['routine not found', 'routine has no session'].includes(response.error) ? 2 : response.error === 'routine already running' ? 3 : 1); return; }
     if (cmd === 'ask') console.log(response.questionId);
+    else if (cmd === 'page-publish') console.log(JSON.stringify({ questionId: response.questionId, url: response.url, updated: response.updated }));
+    else if (cmd === 'page-answers') console.log(JSON.stringify({ questionId: response.questionId, state: response.state, answer: response.answer, saved: response.saved, answeredAt: response.answeredAt }));
     else if (cmd === 'ask-mine') {
       if (flags.json) console.log(JSON.stringify(response.questions));
       else for (const question of response.questions) console.log([question.id, question.askedAt, question.text.replace(/[\t\r\n\u2028\u2029]+/g, ' ')].join('\t'));

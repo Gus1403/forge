@@ -16,7 +16,7 @@ import { createSession } from './sessions.js';
 import { normalizeSessionName } from './config.js';
 import { appendFile, mkdir, open, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
-import { dirname, isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { expand, homes } from './config.js';
 import { limitedResponse, walkAnswers, walkApi, walkHtml, walkLinks, walkPageId } from './erp-walk.js';
 import { withCopyShim } from './page-copy.mjs';
@@ -232,7 +232,7 @@ export class BoardService {
   private publicQuestion(q: StoredQuestion): Question {
     const url = this.questionUrl(q);
     const state = url ? q.storedPage ? 'tablero' as const : q.pageUnrecoverable ? 'expired' as const : this.pagePattern().test(url) ? this.pageChecks.get(url)?.state || 'unknown' as const : 'unknown' as const : undefined;
-    const page = state ? state === 'expired' ? { state } : { url, state, ...(q.pageId && this.store.walkPages[q.pageId]?.nativeSubmit === false ? { drafts: true } : {}) } : undefined;
+    const page = state ? state === 'expired' ? { state } : { url, state, ...(q.pageDrafts || q.pageId && this.store.walkPages[q.pageId]?.nativeSubmit === false ? { drafts: true } : {}) } : undefined;
     return { id: q.id, text: pageAsk(q.text).text, ...(q.recommendation ? { recommendation: q.recommendation } : {}), ...(q.context ? { context: q.context } : {}), askedAt: q.askedAt, ...(page ? { page } : {}), old: this.oldAsk({ since: q.askedAt }), via: q.via, answerable: this.canAnswer(q) };
   }
   private pagePattern() { return new RegExp(this.config.pageCheck?.pattern || DEFAULT_PAGE_PATTERN, 'i'); }
@@ -250,6 +250,10 @@ export class BoardService {
     for (const page of Object.values(this.store.walkPages)) if (page.nativeSubmit === undefined) {
       const html = await readFile(this.pagePath(page.id), 'utf8').catch(() => '');
       if (html) { page.nativeSubmit = html.includes('forja-page-answer'); changed = true; }
+    }
+    for (const q of Object.values(this.store.questions)) if (q.storedPage && !q.pageId && q.pageDrafts === undefined) {
+      const html = await readFile(this.pagePath(q.id), 'utf8').catch(() => '');
+      if (html) { q.pageDrafts = html.includes('walkSync') && !html.includes('forja-page-answer'); changed = true; }
     }
     // One-time migration of stored board questions and the old queue.
     for (const card of Object.values(this.store.cards)) {
@@ -324,6 +328,18 @@ export class BoardService {
     }
   }
   private pagePath(id: string) { return join(dirname(this.store.path), 'pages', `${id}.html`); }
+  private async pageBytes(page: string) {
+    if (!isAbsolute(page) || !page.toLowerCase().endsWith('.html')) throw new Error('invalid page');
+    const source = await open(page, constants.O_RDONLY | constants.O_NOFOLLOW).catch(() => null);
+    if (!source) throw new Error('invalid page');
+    try {
+      const file = await source.stat();
+      if (!file.isFile() || file.size > 5 * 1024 * 1024) throw new Error('invalid page');
+      const body = await source.readFile();
+      if (body.length > 5 * 1024 * 1024) throw new Error('invalid page');
+      return body;
+    } finally { await source.close(); }
+  }
   async page(id: string) {
     if (!/^[\w-]+$/.test(id)) throw new Error('page not found');
     const q = this.store.questions[id];
@@ -334,19 +350,27 @@ export class BoardService {
   }
   async servedPage(id: string) {
     const content = await this.page(id);
-    const saved = this.store.walkPages[id]?.savedAnswers;
+    const question = this.store.questions[id]?.storedPage ? this.store.questions[id] : Object.values(this.store.questions).find(q => q.storedPage && q.pageId === id && !q.closedAt) || Object.values(this.store.questions).find(q => q.storedPage && q.pageId === id);
+    const saved = question?.savedAnswers ?? this.store.walkPages[id]?.savedAnswers ?? null;
     if (this.store.walkPages[id] && this.store.walkPages[id].nativeSubmit === undefined) {
       this.store.walkPages[id].nativeSubmit = content.includes('forja-page-answer');
       await this.store.save();
     }
-    // every stored page copies through the copy script (server/src/page-copy.mjs), placed before its own scripts
-    if (!this.store.walkPages[id] || !content.includes('walkSync')) return { status: 200 as const, content: Buffer.from(withCopyShim(content.toString('utf8'))) };
+    const serve = (html: string) => {
+      const copied = withCopyShim(html);
+      if (!question) return copied;
+      const redirect = `<script>if(window.top===window)window.location.replace('/#/pagina/${question.id}');</script>`;
+      return copied.replace(/<script\b/i, tag => redirect + tag);
+    };
+    // every stored page copies through the copy script, placed before its own scripts
+    const bridgeNeeded = content.includes('walkSync') && (question?.pageDrafts || this.store.walkPages[id]?.nativeSubmit === false);
+    if (!bridgeNeeded) return { status: 200 as const, content: Buffer.from(serve(content.toString('utf8'))) };
     // The frame has an opaque origin. Its parent verifies the source window and saves drafts through the board API.
     const state = JSON.stringify(saved).replace(/[<>&\u2028\u2029]/g, char => `\\u${char.codePointAt(0)!.toString(16).padStart(4, '0')}`);
     const bridge = `<script>let __forjaSaves=0;window.walkSync={load:async()=>window.__forjaWalkAnswers,save:value=>(__forjaSaves++,new Promise((resolve,reject)=>{const done=e=>{if(e.source!==parent||e.data?.type!=='forja-page-drafted')return;removeEventListener('message',done);clearTimeout(timer);e.data.ok?(window.__forjaWalkAnswers=value,resolve(value)):reject(new Error('No se guardó el borrador'))};const timer=setTimeout(()=>{removeEventListener('message',done);reject(new Error('El borrador tardó demasiado'))},15000);addEventListener('message',done);parent.postMessage({type:'forja-page-draft',text:typeof value==='string'?value:JSON.stringify(value)},'*')}))};window.__forjaWalkAnswers=${state};addEventListener('message',e=>{if(e.source!==parent||e.data?.type!=='forja-page-flush')return;const before=__forjaSaves,own=Object.getOwnPropertyDescriptor(document,'hidden');try{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'))}finally{if(own)Object.defineProperty(document,'hidden',own);else delete document.hidden}parent.postMessage({type:'forja-page-flushed',saved:__forjaSaves>before},'*')});</script>`;
     // The public ERP page appends its own sync script near </body>. Remove that copy and install ours before page code runs.
     const html = content.toString('utf8').replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, script => /window\.walkSync\s*=/.test(script) ? '' : script);
-    return { status: 200 as const, content: Buffer.from(withCopyShim(/<script\b/i.test(html) ? html.replace(/<script\b/i, tag => `${bridge}${tag}`) : /<\/body\s*>/i.test(html) ? html.replace(/<\/body\s*>/i, tag => `${bridge}${tag}`) : `${html}${bridge}`)) };
+    return { status: 200 as const, content: Buffer.from(serve(/<script\b/i.test(html) ? html.replace(/<script\b/i, tag => `${bridge}${tag}`) : /<\/body\s*>/i.test(html) ? html.replace(/<\/body\s*>/i, tag => `${bridge}${tag}`) : `${html}${bridge}`)) };
   }
   savedPageAnswers(id: string) {
     if (this.store.walkPages[id] && this.walkPageReferenced(id)) return this.store.walkPages[id].savedAnswers;
@@ -1219,7 +1243,7 @@ export class BoardService {
   // `askedAt`, `silent`, `notifyId` and `legacyId` serve the one-time move of open ask-owner questions: they keep
   // their original time, send no WhatsApp notice (the owner already got one when they were asked), keep that notice's
   // id so a reply quoting it closes the moved question, and make a rerun return the question already moved.
-  async ask(id: string, text: string, recommendation?: string, context?: string, page?: string, label?: string, options: { askedAt?: string; silent?: boolean; notifyId?: unknown; legacyId?: unknown } = {}) {
+  async ask(id: string, text: string, recommendation?: string, context?: string, page?: string, label?: string, options: { askedAt?: string; silent?: boolean; notifyId?: unknown; legacyId?: unknown; pageKey?: string } = {}) {
     if (this.card(id)?.kind === 'note') throw new Error('notes cannot ask');
     // A moved legacy ask (legacyId) may belong to a session that is asleep or gone: it is kept like an imported ask, by
     // session name and without a card, until the session has one.
@@ -1237,19 +1261,8 @@ export class BoardService {
     const askedAt = options.askedAt === undefined ? this.clock().toISOString() : options.askedAt;
     if (typeof askedAt !== 'string' || !Number.isFinite(Date.parse(askedAt)) || Date.parse(askedAt) > this.clock().getTime() + 60000) throw new Error('invalid question');
     if (typeof text !== 'string' || !text.trim() || text.length > 10000 || [recommendation, context, label].some(value => value !== undefined && (typeof value !== 'string' || value.length > 10000))) throw new Error('invalid question');
-    let pageBody: Buffer | undefined;
-    if (page !== undefined) {
-      if (typeof page !== 'string' || !isAbsolute(page) || !page.toLowerCase().endsWith('.html')) throw new Error('invalid page');
-      const source = await open(page, constants.O_RDONLY | constants.O_NOFOLLOW).catch(() => null);
-      if (!source) throw new Error('invalid page');
-      try {
-        const file = await source.stat();
-        if (!file.isFile() || file.size > 5 * 1024 * 1024) throw new Error('invalid page');
-        pageBody = await source.readFile();
-        if (pageBody.length > 5 * 1024 * 1024) throw new Error('invalid page');
-      } finally { await source.close(); }
-    }
-    const question: StoredQuestion = { id: randomUUID(), cardId: this.card(id) ? id : null, session: this.card(id)?.session || id, text: text.trim(), recommendation, context, askedAt: new Date(askedAt).toISOString(), ...(page ? { storedPage: true } : {}), ...(label ? { label } : {}), ...(options.silent ? { notifyError: 'silent migration' } : {}), ...(typeof options.notifyId === 'string' ? { notifyId: options.notifyId } : {}), ...(legacyId ? { legacyId } : {}), via: 'board' };
+    const pageBody = page === undefined ? undefined : await this.pageBytes(page);
+    const question: StoredQuestion = { id: randomUUID(), cardId: this.card(id) ? id : null, session: this.card(id)?.session || id, text: text.trim(), recommendation, context, askedAt: new Date(askedAt).toISOString(), ...(page ? { storedPage: true, pageDrafts: pageBody!.includes('walkSync') && !pageBody!.includes('forja-page-answer') } : {}), ...(options.pageKey ? { pageKey: options.pageKey } : {}), ...(label ? { label } : {}), ...(options.silent ? { notifyError: 'silent migration' } : {}), ...(typeof options.notifyId === 'string' ? { notifyId: options.notifyId } : {}), ...(legacyId ? { legacyId } : {}), via: 'board' };
     // reading a page awaited: a concurrent rerun with the same legacyId may have landed meanwhile
     const landed = legacyId === undefined ? undefined : Object.values(this.store.questions).find(q => q.legacyId === legacyId);
     if (landed) return this.publicQuestion(landed);
@@ -1261,6 +1274,53 @@ export class BoardService {
     await this.store.save(); await this.refresh();
     if (!options.silent) void this.notifyQuestion(question);
     return this.publicQuestion(question);
+  }
+  async publishPage(id: string, file: unknown, title: unknown, key: unknown, text: unknown, recommendation: unknown, context: unknown) {
+    if (typeof file !== 'string' || typeof title !== 'string' || !title.trim() || title.length > 10000 ||
+        key !== undefined && (typeof key !== 'string' || !key.trim() || key.length > 10000) ||
+        text !== undefined && (typeof text !== 'string' || !text.trim() || text.length > 10000) ||
+        [recommendation, context].some(value => value !== undefined && (typeof value !== 'string' || value.length > 10000))) throw new Error('invalid page');
+    const pageKey = key === undefined ? resolve(file) : key as string;
+    const body = await this.pageBytes(file);
+    const session = this.card(id)?.session || id;
+    const existing = Object.values(this.store.questions).find(q => q.session === session && q.pageKey === pageKey && q.storedPage && !q.closedAt);
+    if (existing) {
+      const path = this.pagePath(existing.id);
+      const staged = `${path}.${randomUUID()}`;
+      await writeFile(staged, body, { flag: 'wx', mode: 0o600 });
+      try { await rename(staged, path); } catch (error) { await unlink(staged).catch(() => {}); throw error; }
+      existing.text = (text as string | undefined)?.trim() || title.trim();
+      existing.label = title.trim(); existing.recommendation = recommendation as string | undefined;
+      existing.context = context as string | undefined;
+      existing.pageDrafts = body.includes('walkSync') && !body.includes('forja-page-answer');
+      await this.store.save(); await this.refresh();
+      return { questionId: existing.id, url: this.pageUrl(existing.id), updated: true };
+    }
+    const question = await this.ask(id, (text as string | undefined)?.trim() || title.trim(), recommendation as string | undefined, context as string | undefined, file, title.trim(), { pageKey });
+    return { questionId: question.id, url: this.pageUrl(question.id), updated: false };
+  }
+  private pageUrl(id: string) { return `${this.config.publicUrl || ''}/#/pagina/${id}`; }
+  pageAnswers(ref: unknown) {
+    const id = this.pageReference(ref);
+    const page = Object.values(this.store.walkPages).find(item => item.id === id || item.erpId === id);
+    const q = (this.store.questions[id]?.storedPage ? this.store.questions[id] : undefined) ||
+      Object.values(this.store.questions).find(item => item.storedPage && item.pageId === page?.id && !item.closedAt) ||
+      Object.values(this.store.questions).find(item => item.storedPage && item.pageId === page?.id);
+    if (!q && !page) throw new Error('page not found');
+    const answer = q && [...this.store.answers].reverse().find(item => item.questionId === q.id);
+    const state: 'open' | 'answered' | 'closed' = answer ? 'answered' : q?.closedAt ? 'closed' : 'open';
+    return { questionId: q?.id || page!.id, state, answer: answer?.text || null,
+      saved: q?.savedAnswers ?? page?.savedAnswers ?? null, answeredAt: answer?.answeredAt || null };
+  }
+  pageReference(ref: unknown) {
+    if (typeof ref !== 'string' || !ref.trim()) throw new Error('page not found');
+    const raw = ref.trim();
+    if (!raw.includes('/') && !raw.includes('#')) return raw;
+    let url: URL;
+    try { url = new URL(raw, 'https://board.invalid'); } catch { throw new Error('page not found'); }
+    const path = url.hash.match(/^#\/pagina\/([\w-]+)$/)?.[1] || url.pathname.match(/^\/pages\/([\w-]+)$/)?.[1] || url.pathname.match(/^\/w\/([\w-]+)$/)?.[1];
+    if (!path) throw new Error('page not found');
+    return path;
   }
   private async deliverLine(q: StoredQuestion, line: string, text: string) {
     if (q.externalId) {
@@ -1334,11 +1394,11 @@ export class BoardService {
     if (typeof text !== 'string' || !text.trim() || text.length > 65536) throw new Error('text required');
     this.pageAnswering.add(id);
     try {
-      if (q.pageId) {
+      if (q.pageId || q.pageDrafts) {
         let saved: unknown = text;
         try { saved = JSON.parse(text); } catch { /* a plain answer is valid */ }
         q.savedAnswers = saved;
-        const page = this.store.walkPages[q.pageId]; if (page) page.savedAnswers = saved;
+        const page = q.pageId ? this.store.walkPages[q.pageId] : undefined; if (page) page.savedAnswers = saved;
         await this.store.save();
       }
       return await this.answerQuestion(id, text);
@@ -1346,13 +1406,13 @@ export class BoardService {
   }
   async draftPage(id: string, text: unknown) {
     const q = this.store.questions[id];
-    if (!q?.pageId || !q.storedPage) throw new Error('page not found');
+    if (!q?.storedPage || !q.pageId && !q.pageDrafts) throw new Error('page not found');
     if (q.closedAt || this.pageAnswering.has(id) || this.answering.has(id)) throw new Error('question already answered');
     if (typeof text !== 'string' || !text.trim() || text.length > 65536) throw new Error('text required');
     let saved: unknown = text;
     try { saved = JSON.parse(text); } catch { /* plain text is a valid draft */ }
     q.savedAnswers = saved;
-    const page = this.store.walkPages[q.pageId]; if (page) page.savedAnswers = saved;
+    const page = q.pageId ? this.store.walkPages[q.pageId] : undefined; if (page) page.savedAnswers = saved;
     await this.store.save();
   }
   /** A question the owner was already told about on WhatsApp (an imported outside ask, or a silent move): no Web Push. */

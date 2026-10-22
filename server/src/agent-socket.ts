@@ -39,7 +39,7 @@ async function runRoutine(board: BoardService, id: unknown, context: unknown) {
     return await board.routine('start', routine.id, undefined, undefined, undefined);
   } finally { active.delete(routine.id); }
 }
-export async function handleAgentRequest(board: BoardService, request: { cmd?: string; args?: Record<string, unknown>; session?: string; pane?: string }): Promise<{ ok: boolean; card?: import('./types.js').Card; state?: import('./types.js').State; cardId?: string; questionId?: string; questions?: { id: string; askedAt: string; text: string }[] }> {
+export async function handleAgentRequest(board: BoardService, request: { cmd?: string; args?: Record<string, unknown>; session?: string; pane?: string }): Promise<{ ok: boolean; card?: import('./types.js').Card; state?: import('./types.js').State | 'open' | 'answered' | 'closed'; cardId?: string; questionId?: string; questions?: { id: string; askedAt: string; text: string }[]; url?: string; updated?: boolean; answer?: string | null; saved?: unknown; answeredAt?: string | null; }> {
   const args = request.args || {};
   if (request.session && (args.card !== undefined || args.session !== undefined)) throw new Error('explicit card or session only outside tmux');
   if (request.cmd === 'ask-mine') {
@@ -49,6 +49,15 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
   }
   await board.refresh();
   if (request.cmd === 'board') return { ok: true, state: board.state };
+  if (request.cmd === 'page-answers') return { ok: true, ...board.pageAnswers(args.ref) };
+  if (request.cmd === 'page-close') {
+    if (typeof args.reason !== 'string' || !args.reason.trim()) throw new Error('reason required');
+    const questionId = board.pageAnswers(args.ref).questionId;
+    if (!board.store.questions[questionId]) throw new Error('question not found');
+    if (request.session && board.questionCard(questionId) !== board.cardForSession(await sessionName(board, request.session, request.pane))) throw new Error('question belongs to another card');
+    if (board.store.questions[questionId].closedAt) return { ok: true };
+    return board.closeQuestion(questionId, args.reason);
+  }
   if (request.cmd === 'routine') {
     let id = args.id;
     if (id === undefined && args.action === 'done') {
@@ -72,13 +81,14 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
   const id = typeof args.card === 'string' ? args.card : board.cardForSession(await sessionName(board, args.session || request.session, request.pane));
   if (request.cmd === 'whoami') return { ok: true, cardId: id };
   const moving = request.cmd === 'ask' && args.silent === true && args.legacyId !== undefined;
-  const card = board.card(id) || (request.cmd === 'ask' && typeof args.card !== 'string' ? await board.attachSession(id).catch(error => { if (moving) return null; throw error; }) : null);
+  const card = board.card(id) || (['ask', 'page-publish'].includes(request.cmd || '') && typeof args.card !== 'string' ? await board.attachSession(id).catch(error => { if (moving) return null; throw error; }) : null);
   if (!card && !moving) throw new Error('card not found');
   if (request.cmd === 'note') return { ok: true, card: await board.patch(id, { ...(args.work !== undefined ? { work: String(args.work) } : {}), ...(args.touches !== undefined ? { touches: String(args.touches).split(',').map(item => item.trim()).filter(Boolean) } : {}), ...(args.requestedBy !== undefined ? { requestedBy: String(args.requestedBy) } : {}) }) };
   if (request.cmd === 'done') return { ok: true, card: await board.deliver(id, args.reason, args.result) };
   if (request.cmd === 'link') return { ok: true, card: await board.addCardLink(id, args.title, args.url) };
   if (request.cmd === 'clear') return { ok: true, card: await board.patch(id, { need: null, needReason: '' }) };
   if (request.cmd === 'ask') { const question = await board.ask(id, String(args.text || ''), args.recommendation as string | undefined, args.context as string | undefined, args.page as string | undefined, args.label as string | undefined, { askedAt: args.askedAt as string | undefined, silent: args.silent === true, notifyId: args.notifyId, legacyId: args.legacyId }); return { ok: true, questionId: question.id }; }
+  if (request.cmd === 'page-publish') return { ok: true, ...await board.publishPage(id, args.file, args.title, args.key, args.question, args.recommendation, args.context) };
   throw new Error('unknown command');
 }
 export async function startAgentSocket(board: BoardService): Promise<NetServer> {

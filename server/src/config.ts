@@ -17,6 +17,7 @@ export interface Config {
   autoCloseIdleDays?: number; externalMaxAgeDays?: number;
   linkHosts?: string[]; fileRoots?: string[];
   pageCheck?: { pattern: string };
+  publicUrl?: string;
   erpWalk?: { keyFile?: string; keyName?: string; apiUrl?: string; registryFile?: string };
   hooks?: { pendingQuestions?: string; answerQuestion?: string; pickAccount?: string; externalAsks?: string; answerExternalAsk?: string; customerStatus?: string; wakeCustomer?: string; messageSession?: string; notifyQuestion?: string };
   timezone?: string;
@@ -54,6 +55,12 @@ export function validate(config: Config): Config {
   if (config.pageCheck !== undefined) {
     if (typeof config.pageCheck?.pattern !== 'string' || !config.pageCheck.pattern.trim()) throw new Error('Invalid pageCheck.pattern');
     try { new RegExp(config.pageCheck.pattern, 'i'); } catch { throw new Error('Invalid pageCheck.pattern'); }
+  }
+  if (config.publicUrl !== undefined) {
+    if (typeof config.publicUrl !== 'string') throw new Error('Invalid publicUrl');
+    let url: URL;
+    try { url = new URL(config.publicUrl); } catch { throw new Error('Invalid publicUrl'); }
+    if (url.protocol !== 'https:' || !url.hostname || url.username || url.password || url.pathname !== '/' || url.search || url.hash || config.publicUrl.endsWith('/')) throw new Error('Invalid publicUrl');
   }
   if (config.erpWalk !== undefined && (typeof config.erpWalk !== 'object' || config.erpWalk === null || Object.entries(config.erpWalk).some(([key, value]) => !['keyFile', 'keyName', 'apiUrl', 'registryFile'].includes(key) || typeof value !== 'string' || !value))) throw new Error('Invalid erpWalk config');
   const bound = new Set<string>();
