@@ -12,7 +12,7 @@ import { key, send, paste, guardedSend } from './tmux.js';
 import { linkedFile } from './links.js';
 import type { PushService } from './push.js';
 import { ConversationService } from './conversation.js';
-import { ConversationParity, sendGuard } from './conversation-parity.js';
+import { ConversationParity, automaticSend, sendGuard } from './conversation-parity.js';
 import { Uploads } from './uploads.js';
 
 const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' };
@@ -22,7 +22,7 @@ async function body(req: IncomingMessage, max = 64 * 1024): Promise<Buffer> {
   for await (const chunk of req) { length += chunk.length; if (length > max) throw new Error('body too large'); chunks.push(chunk); }
   return Buffer.concat(chunks);
 }
-function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /task gone/.test(message) ? 410 : /upload quota/.test(message) ? 507 : /body too large|file too large/.test(message) ? 413 : /not found|not running|not a note|cannot wake/.test(message) ? 404 : /exists|already answered|stale session|stale upload|incomplete upload|stale screen|screen blocked|stale cursor|session running|conversation unavailable|working|has open questions|different column|invalid column|invalid move|only the session decides it is working|cannot archive|cannot delete/.test(message) ? 409 : /hook unavailable|did not start|hook failed/.test(message) ? 502 : 400; }
+function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /task gone/.test(message) ? 410 : /upload quota/.test(message) ? 507 : /body too large|file too large/.test(message) ? 413 : /not found|not running|not a note|cannot wake/.test(message) ? 404 : /exists|already answered|stale session|stale upload|incomplete upload|stale screen|screen blocked|draft in composer|stale cursor|session running|conversation unavailable|working|has open questions|different column|invalid column|invalid move|only the session decides it is working|cannot archive|cannot delete/.test(message) ? 409 : /hook unavailable|did not start|hook failed/.test(message) ? 502 : 400; }
 function originAllowed(req: IncomingMessage, websocket = false, publicOrigin?: string) {
   try {
     if (!req.headers.origin) return !websocket && (!req.headers['sec-fetch-site'] || ['same-origin', 'none'].includes(String(req.headers['sec-fetch-site'])));
@@ -296,6 +296,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
             // a conversation client asks for a guard: nothing is typed while the pane shows a dialog (Enter would pick)
             const guard = sendGuard(board.config, pane.id, input, composed, board.conversationSource(id));
             if (guard) await guardedSend(board.config, pane.id, composed, guard);
+            else if (board.card(id)?.agent === 'claude') await automaticSend(board.config, pane.id, composed, board.conversationSource(id));
             else await send(board.config, pane.id, composed);
             if (input.uploadIds) for (const uploadId of input.uploadIds) pendingUploads.delete(uploadId);
           }
@@ -320,7 +321,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       catch { file = resolve(dist, 'index.html'); }
       try { const content = await readFile(file); res.writeHead(200, { 'Content-Type': mime[extname(file)] || 'application/octet-stream', 'Cache-Control': /[\\/]assets[\\/]/.test(file) ? 'public, max-age=31536000, immutable' : 'no-cache', 'X-Content-Type-Options': 'nosniff' }); res.end(req.method === 'HEAD' ? undefined : content); }
       catch { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(req.method === 'HEAD' ? undefined : 'Forja server running'); }
-    } catch (error) { if (!res.headersSent) { const reason = error instanceof Error ? error.message : ''; json(res, badRequest(error), { error: ['derived board', 'working', 'has open questions', 'different column', 'invalid column', 'invalid move', 'only the session decides it is working', 'cannot archive', 'cannot delete', 'stale session'].includes(reason) ? reason : 'request failed' }); } else res.end(); }
+    } catch (error) { if (!res.headersSent) { const reason = error instanceof Error ? error.message : ''; json(res, badRequest(error), { error: ['derived board', 'working', 'has open questions', 'different column', 'invalid column', 'invalid move', 'only the session decides it is working', 'cannot archive', 'cannot delete', 'stale session', 'draft in composer', 'screen blocked'].includes(reason) ? reason : 'request failed' }); } else res.end(); }
   });
   server.on('upgrade', async (req, socket, head) => {
     try {

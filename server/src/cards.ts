@@ -5,6 +5,7 @@ import type { Config, BoardConfig } from './config.js';
 import { detectAgents, processes } from './agents.js';
 import { openCodexTurn, ownedLaneActive, screenWork } from './work-active.js';
 import { exactSessionTarget, panes, paneText, send, tmux } from './tmux.js';
+import { automaticSend } from './conversation-parity.js';
 import type { Pane } from './tmux.js';
 import type { Card, Question, State, StoredCard, StoredQuestion, ThreadEntry } from './types.js';
 import type { ExternalAsk, CustomerStatus, InboxItem, HistoryEntry } from './types.js';
@@ -410,7 +411,7 @@ export class BoardService {
         const cardId = q.cardId || this.cardForSession(this.resolveSession(q.session));
         if (!notified.has(cardId)) {
           if (this.pane(cardId) && this.card(cardId)?.agentState !== 'gone') await this.messageToSession(cardId, text);
-          else if (this.livePanes.get(this.resolveSession(q.session))) await send(this.config, this.livePanes.get(this.resolveSession(q.session))!.id, text);
+          else if (this.livePanes.get(this.resolveSession(q.session))) await this.sendToUnboundPane(this.livePanes.get(this.resolveSession(q.session))!, text);
           else continue;
         }
         q.republishRequestedAt = this.clock().toISOString();
@@ -1064,7 +1065,7 @@ export class BoardService {
     if (!pane || !card.sessionId) return;
     const same = async () => (await panes(this.config)).find(item => item.session === card.id && item.sessionId === card.sessionId && item.sessionCreated === card.sessionCreated && item.pid === pane.pid);
     if (!await same()) throw new Error('stale session');
-    if (card.agentState !== 'gone') await send(this.config, pane.id, '/exit');
+    if (card.agentState !== 'gone') await this.sendMessageToPane(card.id, '/exit');
     const deadline = Date.now() + 10000;
     while (Date.now() < deadline) {
       const current = await same(); if (!current) return;
@@ -1136,7 +1137,7 @@ export class BoardService {
     for (const key of Object.keys(this.store.order)) this.store.order[key] = this.store.order[key].filter(item => item !== id);
     await this.store.save(); await this.refresh();
   }
-  async missingCard(id: string, text: unknown) { const card = this.card(id); if (!card) throw new Error('card not found'); if (typeof text !== 'string' || !text.trim()) throw new Error('text required'); const pane = this.pane(id); if (!pane) throw new Error('session not running'); await send(this.config, pane.id, `[owner, revisando tu entrega] ${text}`); await this.refresh(); return this.card(id)!; }
+  async missingCard(id: string, text: unknown) { const card = this.card(id); if (!card) throw new Error('card not found'); if (typeof text !== 'string' || !text.trim()) throw new Error('text required'); const pane = this.pane(id); if (!pane) throw new Error('session not running'); await this.sendMessageToPane(id, `[owner, revisando tu entrega] ${text}`); await this.refresh(); return this.card(id)!; }
   history(id: string) { const card = this.store.cards[id]; if (card?.kind !== 'routine') throw new Error('card not found'); return card.history || []; }
   async answerExternal(id: string, text: unknown) { await this.answerQuestion(id, text); }
   async dismissExternal(ids: unknown) { if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string')) throw new Error('invalid ids'); for (const id of ids) await this.closeQuestion(id, 'dismissed'); }
@@ -1332,7 +1333,7 @@ export class BoardService {
     const id = q.cardId || this.cardForSession(session);
     if (this.card(id)) { await this.messageToSession(id, line); return; }
     const pane = this.livePanes.get(session);
-    if (pane) { await send(this.config, pane.id, line); return; }
+    if (pane) { await this.sendToUnboundPane(pane, line); return; }
     if (this.config.hooks?.messageSession) { await runHook(this.config.hooks.messageSession, [session, line], 20000); return; }
     throw new Error('session not running');
   }
@@ -1354,10 +1355,19 @@ export class BoardService {
     const agentId = routine.agent ?? Object.keys(this.config.agents)[0];
     return createSession(this, { name: routine.session, task, agent: agentId, model: routine.model ?? this.config.agents[agentId].models[0], account: 'auto' }, `routine-${routine.id}`);
   }
+  private async sendToUnboundPane(pane: Pane, line: string) {
+    if (['sh', 'bash', 'zsh', 'fish', 'dash', 'ksh', 'nu', 'pwsh', 'powershell'].includes(pane.command)) await send(this.config, pane.id, line);
+    else await automaticSend(this.config, pane.id, line);
+  }
+  private async sendMessageToPane(id: string, line: string) {
+    const pane = this.pane(id)!;
+    if (this.card(id)?.agent === 'claude') await automaticSend(this.config, pane.id, line, this.conversationSource(id));
+    else await send(this.config, pane.id, line);
+  }
   private async messageToSession(id: string, line: string) {
     const card = this.card(id); if (!card) throw new Error('card not found');
     const route = this.messageRoute(card);
-    if (route === 'pane') { await send(this.config, this.pane(id)!.id, line); return; }
+    if (route === 'pane') { await this.sendMessageToPane(id, line); return; }
     if (route === 'hook') { await runHook(this.config.hooks!.messageSession!, [card.session || card.id, line], 20000); return; }
     if (route === 'routine') { await this.startRoutineSession(id.slice('routine-'.length), line); return; }
     throw new Error('session not running');

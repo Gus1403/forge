@@ -6,7 +6,7 @@ import type { BoardService } from './cards.js';
 import type { Config } from './config.js';
 import { conversationFiles, transcriptLaunchedUnits, type Launch } from './links.js';
 import { laneUnitEvidence } from './work-active.js';
-import { guardedKey, guardedKeys, paneScreen, paneStep, tmux, type PaneIo } from './tmux.js';
+import { guardedKey, guardedKeys, guardedSend, paneScreen, paneStep, tmux, type PaneIo } from './tmux.js';
 import { claudeRegistry, claudeRegistryStartedAt } from './agents.js';
 import { ClaudeNormalizer, normalizeClaude, normalizeCodex, claudeTaskNotice, clip, redact } from '../../shared/transcript.mjs';
 import { parseClaudeScreen, type ClaudeScreen, type PermissionMode } from './claude-screen.js';
@@ -61,14 +61,18 @@ async function readScreen(config: Config, pane: string, source?: { home: string;
  * what was pasted at the end of the input box. A dialog that opened meanwhile gets no key at all (any key would answer
  * it); a box that shows something else is cleared with the CLI's own Ctrl+U (delete to line start, then the newline)
  * when it was empty before the paste. Either way the Enter is not pressed. */
-async function confirmTyped(config: Config, pane: string, source: { home: string; pid?: number } | null | undefined, text: string, prior: string, kinds = SENDABLE) {
+async function confirmTyped(config: Config, pane: string, source: { home: string; pid?: number } | null | undefined, text: string, prior: string, kinds = SENDABLE, exact = false) {
   const squash = (value: string) => value.replace(/\s+/g, '');
-  const landed = (screen: ClaudeScreen) => !!screen.draft && (PASTE_TOKEN.test(screen.draft) || squash(screen.draft).endsWith(squash(text)));
+  const landed = (screen: ClaudeScreen) => !!screen.draft && (exact
+    ? squash(screen.draft) === squash(text) || /^\[(?:Pasted text #\d+(?: \+\d+ lines)?|Image #\d+|\.\.\.Truncated text #\d+ \+\d+ lines\.\.\.)\]$/.test(screen.draft)
+    : PASTE_TOKEN.test(screen.draft) || squash(screen.draft).endsWith(squash(text)));
   const deadline = Date.now() + PASTE_SHOW_MS;
   let screen = await readScreen(config, pane, source);
   while (kinds.includes(screen.screen.kind) && !landed(screen) && Date.now() < deadline) { await wait(50); screen = await readScreen(config, pane, source); }
   if (!kinds.includes(screen.screen.kind)) throw new Error('screen blocked');
   if (landed(screen)) return;
+  // A human may have started typing after the empty-box check. Never clear their text or submit the paste.
+  if (exact) throw new Error('draft in composer');
   if (prior === '') {
     for (let i = 0; i < 2 * (screen.draft || '').split('\n').length + 4 && screen.draft && kinds.includes(screen.screen.kind); i++) {
       await tmux(config, ['send-keys', '-t', pane, 'C-u']);
@@ -977,14 +981,36 @@ export class ConversationParity {
  * and again right before the Enter (confirmTyped). */
 export function sendGuard(config: Config, pane: string, input: Row, text: string, source?: { home: string; pid?: number } | null) {
   if (input.requireComposer !== true && typeof input.expectedScreenNonce !== 'string') return null;
-  let prior = '';
   return {
     before: async () => {
       const screen = await readScreen(config, pane, source);
       if (typeof input.expectedScreenNonce === 'string' && screen.screen.nonce !== input.expectedScreenNonce) throw new Error('stale screen');
       if (!SENDABLE.includes(screen.screen.kind)) throw new Error('screen blocked');
-      prior = screen.draft ?? '';
+      if (screen.draft) throw new Error('draft in composer');
     },
-    beforeEnter: () => confirmTyped(config, pane, source, text, prior),
+    beforeEnter: () => confirmTyped(config, pane, source, text, '', SENDABLE, true),
   };
+}
+
+/** Automatic delivery waits outside the pane queue, then verifies the empty composer inside its queued send. */
+export async function automaticSend(config: Config, pane: string, text: string, source?: { home: string; pid?: number } | null) {
+  const override = Number(process.env.FORJA_DRAFT_WAIT_MS);
+  const bound = Number.isFinite(override) && override > 0 ? override : 600_000;
+  const deadline = Date.now() + bound;
+  const check = async () => {
+    const screen = await readScreen(config, pane, source);
+    if (!SENDABLE.includes(screen.screen.kind)) return 'screen blocked';
+    if (screen.draft) return 'draft in composer';
+    return null;
+  };
+  let blocked = await check();
+  while (blocked && Date.now() < deadline) {
+    await wait(Math.min(2000, deadline - Date.now()));
+    blocked = await check();
+  }
+  if (blocked) throw new Error(blocked);
+  await guardedSend(config, pane, text, {
+    before: async () => { const reason = await check(); if (reason) throw new Error(reason); },
+    beforeEnter: () => confirmTyped(config, pane, source, text, '', SENDABLE, true),
+  });
 }
