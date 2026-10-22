@@ -15,6 +15,7 @@ import typescript from 'highlight.js/lib/languages/typescript';
 import xml from 'highlight.js/lib/languages/xml';
 import yaml from 'highlight.js/lib/languages/yaml';
 import { m } from '../messages';
+import { boardRoute } from '../links';
 
 hljs.registerLanguage('bash', bash);
 hljs.registerLanguage('css', css);
@@ -64,6 +65,9 @@ md.use({
     },
     link({ href, tokens }) {
       const inner = this.parser.parseInline(tokens);
+      // a board page (links/boardRoute): `/#/pagina/<id>` in this tab, `/pages/<id>` in a new one
+      const route = boardRoute(href);
+      if (route) return route.newTab ? `<a href="${esc(route.href)}" target="_blank" rel="noreferrer">${inner}</a>` : `<a href="${esc(route.href)}">${inner}</a>`;
       const h = safeHref(href);
       return h ? `<a href="${esc(h)}" target="_blank" rel="noreferrer">${inner}</a>` : inner;
     },

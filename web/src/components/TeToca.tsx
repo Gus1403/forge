@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowUp, Check, ChevronDown, ExternalLink, FileText, FileX2, Maximize2, Minimize2, Square, X } from 'lucide-react';
 import { api, ApiError, linkHref } from '../api';
+import { linkAttrs } from '../links';
 import { writeClipboard } from '../clipboard';
 import { cx, framable, pageName, relative, whyText } from '../format';
 import { m } from '../messages';
@@ -258,7 +259,7 @@ export function TeToca({ subject: s, acts, touch, phone, inCard, extra, noSay, o
           {(showVisto || open_ || (!inCard && s.why === 'closed' && s.canWake) || extra) && (
             <div className="acts">
               {open_ && (
-                <a className="btn sm p" href={open_} target="_blank" rel="noreferrer">
+                <a className="btn sm p" {...linkAttrs(open_)}>
                   {s.why === 'done' ? m.viewResult : m.openDelivery}
                   <ExternalLink size={13} />
                 </a>

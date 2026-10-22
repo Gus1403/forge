@@ -3,6 +3,7 @@
 import { createEngine, type Engine, type Result } from '../../mock/engine.mjs';
 import type { Card, GiveOption, KeyName, Options, State } from '../types';
 import type { ConversationHandlers } from '../api';
+import { boardRoute, type Link } from '../links';
 import type { ControlOp, ControlResult, ConversationPage, ConversationStatus, Expanded, TaskChunk, TasksPayload } from '../chat/types';
 
 export class ApiError extends Error {
@@ -15,10 +16,12 @@ export function setUnauthorizedHandler(_fn: () => void) {}
 export function sessionIdFor(_cardId: string): string | undefined {
   return undefined;
 }
-/** A link a session made: https as it is; local files do not exist in the maqueta. */
-export function linkHref(_cardId: string, url: string): string | null {
+/** A link a session made: a board page route as such, https as it is; local files do not exist in the maqueta. */
+export function linkHref(_cardId: string, url: string): Link | null {
+  const route = boardRoute(url);
+  if (route) return route.newTab ? null : route;
   try {
-    return ['http:', 'https:'].includes(new URL(url).protocol) ? url : null;
+    return ['http:', 'https:'].includes(new URL(url).protocol) ? { href: url, newTab: true } : null;
   } catch {
     return null;
   }
