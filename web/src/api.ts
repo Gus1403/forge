@@ -85,6 +85,115 @@ async function request<T>(method: string, path: string, body?: unknown, raw?: { 
 const card = (id: string) => `/api/cards/${encodeURIComponent(id)}`;
 // the colon in "x:<id>" stays literal: the server matches the raw path against /api/inbox/x:<id>/…
 
+// ---------- uploads ----------
+
+export const UPLOAD_MAX = 2 * 1024 ** 3;
+const UPLOAD_PARALLEL = 4;
+const UPLOAD_TRIES = 4;
+export interface UploadOptions { composeOnly?: boolean; onProgress?: (sent: number, total: number) => void; signal?: AbortSignal }
+export interface UploadResult { path: string; uploadId: string; composed: boolean }
+const aborted = () => new DOMException('Aborted', 'AbortError');
+/** One chunk through XMLHttpRequest, the one browser API that reports how much of a request body went out. */
+function putChunk(path: string, cardId: string, blob: Blob, onSent: (bytes: number) => void, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(aborted());
+    const xhr = new XMLHttpRequest();
+    const abort = () => xhr.abort();
+    signal.addEventListener('abort', abort, { once: true });
+    const done = () => signal.removeEventListener('abort', abort);
+    xhr.open('PUT', path);
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    const sessionId = sessionIdFor(cardId);
+    if (sessionId) xhr.setRequestHeader('X-Forja-Session-Id', sessionId);
+    xhr.upload.onprogress = (e) => onSent(e.loaded);
+    xhr.onload = () => {
+      done();
+      if (xhr.status >= 200 && xhr.status < 300) { failures = 0; return resolve(); }
+      if (xhr.status === 401) onUnauthorized();
+      let reason = '';
+      try { reason = String(JSON.parse(xhr.responseText)?.error ?? ''); } catch { /* no JSON */ }
+      reject(new ApiError(xhr.status, reason));
+    };
+    xhr.onerror = () => { done(); void probeSession(); reject(new ApiError(0, 'network')); };
+    xhr.onabort = () => { done(); reject(aborted()); };
+    xhr.send(blob);
+  });
+}
+// a cut connection, a server restart or a busy proxy may pass; a refusal (gone, changed session, too big) will not
+const retryable = (err: unknown) => err instanceof ApiError && (err.status === 0 || err.status === 408 || err.status === 429 || (err.status >= 500 && err.status !== 507));
+const pause = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
+  const timer = setTimeout(resolve, ms);
+  signal.addEventListener('abort', () => { clearTimeout(timer); reject(aborted()); }, { once: true });
+});
+/** Announces the file, sends its chunks a few at a time (each retried a few times), then finishes it. A failure or a
+ * cancel drops what the server kept. */
+async function uploadFile(cardId: string, file: File, { composeOnly = false, onProgress, signal }: UploadOptions): Promise<UploadResult> {
+  if (file.size > UPLOAD_MAX) throw new ApiError(413, 'file too large');
+  const own = new AbortController();
+  const cancel = () => own.abort();
+  if (signal?.aborted) throw aborted();
+  signal?.addEventListener('abort', cancel, { once: true });
+  const route = `${card(cardId)}/uploads`;
+  let uploadId = '';
+  let reported = 0;
+  let trailing: ReturnType<typeof setTimeout> | undefined;
+  let finished = false;
+  try {
+    const started = await request<{ uploadId: string; chunkSize: number }>('POST', route, { name: file.name || 'archivo', size: file.size, composeOnly }, undefined, own.signal);
+    uploadId = started.uploadId;
+    const count = Math.ceil(file.size / started.chunkSize);
+    const sent = new Array<number>(count).fill(0);
+    // at most five times a second (the bar redraws its whole view), the last change always shown, and at once when a
+    // chunk is done
+    const emit = () => {
+      trailing = undefined;
+      reported = performance.now();
+      onProgress?.(sent.reduce((a, b) => a + b, 0), file.size);
+    };
+    const report = (now = false) => {
+      if (finished) return;
+      const wait = 200 - (performance.now() - reported);
+      if (now || wait <= 0) {
+        clearTimeout(trailing);
+        emit();
+      } else trailing ??= setTimeout(emit, wait);
+    };
+    report(true);
+    let next = 0;
+    const worker = async () => {
+      while (next < count) {
+        const index = next++;
+        const offset = index * started.chunkSize;
+        const blob = file.slice(offset, offset + started.chunkSize);
+        for (let attempt = 1; ; attempt++) {
+          try {
+            await putChunk(`${route}/${encodeURIComponent(uploadId)}?offset=${offset}`, cardId, blob, (bytes) => { sent[index] = bytes; report(); }, own.signal);
+            sent[index] = blob.size;
+            report(true);
+            break;
+          } catch (err) {
+            sent[index] = 0;
+            report(true);
+            if (own.signal.aborted || attempt >= UPLOAD_TRIES || !retryable(err)) throw err;
+            await pause(500 * 2 ** (attempt - 1), own.signal);
+          }
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(UPLOAD_PARALLEL, count) }, worker));
+    return await request<UploadResult>('POST', `${route}/${encodeURIComponent(uploadId)}/finish`, {}, undefined, own.signal);
+  } catch (err) {
+    const wasCancelled = own.signal.aborted;
+    own.abort();
+    if (uploadId) void request('DELETE', `${route}/${encodeURIComponent(uploadId)}`).catch(() => {});
+    throw wasCancelled && signal?.aborted ? aborted() : err;
+  } finally {
+    finished = true;
+    clearTimeout(trailing);
+    signal?.removeEventListener('abort', cancel);
+  }
+}
+
 /** A link a session made: an https URL as it is, an absolute path through the card's file endpoint. */
 export function linkHref(cardId: string, url: string): string | null {
   if (url.startsWith('/')) return `${card(cardId)}/file?path=${encodeURIComponent(url)}`;
@@ -126,12 +235,9 @@ export const api = {
   wake: (id: string) => request<Card>('POST', `${card(id)}/wake`, {}),
   /** The last screen the board saw for the session, kept after it closed. */
   screen: (id: string) => request<{ text: string; at: string | null }>('GET', `${card(id)}/screen`),
-  /** Saves the file next to the session and types its path into the pane (no Enter). */
-  upload: (id: string, file: File) =>
-    request<{ path: string }>('POST', `${card(id)}/upload`, undefined, { blob: file, headers: { 'X-Filename': encodeURIComponent(file.name || 'archivo') } }),
-  /** Iteration 9: saves the file without typing anything; its `uploadId` goes with the text in one guarded `/send`. */
-  uploadOnly: (id: string, file: File) =>
-    request<{ path: string; uploadId: string; composed: false }>('POST', `${card(id)}/upload`, undefined, { blob: file, headers: { 'X-Filename': encodeURIComponent(file.name || 'archivo'), 'X-Compose-Only': '1' } }),
+  /** Saves the file next to the session (in chunks, docs/ref-api.md §6) and types its path into the pane (no Enter), or
+   * with `composeOnly` types nothing: its `uploadId` goes with the text in one guarded `/send`. */
+  upload: (id: string, file: File, options: UploadOptions = {}) => uploadFile(id, file, options),
   /** Iteration 8: writes to the session without closing any question; the card shows "Pensando…" until it answers. */
   message: (id: string, text: string) => request<unknown>('POST', `${card(id)}/message`, { text }),
   /** "Ya no aplica": closes a question without sending anything to the session. */

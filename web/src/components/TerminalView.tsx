@@ -69,6 +69,8 @@ interface Props {
   onHintOk?: () => void;
   /** Files dropped, pasted or picked for the terminal (docs/ref-api.md, "Iteration 6", upload). */
   onFiles?: (files: File[]) => void;
+  /** Shown over the terminal's foot: a file on its way (UploadBar). */
+  overlay?: React.ReactNode;
   /** Short notices from the terminal ("Copiado"). */
   toast?: (text: string) => void;
 }
@@ -100,7 +102,7 @@ function decodeBase64Utf8(b64: string): string | null {
  * server answers with another size, another screen sizes the window: that size is shown as it is
  * (never under 10 px, the box scrolls sideways) with a bar that offers to take the window back.
  */
-export function TerminalView({ cardId, title, touch, fitHeight, fit: fitMode, fontSize, claimRef, hint, onHintOk, onFiles, toast }: Props) {
+export function TerminalView({ cardId, title, touch, fitHeight, fit: fitMode, fontSize, claimRef, hint, onHintOk, onFiles, overlay, toast }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -600,6 +602,7 @@ export function TerminalView({ cardId, title, touch, fitHeight, fit: fitMode, fo
           {m.dropHere}
         </div>
       )}
+      {overlay}
     </div>
   );
 }

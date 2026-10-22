@@ -327,6 +327,15 @@ a.tag:hover { color: var(--tx); }
 .touch .term .xterm { pointer-events: none; }
 .tpill { position: absolute; top: 10px; right: 10px; background: rgba(255, 255, 255, .14); color: #fff; backdrop-filter: blur(6px); border-radius: 12px; font-size: 12px; padding: 3px 10px; }
 .tpill.end { background: #fff; color: #0f172a; }
+/* a file on its way to the session (components/UploadBar.tsx): over the terminal's foot, above the composer */
+.upbar { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 2px 2px 2px 14px; border-radius: 12px; background: var(--sf); border: 1px solid var(--bd); box-shadow: 0 4px 16px rgba(15, 23, 42, .12); font-size: 13px; color: var(--tx2); }
+.upn { flex: 0 1 auto; max-width: 40%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--tx); }
+.upt { flex: 1; min-width: 48px; height: 4px; border-radius: 2px; background: var(--bg3); overflow: hidden; }
+.upt i { display: block; height: 100%; border-radius: 2px; background: var(--pri); transition: width .2s ease-out; }
+.upp { flex: none; min-width: 36px; text-align: right; font-variant-numeric: tabular-nums; }
+.upx { flex: none; width: 40px; height: 40px; display: grid; place-items: center; border: 0; border-radius: 10px; background: none; color: var(--tx2); cursor: pointer; }
+.upx:hover { background: var(--bg3); color: var(--tx); }
+.termbox > .upbar { position: absolute; left: 12px; right: 12px; bottom: 12px; z-index: 3; }
 
 .keys { display: flex; gap: 6px; padding: 8px 14px 0; overflow-x: auto; flex: none; scrollbar-width: none; }
 .keys button { flex: 1 0 auto; height: 36px; min-width: 44px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--bd2); background: var(--bg2); font-family: "Geist Mono", ui-monospace, monospace; font-size: 12px; position: relative; }

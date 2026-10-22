@@ -3,6 +3,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink, FileCo
 import { api, ApiError, linkHref } from '../api';
 import { absolute, agentLine, cardName, cx, dayLabel, dueLocal, humanTitle, modelTag, relative, signalOf, whyText, type Signal } from '../format';
 import { m } from '../messages';
+import { UploadBar, uploadError, type UploadProgress } from './UploadBar';
 import { go, href, stored, useNow } from '../store';
 import type { AgentOption, Board, Card, CardLink, InboxItem, KeyName, State } from '../types';
 import { Ago } from './Ago';
@@ -84,6 +85,10 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
   const nav = useCardNav(cardId, inbox, backHref, toast);
   // the model the Conversación's chip shows (the next turn's): the header badge and the details show the same one
   const [chatModel, setChatModel] = useState<string | null>(null);
+  // the file on its way to the session, and how to stop it (see `upload`)
+  const [uploading, setUploading] = useState<UploadProgress | null>(null);
+  const uploadStop = useRef(new AbortController());
+  const uploadChain = useRef(Promise.resolve());
 
   if (!c) {
     return (
@@ -123,25 +128,36 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
     setFit(!fit);
     if (fit) setHintOff(true);
   };
-  // A file dropped or pasted on the terminal: saved next to the session, its path typed in the pane.
-  const upload = async (files: File[]) => {
-    for (const file of files) {
-      toast(m.uploading(file.name || 'archivo'));
+  // A file dropped or pasted on the terminal: saved next to the session, its path typed in the pane. Files go one after
+  // another; the bar over the terminal's foot shows the one going, and cancelling stops it and those waiting.
+  const upload = (files: File[]) => {
+    const stop = uploadStop.current;
+    uploadChain.current = uploadChain.current.then(async () => {
       try {
-        await api.upload(c.id, file);
-        toast(m.uploaded);
-        claimRef.current?.();
+        for (const file of files) {
+          if (stop.signal.aborted) return;
+          const name = file.name || 'archivo';
+          setUploading({ name, sent: 0, total: file.size });
+          await api.upload(c.id, file, { signal: stop.signal, onProgress: (sent, total) => setUploading({ name, sent, total }) });
+          toast(m.uploaded);
+          claimRef.current?.();
+        }
       } catch (err) {
+        if (stop.signal.aborted) return;
         const status = err instanceof ApiError ? err.status : 0;
-        if (status === 401) return;
-        toast(status === 413 ? m.uploadTooBig : status === 409 ? m.uploadGone : m.uploadFailed);
-        return;
+        if (status !== 401) toast(uploadError(status));
+      } finally {
+        setUploading(null);
       }
-    }
+    });
+  };
+  const cancelUpload = () => {
+    uploadStop.current.abort();
+    uploadStop.current = new AbortController();
   };
 
   const terminal = () => (
-    <TerminalView key={`${c.sessionId ?? ''}:${fit ? 1 : 0}`} cardId={c.id} title={c.title} touch={touch} fitHeight={!phone} fit={fit} fontSize={phone ? 13 : 14} claimRef={claimRef} hint={hint} onHintOk={() => setHintOff(true)} onFiles={(files) => void upload(files)} toast={toast} />
+    <TerminalView key={`${c.sessionId ?? ''}:${fit ? 1 : 0}`} cardId={c.id} title={c.title} touch={touch} fitHeight={!phone} fit={fit} fontSize={phone ? 13 : 14} claimRef={claimRef} hint={hint} onHintOk={() => setHintOff(true)} onFiles={upload} overlay={uploading && <UploadBar progress={uploading} onCancel={cancelUpload} />} toast={toast} />
   );
 
   const resultUrl = c.resultUrl ? linkHref(c.id, c.resultUrl) : null;

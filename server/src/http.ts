@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { readFile, stat, mkdir, writeFile, readdir, lstat, rm, unlink, realpath } from 'node:fs/promises';
+import { readFile, stat, unlink, realpath } from 'node:fs/promises';
 import { resolve, extname, dirname, join } from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import type { JWTVerifyGetKey } from 'jose';
 import type { BoardService } from './cards.js';
@@ -13,6 +13,7 @@ import { linkedFile } from './links.js';
 import type { PushService } from './push.js';
 import { ConversationService } from './conversation.js';
 import { ConversationParity, sendGuard } from './conversation-parity.js';
+import { Uploads } from './uploads.js';
 
 const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' };
 function json(res: ServerResponse, status: number, value: unknown) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); }
@@ -21,7 +22,7 @@ async function body(req: IncomingMessage, max = 64 * 1024): Promise<Buffer> {
   for await (const chunk of req) { length += chunk.length; if (length > max) throw new Error('body too large'); chunks.push(chunk); }
   return Buffer.concat(chunks);
 }
-function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /task gone/.test(message) ? 410 : /upload quota/.test(message) ? 507 : /body too large/.test(message) ? 413 : /not found|not running|not a note|cannot wake/.test(message) ? 404 : /exists|already answered|stale session|stale upload|stale screen|screen blocked|stale cursor|session running|conversation unavailable|working|has open questions|different column|invalid column|invalid move|only the session decides it is working|cannot archive|cannot delete/.test(message) ? 409 : /hook unavailable|did not start|hook failed/.test(message) ? 502 : 400; }
+function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /task gone/.test(message) ? 410 : /upload quota/.test(message) ? 507 : /body too large|file too large/.test(message) ? 413 : /not found|not running|not a note|cannot wake/.test(message) ? 404 : /exists|already answered|stale session|stale upload|incomplete upload|stale screen|screen blocked|stale cursor|session running|conversation unavailable|working|has open questions|different column|invalid column|invalid move|only the session decides it is working|cannot archive|cannot delete/.test(message) ? 409 : /hook unavailable|did not start|hook failed/.test(message) ? 502 : 400; }
 function originAllowed(req: IncomingMessage, websocket = false, publicOrigin?: string) {
   try {
     if (!req.headers.origin) return !websocket && (!req.headers['sec-fetch-site'] || ['same-origin', 'none'].includes(String(req.headers['sec-fetch-site'])));
@@ -34,7 +35,7 @@ function originAllowed(req: IncomingMessage, websocket = false, publicOrigin?: s
 const csp = "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const pageCsp = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads; default-src 'self' 'unsafe-inline' data: blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; frame-ancestors 'self'";
 function securityHeaders(res: ServerResponse) { res.setHeader('Content-Security-Policy', csp); res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('Referrer-Policy', 'no-referrer'); res.setHeader('X-Content-Type-Options', 'nosniff'); }
-function validType(req: IncomingMessage, path: string) { const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase(); return path.endsWith('/upload') ? true : type === 'application/json'; }
+function validType(req: IncomingMessage, path: string) { const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase(); return req.method === 'PUT' && /^\/api\/cards\/[^/]+\/uploads\/[^/]+$/.test(path) ? type === 'application/octet-stream' : type === 'application/json'; }
 function sessionMatches(board: BoardService, id: string, given: unknown) { const current = board.card(id); const pane = board.pane(id); if (current?.session && typeof given === 'string' && (given !== current.sessionId || (pane && given !== pane.sessionId))) throw new Error('stale session'); }
 function destructiveMatches(board: BoardService, id: string, input: Record<string, unknown>) {
   const card = board.card(id);
@@ -58,24 +59,6 @@ export function expiryTimer(exp: number, close: () => void) {
   return handle;
 }
 function sendUpgradeError(socket: import('node:stream').Duplex, status: number) { socket.end(`HTTP/1.1 ${status} ${status === 401 ? 'Unauthorized' : 'Forbidden'}\r\nContent-Type: application/json\r\nContent-Security-Policy: ${csp}\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n${JSON.stringify({ error: status === 401 ? 'unauthorized' : 'forbidden' })}`); }
-const UPLOAD_QUOTA = 2 * 1024 * 1024 * 1024;
-async function uploadUsage(root: string): Promise<number> {
-  let total = 0;
-  for (const entry of await readdir(root, { withFileTypes: true }).catch(() => [])) {
-    const path = join(root, entry.name);
-    if (entry.isDirectory()) total += await uploadUsage(path);
-    else total += (await lstat(path)).size;
-  }
-  return total;
-}
-async function expireUploads(root: string, now: Date) {
-  const cutoff = new Date(now); cutoff.setUTCHours(0, 0, 0, 0); cutoff.setUTCDate(cutoff.getUTCDate() - 14);
-  for (const entry of await readdir(root, { withFileTypes: true }).catch(() => [])) {
-    if (!entry.isDirectory() || !/^\d{8}$/.test(entry.name)) continue;
-    const date = Date.parse(`${entry.name.slice(0, 4)}-${entry.name.slice(4, 6)}-${entry.name.slice(6)}T00:00:00Z`);
-    if (Number.isFinite(date) && date < cutoff.getTime()) await rm(join(root, entry.name), { recursive: true, force: true });
-  }
-}
 export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, push?: PushService) {
   const auth = new Auth(board.config, keySource);
   const conversation = new ConversationService(board);
@@ -84,8 +67,8 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
   const clients = new Map<ServerResponse, { stable: string; timer?: { timer?: NodeJS.Timeout }; only?: boolean; cleanup?: () => void }>();
   let opening = 0;
   const terminals = new Map<import('ws').WebSocket, string>();
-  let lastUploadCleanup = -Infinity;
-  let uploadQueue = Promise.resolve();
+  const uploadsRoot = () => join(dirname(board.store.path), 'uploads');
+  const uploads = new Uploads(uploadsRoot, () => board.now());
   const pendingUploads = new Map<string, { cardId: string; sessionId: string; path: string; at: number; composed: boolean }>();
   const server = createServer(async (req, res) => {
     const start = Date.now(); let path = '/'; let emailHash = '-';
@@ -218,7 +201,36 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         else await board.dismissExternal([id]);
         json(res, 200, { ok: true }); return;
       }
-      const match = path.match(/^\/api\/cards\/([^/]+)(?:\/(send|key|answer|message|close|end|move|order|reopen|missing|history|file|upload|seen|wake|screen|give|give-options|conversation))?$/);
+      const chunked = path.match(/^\/api\/cards\/([^/]+)\/uploads(?:\/([\w-]+)(\/finish)?)?$/);
+      if (chunked) {
+        // A file for the session (docs/ref-api.md §6): announced, sent in chunks, then finished, which types its path
+        // into the pane or keeps its id for the composer's /send, exactly like a one-request upload did.
+        const id = decodeURIComponent(chunked[1]);
+        const uploadId = chunked[2];
+        if (!board.card(id)) await board.refresh();
+        if (!board.card(id)) { json(res, 404, { error: 'card not found' }); return; }
+        sessionMatches(board, id, req.headers['x-forja-session-id']);
+        if (req.method === 'POST' && !uploadId) {
+          const pane = board.pane(id); if (!pane) throw new Error('session not running');
+          const input = JSON.parse((await body(req)).toString());
+          const day = board.now().toISOString().slice(0, 10).replace(/-/g, '');
+          json(res, 201, await uploads.start({ cardId: id, sessionId: pane.sessionId, name: input?.name, size: input?.size, composeOnly: input?.composeOnly }, day)); return;
+        }
+        if (req.method === 'PUT' && uploadId && !chunked[3]) { await uploads.write(uploadId, id, new URL(req.url || '/', 'http://localhost').searchParams.get('offset'), req); json(res, 200, { ok: true }); return; }
+        if (req.method === 'DELETE' && uploadId && !chunked[3]) { await uploads.cancel(uploadId, id); res.writeHead(204); res.end(); return; }
+        if (req.method === 'POST' && uploadId && chunked[3]) {
+          const pane = board.pane(id); if (!pane) throw new Error('session not running');
+          const day = board.now().toISOString().slice(0, 10).replace(/-/g, '');
+          const { file, composeOnly } = await uploads.finish(uploadId, id, pane.sessionId, join(uploadsRoot(), day));
+          pendingUploads.set(uploadId, { cardId: id, sessionId: pane.sessionId, path: file, at: Date.now(), composed: !composeOnly });
+          for (const [key, item] of pendingUploads) if (Date.now() - item.at > 3600000) pendingUploads.delete(key);
+          if (!composeOnly) try { await paste(board.config, pane.id, `${file} `); }
+          catch (error) { pendingUploads.delete(uploadId); await unlink(file).catch(() => {}); throw error; }
+          json(res, 200, { path: file, uploadId, composed: !composeOnly }); return;
+        }
+        json(res, 404, { error: 'not found' }); return;
+      }
+      const match = path.match(/^\/api\/cards\/([^/]+)(?:\/(send|key|answer|message|close|end|move|order|reopen|missing|history|file|seen|wake|screen|give|give-options|conversation))?$/);
       if (match) {
         const id = decodeURIComponent(match[1]);
         if (identity.owner.startsWith('service:') && (req.method === 'DELETE' && !match[2] || req.method === 'POST' && ['order', 'move', 'end', 'close', 'reopen'].includes(match[2] || ''))) { json(res, 403, { error: 'forbidden' }); return; }
@@ -239,37 +251,6 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           if (!target) { json(res, 404, { error: 'not found' }); return; }
           if (target.type.startsWith('text/html')) res.setHeader('Content-Security-Policy', 'sandbox allow-scripts');
           res.setHeader('Content-Type', target.type); res.setHeader('Cache-Control', 'no-store'); res.end(target.body); return;
-        }
-        if (req.method === 'POST' && match[2] === 'upload') {
-          const pane = board.pane(id); if (!pane) throw new Error('session not running');
-          const rawName = req.headers['x-filename'];
-          if (typeof rawName !== 'string') throw new Error('filename required');
-          let name: string; try { name = decodeURIComponent(rawName); } catch { throw new Error('invalid filename'); }
-          name = name.split(/[\\/]/).at(-1)!.replace(/[^\p{L}\p{N}._-]/gu, '-').replace(/^\.+/, '').slice(0, 120);
-          if (!name) throw new Error('invalid filename');
-          const data = await body(req, 25 * 1024 * 1024);
-          const day = board.now().toISOString().slice(0, 10).replace(/-/g, '');
-          const uploads = join(dirname(board.store.path), 'uploads');
-          const directory = join(uploads, day);
-          const file = join(directory, `${randomUUID()}-${name}`);
-          if (/[\u0000-\u001f\u007f-\u009f]/u.test(file)) throw new Error('invalid upload path');
-          const previous = uploadQueue;
-          let release!: () => void;
-          uploadQueue = new Promise<void>(resolve => { release = resolve; });
-          await previous;
-          try {
-            if (Date.now() - lastUploadCleanup >= 3600000) { await expireUploads(uploads, board.now()); lastUploadCleanup = Date.now(); }
-            if (await uploadUsage(uploads) + data.length > UPLOAD_QUOTA) throw new Error('upload quota exceeded');
-            await mkdir(directory, { recursive: true });
-            await writeFile(file, data, { mode: 0o600, flag: 'wx' });
-          } finally { release(); }
-          const composeOnly = req.headers['x-compose-only'] === '1';
-          const uploadId = randomUUID();
-          pendingUploads.set(uploadId, { cardId: id, sessionId: pane.sessionId, path: file, at: Date.now(), composed: !composeOnly });
-          for (const [key, item] of pendingUploads) if (Date.now() - item.at > 3600000) pendingUploads.delete(key);
-          if (!composeOnly) try { await paste(board.config, pane.id, `${file} `); }
-          catch (error) { pendingUploads.delete(uploadId); await unlink(file).catch(() => {}); throw error; }
-          json(res, 200, { path: file, uploadId, composed: !composeOnly }); return;
         }
         if (req.method === 'PATCH' && !match[2]) {
           const input = JSON.parse((await body(req)).toString());

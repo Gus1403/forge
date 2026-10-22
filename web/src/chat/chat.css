@@ -232,6 +232,7 @@
 .cblock { max-width: 780px; margin: 0 auto 8px; display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 6px 8px 6px 14px; border-radius: 12px; background: var(--bg3); color: var(--tx2); font-size: 13.5px; line-height: 1.4; }
 .cblock span { flex: 1; min-width: 0; }
 .cblock .btn { flex: none; min-height: 40px; }
+.cc > .upbar { max-width: 780px; margin: 0 auto 8px; box-shadow: none; }
 .csr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .ccth { display: flex; gap: 8px; flex-wrap: wrap; padding: 12px 14px 0; }
 .ccth .th { position: relative; }

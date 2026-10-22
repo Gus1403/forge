@@ -8,6 +8,7 @@ import { cx, modelName } from '../format';
 import { m } from '../messages';
 import type { Card } from '../types';
 import { pastedName } from '../paste';
+import { UploadBar, type UploadProgress } from '../components/UploadBar';
 import { supported, unsupported, type Feed } from './feed';
 import { CLAUDE_MODELS, EFFORTS, PromptCard, SlashMenu, StatusStrip, TaskDrawer, TasksPanel, useExpand, WorkingLine } from './Controls';
 import { ChildDrawer } from './Child';
@@ -545,7 +546,7 @@ function typesText(e: KeyboardEvent): boolean {
   return [...e.key].length === 1 || e.key === 'Dead';
 }
 
-function Composer({ cardId, name, files, setFiles, disabled, blocked, onTerminal, queue, working, onSend, onPicker, restore, active, touch }: { cardId: string; active: boolean; touch: boolean; name: string; files: Attachment[]; setFiles: (fn: (f: Attachment[]) => Attachment[]) => void; disabled: boolean; blocked: string | null; onTerminal: () => void; queue: boolean; working?: React.ReactNode; onSend: (text: string) => boolean; onPicker: () => void; restore: { text: string; seq: number } | null }) {
+function Composer({ cardId, name, files, setFiles, disabled, blocked, onTerminal, queue, working, onSend, onPicker, restore, active, touch, uploading, onCancelUpload }: { cardId: string; active: boolean; touch: boolean; uploading: UploadProgress | null; onCancelUpload: () => void; name: string; files: Attachment[]; setFiles: (fn: (f: Attachment[]) => Attachment[]) => void; disabled: boolean; blocked: string | null; onTerminal: () => void; queue: boolean; working?: React.ReactNode; onSend: (text: string) => boolean; onPicker: () => void; restore: { text: string; seq: number } | null }) {
   const [text, setText] = useState(() => draft.get(cardId));
   useEffect(() => draft.set(cardId, text), [cardId, text]);
   // a send that failed gives its text back (ahead of anything typed since)
@@ -628,6 +629,7 @@ function Composer({ cardId, name, files, setFiles, disabled, blocked, onTerminal
   };
   return (
     <div className="cc">
+      {uploading && <UploadBar progress={uploading} onCancel={onCancelUpload} />}
       {blocked && (
         <div className="cblock" role="note">
           <span>{blocked}</span>
@@ -973,6 +975,12 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
   const dialogRef = useRef(dialog);
   dialogRef.current = dialog;
   const [restore, setRestore] = useState<{ text: string; seq: number } | null>(null);
+  // the file on its way (each send's files go one after another), and how to stop every send still uploading
+  const [uploading, setUploading] = useState<UploadProgress | null>(null);
+  const uploadStops = useRef(new Set<AbortController>());
+  const cancelUploads = () => {
+    for (const stop of uploadStops.current) stop.abort();
+  };
   const modelChoices = card.agent === 'claude' || !card.agent ? [...CLAUDE_MODELS] : models;
   const [stripMenu, setStripMenu] = useState<'model' | 'mode' | null>(null);
   /** Files first (each saved next to the session), then their paths, the text and Enter in one guarded send. */
@@ -995,12 +1003,24 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
     const queued = working;
     const command = slashOf(text);
     setPending((p) => [...p, { key, text, files: sending.map((a) => ({ name: a.file.name, url: a.url })), state: 'sending', users: userCount }]);
+    // the files go with a bar over the composer; cancelling gives the text and the files back, like a refused send
+    const stop = new AbortController();
+    uploadStops.current.add(stop);
     void (async () => {
       try {
         // the files are saved without typing anything; their paths, the text and Enter go in one guarded step that the
         // server refuses while the pane shows a dialog
         const ids: string[] = [];
-        for (const a of sending) ids.push((await api.uploadOnly(card.id, a.file)).uploadId);
+        try {
+          for (const a of sending) {
+            const name = a.file.name || 'archivo';
+            setUploading({ name, sent: 0, total: a.file.size });
+            ids.push((await api.upload(card.id, a.file, { composeOnly: true, signal: stop.signal, onProgress: (sent, total) => setUploading({ name, sent, total }) })).uploadId);
+          }
+        } finally {
+          uploadStops.current.delete(stop);
+          if (sending.length) setUploading(null);
+        }
         await api.compose(card.id, text, ids);
         // a command that answers in a terminal dialog leaves no transcript message: it shows where it answers
         if (command?.pane) {
@@ -1016,8 +1036,8 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
         // the composer, ahead of anything written since, so the message can be sent again
         setFiles((f) => [...sending, ...f]);
         setRestore({ text, seq: Date.now() });
-        if (status === 401) return;
-        toast(status === 413 ? m.uploadTooBig : status === 409 ? (dialogRef.current ? t.blockedMenu : t.sendRefused) : t.sendFailed);
+        if (status === 401 || stop.signal.aborted) return;
+        toast(status === 413 ? m.uploadTooBig : status === 507 ? m.uploadNoSpace : status === 409 ? (dialogRef.current ? t.blockedMenu : t.sendRefused) : t.sendFailed);
       }
     })();
     return true;
@@ -1282,7 +1302,7 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
       <div className="csr-only" role="status" aria-live="assertive">
         {screen === 'permission' ? t.permTitle : screen === 'planApproval' ? t.planTitle : screen === 'question' ? t.blockedQuestion : screen === 'menu' ? t.menuTitle : ''}
       </div>
-      <Composer cardId={card.id} name={name} files={files} setFiles={setFiles} disabled={!card.session} blocked={dialog ? (screen === 'question' || screen === 'permission' ? t.blockedQuestion : t.blockedMenu) : null} onTerminal={onTerminal} queue={working} working={working ? <WorkingLine status={line} elapsed={elapsed} onStop={() => void control('interrupt')} /> : undefined} onSend={send} onPicker={() => setStripMenu('model')} restore={restore} active={active} touch={touch} />
+      <Composer cardId={card.id} name={name} files={files} setFiles={setFiles} disabled={!card.session} blocked={dialog ? (screen === 'question' || screen === 'permission' ? t.blockedQuestion : t.blockedMenu) : null} onTerminal={onTerminal} queue={working} working={working ? <WorkingLine status={line} elapsed={elapsed} onStop={() => void control('interrupt')} /> : undefined} onSend={send} onPicker={() => setStripMenu('model')} restore={restore} active={active} touch={touch} uploading={uploading} onCancelUpload={cancelUploads} />
       {drawer &&
         (() => {
           const task = tasks?.find((x) => x.id === drawer.id) ?? drawer;
