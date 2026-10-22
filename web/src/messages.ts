@@ -119,6 +119,8 @@ export const m = {
   pageCannotHint: 'Esta página solo abre en su propia pestaña.',
   pageBack: 'Volver a Para ti',
   pageGone: 'Esta pregunta ya no está pendiente.',
+  /** A board page in the card's links (where it lives, in a word). */
+  linkPage: 'Página',
   pageAnswered: 'Respuesta enviada',
   pageAnswerEmpty: 'La respuesta está vacía.',
   pageAnswerLong: 'La respuesta es demasiado larga.',

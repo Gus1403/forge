@@ -1,5 +1,6 @@
 import type { Card, GiveOption, KeyName, Options, State } from './types';
 import type { ControlOp, ControlResult, ConversationFrame, ConversationPage, ConversationStatus, Expanded, TaskChunk, TasksPayload } from './chat/types';
+import { boardRoute, setPublicUrl, type Link } from './links';
 
 export class ApiError extends Error {
   /** The server's short machine reason (`{ error }`), e.g. "has open questions". */
@@ -11,7 +12,10 @@ export class ApiError extends Error {
 let onUnauthorized: () => void = () => {};
 const sessionIds = new Map<string, string>();
 // A card without a session forgets its old identity, so a woken session never attaches with the one that ended.
-function rememberSessions(state: State) { for (const card of state.cards) { if (card.sessionId) sessionIds.set(card.id, card.sessionId); else sessionIds.delete(card.id); } }
+function rememberSessions(state: State) {
+  for (const card of state.cards) { if (card.sessionId) sessionIds.set(card.id, card.sessionId); else sessionIds.delete(card.id); }
+  setPublicUrl(state.tool?.publicUrl);
+}
 export function sessionIdFor(cardId: string) { return sessionIds.get(cardId); }
 export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn;
@@ -194,11 +198,16 @@ async function uploadFile(cardId: string, file: File, { composeOnly = false, onP
   }
 }
 
-/** A link a session made: an https URL as it is, an absolute path through the card's file endpoint. */
-export function linkHref(cardId: string, url: string): string | null {
-  if (url.startsWith('/')) return `${card(cardId)}/file?path=${encodeURIComponent(url)}`;
+/**
+ * A link a session made: a board route (`/#/pagina/<id>` in this tab, `/pages/<id>` as a page, links/boardRoute) as
+ * such, any other absolute path through the card's file endpoint, an https URL as it is (both in a new tab).
+ */
+export function linkHref(cardId: string, url: string): Link | null {
+  const route = boardRoute(url);
+  if (route) return route;
+  if (url.startsWith('/')) return { href: `${card(cardId)}/file?path=${encodeURIComponent(url)}`, newTab: true };
   try {
-    return ['http:', 'https:'].includes(new URL(url).protocol) ? url : null;
+    return ['http:', 'https:'].includes(new URL(url).protocol) ? { href: url, newTab: true } : null;
   } catch {
     return null;
   }

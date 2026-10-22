@@ -192,7 +192,8 @@ export interface State {
   /** Everything that waits for the owner, the one waiting longest first. */
   inbox: InboxItem[];
   others: { session: string }[];
-  tool: { name: string };
+  /** `publicUrl`: the board's public address (config `publicUrl`), when the server sends it; its links are board routes. */
+  tool: { name: string; publicUrl?: string };
   now: string;
   /** Iteration 9 (requested from the server, absent today): which optional features the server has on. */
   features?: { conversation?: boolean };

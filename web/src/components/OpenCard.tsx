@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink, FileCode2, FileText, Globe, Image, LoaderCircle, Maximize2, Monitor, Moon, PackageCheck, Pencil, RotateCcw } from 'lucide-react';
 import { api, ApiError, linkHref } from '../api';
+import { boardRoute, linkAttrs, type Link } from '../links';
 import { absolute, agentLine, cardName, cx, dayLabel, dueLocal, humanTitle, modelTag, relative, signalOf, whyText, type Signal } from '../format';
 import { m } from '../messages';
 import { UploadBar, uploadError, type UploadProgress } from './UploadBar';
@@ -262,7 +263,7 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
                 <dd>{c.lastRunAt ? <Ago at={c.lastRunAt} /> : m.routineNever}</dd>
               </dl>
               {resultUrl ? (
-                <a className="btn p result" href={resultUrl} target="_blank" rel="noreferrer">
+                <a className="btn p result" {...linkAttrs(resultUrl)}>
                   {m.todayResult}
                   <ExternalLink size={15} />
                 </a>
@@ -741,7 +742,7 @@ function DeliveryBox({ card: c, toast, upsert }: { card: Card; toast: (t: string
       )}
       <div className="acts">
         {open && (
-          <a className="btn sm" href={open} target="_blank" rel="noreferrer">
+          <a className="btn sm" {...linkAttrs(open)}>
             {m.openDelivery}
             <ExternalLink size={13} />
           </a>
@@ -792,6 +793,7 @@ const absoluteDay = (iso: string) => {
 const LINKS_SHOWN = 5;
 
 function linkIcon(url: string) {
+  if (boardRoute(url)) return FileText;
   const ext = /\.([a-z0-9]+)(?:[?#].*)?$/i.exec(url)?.[1]?.toLowerCase() ?? '';
   if (['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext)) return Image;
   if (['pdf', 'md', 'txt'].includes(ext)) return FileText;
@@ -801,6 +803,7 @@ function linkIcon(url: string) {
 
 /** Where a link lives, in a word: the site, or the kind of file. */
 function linkWhere(url: string): string {
+  if (boardRoute(url)) return m.linkPage;
   if (url.startsWith('/')) return (/\.([a-z0-9]+)$/i.exec(url)?.[1] ?? '').toUpperCase();
   try {
     return new URL(url).host.replace(/^www\./, '');
@@ -811,19 +814,24 @@ function linkWhere(url: string): string {
 
 function LinksBox({ card: c }: { card: Card }) {
   const [all, setAll] = useState(false);
-  const links = (c.links ?? []).filter((l) => linkHref(c.id, l.url)).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  const links = (c.links ?? [])
+    .flatMap((l) => {
+      const link = linkHref(c.id, l.url);
+      return link ? [{ ...l, link }] : [];
+    })
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   if (!links.length) return null;
   const shown = all ? links : links.slice(0, LINKS_SHOWN);
   return (
     <div className="sec links">
       <div className="lab">{m.links}</div>
       <ul>
-        {shown.map((l: CardLink) => {
+        {shown.map((l: CardLink & { link: Link }) => {
           const Icon = linkIcon(l.url);
           const where = linkWhere(l.url);
           return (
             <li key={l.url}>
-              <a href={linkHref(c.id, l.url)!} target="_blank" rel="noreferrer" title={l.title}>
+              <a {...linkAttrs(l.link)} title={l.title}>
                 <Icon size={16} aria-hidden="true" />
                 <span className="t">{l.title || where}</span>
                 <span className="s">
@@ -846,7 +854,7 @@ function LinksBox({ card: c }: { card: Card }) {
 }
 
 /** One row per day the routine ran (or should have): the day, how it went, what it said, its result. */
-function HistoryBox({ card: c, resultUrl }: { card: Card; resultUrl: string | null }) {
+function HistoryBox({ card: c, resultUrl }: { card: Card; resultUrl: Link | null }) {
   const now = useNow();
   const history = c.history ?? [];
   return (
@@ -857,7 +865,7 @@ function HistoryBox({ card: c, resultUrl }: { card: Card; resultUrl: string | nu
       </div>
       {(c.runningSince || !history.length) && <RoutineLine card={c} />}
       {!history.length && resultUrl && (
-        <a className="btn sm result" href={resultUrl} target="_blank" rel="noreferrer">
+        <a className="btn sm result" {...linkAttrs(resultUrl)}>
           {m.todayResult}
           <ExternalLink size={14} />
         </a>
@@ -873,7 +881,7 @@ function HistoryBox({ card: c, resultUrl }: { card: Card; resultUrl: string | nu
                 <span className="d">{dayLabel(h.date, now)}</span>
                 <span className="t">{text}</span>
                 {url && (
-                  <a href={url} target="_blank" rel="noreferrer" aria-label={m.viewResult} title={m.viewResult}>
+                  <a {...linkAttrs(url)} aria-label={m.viewResult} title={m.viewResult}>
                     <ExternalLink size={14} />
                   </a>
                 )}
