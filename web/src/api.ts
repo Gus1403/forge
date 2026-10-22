@@ -94,6 +94,8 @@ const card = (id: string) => `/api/cards/${encodeURIComponent(id)}`;
 export const UPLOAD_MAX = 2 * 1024 ** 3;
 const UPLOAD_PARALLEL = 4;
 const UPLOAD_TRIES = 4;
+/** One page route's result (docs/ref-api.md §4): `reason` when that question was not answered. */
+export interface PageRouted { questionId: string; ok: boolean; reason?: string }
 export interface UploadOptions { composeOnly?: boolean; onProgress?: (sent: number, total: number) => void; signal?: AbortSignal }
 export interface UploadResult { path: string; uploadId: string; composed: boolean }
 const aborted = () => new DOMException('Aborted', 'AbortError');
@@ -254,7 +256,8 @@ export const api = {
   dismissQuestion: (questionId: string) => request<unknown>('POST', `/api/questions/${encodeURIComponent(questionId).replace(/%3A/gi, ':')}/dismiss`, {}),
   answerQuestion: (questionId: string, text: string) => request<unknown>('POST', `/api/questions/${encodeURIComponent(questionId).replace(/%3A/gi, ':')}/answer`, { text }),
   /** A stored page's answer, relayed by the board from the page's postMessage (the page itself runs sandboxed). */
-  answerPage: (questionId: string, text: string) => request<unknown>('POST', `/api/pages/${encodeURIComponent(questionId)}/answers`, { text }),
+  /** `routes` (from the page) answer other sessions' open questions in the same call; the reply says which went through. */
+  answerPage: (questionId: string, text: string, routes?: unknown[]) => request<{ ok: true; routed?: PageRouted[] }>('POST', `/api/pages/${encodeURIComponent(questionId)}/answers`, routes ? { text, routes } : { text }),
   /** A migrated walk page autosaves drafts: stored with the page, the question stays open (docs/ref-api.md §4). */
   pageDraft: (questionId: string, text: string) => request<unknown>('POST', `/api/pages/${encodeURIComponent(questionId)}/draft`, { text }),
   /** What the page saved so far (its last draft); the board's own "Enviar respuestas" sends it as the answer. */

@@ -2,9 +2,11 @@
 // (mock/engine.mjs) over data generated at build time (maqueta-seed.json). Nothing leaves the page.
 import { createEngine, type Engine, type Result } from '../../mock/engine.mjs';
 import type { Card, GiveOption, KeyName, Options, State } from '../types';
-import type { ConversationHandlers } from '../api';
+import type { ConversationHandlers, PageRouted } from '../api';
 import { boardRoute, type Link } from '../links';
 import type { ControlOp, ControlResult, ConversationPage, ConversationStatus, Expanded, TaskChunk, TasksPayload } from '../chat/types';
+
+type PageRoute = { questionId: string; text: string };
 
 export class ApiError extends Error {
   constructor(public status: number, public reason = '') {
@@ -156,10 +158,14 @@ export const api = {
     if (r.status !== 200) throw new ApiError(r.status);
     return { ok: true };
   },
-  answerPage: async (questionId: string, text: string) => {
-    const r = (await boot()).pageAnswer(questionId, text);
+  answerPage: async (questionId: string, text: string, routes?: unknown[]) => {
+    const engine = await boot();
+    const r = engine.pageAnswer(questionId, text);
     if (r.status !== 200) throw new ApiError(r.status);
-    return { ok: true };
+    if (!routes) return { ok: true as const };
+    const valid = routes.length <= 40 && routes.every((x) => !!x && typeof x === 'object' && typeof (x as PageRoute).questionId === 'string' && typeof (x as PageRoute).text === 'string' && (x as PageRoute).text.length <= 2000);
+    const routed: PageRouted[] = (valid ? (routes as PageRoute[]) : []).map(({ questionId: id, text: said }) => (engine.pageAnswer(id, said).status === 200 ? { questionId: id, ok: true } : { questionId: id, ok: false, reason: 'unknown' }));
+    return { ok: true as const, routed };
   },
   // the maqueta serves no migrated walk page: no drafts to keep
   pageDraft: async (_questionId: string, _text: string) => ({ ok: true }),
