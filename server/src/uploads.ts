@@ -10,7 +10,8 @@ import { randomUUID } from 'node:crypto';
 // their offset, and moved to the day folder only once every byte arrived.
 export const UPLOAD_MAX = 2 * 1024 ** 3;
 export const UPLOAD_QUOTA = 20 * 1024 ** 3;
-export const UPLOAD_CHUNK = 8 * 1024 ** 2;
+// 4 MiB: four in flight stay well inside the 5-minute request limit even below 1 Mbps (a phone on a weak line)
+export const UPLOAD_CHUNK = 4 * 1024 ** 2;
 export const UPLOAD_IDLE_MS = 3600000;
 const PARTIAL = '.partial';
 const controls = /[\u0000-\u001f\u007f-\u009f]/u;
