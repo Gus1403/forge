@@ -98,6 +98,7 @@ export const m = {
   write: 'Escribirle',
   theSession: 'la sesión',
   messageFailed: 'No se pudo enviar el mensaje.',
+  draftInTerminal: 'La terminal de esta sesión tiene texto escrito sin enviar. Envíalo o bórralo y vuelve a intentar.',
   seenBtn: 'Visto',
   notApplicable: 'Ya no aplica',
   dismissed: 'Pregunta quitada.',

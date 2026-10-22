@@ -4,7 +4,7 @@ import { dirname } from 'node:path';
 import type { BoardService } from './cards.js';
 import { socketPath } from './config.js';
 import { send, tmux } from './tmux.js';
-import { automaticSend } from './conversation-parity.js';
+import { automaticSend, routineDraftWait } from './conversation-parity.js';
 
 // $TMUX is "<socket>,<server pid>,<session number>" (the number has no "$"); $TMUX_PANE ("%N") is the most exact target.
 export function tmuxTarget(raw: string, pane?: unknown): string | null {
@@ -36,7 +36,7 @@ async function runRoutine(board: BoardService, id: unknown, context: unknown) {
     const prompt = `${routine.prompt ?? 'Corre tu rutina de hoy.'}${context ? `\n${context}` : ''}`;
     const pane = board.pane(card.id);
     if (pane) {
-      if (card.agent === 'claude' || (routine.agent ?? Object.keys(board.config.agents)[0]) === 'claude') await automaticSend(board.config, pane.id, prompt, board.conversationSource(card.id));
+      if (card.agent === 'claude' || (routine.agent ?? Object.keys(board.config.agents)[0]) === 'claude') await automaticSend(board.config, pane.id, prompt, board.conversationSource(card.id), routineDraftWait());
       else await send(board.config, pane.id, prompt);
     }
     else await board.startRoutineSession(routine.id, prompt);

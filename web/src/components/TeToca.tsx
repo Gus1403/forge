@@ -103,6 +103,8 @@ export interface Acts {
 export const PAGE_TEXT_MAX = 65536;
 
 const quiet401 = (err: unknown) => err instanceof ApiError && err.status === 401;
+/** The session's terminal holds text nobody sent: the server refuses rather than add to it (409 'draft in composer'). */
+const draftRefused = (err: unknown) => err instanceof ApiError && err.status === 409 && err.reason === 'draft in composer';
 
 /** Every action leaves the screen at once and comes back only if the server refused it. */
 export function makeActs(toast: (t: string) => void, upsert: (c: Card) => void): Acts {
@@ -118,7 +120,7 @@ export function makeActs(toast: (t: string) => void, upsert: (c: Card) => void):
         return true;
       } catch (err) {
         hide.question(q.id, false);
-        if (!quiet401(err)) toast(m.answerFailed);
+        if (!quiet401(err)) toast(draftRefused(err) ? m.draftInTerminal : m.answerFailed);
         return false;
       }
     },
@@ -141,7 +143,7 @@ export function makeActs(toast: (t: string) => void, upsert: (c: Card) => void):
         if (done) toast(done);
         return true;
       } catch (err) {
-        if (!quiet401(err)) toast(m.messageFailed);
+        if (!quiet401(err)) toast(draftRefused(err) ? m.draftInTerminal : m.messageFailed);
         return false;
       }
     },
@@ -152,7 +154,7 @@ export function makeActs(toast: (t: string) => void, upsert: (c: Card) => void):
         toast(done ?? m.answered(text));
         return true;
       } catch (err) {
-        if (!quiet401(err)) toast(m.answerFailed);
+        if (!quiet401(err)) toast(draftRefused(err) ? m.draftInTerminal : m.answerFailed);
         return false;
       }
     },
@@ -176,7 +178,7 @@ export function makeActs(toast: (t: string) => void, upsert: (c: Card) => void):
         else if (text.length > PAGE_TEXT_MAX) toast(m.pageAnswerLong);
         else return text;
       } catch (err) {
-        if (!quiet401(err)) toast(m.answerFailed);
+        if (!quiet401(err)) toast(draftRefused(err) ? m.draftInTerminal : m.answerFailed);
       }
       return null;
     },

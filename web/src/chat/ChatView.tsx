@@ -1037,7 +1037,7 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
         setFiles((f) => [...sending, ...f]);
         setRestore({ text, seq: Date.now() });
         if (status === 401 || stop.signal.aborted) return;
-        toast(status === 413 ? m.uploadTooBig : status === 507 ? m.uploadNoSpace : status === 409 ? (dialogRef.current ? t.blockedMenu : t.sendRefused) : t.sendFailed);
+        toast(status === 413 ? m.uploadTooBig : status === 507 ? m.uploadNoSpace : status === 409 ? (dialogRef.current ? t.blockedMenu : err instanceof ApiError && err.reason === 'draft in composer' ? m.draftInTerminal : t.sendRefused) : t.sendFailed);
       }
     })();
     return true;

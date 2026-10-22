@@ -992,11 +992,17 @@ export function sendGuard(config: Config, pane: string, input: Row, text: string
   };
 }
 
-/** Automatic delivery waits outside the pane queue, then verifies the empty composer inside its queued send. */
-export async function automaticSend(config: Config, pane: string, text: string, source?: { home: string; pid?: number } | null) {
+/** Delivery into a Claude pane never lands on a draft or a dialog: it checks outside the pane queue (waiting only when
+ * asked), then verifies the empty composer inside its queued send. */
+/** How long a routine run waits for the owner's draft to leave the input box before it gives up (10 min). */
+export function routineDraftWait() {
   const override = Number(process.env.FORJA_DRAFT_WAIT_MS);
-  const bound = Number.isFinite(override) && override > 0 ? override : 600_000;
-  const deadline = Date.now() + bound;
+  return Number.isFinite(override) && override > 0 ? override : 600_000;
+}
+/** `waitMs` 0 (anything the owner did by hand) refuses at once with 'draft in composer' or 'screen blocked'; only an
+ * automatic routine run waits (routineDraftWait). */
+export async function automaticSend(config: Config, pane: string, text: string, source?: { home: string; pid?: number } | null, waitMs = 0) {
+  const deadline = Date.now() + waitMs;
   const check = async () => {
     const screen = await readScreen(config, pane, source);
     if (!SENDABLE.includes(screen.screen.kind)) return 'screen blocked';
