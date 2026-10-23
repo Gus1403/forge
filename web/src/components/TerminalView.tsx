@@ -3,6 +3,7 @@ import { Terminal } from '@xterm/xterm';
 import { Paperclip, Upload } from 'lucide-react';
 import { m } from '../messages';
 import { sessionIdFor } from '../api';
+import { isAwake, onAwakeChange } from '../store';
 import { pastedName } from '../paste';
 import { writeClipboard } from '../clipboard';
 
@@ -51,7 +52,8 @@ function rememberCell(fontSize: number, cell: Cell) {
   }
 }
 
-type Conn = 'connecting' | 'open' | 'reconnecting' | 'exited';
+// failed: the socket did not get a frame twice in a row (refused, the server's terminal limit, an error)
+type Conn = 'connecting' | 'open' | 'reconnecting' | 'failed' | 'exited';
 
 interface Props {
   cardId: string;
@@ -101,6 +103,7 @@ function decodeBase64Utf8(b64: string): string | null {
  * (socket query, then "resize" frames when the box changes), so nothing scrolls sideways. When the
  * server answers with another size, another screen sizes the window: that size is shown as it is
  * (never under 10 px, the box scrolls sideways) with a bar that offers to take the window back.
+ * A tab hidden for a while closes the socket (the screen stays as it was) and opens it again when shown.
  */
 export function TerminalView({ cardId, title, touch, fitHeight, fit: fitMode, fontSize, claimRef, hint, onHintOk, onFiles, overlay, toast }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -110,6 +113,7 @@ export function TerminalView({ cardId, title, touch, fitHeight, fit: fitMode, fo
   const [held, setHeld] = useState(false);
   const [dropping, setDropping] = useState(false);
   const takeRef = useRef<() => void>(() => {});
+  const retryRef = useRef<() => void>(() => {});
   const filesRef = useRef(onFiles);
   filesRef.current = onFiles;
   const toastRef = useRef(toast);
@@ -157,7 +161,12 @@ export function TerminalView({ cardId, title, touch, fitHeight, fit: fitMode, fo
     let exited = false;
     let ws: WebSocket | null = null;
     let attempt = 0;
+    // sockets in a row that closed before their first frame
+    let fails = 0;
     let timer: number | undefined;
+    // hidden tab: no socket; `deferred` says one is to be opened when the tab is shown
+    let asleep = !isAwake();
+    let deferred = false;
     let term: Terminal | null = null;
     let size = { cols: 80, rows: 24 };
     let pinBottom = true;
@@ -304,6 +313,10 @@ export function TerminalView({ cardId, title, touch, fitHeight, fit: fitMode, fo
 
     const connect = () => {
       if (disposed) return;
+      if (asleep) {
+        deferred = true;
+        return;
+      }
       const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
       const sessionId = sessionIdFor(cardId);
       const want = fitMode ? (asked ?? measure()) : null;
@@ -315,13 +328,18 @@ export function TerminalView({ cardId, title, touch, fitHeight, fit: fitMode, fo
       const sock = new WebSocket(`${proto}://${window.location.host}/ws/term?${query}`);
       sock.binaryType = 'arraybuffer';
       ws = sock;
+      let got = false;
       sock.onopen = () => {
-        attempt = 0;
         term?.reset();
         setConn('open');
         claim(); // the owner just opened this card here
       };
       sock.onmessage = (ev) => {
+        if (!got) {
+          got = true;
+          attempt = 0;
+          fails = 0;
+        }
         if (typeof ev.data !== 'string') {
           term?.write(new Uint8Array(ev.data as ArrayBuffer));
           return;
@@ -346,10 +364,39 @@ export function TerminalView({ cardId, title, touch, fitHeight, fit: fitMode, fo
       };
       sock.onclose = () => {
         if (disposed || exited || ws !== sock) return;
-        setConn('reconnecting');
+        if (!got) fails++;
+        // it keeps trying on its own; the panel says so instead of staying black
+        setConn(fails >= 2 ? 'failed' : 'reconnecting');
         timer = window.setTimeout(connect, Math.min(500 * 2 ** attempt++, 8000));
       };
     };
+    retryRef.current = () => {
+      if (disposed || exited || (ws && ws.readyState !== WebSocket.CLOSED)) return;
+      window.clearTimeout(timer);
+      attempt = 0;
+      setConn('reconnecting');
+      connect();
+    };
+    const offAwake = onAwakeChange(() => {
+      if (disposed || exited) return;
+      if (!isAwake()) {
+        asleep = true;
+        window.clearTimeout(timer);
+        const open = ws;
+        ws = null;
+        if (open) {
+          open.close();
+          deferred = true;
+        } else if (timer !== undefined) deferred = true;
+        timer = undefined;
+      } else if (asleep) {
+        asleep = false;
+        if (!deferred) return;
+        deferred = false;
+        attempt = 0;
+        connect();
+      }
+    });
 
     const onScroll = () => {
       if (Math.abs(wrap.scrollTop - autoTop) <= 1) return; // our own pin, or a sideways scroll
@@ -507,6 +554,7 @@ export function TerminalView({ cardId, title, touch, fitHeight, fit: fitMode, fo
 
     return () => {
       disposed = true;
+      offAwake();
       window.clearTimeout(timer);
       window.clearTimeout(resizeTimer);
       window.clearTimeout(heldTimer);
@@ -595,6 +643,14 @@ export function TerminalView({ cardId, title, touch, fitHeight, fit: fitMode, fo
         <div ref={hostRef} className="termhost" />
       </div>
       {conn === 'reconnecting' && <span className="tpill">{m.reconnecting}</span>}
+      {conn === 'failed' && (
+        <div className="tfail" role="alert">
+          <p>{m.terminalFailed}</p>
+          <button type="button" className="btn sm" onClick={() => retryRef.current()}>
+            {m.retry}
+          </button>
+        </div>
+      )}
       {conn === 'exited' && <span className="tpill end">{m.sessionEnded}</span>}
       {dropping && (
         <div className="tdrop" aria-hidden="true">

@@ -200,6 +200,7 @@ export const m = {
   customerFrom: { customer: 'Cliente', us: 'Nosotros' },
 
   reconnecting: 'Reconectando…',
+  terminalFailed: 'No se pudo conectar con la terminal.',
   sessionEnded: 'La sesión terminó',
   noSession: 'Esta tarjeta no tiene una sesión abierta.',
   // Iteration 7: a card whose session is not running shows its last screen and can be woken.

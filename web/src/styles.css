@@ -327,6 +327,11 @@ a.tag:hover { color: var(--tx); }
 .touch .term .xterm { pointer-events: none; }
 .tpill { position: absolute; top: 10px; right: 10px; background: rgba(255, 255, 255, .14); color: #fff; backdrop-filter: blur(6px); border-radius: 12px; font-size: 12px; padding: 3px 10px; }
 .tpill.end { background: #fff; color: #0f172a; }
+/* the socket could not open: said over the empty screen, with a retry (it also keeps trying by itself) */
+.tfail { position: absolute; inset: 0; z-index: 1; border-radius: 8px; background: rgba(28, 28, 30, .82); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 16px; text-align: center; color: #e5e5e7; font-size: 14px; pointer-events: none; }
+.tfail p { margin: 0; }
+.tfail .btn { pointer-events: auto; min-height: 40px; background: #fff; border-color: #fff; color: #0f172a; }
+.tfail .btn:hover:not(:disabled) { background: #e5e5e7; }
 /* a file on its way to the session (components/UploadBar.tsx): over the terminal's foot, above the composer */
 .upbar { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 2px 2px 2px 14px; border-radius: 12px; background: var(--sf); border: 1px solid var(--bd); box-shadow: 0 4px 16px rgba(15, 23, 42, .12); font-size: 13px; color: var(--tx2); }
 .upn { flex: 0 1 auto; max-width: 40%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--tx); }
