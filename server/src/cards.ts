@@ -1304,9 +1304,9 @@ export class BoardService {
   pageAnswers(ref: unknown) {
     const id = this.pageReference(ref);
     const page = Object.values(this.store.walkPages).find(item => item.id === id || item.erpId === id);
-    const q = (this.store.questions[id]?.storedPage ? this.store.questions[id] : undefined) ||
-      Object.values(this.store.questions).find(item => item.storedPage && item.pageId === page?.id && !item.closedAt) ||
-      Object.values(this.store.questions).find(item => item.storedPage && item.pageId === page?.id);
+    const q = (this.store.questions[id]?.storedPage ? this.store.questions[id] : undefined) || (page &&
+      (Object.values(this.store.questions).find(item => item.storedPage && item.pageId === page.id && !item.closedAt) ||
+      Object.values(this.store.questions).find(item => item.storedPage && item.pageId === page.id)));
     if (!q && !page) throw new Error('page not found');
     const answer = q && [...this.store.answers].reverse().find(item => item.questionId === q.id);
     const state: 'open' | 'answered' | 'closed' = answer ? 'answered' : q?.closedAt ? 'closed' : 'open';
