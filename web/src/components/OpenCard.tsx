@@ -9,7 +9,7 @@ import { go, href, stored, useNow } from '../store';
 import type { AgentOption, Board, Card, CardLink, InboxItem, KeyName, State } from '../types';
 import { Ago } from './Ago';
 import { SignalMark } from './Board';
-import { GiveControl, makeActs, subjectFromCard, TeToca } from './TeToca';
+import { currentDelivery, GiveControl, makeActs, subjectFromCard, TeToca } from './TeToca';
 import { RoutineLine } from './RoutineLine';
 import { TerminalView } from './TerminalView';
 import { CardMenu, Confirm } from './CardMenu';
@@ -702,10 +702,7 @@ function Editable({ value, label, placeholder, className, multiline, required, o
 function deliveryState(c: Card): 'closed' | 'review' | 'previous' | null {
   if (c.closedAt) return 'closed';
   if (!c.delivery) return null;
-  if (c.why === 'finished') return 'review';
-  const at = Date.parse(c.delivery.at);
-  const act = c.activityAt ? Date.parse(c.activityAt) : NaN;
-  return Number.isNaN(act) || at >= act ? 'review' : 'previous';
+  return currentDelivery(c) ? 'review' : 'previous';
 }
 
 /** The delivery when it is not the news any more: a previous one (the card went back to work) or the archived card. */

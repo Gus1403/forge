@@ -574,6 +574,7 @@ a.tag:hover { color: var(--tx); }
 .qc.old .qq { color: var(--tx2); font-weight: 500; }
 .tqold { margin-top: 6px; border-top: 1px solid var(--bd); padding-top: 4px; }
 .ttn { margin-top: 8px; }
+.ttr { display: flex; margin-top: 8px; }
 .ttn .w { margin: 0; font-size: 15px; }
 .ttn .w b { font-weight: 600; }
 .ttn .w .at { color: var(--txq); font-size: 13px; }
