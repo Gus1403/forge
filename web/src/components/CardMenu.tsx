@@ -38,7 +38,7 @@ export function CardMenu({ card: c, board, first, toast, upsert, onDone, classNa
   const archived = group === 'archived' || !!c.closedAt;
   const groups = board?.groups ?? [];
   const canEnd = !archived && c.kind === 'session' && !!board && !board.customers && !board.routines && groups.includes('archived');
-  const canDelete = c.kind === 'note' || c.kind === 'session' && !!board && !board.customers && !board.routines && groups.includes('archived');
+  const canDelete = c.kind === 'session' && !!board && !board.customers && !board.routines && groups.includes('archived');
   const canReopen = archived && c.kind === 'session';
   const targets = board ? board.columns.map((label, i) => ({ label, group: groups[i] })).filter((t) => t.group && t.group !== group) : [];
 

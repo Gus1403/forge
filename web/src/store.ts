@@ -213,12 +213,12 @@ export const inboxKey = (item: InboxItem) => `${item.id}@${item.since}`;
 export const inboxCount = (inbox: InboxItem[]) => inbox.filter((i) => !i.old).length;
 
 // ---------- routing (hash) ----------
-export type Route = { name: 'inbox'; item: string | null } | { name: 'board'; board: string } | { name: 'card'; id: string } | { name: 'new'; note: string | null } | { name: 'page'; id: string };
+export type Route = { name: 'inbox'; item: string | null } | { name: 'board'; board: string } | { name: 'card'; id: string } | { name: 'new' } | { name: 'page'; id: string };
 
 export function parseRoute(hash: string): Route {
   const [, a, b] = hash.replace(/^#/, '').split('/');
   if (a === 'card' && b) return { name: 'card', id: decodeURIComponent(b) };
-  if (a === 'new') return { name: 'new', note: b ? decodeURIComponent(b) : null };
+  if (a === 'new') return { name: 'new' };
   if (a === 'b' && b) return { name: 'board', board: decodeURIComponent(b) };
   if (a === 'pagina' && b) return { name: 'page', id: decodeURIComponent(b) };
   // "/" and "#/inbox" land on Para ti; "#/inbox/<item id>" selects one of its sessions
@@ -231,7 +231,7 @@ export const href = {
   board: (id: string | null) => (id ? `#/b/${encodeURIComponent(id)}` : '#/inbox'),
   /** By the card's readable key (cardKeys); `#/card/<id>` links already sent keep opening (openCardOf). */
   card: (id: string) => `#/card/${encodeURIComponent(keys.get(id) ?? id)}`,
-  create: (note?: string | null) => (note ? `#/new/${encodeURIComponent(note)}` : '#/new'),
+  create: () => '#/new',
   /** A question's stored page on the whole screen, answerable through the board (its own tab). */
   page: (questionId: string) => `/#/pagina/${encodeURIComponent(questionId)}`,
 };

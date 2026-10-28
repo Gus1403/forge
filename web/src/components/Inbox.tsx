@@ -1,18 +1,19 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
 import { api } from '../api';
-import { cardName, cx, since, whyText } from '../format';
+import { cardName, cx, isStuck, since, whyText } from '../format';
 import { m } from '../messages';
 import { go, hide, href, inboxKey, stored, useNow } from '../store';
 import type { Card, InboxItem, Priority, Question } from '../types';
-import { Ago } from './Ago';
 import { SignalMark } from './Board';
-import { answerable, GiveControl, makeActs, SayBox, subjectFromItem, TeToca, Thinking, Thread, type Acts, type Subject } from './TeToca';
+import { answerable, makeActs, SayBox, subjectFromItem, TeToca, Thinking, Thread, type Acts, type Subject } from './TeToca';
 import { TerminalView } from './TerminalView';
 
 interface Props {
   inbox: InboxItem[];
   cards: Card[];
+  /** Iteration 11: `State.stuck`, the atoradas the server counts. */
+  stuck: number;
   touch: boolean;
   phone: boolean;
   /** List and detail side by side; otherwise a row opens its detail as a page of its own. */
@@ -39,7 +40,7 @@ export function itemName(item: InboxItem, card: Card | undefined): string {
  * write to the session. The selected row's detail (questions in full, pages, its terminal) sits on
  * the right on a wide screen and on its own page elsewhere.
  */
-export function ParaTi({ inbox, cards, touch, phone, wide, selected, toast, upsert }: Props) {
+export function ParaTi({ inbox, cards, stuck, touch, phone, wide, selected, toast, upsert }: Props) {
   const [oldOpen, setOldOpen] = useState(false);
   const byId = useMemo(() => new Map(cards.map((c) => [c.id, c])), [cards]);
   const acts = useMemo(() => makeActs(toast, upsert), [toast, upsert]);
@@ -55,12 +56,10 @@ export function ParaTi({ inbox, cards, touch, phone, wide, selected, toast, upse
         key={inboxKey(item)}
         item={item}
         card={card}
-        cards={cards}
         selected={current?.id === item.id}
         acts={acts}
         touch={touch}
         phone={phone}
-        toast={toast}
       />
     );
   };
@@ -81,6 +80,7 @@ export function ParaTi({ inbox, cards, touch, phone, wide, selected, toast, upse
           </section>
         );
       })}
+      {stuck > 0 && <Stuck count={stuck} cards={cards} />}
       {old.length > 0 && (
         <section className="ps g-old" aria-label={m.oldGroup(old.length)}>
           <div className="oldh">
@@ -118,7 +118,7 @@ export function ParaTi({ inbox, cards, touch, phone, wide, selected, toast, upse
       {list}
       <div className="ptd">
         {current ? (
-          <Detail key={current.id} item={current} card={current.cardId ? byId.get(current.cardId) : undefined} cards={cards} acts={acts} touch={touch} phone={false} toast={toast} />
+          <Detail key={current.id} item={current} card={current.cardId ? byId.get(current.cardId) : undefined} acts={acts} touch={touch} phone={false} toast={toast} />
         ) : (
           <p className="empty">{fresh.length ? m.pickOne : m.inboxEmpty}</p>
         )}
@@ -127,19 +127,47 @@ export function ParaTi({ inbox, cards, touch, phone, wide, selected, toast, upse
   );
 }
 
+/**
+ * Iteration 11: "Atorados: N", one line only while the server counts any; opened, the atoradas (by the server's rule,
+ * format.isStuck), each with the approved work it still owes, opening its card.
+ */
+function Stuck({ count, cards }: { count: number; cards: Card[] }) {
+  const now = useNow();
+  const [open, setOpen] = useState(false);
+  const list = open ? cards.filter((c) => isStuck(c, now)) : [];
+  return (
+    <section className="ps g-stuck" aria-label={m.stuck(count)}>
+      <button className="tg" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        {open ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+        {m.stuck(count)}
+      </button>
+      {open && (
+        <ul className="stl">
+          {list.map((c) => (
+            <li key={c.id} data-id={c.id}>
+              <a href={href.card(c.id)}>
+                <span className="t">{cardName(c)}</span>
+                <span className="s">{(c.pending ?? []).map((p) => p.title).join(' · ')}</span>
+              </a>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 interface RowProps {
   item: InboxItem;
   card: Card | undefined;
-  cards: Card[];
   selected: boolean;
   acts: Acts;
   touch: boolean;
   phone: boolean;
-  toast: (text: string) => void;
 }
 
 /** One session: its questions with Sí / No, the conversation's last lines, and what to do next. */
-function SessionRow({ item, card, cards, selected, acts, touch, phone, toast }: RowProps) {
+function SessionRow({ item, card, selected, acts, touch, phone }: RowProps) {
   const now = useNow();
   const [say, setSay] = useState(false);
   const name = itemName(item, card);
@@ -147,11 +175,10 @@ function SessionRow({ item, card, cards, selected, acts, touch, phone, toast }: 
   const questions = s.questions;
   const shown = questions.slice(0, ROW_QUESTIONS);
   const more = questions.length - shown.length;
-  const note = card?.kind === 'note' ? card : undefined;
   const said = whyText(item.why, item.line, item.since, now);
   const select = () => go(href.item(item.id));
-  const canTalk = !!item.cardId && !note && !!card?.canMessage;
-  const notice = !questions.length && !note;
+  const canTalk = !!item.cardId && !!card?.canMessage;
+  const notice = !questions.length;
   // a row whose turn is the owner's says so with the dot; one only waiting for the session's reply does not
   const dot = s.dot;
 
@@ -175,15 +202,7 @@ function SessionRow({ item, card, cards, selected, acts, touch, phone, toast }: 
           <ChevronRight size={16} />
         </a>
       </div>
-      {note ? (
-        <div className="srb">
-          <p className="srl1">
-            {m.why.note}
-            {note.createdBy && ` · ${note.createdBy === 'owner' ? m.noteFromOwner : m.noteFrom(cards.find((c) => c.session === note.createdBy || c.id === note.createdBy)?.title ?? note.createdBy)}`}
-          </p>
-          {note.work && note.work !== note.title && <p className="srq">{note.work}</p>}
-        </div>
-      ) : notice ? (
+      {notice ? (
         <div className="srb">
           {said.text && !(item.why === 'replied' && s.thread.some((e) => e.from === 'session' && e.text === item.line)) && <p className="srl1">{said.text}</p>}
           {said.quote && <p className="srq">«{said.quote}»</p>}
@@ -203,8 +222,7 @@ function SessionRow({ item, card, cards, selected, acts, touch, phone, toast }: 
       )}
       {s.thread.length > 0 && <Thread entries={s.thread} compact />}
       {s.awaitingReply && <Thinking />}
-      {note && <GiveControl note={note} item={item} toast={toast} />}
-      {!note && !item.old && (
+      {!item.old && (
         <div className="sra">
           {canTalk && !phone && (!notice || say || item.why === 'replied' || item.why === 'customer') ? (
             <SayBox name={name} touch={touch} autoFocus={say} onSend={(text) => acts.message(s, text)} />
@@ -266,7 +284,6 @@ function RowQuestion({ n, q, subject, acts, onSelect }: { n: number; q: Question
 interface DetailProps {
   item: InboxItem;
   card: Card | undefined;
-  cards: Card[];
   acts: Acts;
   touch: boolean;
   phone: boolean;
@@ -278,12 +295,11 @@ interface DetailProps {
 const FIT = 'forja.term.fit';
 
 /** The selected session: "Te toca" with every question in full and its pages, or its live terminal. */
-export function Detail({ item, card, cards, acts, touch, phone, toast, back }: DetailProps) {
+export function Detail({ item, card, acts, touch, phone, toast, back }: DetailProps) {
   const [tab, setTab] = useState<'q' | 'c'>('q');
   const name = itemName(item, card);
   const s = subjectFromItem(item, card, name);
-  const note = card?.kind === 'note' ? card : undefined;
-  const talk = !!card && !note;
+  const talk = !!card;
   const n = s.questions.length;
   return (
     <section className="dt" aria-label={name}>
@@ -331,34 +347,10 @@ export function Detail({ item, card, cards, acts, touch, phone, toast, back }: D
         </div>
       ) : (
         <div className="dtb">
-          {note ? <NoteBlock note={note} item={item} cards={cards} toast={toast} /> : <TeToca subject={s} acts={acts} touch={touch} phone={phone} />}
+          <TeToca subject={s} acts={acts} touch={touch} phone={phone} />
         </div>
       )}
     </section>
-  );
-}
-
-function NoteBlock({ note, item, cards, toast }: { note: Card; item: InboxItem; cards: Card[]; toast: (t: string) => void }) {
-  const by = note.createdBy ? cards.find((c) => c.session === note.createdBy || c.id === note.createdBy) : undefined;
-  const who = !note.createdBy ? '' : note.createdBy === 'owner' ? m.noteFromOwner : m.noteFrom(by ? cardName(by) : note.createdBy);
-  return (
-    <div className="tt t-you">
-      <div className="ttl">
-        <span>{m.why.note}</span>
-      </div>
-      <div className="ttn">
-        <p className="w">
-          <b>{note.title}</b>
-        </p>
-        <p className="nfrom">
-          {who}
-          {who && note.createdAt && ' · '}
-          <Ago at={note.createdAt} />
-        </p>
-        {(note.brief || note.work) && <p className="said">{note.brief || note.work}</p>}
-      </div>
-      <GiveControl note={note} item={item} toast={toast} />
-    </div>
   );
 }
 
@@ -374,7 +366,7 @@ export function DetailPage({ id, inbox, cards, touch, phone, toast, upsert }: { 
   const card = item.cardId ? cards.find((c) => c.id === item.cardId) : undefined;
   return (
     <div className="open dpage">
-      <Detail key={item.id} item={item} card={card} cards={cards} acts={acts} touch={touch} phone={phone} toast={toast} back={href.inbox} />
+      <Detail key={item.id} item={item} card={card} acts={acts} touch={touch} phone={phone} toast={toast} back={href.inbox} />
     </div>
   );
 }

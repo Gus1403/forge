@@ -64,9 +64,24 @@ function boot(): Promise<Engine> {
     .then((raw) => {
       const seed = shift(raw, Date.now() - Date.parse(raw.now));
       extra = { others: seed.others, tool: seed.tool };
+      examplePending(seed);
       return createEngine({ boards: seed.boards, cards: seed.cards, external: seed.external, replyMs: 3000, onChange: () => listeners.forEach((fn) => fn()) });
     });
   return booted;
+}
+/**
+ * Iteration 11: a snapshot taken before the server kept `pending` shows none; two program cards get approved work they
+ * still owe, one of them atorada (its session is gone), so "Pendiente aprobado" and "Atorados" can be seen.
+ */
+function examplePending(seed: Seed) {
+  if (seed.cards.some((c) => c.pending?.length)) return;
+  const board = seed.boards.find((b) => !b.customers && !b.routines)?.id;
+  const sessions = seed.cards.filter((c) => c.kind === 'session' && c.board === board && !c.closedAt);
+  const ago = (h: number) => new Date(Date.now() - h * 3600000).toISOString();
+  const gone = sessions.find((c) => !c.session && !c.questions?.length);
+  const working = sessions.find((c) => c.session && c.turn === 'working');
+  if (gone) gone.pending = [{ noteId: 'maqueta-nota-1', title: 'Terminar lo que quedó aprobado', at: ago(6), by: 'owner' }];
+  if (working) working.pending = [{ noteId: 'maqueta-nota-2', title: 'Agregar la prueba que faltó', at: ago(1), by: 'owner' }];
 }
 const snapshot = (e: Engine) => e.state(extra) as State;
 const changed = () => listeners.forEach((fn) => fn());
@@ -128,13 +143,13 @@ export const api = {
     (await boot()).seen(id);
     return { ok: true as const };
   },
-  // Iteration 10: the same engine as the mock API; a note dropped on Trabajando cannot start a session here.
+  // Iteration 10: the same engine as the mock API (iteration 11: nothing is dropped on Trabajando).
   end: async (id: string, force = false) => ok((await boot()).end(id, force)),
   remove: async (id: string) => {
     const r = (await boot()).remove(id);
     if (r.status !== 204) throw new ApiError(r.status, r.error);
   },
-  move: async (id: string, to: 'rest' | 'archived' | 'working', before: string | null) => ok((await boot()).move(id, to, before)),
+  move: async (id: string, to: 'rest' | 'archived', before: string | null) => ok((await boot()).move(id, to, before)),
   order: async (id: string, before: string | null) => ok((await boot()).order(id, before)),
   next: async (after: string) => {
     const r = (await boot()).next(after);
@@ -217,11 +232,11 @@ export const api = {
     const name = body.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48);
     if (!name) throw new ApiError(400);
     if (e.find(name)) throw new ApiError(409);
-    if (body.fromNote) {
-      const note = e.find(body.fromNote);
-      if (note) e.cards.splice(e.cards.indexOf(note), 1);
-    }
-    const c = { id: name, kind: 'session', session: name, sessionId: `$n${name.length}`, board: body.board, column: 0, title: name, work: body.task.split('\n')[0].slice(0, 120), touches: [], crosses: [], requestedBy: null, agent: body.agent, model: body.model, account: body.account, agentState: 'busy', need: null, needReason: '', questions: [], thread: [], activityAt: nowIso(), size: { cols: 120, rows: 40 }, updatedAt: nowIso(), turn: 'working', why: null, line: '', since: nowIso() };
+    const note = body.fromNote ? e.find(body.fromNote) : undefined;
+    if (note) e.cards.splice(e.cards.indexOf(note), 1);
+    const c: Record<string, unknown> = { id: name, kind: 'session', session: name, sessionId: `$n${name.length}`, board: body.board, column: 0, title: name, work: body.task.split('\n')[0].slice(0, 120), touches: [], crosses: [], requestedBy: null, agent: body.agent, model: body.model, account: body.account, agentState: 'busy', need: null, needReason: '', questions: [], thread: [], activityAt: nowIso(), size: { cols: 120, rows: 40 }, updatedAt: nowIso(), turn: 'working', why: null, line: '', since: nowIso() };
+    // the note started in it is approved work this card owes (iteration 11)
+    if (note) e.addPending(c, note);
     e.cards.push(c);
     changed();
     return e.out(c) as Card;

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowUp, Check, ChevronDown, ExternalLink, FileText, FileX2, Maximize2, Minimize2, Square, X } from 'lucide-react';
+import { ArrowLeft, ArrowUp, Check, ChevronDown, ExternalLink, FileText, FileX2, LoaderCircle, Maximize2, Minimize2, Square, X } from 'lucide-react';
 import { api, ApiError, linkHref, UPLOAD_MAX, type PageRouted, type PageUpload } from '../api';
 import { linkAttrs } from '../links';
 import { writeClipboard } from '../clipboard';
@@ -989,12 +989,16 @@ export function InlineBox({ touch, placeholder, onSend, onCancel }: { touch: boo
 }
 
 // ---------- notes ----------
-/** "Dársela a [sesión ▾]" (the session that wrote it first), "Sesión nueva", "Descartar". */
-export function GiveControl({ note, item, toast, onDone }: { note: Card; item?: InboxItem; toast: (t: string) => void; onDone?: () => void }) {
+/**
+ * Iteration 11: a note the owner just wrote is started at once (docs/ref-api.md, "Iteración 11" §1): "Dársela a
+ * [sesión ▾]" (the session that owns the topic), "Sesión nueva", or "Cancelar" (the caller deletes the note, so none
+ * is left behind). `onDone` gets the card the note went to.
+ */
+export function GiveControl({ note, toast, onDone, onNewSession, onCancel }: { note: Card; toast: (t: string) => void; onDone: (cardId: string) => void; onNewSession: () => Promise<unknown>; onCancel: () => Promise<unknown> }) {
   const [options, setOptions] = useState<GiveOption[] | null>(null);
   const [target, setTarget] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<'give' | 'new' | 'cancel' | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     let off = false;
@@ -1020,27 +1024,31 @@ export function GiveControl({ note, item, toast, onDone }: { note: Card; item?: 
   }, [open]);
   // only the session that wrote the note is preselected; otherwise the owner chooses
   const chosen = options?.find((o) => o.cardId === target) ?? options?.find((o) => o.creator);
-  const leave = async (action: () => Promise<unknown>, done: string) => {
-    setBusy(true);
-    if (item) hide.item(item, true);
+  const run = async (what: 'give' | 'new' | 'cancel', action: () => Promise<unknown>) => {
+    setBusy(what);
     try {
       await action();
-      toast(done);
-      onDone?.();
     } catch (err) {
-      if (item) hide.item(item, false);
-      setBusy(false);
       if (!quiet401(err)) toast(m.actionFailed);
+    } finally {
+      setBusy(null);
     }
   };
+  const give = (o: GiveOption) =>
+    run('give', async () => {
+      await api.give(note.id, o.cardId);
+      toast(m.given(o.title));
+      onDone(o.cardId);
+    });
   return (
     <div className="give" ref={ref}>
       <div className="split">
         <button
-          className="btn sm p main"
-          disabled={busy || !options?.length}
+          className="btn p main"
+          disabled={!!busy || !options?.length}
+          aria-busy={busy === 'give'}
           aria-haspopup={chosen ? undefined : 'listbox'}
-          onClick={() => (chosen ? void leave(() => api.give(note.id, chosen.cardId), m.given(chosen.title)) : setOpen(true))}
+          onClick={() => (chosen ? void give(chosen) : setOpen(true))}
         >
           {chosen ? (
             <>
@@ -1053,7 +1061,7 @@ export function GiveControl({ note, item, toast, onDone }: { note: Card; item?: 
             m.giveToChoose
           )}
         </button>
-        <button className="btn sm p caret" disabled={busy || !options?.length} aria-expanded={open} aria-haspopup="listbox" title={m.giveChoose} aria-label={m.giveChoose} onClick={() => setOpen((o) => !o)}>
+        <button className="btn p pick" disabled={!!busy || !options?.length} aria-expanded={open} aria-haspopup="listbox" title={m.giveChoose} aria-label={m.giveChoose} onClick={() => setOpen((o) => !o)}>
           <ChevronDown size={15} />
         </button>
         {open && options && (
@@ -1076,11 +1084,12 @@ export function GiveControl({ note, item, toast, onDone }: { note: Card; item?: 
           </ul>
         )}
       </div>
-      <a className="btn sm" href={href.create(note.id)}>
+      <button className="btn" disabled={!!busy} aria-busy={busy === 'new'} onClick={() => void run('new', onNewSession)}>
+        {busy === 'new' ? <LoaderCircle size={16} className="spin" aria-hidden="true" /> : null}
         {m.noteNewSession}
-      </a>
-      <button className="btn sm quiet" disabled={busy} onClick={() => void leave(() => api.deleteNote(note.id), m.noteDiscarded)}>
-        {m.noteDiscard}
+      </button>
+      <button className="btn quiet cancel" disabled={!!busy} onClick={() => void run('cancel', onCancel)}>
+        {m.cancel}
       </button>
     </div>
   );

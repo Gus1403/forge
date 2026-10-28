@@ -236,7 +236,7 @@ export const api = {
   /** Iteration 10: Borrar removes the card for good (the transcript stays on disk). */
   remove: (c: Card, force = false) => request<void>('DELETE', card(c.id), c.kind === 'session' ? { sessionId: c.sessionId, sessionCreated: c.sessionCreated, force } : {}),
   /** Iteration 10: dropping a card in another column does that column's action; `before` places it (null = last). */
-  move: (c: Card, to: 'rest' | 'archived' | 'working', before: string | null) => request<Card>('POST', `${card(c.id)}/move`, { to, before, ...(to === 'archived' && c.kind === 'session' ? { sessionId: c.sessionId, sessionCreated: c.sessionCreated } : {}) }),
+  move: (c: Card, to: 'rest' | 'archived', before: string | null) => request<Card>('POST', `${card(c.id)}/move`, { to, before, ...(to === 'archived' && c.kind === 'session' ? { sessionId: c.sessionId, sessionCreated: c.sessionCreated } : {}) }),
   /** Iteration 10: places the card before another card of its column (null = last). */
   order: (id: string, before: string | null) => request<Card>('POST', `${card(id)}/order`, { before }),
   /** Iteration 10: the next card in Para ti order after `after` (null at the end). */

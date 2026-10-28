@@ -111,7 +111,7 @@ export function App() {
           toast={show}
           upsert={forja.upsert}
         >
-          <ParaTi inbox={inbox} cards={cards} touch={touch} phone={phone} wide={wide} selected={route.name === 'inbox' ? route.item : null} toast={show} upsert={forja.upsert} />
+          <ParaTi inbox={inbox} cards={cards} stuck={state.stuck ?? 0} touch={touch} phone={phone} wide={wide} selected={route.name === 'inbox' ? route.item : null} toast={show} upsert={forja.upsert} />
         </BoardView>
         {inboxPage && route.name === 'inbox' && route.item && <DetailPage id={route.item} inbox={inbox} cards={cards} touch={touch} phone={phone} toast={show} upsert={forja.upsert} />}
         {route.name === 'card' && (
@@ -134,12 +134,10 @@ export function App() {
         {route.name === 'page' && <PageScreen key={route.id} id={route.id} cards={cards} inbox={inbox} acts={pageActs} />}
         {route.name === 'new' && (
           <NewSession
-            key={route.note ?? ''}
             options={options}
             reloadOptions={forja.reloadOptions}
             boards={boards}
             defaultBoard={board.id}
-            note={route.note ? cards.find((c) => c.id === route.note && c.kind === 'note') : undefined}
             backHref={listHref}
             toast={show}
             upsert={forja.upsert}

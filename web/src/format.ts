@@ -181,9 +181,8 @@ export function tileLine(c: Card): string {
   return humanTitle(c);
 }
 
-/** The time a tile shows: when its note was written, else when its turn started; none while it works (the spinner says it). */
+/** The time a tile shows: when its turn started; none while it works (the spinner says it). */
 export function tileAge(c: Card): string | null {
-  if (c.kind === 'note') return c.createdAt ?? null;
   if (c.turn === 'working' && !c.closedAt) return null;
   return c.since ?? c.customer?.lastAt ?? c.activityAt;
 }
@@ -201,9 +200,8 @@ export function dropRefusal(c: Card, board: Board, to: Group | null): DropNo | n
   if (!to || !from) return 'other';
   if (to === from) return null;
   if (to === 'you') return 'you';
-  if (to === 'working') return c.kind === 'note' ? null : 'working';
+  if (to === 'working') return 'working';
   if (to === 'archived') {
-    if (c.kind === 'note') return null;
     if (c.kind !== 'session' || board.routines) return 'other';
     return board.customers ? 'customer' : null;
   }
@@ -212,6 +210,20 @@ export function dropRefusal(c: Card, board: Board, to: Group | null): DropNo | n
     return c.why === 'customer' ? 'waiting' : null;
   }
   return 'other';
+}
+
+/**
+ * Iteration 11: the atoradas, by the server's rule (docs/ref-api.md, "Iteración 11" §3): approved work pending, not
+ * working, no open question to the owner, and its session gone or closed, a customer asleep, or nothing moved for 48 h.
+ * The server sends only the count (`State.stuck`); this names the cards.
+ */
+const STUCK_IDLE_MS = 48 * 3600000;
+export function isStuck(c: Card, now: number): boolean {
+  const pending = c.pending ?? [];
+  if (!pending.length || c.turn === 'working' || (c.questionsOpen ?? 0) > 0 || c.why === 'question') return false;
+  if (c.closedAt || c.asleep || c.agentState === 'gone' || (!c.session && c.kind === 'session')) return true;
+  const last = Date.parse(c.activityAt ?? pending[pending.length - 1].at);
+  return now - last >= STUCK_IDLE_MS;
 }
 
 const fold = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();

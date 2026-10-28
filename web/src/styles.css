@@ -522,12 +522,20 @@ a.tag:hover { color: var(--tx); }
 .g-old .sr .who, .g-old .sr .rqt .t, .g-old .srl1 { color: var(--tx2); }
 .oldh { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: -8px 0 4px; }
 
-/* notes: give it to a session */
+/* iteration 11: Atorados in Para ti (one line; opened, the atoradas and what each still owes) */
+.ps.g-stuck { margin: -8px 0 14px; }
+.stl { list-style: none; margin: 2px 0 0; padding: 0; }
+.stl a { display: flex; flex-direction: column; justify-content: center; gap: 1px; min-height: 44px; padding: 6px 8px; border-radius: 8px; }
+.stl a:hover { background: var(--bg3); }
+.stl .t { font-size: 13.5px; font-weight: 500; color: var(--tx); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stl .s { font-size: 12px; color: var(--txq); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* notes: give it to a session (iteration 11: in the dialog over Nueva sesión, the moment the note is written) */
 .give { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
 .give .split { display: inline-flex; position: relative; min-width: 0; max-width: 100%; }
 .give .main { border-radius: 8px 0 0 8px; min-width: 0; max-width: 300px; }
 .give .main b { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.give .caret { border-radius: 0 8px 8px 0; padding: 0 8px; border-left-color: rgba(255, 255, 255, .35); }
+.give .pick { border-radius: 0 8px 8px 0; padding: 0 8px; min-width: 40px; border-left-color: rgba(255, 255, 255, .35); }
 .give .menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 30; list-style: none; margin: 0; padding: 4px; width: max-content; min-width: 260px; max-width: min(380px, calc(100vw - 40px)); max-height: 300px; overflow-y: auto; background: var(--sf); border: 1px solid var(--bd); border-radius: 10px; box-shadow: 0 12px 32px var(--shadow2); }
 .give .menu button { width: 100%; min-height: 40px; border: 0; background: transparent; border-radius: 6px; padding: 6px 10px; display: flex; align-items: center; gap: 10px; text-align: left; font-size: 13px; }
 .give .menu button:hover, .give .menu button[aria-selected="true"] { background: var(--bg3); }
@@ -705,3 +713,17 @@ a.tag:hover { color: var(--tx); }
 .sw.on i::after { transform: translateX(14px); }
 .sw:disabled { opacity: .6; }
 .sw:focus-visible i { outline: 2px solid var(--pri); outline-offset: 2px; }
+.givedlg { width: min(400px, calc(100vw - 32px)); }
+.givedlg p { color: var(--tx); font-weight: 500; overflow-wrap: anywhere; }
+.givedlg .give { flex-direction: column; align-items: stretch; gap: 8px; margin-top: 0; }
+.givedlg .give .split { display: flex; }
+.givedlg .give .main { flex: 1; max-width: none; justify-content: flex-start; }
+.givedlg .give .menu { right: 0; width: auto; min-width: 0; max-width: none; }
+.givedlg .give .cancel { align-self: flex-end; }
+
+/* iteration 11: approved work the card still owes */
+.sec.pend ul { list-style: none; margin: 0; padding: 0; }
+.sec.pend li { display: flex; flex-direction: column; gap: 1px; padding: 7px 0; border-top: 1px solid var(--bd); }
+.sec.pend li:first-child { border-top: 0; padding-top: 2px; }
+.sec.pend .t { font-size: 13px; font-weight: 500; color: var(--tx); overflow-wrap: anywhere; }
+.sec.pend .s { font-size: 11.5px; color: var(--txq); }

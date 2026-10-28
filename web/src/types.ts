@@ -3,8 +3,9 @@ export type AgentKind = string;
 export type Need = 'ask' | 'stuck' | null;
 export type AgentState = 'busy' | 'idle' | 'waiting' | 'gone' | null;
 
-/** Iteration 7: what each column holds. Every column is derived by the server; nobody moves cards. */
-export type Group = 'you' | 'working' | 'rest' | 'todo' | 'archived';
+/** Iteration 7: what each column holds. Every column is derived by the server; nobody moves cards. Iteration 11: no
+ * `todo` (Por hacer): an approved note is started when it is written. */
+export type Group = 'you' | 'working' | 'rest' | 'archived';
 
 export interface Board {
   id: string;
@@ -98,6 +99,10 @@ export interface Card {
   /** Iteration 6: the work the session handed over for review. */
   delivery?: Delivery | null;
   closedAt?: string | null;
+  /** Iteration 11: the notes this card received and has not delivered yet, newest last. */
+  pending?: PendingWork[];
+  /** Iteration 11, notes: why a note was closed without a message. */
+  closeReason?: string;
   customer?: Customer | null;
   links?: CardLink[];
   /** Routines: one entry per day, newest first. */
@@ -127,6 +132,14 @@ export interface Card {
   workedAt?: string | null;
   size: { cols: number; rows: number } | null;
   updatedAt: string;
+}
+
+/** Iteration 11: approved work a card still owes (a note given to it): who gave it (`by`) and when. */
+export interface PendingWork {
+  noteId: string;
+  title: string;
+  at: string;
+  by: string;
 }
 
 export interface Delivery {
@@ -199,6 +212,8 @@ export interface State {
   now: string;
   /** Iteration 9 (requested from the server, absent today): which optional features the server has on. */
   features?: { conversation?: boolean };
+  /** Iteration 11: how many cards are atoradas now (approved work pending, nothing moving); absent on an older server. */
+  stuck?: number;
 }
 
 export interface AgentOption {

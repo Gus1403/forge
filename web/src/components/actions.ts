@@ -117,7 +117,7 @@ export function moveCard(c: Card, board: Board, to: Group, before: string | null
   if (to === 'archived' && c.kind === 'session' && force) return run(c.id, place, () => endCall(c, true), toast, m.ended);
   // a session that started working meanwhile: the server refuses, the board asks the working question
   const working = (err: unknown) => to === 'archived' && isWorking(err) && (askWorking({ card: c, action: 'end', board, before: place.before, done }), true);
-  return run(c.id, place, () => api.move(c, to as 'rest' | 'archived' | 'working', place.before), toast, undefined, working);
+  return run(c.id, place, () => api.move(c, to as 'rest' | 'archived', place.before), toast, undefined, working);
 }
 
 /** Cerrar from the ⋯ menu. A session that started working meanwhile asks the working question (`done` after it). */

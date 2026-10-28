@@ -4,6 +4,7 @@ import { api, ApiError } from '../api';
 import { modelName, normalizeName, proposeName } from '../format';
 import { m } from '../messages';
 import { go, href } from '../store';
+import { GiveControl } from './TeToca';
 import type { Board, Card, Options } from '../types';
 
 interface Props {
@@ -11,7 +12,6 @@ interface Props {
   reloadOptions: () => Promise<void>;
   boards: Board[];
   defaultBoard: string;
-  note: Card | undefined;
   backHref: string;
   toast: (text: string) => void;
   upsert: (card: Card) => void;
@@ -22,17 +22,17 @@ const PREFIX_DEFAULT = 'prog-';
 const PREFIX_OTHER = 'customer-';
 // The server answers once the agent took the task; these are the moments the owner is waiting through.
 const STEP_AT_MS = [1500, 4500];
+const NOTE_TITLE_MAX = 120;
 
-export function NewSession({ options, reloadOptions, boards, defaultBoard, note, backHref, toast, upsert }: Props) {
-  // A note carries the full text a new session receives (`brief`); an older server only has `work`.
-  const [task, setTask] = useState(() => note?.brief ?? note?.work ?? '');
+export function NewSession({ options, reloadOptions, boards, defaultBoard, backHref, toast, upsert }: Props) {
+  const [task, setTask] = useState('');
   // Until the owner types a name, it follows the first words of the task.
-  const [name, setName] = useState(() => (note ? normalizeName(note.title) : ''));
-  const [named, setNamed] = useState(!!note);
+  const [name, setName] = useState('');
+  const [named, setNamed] = useState(false);
   const [agent, setAgent] = useState('');
   const [model, setModel] = useState('');
   const [account, setAccount] = useState('auto');
-  const [board, setBoard] = useState(note?.board ?? defaultBoard);
+  const [board, setBoard] = useState(defaultBoard);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState<'session' | 'note' | null>(null);
   const [step, setStep] = useState(0);
@@ -44,6 +44,22 @@ export function NewSession({ options, reloadOptions, boards, defaultBoard, note,
     timers.current = [];
   };
   useEffect(() => stopSteps, []);
+  // Iteration 11: the note just written, while the owner says who does it; never left behind (see `dropNote`).
+  const [written, setWritten] = useState<Card | null>(null);
+  const unstarted = useRef<string | null>(null);
+  const dropNote = async () => {
+    const id = unstarted.current;
+    if (id) await api.deleteNote(id);
+    unstarted.current = null;
+    setWritten(null);
+  };
+  // leaving the page with the dialog open (the browser's back) takes the note with it
+  useEffect(
+    () => () => {
+      if (unstarted.current) void api.deleteNote(unstarted.current).catch(() => undefined);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!options) reloadOptions().catch(() => setFailed(true));
@@ -71,8 +87,9 @@ export function NewSession({ options, reloadOptions, boards, defaultBoard, note,
     return true;
   };
 
-  const create = async () => {
-    if (!ag || busy || needName()) return;
+  /** `fromNote`: the note just written, started in this new session (it leaves with the session's card). */
+  const create = async (fromNote?: string) => {
+    if (!ag || (busy && !fromNote) || needName()) return;
     const text = task.trim();
     setBusy('session');
     setError('');
@@ -80,12 +97,14 @@ export function NewSession({ options, reloadOptions, boards, defaultBoard, note,
     stopSteps();
     timers.current = STEP_AT_MS.slice(0, text ? 2 : 1).map((ms, i) => window.setTimeout(() => setStep(i + 1), ms));
     try {
-      const card = await api.createSession({ name: finalName, task: text, agent: ag.id, model: mo, account: ac, board: bo, ...(note ? { fromNote: note.id } : {}) });
+      const card = await api.createSession({ name: finalName, task: text, agent: ag.id, model: mo, account: ac, board: bo, ...(fromNote ? { fromNote } : {}) });
+      unstarted.current = null;
       upsert(card);
       go(href.card(card.id));
     } catch (err) {
-      // Everything typed stays where it is.
+      // Everything typed stays where it is; a note written for this session goes away with the dialog.
       setBusy(null);
+      if (fromNote) await dropNote().catch(() => undefined);
       if (err instanceof ApiError && err.status === 409) {
         setOpen(true);
         setError(m.nameTaken);
@@ -95,16 +114,22 @@ export function NewSession({ options, reloadOptions, boards, defaultBoard, note,
     }
   };
 
-  const noteOnly = async () => {
+  // Iteration 11: "Nueva nota" writes the note and asks at once who does it; nothing waits in a column.
+  const writeNote = async () => {
     if (busy || needName()) return;
     setBusy('note');
     try {
-      upsert(await api.createNote({ title: finalName, work: task.trim(), board: bo }));
-      toast(m.noted);
-      go(href.board(bo));
+      // the note reads as its task (the card that takes it lists it under "Pendiente aprobado"); the name only without one
+      const [first, ...rest] = task.trim().split('\n');
+      const short = first.length <= NOTE_TITLE_MAX;
+      const title = !first ? finalName : short ? first : `${first.slice(0, NOTE_TITLE_MAX - 1)}…`;
+      const note = await api.createNote({ title, work: short ? rest.join('\n').trim() : task.trim(), board: bo });
+      unstarted.current = note.id;
+      setWritten(note);
     } catch (err) {
-      setBusy(null);
       if (!(err instanceof ApiError && err.status === 401)) toast(m.noteFailed);
+    } finally {
+      setBusy(null);
     }
   };
 
@@ -254,11 +279,59 @@ export function NewSession({ options, reloadOptions, boards, defaultBoard, note,
                 m.create
               )}
             </button>
-            <button type="button" className="linkb" disabled={!!busy} onClick={() => void noteOnly()}>
+            <button type="button" className="linkb" disabled={!!busy} aria-busy={busy === 'note'} onClick={() => void writeNote()}>
               {m.noteOnly}
             </button>
           </form>
         )}
+      </div>
+      {written && (
+        <GiveDialog
+          note={written}
+          toast={toast}
+          onDone={(cardId) => {
+            unstarted.current = null;
+            go(href.card(cardId));
+          }}
+          onNewSession={() => create(written.id)}
+          onCancel={dropNote}
+        />
+      )}
+    </div>
+  );
+}
+
+/** The give dialog over the form: who does the note just written. Escape and a tap outside are Cancelar. */
+function GiveDialog({ note, toast, onDone, onNewSession, onCancel }: { note: Card; toast: (t: string) => void; onDone: (cardId: string) => void; onNewSession: () => Promise<unknown>; onCancel: () => Promise<unknown> }) {
+  const box = useRef<HTMLDivElement>(null);
+  const cancel = useRef(onCancel);
+  cancel.current = onCancel;
+  const quit = () => void cancel.current().catch(() => toast(m.actionFailed));
+  useEffect(() => {
+    box.current?.querySelector<HTMLButtonElement>('.give button:not(:disabled)')?.focus();
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      // nothing else takes this Escape (the page's own goes back to the list)
+      e.preventDefault();
+      // an open session list closes first (its own Escape)
+      if (box.current?.querySelector('.give .menu')) return;
+      e.stopPropagation();
+      quit();
+    };
+    window.addEventListener('keydown', key, true);
+    return () => window.removeEventListener('keydown', key, true);
+  }, []);
+  return (
+    <div
+      className="cdlgbg"
+      onPointerDown={(e) => {
+        if (e.target === e.currentTarget) quit();
+      }}
+    >
+      <div ref={box} className="cdlg givedlg" role="dialog" aria-modal="true" aria-labelledby="gdlg-t" aria-describedby="gdlg-b">
+        <h2 id="gdlg-t">{m.giveTitle}</h2>
+        <p id="gdlg-b">{note.title}</p>
+        <GiveControl note={note} toast={toast} onDone={onDone} onNewSession={onNewSession} onCancel={onCancel} />
       </div>
     </div>
   );

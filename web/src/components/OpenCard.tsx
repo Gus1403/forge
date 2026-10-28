@@ -5,11 +5,11 @@ import { boardRoute, linkAttrs, type Link } from '../links';
 import { absolute, agentLine, cardName, cx, dayLabel, dueLocal, humanTitle, modelTag, relative, signalOf, whyText, type Signal } from '../format';
 import { m } from '../messages';
 import { UploadBar, uploadError, type UploadProgress } from './UploadBar';
-import { go, href, stored, useNow } from '../store';
+import { href, stored, useNow } from '../store';
 import type { AgentOption, Board, Card, CardLink, InboxItem, KeyName, State } from '../types';
 import { Ago } from './Ago';
 import { SignalMark } from './Board';
-import { currentDelivery, GiveControl, makeActs, subjectFromCard, TeToca } from './TeToca';
+import { currentDelivery, makeActs, subjectFromCard, TeToca } from './TeToca';
 import { RoutineLine } from './RoutineLine';
 import { TerminalView } from './TerminalView';
 import { CardMenu, Confirm } from './CardMenu';
@@ -71,7 +71,7 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
     void api.seen(cardId).catch(() => undefined);
   }, [cardId, dot, since]);
 
-  const hasTerminal = !!c && c.kind !== 'note' && !!c.session;
+  const hasTerminal = !!c && !!c.session;
   // Despertar was pressed: the card keeps saying so until the state stream brings its session.
   const [waking, setWaking] = useState(false);
   useEffect(() => {
@@ -168,28 +168,28 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
   const questions = c.questions?.filter((q) => !q.old) ?? [];
   // Iteration 8: the card starts with what the owner must do ("Te toca"), the same block as in Para ti.
   // On the phone and in a narrow window it sits above the terminal; on a wide screen it heads the side panel.
-  const ttTop = c.kind !== 'note' && (phone || (compact && hasTerminal));
+  const ttTop = phone || (compact && hasTerminal);
   const delivered = deliveryState(c) === 'review';
   const board = boards.find((item) => item.id === c.board);
   const canArchiveDelivery = delivered && c.kind === 'session' && !!board && !board.customers && !board.routines && !!board.groups?.includes('archived');
-  const tt =
-    c.kind === 'note' ? null : (
-      <TeToca
-        subject={subjectFromCard(c, cardName(c), !!openedWithDot.current)}
-        acts={makeActs(toast, upsert)}
-        touch={touch}
-        phone={phone}
-        inCard
-        noSay={!!c.conversation && hasTerminal}
-        extra={canArchiveDelivery ? <ArchiveButton card={c} toast={toast} upsert={upsert} /> : undefined}
-        onVisto={() => void nav.next()}
-      />
-    );
+  const tt = (
+    <TeToca
+      subject={subjectFromCard(c, cardName(c), !!openedWithDot.current)}
+      acts={makeActs(toast, upsert)}
+      touch={touch}
+      phone={phone}
+      inCard
+      noSay={!!c.conversation && hasTerminal}
+      extra={canArchiveDelivery ? <ArchiveButton card={c} toast={toast} upsert={upsert} /> : undefined}
+      onVisto={() => void nav.next()}
+    />
+  );
   const details = <Panel card={shown} cards={cards} agents={agents} patch={patch} toast={toast} upsert={upsert} features={features} />;
   const attached = (folded: boolean) => (
     <>
       {!ttTop && tt}
       <DeliveryBox card={c} toast={toast} upsert={upsert} />
+      <PendingBox card={c} />
       <LinksBox card={c} />
       {c.kind === 'routine' && <HistoryBox card={c} resultUrl={resultUrl} />}
       {folded ? <DetailsFold>{details}</DetailsFold> : <div className="sec quiet">{details}</div>}
@@ -212,7 +212,7 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
         <NextButton phone={phone} onClick={() => void nav.next()} />
         <CardMenu card={c} board={board} first={cards.find((x) => x.board === c.board && x.column === c.column)?.id ?? null} toast={toast} upsert={upsert} onDone={() => void nav.next()} />
       </Header>
-      <div className={cx('ob', wide && c.kind !== 'note' && 'side', !phone && compact && hasTerminal && 'stack')}>
+      <div className={cx('ob', wide && 'side', !phone && compact && hasTerminal && 'stack')}>
         <div className={cx('om', hasTerminal && 'live')}>
           {ttTop && <div className="ttop">{tt}</div>}
           {hasTerminal ? (
@@ -234,16 +234,6 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
                 </div>
               )}
             </>
-          ) : c.kind === 'note' ? (
-            <div className="note">
-              <span className="tag">{m.notStarted}</span>
-              <NoteFrom card={c} cards={cards} />
-              <h2>
-                <Editable value={c.title} label={m.noteTitle} required onSave={(title) => patch({ title })} />
-              </h2>
-              <Editable className="body" value={c.work} label={m.noteText} placeholder={m.noteTextEmpty} multiline onSave={(work) => patch({ work })} />
-              {c.closedAt ? null : <GiveControl note={c} toast={toast} onDone={() => go(backHref)} />}
-            </div>
           ) : c.canWake || waking ? (
             <WakeView card={c} waking={waking} setWaking={setWaking} upsert={upsert} />
           ) : c.kind === 'routine' ? (
@@ -278,9 +268,7 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
             </div>
           )}
         </div>
-        {c.kind === 'note' ? (
-          <aside className="oi">{details}</aside>
-        ) : wide || !hasTerminal ? (
+        {wide || !hasTerminal ? (
           <aside className="oi rich">{attached(true)}</aside>
         ) : (
           <div className="odet">
@@ -394,20 +382,6 @@ function WakeView({ card: c, waking, setWaking, upsert }: { card: Card; waking: 
   );
 }
 
-/** "De Tratos al día · hace 2 días": who wrote a note (the card of that session when there is one) and when. */
-function NoteFrom({ card: c, cards }: { card: Card; cards: Card[] }) {
-  if (!c.createdBy && !c.createdAt) return null;
-  const by = c.createdBy ? cards.find((x) => x.session === c.createdBy || x.id === c.createdBy) : undefined;
-  const who = !c.createdBy ? '' : c.createdBy === 'owner' ? m.noteFromOwner : m.noteFrom(by ? cardName(by) : c.createdBy);
-  return (
-    <p className="small nfrom">
-      {who}
-      {who && c.createdAt && ' · '}
-      <Ago at={c.createdAt} />
-    </p>
-  );
-}
-
 /** Why the card is where it is, in one quiet line (the board's line under the title). */
 function WhyLine({ card: c }: { card: Card }) {
   const now = useNow();
@@ -480,16 +454,12 @@ function Panel({ card: c, cards, agents, patch, toast, upsert, features }: Panel
   const touches = c.touches.filter((t) => t && !/^(none|ninguno|-)$/i.test(t.trim()));
   return (
     <>
-      {c.kind !== 'note' && (
-        <>
-          <div className="lab">{m.worksOn}</div>
-          <div className="v">
-            <Editable value={c.work} label={m.worksOn} placeholder={m.worksOnEmpty} onSave={(work) => patch({ work })} />
-            {!c.work && c.summary && <div className="last">{m.lastTask(c.summary)}</div>}
-          </div>
-        </>
-      )}
-      {c.kind !== 'note' && c.activityAt && (
+      <div className="lab">{m.worksOn}</div>
+      <div className="v">
+        <Editable value={c.work} label={m.worksOn} placeholder={m.worksOnEmpty} onSave={(work) => patch({ work })} />
+        {!c.work && c.summary && <div className="last">{m.lastTask(c.summary)}</div>}
+      </div>
+      {c.activityAt && (
         <>
           <div className="lab">{m.lastActivity}</div>
           <div className="v" title={absolute(c.activityAt)}>
@@ -846,6 +816,27 @@ function LinksBox({ card: c }: { card: Card }) {
           {all ? m.linksLess : m.linksAll(links.length)}
         </button>
       )}
+    </div>
+  );
+}
+
+/** Iteration 11: "Pendiente aprobado": the notes this card received and has not delivered yet (who gave each, when). */
+function PendingBox({ card: c }: { card: Card }) {
+  const pending = c.pending ?? [];
+  if (!pending.length) return null;
+  return (
+    <div className="sec pend">
+      <div className="lab">{m.pendingApproved}</div>
+      <ul>
+        {[...pending].reverse().map((p) => (
+          <li key={p.noteId}>
+            <span className="t">{p.title}</span>
+            <span className="s">
+              {m.noteFrom(p.by)} · <Ago at={p.at} />
+            </span>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
