@@ -81,7 +81,7 @@ function baseCard(id: string, kind: Card['kind'], board: BoardConfig, title: str
   return { id, kind, session: kind === 'session' ? id : null, board: board.id, column: column(board, 'rest'), conversation: false, title, work: '', touches: [], crosses: [], requestedBy: null, agent: null, model: null, account: null, agentState: null, need: null, needReason: '', questions: [], questionsOpen: 0, thread: [], awaitingReply: false, summary: '', contextPct: null, activityAt: null, size: null, updatedAt: iso(), delivery: null, closedAt: null, customer: null, links: [], turn: 'rest', dot: false, why: null, line: '', since: null, lastSaid: '', asleep: false, canWake: false, canMessage: false, seenAt: null };
 }
 // The persisted part of a card, compared to decide whether the store needs a write.
-const STORED = ['board', 'title', 'work', 'touches', 'requestedBy', 'delivery', 'closedAt', 'customer', 'links', 'republishRequestedWalks', 'workedAt', 'lastSaid', 'replyKey', 'seenAt', 'resumeId', 'resumeHome', 'resumeCwd', 'need', 'needReason', 'agent', 'model', 'account', 'sessionId', 'sessionCreated', 'createdBy', 'createdAt', 'thread', 'awaitingReply', 'replyWorkSeen', 'replyBaselineHash', 'replyBaselineKey', 'replyEchoText', 'repliedAt', 'givenTo', 'conversation'] as const;
+const STORED = ['board', 'title', 'work', 'touches', 'requestedBy', 'startedBy', 'delivery', 'closedAt', 'customer', 'links', 'republishRequestedWalks', 'workedAt', 'lastSaid', 'replyKey', 'seenAt', 'resumeId', 'resumeHome', 'resumeCwd', 'need', 'needReason', 'agent', 'model', 'account', 'sessionId', 'sessionCreated', 'createdBy', 'createdAt', 'thread', 'awaitingReply', 'replyWorkSeen', 'replyBaselineHash', 'replyBaselineKey', 'replyEchoText', 'repliedAt', 'givenTo', 'conversation'] as const;
 // A refresh pass awaits tmux and transcripts between reading a stored card and writing it back; meanwhile an action
 // (seen, ask, answer, done, PATCH, wake) may have written. The pass writes only the fields it changed itself, onto the
 // latest stored card; links it found are added to the links already there.
@@ -1155,6 +1155,11 @@ export class BoardService {
     if (input.touches !== undefined && (!Array.isArray(input.touches) || input.touches.length > 100 || !input.touches.every(value => typeof value === 'string' && value.length <= 500))) throw new Error('invalid touches');
     const next = { ...current, ...this.store.cards[id], ...input, updatedAt: this.clock().toISOString() } as Card;
     await this.store.set({ ...next, need: input.need === undefined ? this.store.cards[id]?.need || null : next.need, needReason: input.needReason === undefined ? this.store.cards[id]?.needReason || '' : next.needReason, crosses: [] }); await this.refresh(); return this.card(id)!;
+  }
+  async recordStartedBy(id: string, session: string) {
+    const card = this.card(id); if (!card) throw new Error('card not found');
+    await this.store.set({ ...(this.store.cards[id] || card), startedBy: session });
+    await this.refresh(); return this.card(id)!;
   }
   async note(title: string, work = '', boardId?: string, createdBy = 'owner') {
     if (typeof title !== 'string' || !title.trim() || title.length > 500 || typeof work !== 'string' || work.length > 10000 || (boardId !== undefined && (typeof boardId !== 'string' || boardId.length > 500))) throw new Error('invalid note');

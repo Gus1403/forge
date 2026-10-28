@@ -2,9 +2,10 @@ import { createServer, createConnection, type Server as NetServer } from 'node:n
 import { chmod, mkdir, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { BoardService } from './cards.js';
-import { socketPath } from './config.js';
+import { normalizeSessionName, socketPath } from './config.js';
 import { send, tmux } from './tmux.js';
 import { automaticSend, routineDraftWait } from './conversation-parity.js';
+import { createSession, waitForSessionReady } from './sessions.js';
 
 // $TMUX is "<socket>,<server pid>,<session number>" (the number has no "$"); $TMUX_PANE ("%N") is the most exact target.
 export function tmuxTarget(raw: string, pane?: unknown): string | null {
@@ -72,6 +73,36 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
     return { ok: true, card: await board.routine(args.action, id, args.status, args.summary, args.result) };
   }
   if (request.cmd === 'note-add') return { ok: true, card: await board.addRoutineNote(args.title, args.work ?? '', args.board, args.from, args.from === undefined ? await sessionName(board, request.session, request.pane).catch(() => undefined) || undefined : undefined) };
+  if (request.cmd === 'note-start') {
+    const note = typeof args.noteId === 'string' ? board.card(args.noteId) : null;
+    if (note?.kind !== 'note') throw new Error('not a note');
+    const starter = await sessionName(board, request.session, request.pane);
+    if (args.to !== undefined) {
+      const target = typeof args.to === 'string' ? board.card(args.to) || board.card(board.cardForSession(args.to)) || board.state.cards.find(card => card.session === args.to) : null;
+      if (!target || !['session', 'routine'].includes(target.kind)) throw new Error('card not found');
+      const targetBoard = board.config.boards.find(item => item.id === target.board);
+      if (target.kind === 'session' && !targetBoard?.customers && (!board.pane(target.id) || target.agentState === 'gone')) {
+        const woken = await board.wake(target.id);
+        await waitForSessionReady(board, target.id, woken.agent!);
+      }
+      await board.give(note.id, target.id);
+      return { ok: true, card: await board.recordStartedBy(note.id, starter) };
+    }
+    const agentEntry = board.config.agents.claude ? ['claude', board.config.agents.claude] as const : Object.entries(board.config.agents)[0];
+    if (!agentEntry?.[1].models[0]) throw new Error('no agent');
+    const model = agentEntry[0] === 'claude' && agentEntry[1].models.includes('claude-opus-5-5') ? 'claude-opus-5-5' : agentEntry[1].models[0];
+    let name: string;
+    if (args.name !== undefined) {
+      if (typeof args.name !== 'string') throw new Error('invalid name');
+      name = normalizeSessionName(args.name);
+    } else {
+      const base = `prog-${normalizeSessionName(note.title).slice(0, 36) || 'note'}`;
+      const taken = (candidate: string) => board.state.cards.some(card => card.id === candidate) || board.state.others.some(other => other.session === candidate) || board.config.routines?.some(routine => routine.session === candidate);
+      name = base;
+      for (let suffix = 2; taken(name); suffix++) name = `${base}-${suffix}`;
+    }
+    return { ok: true, card: await createSession(board, { name, agent: agentEntry[0], model, account: 'auto', fromNote: note.id }, undefined, starter) };
+  }
   if (request.cmd === 'ask-close') {
     if (typeof args.questionId !== 'string' || typeof args.reason !== 'string' || !args.reason.trim()) throw new Error('questionId and reason required');
     if (request.session && board.questionCard(args.questionId) !== board.cardForSession(await sessionName(board, request.session, request.pane))) throw new Error('question belongs to another card');

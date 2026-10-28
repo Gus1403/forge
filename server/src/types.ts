@@ -14,7 +14,7 @@ export interface Card {
   id: string; kind: 'session' | 'note' | 'routine'; session: string | null; board: string; column: number;
   conversation: boolean;
   sessionId?: string; sessionCreated?: string;
-  title: string; work: string; touches: string[]; crosses: string[]; requestedBy: string | null;
+  title: string; work: string; touches: string[]; crosses: string[]; requestedBy: string | null; startedBy?: string;
   agent: string | null; model: string | null; account: string | null; agentState: AgentState;
   workActive?: boolean;
   need: Need; needReason: string; questions: Question[]; questionsOpen: number; thread: ThreadEntry[]; awaitingReply: boolean; cadence?: string; resultUrl?: string;

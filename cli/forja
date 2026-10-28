@@ -41,7 +41,11 @@ else if (head === 'board') cmd = 'board';
 else if (head === 'whoami') cmd = 'whoami';
 else if (head === 'routine' && ['start', 'done', 'run'].includes(action)) { cmd = 'routine'; args.action = action; args.id = value; }
 else if (head === 'note' && action === 'add') { cmd = 'note-add'; }
-else { fail('usage: forja card note|clear|done|link, ask, page publish|answers|close, answer, board, whoami, routine start|run|done, note add'); process.exit(); }
+else if (head === 'note' && action === 'start') {
+  if (!value || positionals.length !== 3) { fail('note start needs a note id'); process.exit(); }
+  cmd = 'note-start'; args.noteId = value;
+}
+else { fail('usage: forja card note|clear|done|link, ask, page publish|answers|close, answer, board, whoami, routine start|run|done, note add|start'); process.exit(); }
 
 const socketPath = process.env.FORJA_AGENT_SOCKET || path.join(os.homedir(), '.local/state/forja/agent.sock');
 const socket = net.createConnection(socketPath);
@@ -63,6 +67,7 @@ socket.on('end', () => {
       else for (const question of response.questions) console.log([question.id, question.askedAt, question.text.replace(/[\t\r\n\u2028\u2029]+/g, ' ')].join('\t'));
     }
     else if (cmd === 'whoami') console.log(response.cardId);
+    else if (cmd === 'note-start') console.log(JSON.stringify(response.card));
     else if (cmd === 'board') {
       for (const card of response.state.cards) {
         const board = response.state.boards.find(item => item.id === card.board);

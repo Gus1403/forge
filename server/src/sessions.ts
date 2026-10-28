@@ -13,7 +13,28 @@ const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
 export async function options(board: BoardService) {
   return { agents: await Promise.all(Object.entries(board.config.agents).map(async ([id, agent]) => ({ id, label: agent.label, models: agent.models, accounts: (await homes(agent.homesGlob)).map(path => ({ id: basename(path), label: accountLabel(path)! })) }))) };
 }
-export async function createSession(board: BoardService, input: Record<string, unknown>, routineCardId?: string) {
+export async function waitForSessionReady(board: BoardService, cardId: string, kind: string, sessionName = cardId) {
+  const agent = board.config.agents[kind];
+  const deadline = Date.now() + 30000;
+  let card; let lastOutput = ''; let quietSince = 0;
+  const readyPattern = agent.readyPattern ? new RegExp(agent.readyPattern) : null;
+  while (Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 200));
+    await board.refresh(); card = board.card(cardId);
+    const pane = board.pane(cardId);
+    if (!pane) {
+      const alive = await tmux(board.config, ['has-session', '-t', exactSessionTarget(sessionName)]).then(() => true, () => false);
+      if (!alive) throw new Error('agent did not start');
+      continue;
+    }
+    if (card?.agent !== kind || card.agentState === 'gone') continue;
+    const output = await paneText(board.config, pane.id);
+    if (!quietSince || output !== lastOutput) { lastOutput = output; quietSince = Date.now(); }
+    if (readyPattern ? readyPattern.test(output) : quietSince && Date.now() - quietSince >= 1500) return card;
+  }
+  throw new Error('agent did not start');
+}
+export async function createSession(board: BoardService, input: Record<string, unknown>, routineCardId?: string, startedBy?: string) {
   const name = normalizeSessionName(String(input.name || '')), kind = String(input.agent || ''), model = String(input.model || '');
   const sourceNote = input.fromNote === undefined ? null : board.card(String(input.fromNote));
   if (input.fromNote !== undefined && (!sourceNote || sourceNote.kind !== 'note')) throw new Error('invalid source note');
@@ -47,26 +68,10 @@ export async function createSession(board: BoardService, input: Record<string, u
   try {
     createdId = (await tmux(board.config, ['display-message', '-p', '-t', exactSessionTarget(name), '#{session_id}'])).trim();
     await tmux(board.config, ['set-option', '-t', exactSessionTarget(name), '@forja_created', '1']);
-    const deadline = Date.now() + 30000;
-    let card; let lastOutput = ''; let quietSince = 0;
-    const readyPattern = agent.readyPattern ? new RegExp(agent.readyPattern) : null;
-    while (Date.now() < deadline) {
-      await new Promise(resolve => setTimeout(resolve, 200));
-      await board.refresh(); card = board.card(routineCardId || name);
-      const pane = board.pane(routineCardId || name);
-      if (!pane) {
-        const alive = await tmux(board.config, ['has-session', '-t', exactSessionTarget(name)]).then(() => true, () => false);
-        if (!alive) throw new Error('agent did not start');
-        continue;
-      }
-      if (card?.agent !== kind) continue;
-      const output = await paneText(board.config, pane.id);
-      if (!quietSince || output !== lastOutput) { lastOutput = output; quietSince = Date.now(); }
-      if (readyPattern ? readyPattern.test(output) : quietSince && Date.now() - quietSince >= 1500) break;
-    }
-    if (!card || !board.pane(routineCardId || name) || card.agent !== kind || (readyPattern ? !readyPattern.test(lastOutput) : !quietSince || Date.now() - quietSince < 1500)) throw new Error('agent did not start');
+    let card = await waitForSessionReady(board, routineCardId || name, kind, name);
     await send(board.config, board.pane(routineCardId || name)!.id, task);
     if (sourceNote) card = await board.patch(name, { work: sourceNote.work, touches: sourceNote.touches, requestedBy: sourceNote.createdBy || sourceNote.requestedBy });
+    if (startedBy) card = await board.recordStartedBy(name, startedBy);
     if (sourceNote) await board.removeNote(sourceNote.id);
     return card;
   } catch (error) {
