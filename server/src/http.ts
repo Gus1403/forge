@@ -200,7 +200,10 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         }
         await board.answerPage(pageAnswer[1], input.text, delivered);
         if (input.uploads) for (const { uploadId } of input.uploads as { uploadId: string }[]) pendingPageUploads.delete(uploadId);
-        json(res, 200, input.routes === undefined ? { ok: true } : { ok: true, routed: await board.routePageAnswers(input.routes) }); return;
+        if (input.routes === undefined) { json(res, 200, { ok: true }); return; }
+        const routed = await board.routePageAnswers(input.routes);
+        await board.recordRouted(pageAnswer[1], routed);
+        json(res, 200, { ok: true, routed }); return;
       }
       const pageUpload = path.match(/^\/api\/pages\/([\w-]+)\/uploads(?:\/([\w-]+)(\/finish)?)?$/);
       if (pageUpload) {

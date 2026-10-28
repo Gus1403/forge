@@ -1317,7 +1317,7 @@ export class BoardService {
     const answer = q && [...this.store.answers].reverse().find(item => item.questionId === q.id);
     const state: 'open' | 'answered' | 'closed' = answer ? 'answered' : q?.closedAt ? 'closed' : 'open';
     return { questionId: q?.id || page!.id, state, answer: answer?.text || null,
-      saved: q?.savedAnswers ?? page?.savedAnswers ?? null, answeredAt: answer?.answeredAt || null };
+      saved: q?.savedAnswers ?? page?.savedAnswers ?? null, answeredAt: answer?.answeredAt || null, ...(answer?.routed ? { routed: answer.routed } : {}) };
   }
   pageReference(ref: unknown) {
     if (typeof ref !== 'string' || !ref.trim()) throw new Error('page not found');
@@ -1440,6 +1440,13 @@ export class BoardService {
     }
     return routed;
   }
+  /** The page answer keeps what happened to each card it carried; a failed one leaves a journal line (no answer text). */
+  async recordRouted(id: string, routed: { questionId: string; ok: boolean; reason?: string }[]) {
+    for (const item of routed) if (!item.ok) console.error(`page ${id} route ${item.questionId} failed: ${item.reason || 'unknown'}`);
+    const answer = [...this.store.answers].reverse().find(item => item.questionId === id);
+    if (!answer) return;
+    answer.routed = routed; await this.store.save();
+  }
   async draftPage(id: string, text: unknown) {
     const q = this.store.questions[id];
     if (!q?.storedPage || !q.pageId && !q.pageDrafts) throw new Error('page not found');
@@ -1484,11 +1491,12 @@ export class BoardService {
     const creator = routine ? `routine-${routine.id}` : note.createdBy ? this.cardForSession(this.resolveSession(note.createdBy)) : '';
     return this.state.cards.filter(card => card.kind === 'session' || card.kind === 'routine' && !!card.session).sort((a, b) => Number(b.id === creator) - Number(a.id === creator) || Number(crosses(b.touches, note.touches)) - Number(crosses(a.touches, note.touches)) || Date.parse(b.activityAt || b.updatedAt) - Date.parse(a.activityAt || a.updatedAt)).map(card => ({ cardId: card.id, title: (card.work || card.summary || card.title).split('\n')[0].slice(0, 120), session: card.session, activityAt: card.activityAt, creator: card.id === creator }));
   }
-  async give(id: string, target: unknown) {
+  /** `from`: the session that gives it (`forja note start --to`); only the owner's own give from the board says [OWNER]. */
+  async give(id: string, target: unknown, from?: string) {
     const note = this.card(id); if (note?.kind !== 'note') throw new Error('not a note');
     if (typeof target !== 'string' || !this.card(target) || !['session', 'routine'].includes(this.card(target)!.kind)) throw new Error('card not found');
     const brief = note.brief || noteBrief(note);
-    await this.messageToSession(target, `[OWNER] ${brief}`);
+    await this.messageToSession(target, `${from ? `[NOTA de ${from}]` : '[OWNER]'} ${brief}`);
     await this.recordOwnerMessage(target, brief.split('\n')[0], brief);
     await this.store.set({ ...(this.store.cards[id] || note), givenTo: target, closedAt: this.clock().toISOString() });
     await this.refresh(); return this.card(id)!;

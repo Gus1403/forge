@@ -44,6 +44,38 @@ async function runRoutine(board: BoardService, id: unknown, context: unknown) {
     return await board.routine('start', routine.id, undefined, undefined, undefined);
   } finally { active.delete(routine.id); }
 }
+// `forja note start` and `forja note add --start`: a session starts a note's session at once, or gives the note to the
+// session that owns the topic (docs/ref-api.md, agent socket).
+async function startNote(board: BoardService, request: { session?: string; pane?: string }, args: Record<string, unknown>, noteId: unknown) {
+  const note = typeof noteId === 'string' ? board.card(noteId) : null;
+  if (note?.kind !== 'note') throw new Error('not a note');
+  const starter = await sessionName(board, request.session, request.pane);
+  if (args.to !== undefined) {
+    const target = typeof args.to === 'string' ? board.card(args.to) || board.card(board.cardForSession(args.to)) || board.state.cards.find(card => card.session === args.to) : null;
+    if (!target || !['session', 'routine'].includes(target.kind)) throw new Error('card not found');
+    const targetBoard = board.config.boards.find(item => item.id === target.board);
+    if (target.kind === 'session' && !targetBoard?.customers && (!board.pane(target.id) || target.agentState === 'gone')) {
+      const woken = await board.wake(target.id);
+      await waitForSessionReady(board, target.id, woken.agent!);
+    }
+    await board.give(note.id, target.id, starter);
+    return { ok: true, card: await board.recordStartedBy(note.id, starter) };
+  }
+  const agentEntry = board.config.agents.claude ? ['claude', board.config.agents.claude] as const : Object.entries(board.config.agents)[0];
+  if (!agentEntry?.[1].models[0]) throw new Error('no agent');
+  const model = agentEntry[0] === 'claude' && agentEntry[1].models.includes('claude-opus-5-5') ? 'claude-opus-5-5' : agentEntry[1].models[0];
+  let name: string;
+  if (args.name !== undefined) {
+    if (typeof args.name !== 'string') throw new Error('invalid name');
+    name = normalizeSessionName(args.name);
+  } else {
+    const base = `prog-${normalizeSessionName(note.title).slice(0, 36) || 'note'}`;
+    const taken = (candidate: string) => board.state.cards.some(card => card.id === candidate) || board.state.others.some(other => other.session === candidate) || board.config.routines?.some(routine => routine.session === candidate);
+    name = base;
+    for (let suffix = 2; taken(name); suffix++) name = `${base}-${suffix}`;
+  }
+  return { ok: true, card: await createSession(board, { name, agent: agentEntry[0], model, account: 'auto', fromNote: note.id }, undefined, starter) };
+}
 export async function handleAgentRequest(board: BoardService, request: { cmd?: string; args?: Record<string, unknown>; session?: string; pane?: string }): Promise<{ ok: boolean; card?: import('./types.js').Card; state?: import('./types.js').State | 'open' | 'answered' | 'closed'; cardId?: string; questionId?: string; questions?: { id: string; askedAt: string; text: string }[]; url?: string; updated?: boolean; answer?: string | null; saved?: unknown; answeredAt?: string | null; }> {
   const args = request.args || {};
   if (request.session && (args.card !== undefined || args.session !== undefined)) throw new Error('explicit card or session only outside tmux');
@@ -72,37 +104,11 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
     if (args.action === 'run') return { ok: true, card: await runRoutine(board, id, args.context) };
     return { ok: true, card: await board.routine(args.action, id, args.status, args.summary, args.result) };
   }
-  if (request.cmd === 'note-add') return { ok: true, card: await board.addRoutineNote(args.title, args.work ?? '', args.board, args.from, args.from === undefined ? await sessionName(board, request.session, request.pane).catch(() => undefined) || undefined : undefined) };
-  if (request.cmd === 'note-start') {
-    const note = typeof args.noteId === 'string' ? board.card(args.noteId) : null;
-    if (note?.kind !== 'note') throw new Error('not a note');
-    const starter = await sessionName(board, request.session, request.pane);
-    if (args.to !== undefined) {
-      const target = typeof args.to === 'string' ? board.card(args.to) || board.card(board.cardForSession(args.to)) || board.state.cards.find(card => card.session === args.to) : null;
-      if (!target || !['session', 'routine'].includes(target.kind)) throw new Error('card not found');
-      const targetBoard = board.config.boards.find(item => item.id === target.board);
-      if (target.kind === 'session' && !targetBoard?.customers && (!board.pane(target.id) || target.agentState === 'gone')) {
-        const woken = await board.wake(target.id);
-        await waitForSessionReady(board, target.id, woken.agent!);
-      }
-      await board.give(note.id, target.id);
-      return { ok: true, card: await board.recordStartedBy(note.id, starter) };
-    }
-    const agentEntry = board.config.agents.claude ? ['claude', board.config.agents.claude] as const : Object.entries(board.config.agents)[0];
-    if (!agentEntry?.[1].models[0]) throw new Error('no agent');
-    const model = agentEntry[0] === 'claude' && agentEntry[1].models.includes('claude-opus-5-5') ? 'claude-opus-5-5' : agentEntry[1].models[0];
-    let name: string;
-    if (args.name !== undefined) {
-      if (typeof args.name !== 'string') throw new Error('invalid name');
-      name = normalizeSessionName(args.name);
-    } else {
-      const base = `prog-${normalizeSessionName(note.title).slice(0, 36) || 'note'}`;
-      const taken = (candidate: string) => board.state.cards.some(card => card.id === candidate) || board.state.others.some(other => other.session === candidate) || board.config.routines?.some(routine => routine.session === candidate);
-      name = base;
-      for (let suffix = 2; taken(name); suffix++) name = `${base}-${suffix}`;
-    }
-    return { ok: true, card: await createSession(board, { name, agent: agentEntry[0], model, account: 'auto', fromNote: note.id }, undefined, starter) };
+  if (request.cmd === 'note-add') {
+    const card = await board.addRoutineNote(args.title, args.work ?? '', args.board, args.from, args.from === undefined ? await sessionName(board, request.session, request.pane).catch(() => undefined) || undefined : undefined);
+    return args.start === true ? startNote(board, request, args, card.id) : { ok: true, card };
   }
+  if (request.cmd === 'note-start') return startNote(board, request, args, args.noteId);
   if (request.cmd === 'ask-close') {
     if (typeof args.questionId !== 'string' || typeof args.reason !== 'string' || !args.reason.trim()) throw new Error('questionId and reason required');
     if (request.session && board.questionCard(args.questionId) !== board.cardForSession(await sessionName(board, request.session, request.pane))) throw new Error('question belongs to another card');

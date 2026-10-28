@@ -10,7 +10,7 @@ const positionals = [];
 for (let i = 0; i < argv.length; i++) {
   if (argv[i].startsWith('--')) {
     const name = argv[i].slice(2);
-    if (name === 'mine' || name === 'json') { flags[name] = true; continue; }
+    if (name === 'mine' || name === 'json' || name === 'start') { flags[name] = true; continue; }
     if (!name || i + 1 >= argv.length || argv[i + 1].startsWith('--')) { fail(`missing value for --${name}`); process.exit(); }
     flags[name] = argv[++i];
   } else positionals.push(argv[i]);
@@ -61,13 +61,14 @@ socket.on('end', () => {
     if (!response.ok) { fail(response.error || 'server error', ['routine not found', 'routine has no session'].includes(response.error) ? 2 : response.error === 'routine already running' ? 3 : 1); return; }
     if (cmd === 'ask') console.log(response.questionId);
     else if (cmd === 'page-publish') console.log(JSON.stringify({ questionId: response.questionId, url: response.url, updated: response.updated }));
-    else if (cmd === 'page-answers') console.log(JSON.stringify({ questionId: response.questionId, state: response.state, answer: response.answer, saved: response.saved, answeredAt: response.answeredAt }));
+    else if (cmd === 'page-answers') console.log(JSON.stringify({ questionId: response.questionId, state: response.state, answer: response.answer, saved: response.saved, answeredAt: response.answeredAt, ...(response.routed ? { routed: response.routed } : {}) }));
     else if (cmd === 'ask-mine') {
       if (flags.json) console.log(JSON.stringify(response.questions));
       else for (const question of response.questions) console.log([question.id, question.askedAt, question.text.replace(/[\t\r\n\u2028\u2029]+/g, ' ')].join('\t'));
     }
     else if (cmd === 'whoami') console.log(response.cardId);
-    else if (cmd === 'note-start') console.log(JSON.stringify(response.card));
+    else if (cmd === 'note-start' || cmd === 'note-add' && flags.start) console.log(JSON.stringify(response.card));
+    else if (cmd === 'note-add') console.log(`${response.card.id}\t${response.card.title}: ${response.card.need || response.card.column}`);
     else if (cmd === 'board') {
       for (const card of response.state.cards) {
         const board = response.state.boards.find(item => item.id === card.board);

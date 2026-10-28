@@ -9,7 +9,7 @@ export class Store {
   cards: Record<string, StoredCard> = Object.create(null);
   questions: Record<string, StoredQuestion> = Object.create(null);
   walkPages: Record<string, StoredWalkPage> = Object.create(null);
-  answers: { card: string; questionId: string; text: string; answeredAt: string }[] = [];
+  answers: { card: string; questionId: string; text: string; answeredAt: string; routed?: { questionId: string; ok: boolean; reason?: string }[] }[] = [];
   subscriptions: PushSubscriptionRecord[] = [];
   routineDay = '';
   dismissed: string[] = [];
