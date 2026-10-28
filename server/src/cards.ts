@@ -1372,12 +1372,12 @@ export class BoardService {
     if (route === 'routine') { await this.startRoutineSession(id.slice('routine-'.length), line); return; }
     throw new Error('session not running');
   }
-  async answerQuestion(id: string, value: unknown) {
+  async answerQuestion(id: string, value: unknown, deliveredText?: string) {
     const q = this.store.questions[id]; if (!q) throw new Error('question not found');
     if (q.closedAt || this.answering.has(id)) throw new Error('question already answered');
     if (typeof value !== 'string' || !value.trim() || value.length > 65536) throw new Error('text required');
     this.answering.add(id);
-    const text = value.trim(); const short = q.text.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 160);
+    const text = deliveredText ?? value.trim(); const short = q.text.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 160);
     try {
       await this.deliverLine(q, `[OWNER] Sobre «${short}»: ${text}`, text);
       this.notifyAborts.get(id)?.abort();
@@ -1397,7 +1397,11 @@ export class BoardService {
     const q = typeof questionId === 'string' ? this.store.questions[questionId] : Object.values(this.store.questions).find(item => !item.closedAt && item.notifyId && item.notifyId === notifyId);
     if (!q) throw new Error('question not found'); return this.answerQuestion(q.id, text);
   }
-  async answerPage(id: string, text: unknown) {
+  openStoredPage(id: string) {
+    const q = this.store.questions[id];
+    if (!q?.storedPage || q.closedAt || this.pageAnswering.has(id) || this.answering.has(id)) throw new Error('page not found');
+  }
+  async answerPage(id: string, text: unknown, deliveredText?: string) {
     const q = this.store.questions[id];
     if (!q?.storedPage) throw new Error('page not found');
     if (q.closedAt || this.pageAnswering.has(id) || this.answering.has(id)) throw new Error('question already answered');
@@ -1411,7 +1415,7 @@ export class BoardService {
         const page = q.pageId ? this.store.walkPages[q.pageId] : undefined; if (page) page.savedAnswers = saved;
         await this.store.save();
       }
-      return await this.answerQuestion(id, text);
+      return await this.answerQuestion(id, text, deliveredText);
     } finally { this.pageAnswering.delete(id); }
   }
   /** A page's answer may carry cards that other sessions asked (`routes`): each text answers that open question through

@@ -35,7 +35,7 @@ function originAllowed(req: IncomingMessage, websocket = false, publicOrigin?: s
 const csp = "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const pageCsp = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads; default-src 'self' 'unsafe-inline' data: blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; frame-ancestors 'self'";
 function securityHeaders(res: ServerResponse) { res.setHeader('Content-Security-Policy', csp); res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('Referrer-Policy', 'no-referrer'); res.setHeader('X-Content-Type-Options', 'nosniff'); }
-function validType(req: IncomingMessage, path: string) { const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase(); return req.method === 'PUT' && /^\/api\/cards\/[^/]+\/uploads\/[^/]+$/.test(path) ? type === 'application/octet-stream' : type === 'application/json'; }
+function validType(req: IncomingMessage, path: string) { const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase(); return req.method === 'PUT' && /^\/api\/(?:cards|pages)\/[^/]+\/uploads\/[^/]+$/.test(path) ? type === 'application/octet-stream' : type === 'application/json'; }
 function sessionMatches(board: BoardService, id: string, given: unknown) { const current = board.card(id); const pane = board.pane(id); if (current?.session && typeof given === 'string' && (given !== current.sessionId || (pane && given !== pane.sessionId))) throw new Error('stale session'); }
 function destructiveMatches(board: BoardService, id: string, input: Record<string, unknown>) {
   const card = board.card(id);
@@ -70,6 +70,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
   const uploadsRoot = () => join(dirname(board.store.path), 'uploads');
   const uploads = new Uploads(uploadsRoot, () => board.now());
   const pendingUploads = new Map<string, { cardId: string; sessionId: string; path: string; at: number; composed: boolean }>();
+  const pendingPageUploads = new Map<string, { questionId: string; path: string; at: number }>();
   const server = createServer(async (req, res) => {
     const start = Date.now(); let path = '/'; let emailHash = '-';
     securityHeaders(res);
@@ -173,8 +174,53 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       if (req.method === 'POST' && pageAnswer) {
         // the page's own answer first; then any cards it carries for other sessions' questions (docs/ref-api.md §4)
         const input = JSON.parse((await body(req, 512 * 1024)).toString());
-        await board.answerPage(pageAnswer[1], input.text);
+        let delivered: string | undefined;
+        if (input.uploads !== undefined) {
+          if (!Array.isArray(input.uploads) || input.uploads.length > 20) throw new Error('invalid uploads: expected at most 20 files');
+          const seen = new Set<string>();
+          const lines = input.uploads.map((entry: unknown) => {
+            if (!entry || typeof entry !== 'object' || typeof (entry as { uploadId?: unknown }).uploadId !== 'string') throw new Error('invalid uploads: uploadId required');
+            const { uploadId, label } = entry as { uploadId: string; label?: unknown };
+            if (seen.has(uploadId)) throw new Error('invalid uploads: duplicate uploadId');
+            seen.add(uploadId);
+            if (label !== undefined && (typeof label !== 'string' || label.length > 120 || /[\u0000-\u001f\u007f-\u009f]/u.test(label))) throw new Error('invalid uploads: label must be at most 120 characters without control characters');
+            const item = pendingPageUploads.get(uploadId);
+            if (!item || item.questionId !== pageAnswer[1] || Date.now() - item.at > 3600000) throw new Error('invalid uploads: unknown, unfinished, used or wrong-page uploadId');
+            return `- ${label ? `${label}: ` : ''}${item.path}`;
+          });
+          if (lines.length && typeof input.text === 'string') delivered = `${input.text.trim()}\n\nAdjuntos:\n${lines.join('\n')}`;
+        }
+        await board.answerPage(pageAnswer[1], input.text, delivered);
+        if (input.uploads) for (const { uploadId } of input.uploads as { uploadId: string }[]) pendingPageUploads.delete(uploadId);
         json(res, 200, input.routes === undefined ? { ok: true } : { ok: true, routed: await board.routePageAnswers(input.routes) }); return;
+      }
+      const pageUpload = path.match(/^\/api\/pages\/([\w-]+)\/uploads(?:\/([\w-]+)(\/finish)?)?$/);
+      if (pageUpload) {
+        const questionId = pageUpload[1], uploadId = pageUpload[2], owner = `page:${questionId}`;
+        if (req.method === 'POST' && !uploadId) {
+          board.openStoredPage(questionId);
+          const input = JSON.parse((await body(req)).toString());
+          board.openStoredPage(questionId);
+          const day = board.now().toISOString().slice(0, 10).replace(/-/g, '');
+          const started = await uploads.start({ cardId: owner, sessionId: owner, name: input?.name, size: input?.size, composeOnly: true }, day);
+          try { board.openStoredPage(questionId); }
+          catch (error) { await uploads.cancel(started.uploadId, owner); throw error; }
+          json(res, 201, started); return;
+        }
+        if (req.method === 'PUT' && uploadId && !pageUpload[3]) { await uploads.write(uploadId, owner, new URL(req.url || '/', 'http://localhost').searchParams.get('offset'), req); json(res, 200, { ok: true }); return; }
+        if (req.method === 'DELETE' && uploadId && !pageUpload[3]) { await uploads.cancel(uploadId, owner); res.writeHead(204); res.end(); return; }
+        if (req.method === 'POST' && uploadId && pageUpload[3]) {
+          try { board.openStoredPage(questionId); }
+          catch (error) { await uploads.cancel(uploadId, owner); throw error; }
+          const day = board.now().toISOString().slice(0, 10).replace(/-/g, '');
+          const { file } = await uploads.finish(uploadId, owner, owner, join(uploadsRoot(), day));
+          try { board.openStoredPage(questionId); }
+          catch (error) { await unlink(file).catch(() => {}); throw error; }
+          pendingPageUploads.set(uploadId, { questionId, path: file, at: Date.now() });
+          for (const [key, item] of pendingPageUploads) if (Date.now() - item.at > 3600000) pendingPageUploads.delete(key);
+          json(res, 200, { path: file, uploadId }); return;
+        }
+        json(res, 404, { error: 'not found' }); return;
       }
       const dismissQuestion = path.match(/^\/api\/questions\/([\w:-]+)\/dismiss$/);
       if (req.method === 'POST' && dismissQuestion) { await board.closeQuestion(dismissQuestion[1], 'dismissed'); json(res, 200, { ok: true }); return; }
@@ -326,7 +372,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       catch { file = resolve(dist, 'index.html'); }
       try { const content = await readFile(file); res.writeHead(200, { 'Content-Type': mime[extname(file)] || 'application/octet-stream', 'Cache-Control': /[\\/]assets[\\/]/.test(file) ? 'public, max-age=31536000, immutable' : 'no-cache', 'X-Content-Type-Options': 'nosniff' }); res.end(req.method === 'HEAD' ? undefined : content); }
       catch { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(req.method === 'HEAD' ? undefined : 'Forja server running'); }
-    } catch (error) { if (!res.headersSent) { const reason = error instanceof Error ? error.message : ''; json(res, badRequest(error), { error: ['derived board', 'working', 'has open questions', 'different column', 'invalid column', 'invalid move', 'only the session decides it is working', 'cannot archive', 'cannot delete', 'stale session', 'draft in composer', 'screen blocked'].includes(reason) ? reason : 'request failed' }); } else res.end(); }
+    } catch (error) { if (!res.headersSent) { const reason = error instanceof Error ? error.message : ''; json(res, badRequest(error), { error: reason === 'page not found' || reason.startsWith('invalid uploads:') || ['derived board', 'working', 'has open questions', 'different column', 'invalid column', 'invalid move', 'only the session decides it is working', 'cannot archive', 'cannot delete', 'stale session', 'draft in composer', 'screen blocked'].includes(reason) ? reason : 'request failed' }); } else res.end(); }
   });
   server.on('upgrade', async (req, socket, head) => {
     try {
