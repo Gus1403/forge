@@ -22,6 +22,8 @@ export interface Card {
   runningSince?: string | null; lastStatus?: 'ok' | 'needs' | 'failed' | 'missed' | null; lastSummary?: string; dueAt?: string;
   delivery: { reason: string; result?: string; at: string } | null; closedAt: string | null;
   pending?: { noteId: string; title: string; at: string; by: string }[]; closeReason?: string;
+  /** Iteration 11: why the waker counts this card as atorada (`closed`, `asleep`, `gone`, `idle`), else null. */
+  stuck?: string | null;
   customer: CustomerStatus | null;
   links: { title: string; url: string; at: string }[]; history?: HistoryEntry[];
   republishRequestedWalks?: string[];

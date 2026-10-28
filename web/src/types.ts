@@ -101,6 +101,8 @@ export interface Card {
   closedAt?: string | null;
   /** Iteration 11: the notes this card received and has not delivered yet, newest last. */
   pending?: PendingWork[];
+  /** Iteration 11: the server's reason this card is atorada (`closed`, `asleep`, `gone`, `idle`), else null. */
+  stuck?: string | null;
   /** Iteration 11, notes: why a note was closed without a message. */
   closeReason?: string;
   customer?: Customer | null;

@@ -798,7 +798,7 @@ export class BoardService {
     if (dirty) await this.store.save();
     this.paneByCard = paneByCard;
     this.conversationAgents = conversationAgents;
-    this.state = { ...this.state, cards: ordered.cards.map(card => { const { pendingBriefs: _private, ...publicCard } = card as StoredCard & Card; return { ...publicCard, conversation: !!this.config.conversation?.enabled && !!card.conversation, canMessage: !!this.messageRoute(card), ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}) }; }), inbox: this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString() };
+    this.state = { ...this.state, cards: ordered.cards.map(card => { const { pendingBriefs: _private, ...publicCard } = card as StoredCard & Card; return { ...publicCard, stuck: this.stuckReason(card), conversation: !!this.config.conversation?.enabled && !!card.conversation, canMessage: !!this.messageRoute(card), ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}) }; }), inbox: this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString() };
     const inboxIds = this.state.inbox.filter(item => item.cardId && !item.old).map(item => item.cardId!);
     inboxIds.forEach((id, index) => this.followers.set(id, inboxIds.slice(index + 1)));
     this.publish();

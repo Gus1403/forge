@@ -212,20 +212,6 @@ export function dropRefusal(c: Card, board: Board, to: Group | null): DropNo | n
   return 'other';
 }
 
-/**
- * Iteration 11: the atoradas, by the server's rule (docs/ref-api.md, "Iteración 11" §3): approved work pending, not
- * working, no open question to the owner, and its session gone or closed, a customer asleep, or nothing moved for 48 h.
- * The server sends only the count (`State.stuck`); this names the cards.
- */
-const STUCK_IDLE_MS = 48 * 3600000;
-export function isStuck(c: Card, now: number): boolean {
-  const pending = c.pending ?? [];
-  if (!pending.length || c.turn === 'working' || (c.questionsOpen ?? 0) > 0 || c.why === 'question') return false;
-  if (c.closedAt || c.asleep || c.agentState === 'gone' || (!c.session && c.kind === 'session')) return true;
-  const last = Date.parse(c.activityAt ?? pending[pending.length - 1].at);
-  return now - last >= STUCK_IDLE_MS;
-}
-
 const fold = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
 /** Every word of the query appears in the title, work, summary or touches (accents and case ignored). */

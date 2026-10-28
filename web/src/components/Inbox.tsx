@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
 import { api } from '../api';
-import { cardName, cx, isStuck, since, whyText } from '../format';
+import { cardName, cx, since, whyText } from '../format';
 import { m } from '../messages';
 import { go, hide, href, inboxKey, stored, useNow } from '../store';
 import type { Card, InboxItem, Priority, Question } from '../types';
@@ -66,6 +66,7 @@ export function ParaTi({ inbox, cards, stuck, touch, phone, wide, selected, toas
 
   const list = (
     <div className="ptl">
+      {stuck > 0 && <Stuck count={stuck} cards={cards} />}
       {fresh.length === 0 && <p className="empty">{m.inboxEmpty}</p>}
       {sectionOrder(fresh).map((p) => {
         const items = fresh.filter((i) => i.priority === p);
@@ -80,7 +81,6 @@ export function ParaTi({ inbox, cards, stuck, touch, phone, wide, selected, toas
           </section>
         );
       })}
-      {stuck > 0 && <Stuck count={stuck} cards={cards} />}
       {old.length > 0 && (
         <section className="ps g-old" aria-label={m.oldGroup(old.length)}>
           <div className="oldh">
@@ -128,13 +128,12 @@ export function ParaTi({ inbox, cards, stuck, touch, phone, wide, selected, toas
 }
 
 /**
- * Iteration 11: "Atorados: N", one line only while the server counts any; opened, the atoradas (by the server's rule,
- * format.isStuck), each with the approved work it still owes, opening its card.
+ * Iteration 11: "Atorados: N", one line at the top of Para ti only while the server counts any; opened, the cards the
+ * server marks atoradas (`card.stuck`), each with the approved work it still owes, opening its card.
  */
 function Stuck({ count, cards }: { count: number; cards: Card[] }) {
-  const now = useNow();
   const [open, setOpen] = useState(false);
-  const list = open ? cards.filter((c) => isStuck(c, now)) : [];
+  const list = open ? cards.filter((c) => c.stuck) : [];
   return (
     <section className="ps g-stuck" aria-label={m.stuck(count)}>
       <button className="tg" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
