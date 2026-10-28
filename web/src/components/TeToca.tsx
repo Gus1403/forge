@@ -50,8 +50,9 @@ export function subjectFromItem(item: InboxItem, card: Card | undefined, name: s
     why: item.why,
     line: item.line,
     since: item.since,
-    // the row's link is a delivery or a routine result; a question's page (maybe expired) goes through its preview only
-    url: item.why === 'finished' || item.why === 'done' ? item.url : undefined,
+    // the row's link is a delivery or a routine result, also beside open questions; a question's page (maybe expired)
+    // goes through its preview only
+    url: card ? resultOf(card) : item.why === 'finished' || item.why === 'done' ? item.url : undefined,
     turn: card?.turn,
     dot: !item.old && !waitingOnly,
     kind: card?.kind ?? 'outside',
@@ -59,6 +60,24 @@ export function subjectFromItem(item: InboxItem, card: Card | undefined, name: s
     canMessage: !!card?.canMessage,
     old: item.old,
   };
+}
+
+/**
+ * The delivery is still the news: newer than the session's last seen work (the server's `finished` rule, which an open
+ * question outranks without making the delivery old).
+ */
+export function currentDelivery(c: Card): boolean {
+  if (!c.delivery || c.closedAt) return false;
+  if (c.why === 'finished') return true;
+  const worked = Date.parse(c.workedAt ?? c.activityAt ?? '');
+  return Number.isNaN(worked) || Date.parse(c.delivery.at) >= worked;
+}
+
+/** What the card finished with ("Ver resultado", "Abrir entrega"), with or without open questions: a routine's result of
+ * today, or a session's current delivery. */
+export function resultOf(c: Card): string | undefined {
+  if (c.kind === 'routine') return c.resultUrl || undefined;
+  return currentDelivery(c) ? c.delivery?.result || undefined : undefined;
 }
 
 /** `openedWithDot`: the card was the owner's turn when he opened it; opening it was the Visto, it still says what happened. */
@@ -72,7 +91,7 @@ export function subjectFromCard(card: Card, name: string, openedWithDot = false)
     why: card.why ?? null,
     line: card.line ?? '',
     since: card.since ?? null,
-    url: card.why === 'finished' && card.delivery?.result ? card.delivery.result : card.why === 'done' && card.resultUrl ? card.resultUrl : undefined,
+    url: resultOf(card),
     turn: card.turn,
     dot: !!card.dot || (openedWithDot && card.turn !== 'working'),
     kind: card.kind,
@@ -263,6 +282,12 @@ export function TeToca({ subject: s, acts, touch, phone, inCard, extra, noSay, o
   const notice = !open.length && s.why && NOTICE_WHY.has(s.why) && s.why !== 'question' ? said : null;
   const canTalk = !!s.cardId && s.kind !== 'note';
   const open_ = s.url && s.cardId ? linkHref(s.cardId, s.url) : null;
+  const result = open_ && (
+    <a className="btn sm p" {...linkAttrs(open_)}>
+      {s.kind === 'routine' ? m.viewResult : m.openDelivery}
+      <ExternalLink size={13} />
+    </a>
+  );
   const showVisto = (!inCard || !!onVisto) && s.dot && !open.length && s.why !== 'customer' && s.kind !== 'note';
 
   const list = (qs: Question[], from: number) => (
@@ -283,6 +308,8 @@ export function TeToca({ subject: s, acts, touch, phone, inCard, extra, noSay, o
         </div>
       )}
       {state === 'working' && !open.length && !notice && !s.thread.length && <p className="ttw">{m.workingLong}</p>}
+      {/* a result stays in view while the session also asks something */}
+      {!notice && result && <div className="ttr">{result}</div>}
       {open.length > 0 && list(open, 0)}
       {notice && (
         <div className="ttn">
@@ -292,14 +319,9 @@ export function TeToca({ subject: s, acts, touch, phone, inCard, extra, noSay, o
           </p>
           {/* a reply already reads in the conversation below */}
           {(notice.quote || s.line) && s.why !== 'missed' && !(s.why === 'replied' && s.thread.some((e) => e.from === 'session' && e.text === s.line)) && <p className="said">{notice.quote || s.line}</p>}
-          {(showVisto || open_ || (!inCard && s.why === 'closed' && s.canWake) || extra) && (
+          {(showVisto || result || (!inCard && s.why === 'closed' && s.canWake) || extra) && (
             <div className="acts">
-              {open_ && (
-                <a className="btn sm p" {...linkAttrs(open_)}>
-                  {s.why === 'done' ? m.viewResult : m.openDelivery}
-                  <ExternalLink size={13} />
-                </a>
-              )}
+              {result}
               {!inCard && s.why === 'closed' && s.canWake && s.cardId && (
                 <a className="btn sm" href={href.card(s.cardId)}>
                   {m.wake}

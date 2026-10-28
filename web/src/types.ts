@@ -123,6 +123,8 @@ export interface Card {
   createdAt?: string;
   brief?: string;
   activityAt: string | null;
+  /** The last moment the board saw the session working (the server's measure for a delivery that is still news). */
+  workedAt?: string | null;
   size: { cols: number; rows: number } | null;
   updatedAt: string;
 }
