@@ -21,6 +21,7 @@ export interface Card {
   summary: string; contextPct: number | null; lastRunAt?: string | null;
   runningSince?: string | null; lastStatus?: 'ok' | 'needs' | 'failed' | 'missed' | null; lastSummary?: string; dueAt?: string;
   delivery: { reason: string; result?: string; at: string } | null; closedAt: string | null;
+  pending?: { noteId: string; title: string; at: string; by: string }[]; closeReason?: string;
   customer: CustomerStatus | null;
   links: { title: string; url: string; at: string }[]; history?: HistoryEntry[];
   republishRequestedWalks?: string[];
@@ -28,5 +29,5 @@ export interface Card {
   turn: Turn; dot: boolean; why: Why; line: string; since: string | null; lastSaid: string; asleep: boolean; canWake: boolean; canMessage: boolean; seenAt: string | null;
   workedAt?: string | null; createdBy?: string; createdAt?: string; brief?: string; givenTo?: string; repliedAt?: string; replyWorkSeen?: boolean; replyBaselineHash?: string; replyKey?: string; replyBaselineKey?: string; replyEchoText?: string;
 }
-export interface State { boards: { id: string; name: string; columns: string[]; groups: string[]; customers?: boolean; routines?: boolean }[]; cards: Card[]; inbox: InboxItem[]; others: { session: string }[]; tool: { name: string }; features: { conversation: boolean }; now: string }
-export type StoredCard = Partial<Card> & { id: string; kind: Card['kind']; updatedAt: string; lastSeenAt?: string; lastStartedAt?: string; goneSince?: string; resumeId?: string; resumeHome?: string; resumeCwd?: string; question?: { id: string; text: string; recommendation?: string; askedAt: string } | null; laterQuestions?: { id: string; text: string; recommendation?: string; askedAt: string }[] };
+export interface State { boards: { id: string; name: string; columns: string[]; groups: string[]; customers?: boolean; routines?: boolean }[]; cards: Card[]; inbox: InboxItem[]; others: { session: string }[]; tool: { name: string }; features: { conversation: boolean }; stuck: number; now: string }
+export type StoredCard = Partial<Card> & { id: string; kind: Card['kind']; updatedAt: string; lastSeenAt?: string; lastStartedAt?: string; goneSince?: string; resumeId?: string; resumeHome?: string; resumeCwd?: string; pendingBriefs?: Record<string, string>; question?: { id: string; text: string; recommendation?: string; askedAt: string } | null; laterQuestions?: { id: string; text: string; recommendation?: string; askedAt: string }[] };

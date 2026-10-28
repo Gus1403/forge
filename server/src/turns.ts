@@ -46,7 +46,7 @@ export function place(kind: Card['kind'], board: BoardConfig, f: Facts): Placeme
   const settle = (p: Placement): Placement => p.turn === 'you' && !p.dot ? { ...p, turn: 'rest', group: 'rest' } : p;
 
   if (kind === 'note' && f.note) {
-    return rest('note', f.note.title, f.note.createdAt, 'todo');
+    return rest('note', f.note.title, f.note.createdAt);
   }
 
   if (kind === 'routine' && f.routine) {

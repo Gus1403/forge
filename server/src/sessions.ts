@@ -72,8 +72,11 @@ export async function createSession(board: BoardService, input: Record<string, u
     await send(board.config, board.pane(routineCardId || name)!.id, task);
     if (sourceNote) card = await board.patch(name, { work: sourceNote.work, touches: sourceNote.touches, requestedBy: sourceNote.createdBy || sourceNote.requestedBy });
     if (startedBy) card = await board.recordStartedBy(name, startedBy);
-    if (sourceNote) await board.removeNote(sourceNote.id);
-    return card;
+    if (sourceNote) {
+      await board.addPending(name, sourceNote, startedBy || sourceNote.createdBy || 'owner');
+      await board.removeNote(sourceNote.id);
+    }
+    return board.card(routineCardId || name)!;
   } catch (error) {
     try {
       const target = exactSessionTarget(name);

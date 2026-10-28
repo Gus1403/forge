@@ -10,7 +10,7 @@ const positionals = [];
 for (let i = 0; i < argv.length; i++) {
   if (argv[i].startsWith('--')) {
     const name = argv[i].slice(2);
-    if (name === 'mine' || name === 'json' || name === 'start') { flags[name] = true; continue; }
+    if (name === 'mine' || name === 'json' || name === 'start' || name === 'keep') { flags[name] = true; continue; }
     if (!name || i + 1 >= argv.length || argv[i + 1].startsWith('--')) { fail(`missing value for --${name}`); process.exit(); }
     flags[name] = argv[++i];
   } else positionals.push(argv[i]);
@@ -45,6 +45,10 @@ else if (head === 'note' && action === 'start') {
   if (!value || positionals.length !== 3) { fail('note start needs a note id'); process.exit(); }
   cmd = 'note-start'; args.noteId = value;
 }
+else if (head === 'note' && action === 'close') {
+  if (!value || positionals.length !== 3 || !flags.reason) { fail('note close needs a note id and --reason'); process.exit(); }
+  cmd = 'note-close'; args.noteId = value; args.givenTo = args.to; delete args.to;
+}
 else { fail('usage: forja card note|clear|done|link, ask, page publish|answers|close, answer, board, whoami, routine start|run|done, note add|start'); process.exit(); }
 
 const socketPath = process.env.FORJA_AGENT_SOCKET || path.join(os.homedir(), '.local/state/forja/agent.sock');
@@ -67,8 +71,9 @@ socket.on('end', () => {
       else for (const question of response.questions) console.log([question.id, question.askedAt, question.text.replace(/[\t\r\n\u2028\u2029]+/g, ' ')].join('\t'));
     }
     else if (cmd === 'whoami') console.log(response.cardId);
-    else if (cmd === 'note-start' || cmd === 'note-add' && flags.start) console.log(JSON.stringify(response.card));
+    else if (cmd === 'note-start' || cmd === 'note-add' && !flags.keep) console.log(JSON.stringify(response.card));
     else if (cmd === 'note-add') console.log(`${response.card.id}\t${response.card.title}: ${response.card.need || response.card.column}`);
+    else if (cmd === 'note-close') console.log(JSON.stringify(response.card));
     else if (cmd === 'board') {
       for (const card of response.state.cards) {
         const board = response.state.boards.find(item => item.id === card.board);

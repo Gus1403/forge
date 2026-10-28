@@ -13,7 +13,7 @@ import { Store } from './store.js';
 import { runHook } from './hooks.js';
 import { addLink, lastSentence, transcriptById, transcriptFacts, validManualLink } from './links.js';
 import { column, place, type Facts } from './turns.js';
-import { createSession } from './sessions.js';
+import { createSession, waitForSessionReady } from './sessions.js';
 import { normalizeSessionName } from './config.js';
 import { appendFile, mkdir, open, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -81,7 +81,7 @@ function baseCard(id: string, kind: Card['kind'], board: BoardConfig, title: str
   return { id, kind, session: kind === 'session' ? id : null, board: board.id, column: column(board, 'rest'), conversation: false, title, work: '', touches: [], crosses: [], requestedBy: null, agent: null, model: null, account: null, agentState: null, need: null, needReason: '', questions: [], questionsOpen: 0, thread: [], awaitingReply: false, summary: '', contextPct: null, activityAt: null, size: null, updatedAt: iso(), delivery: null, closedAt: null, customer: null, links: [], turn: 'rest', dot: false, why: null, line: '', since: null, lastSaid: '', asleep: false, canWake: false, canMessage: false, seenAt: null };
 }
 // The persisted part of a card, compared to decide whether the store needs a write.
-const STORED = ['board', 'title', 'work', 'touches', 'requestedBy', 'startedBy', 'delivery', 'closedAt', 'customer', 'links', 'republishRequestedWalks', 'workedAt', 'lastSaid', 'replyKey', 'seenAt', 'resumeId', 'resumeHome', 'resumeCwd', 'need', 'needReason', 'agent', 'model', 'account', 'sessionId', 'sessionCreated', 'createdBy', 'createdAt', 'thread', 'awaitingReply', 'replyWorkSeen', 'replyBaselineHash', 'replyBaselineKey', 'replyEchoText', 'repliedAt', 'givenTo', 'conversation'] as const;
+const STORED = ['board', 'title', 'work', 'touches', 'requestedBy', 'startedBy', 'delivery', 'closedAt', 'closeReason', 'customer', 'links', 'republishRequestedWalks', 'workedAt', 'lastSaid', 'replyKey', 'seenAt', 'resumeId', 'resumeHome', 'resumeCwd', 'need', 'needReason', 'agent', 'model', 'account', 'sessionId', 'sessionCreated', 'createdBy', 'createdAt', 'thread', 'awaitingReply', 'replyWorkSeen', 'replyBaselineHash', 'replyBaselineKey', 'replyEchoText', 'repliedAt', 'givenTo', 'conversation', 'pending', 'pendingBriefs'] as const;
 // A refresh pass awaits tmux and transcripts between reading a stored card and writing it back; meanwhile an action
 // (seen, ask, answer, done, PATCH, wake) may have written. The pass writes only the fields it changed itself, onto the
 // latest stored card; links it found are added to the links already there.
@@ -156,15 +156,27 @@ export class BoardService {
   private notifyQueue: StoredQuestion[] = [];
   private notifyRunning = 0;
   private notifyAborts = new Map<string, AbortController>();
+  private wakerRunning = false;
+  private wakerHistory: { at: string; card: string }[] | null = null;
   private legacyQuestions: Set<string>;
   private refreshPromise: Promise<State> | null = null;
   constructor(public config: Config, public store: Store, private clock: () => Date = () => new Date(), private pageFetch: typeof fetch = fetch, private apiFetch: typeof fetch = fetch) {
+    this.config.boards = config.boards.map(board => ({ ...board, columns: board.columns.filter((_, index) => board.groups[index] !== 'todo'), groups: board.groups.filter(group => group !== 'todo') }));
     this.legacyQuestions = new Set(Object.values(store.questions).filter(q => q.via === 'board' && !q.notifyId && !q.notifyError && !q.notifyAttempts).map(q => q.id));
-    this.state = { boards: config.boards.map(({ id, name, columns, groups, routines, customers }) => ({ id, name, columns, groups, ...(routines ? { routines } : {}), ...(customers ? { customers } : {}) })), cards: [], inbox: [], others: [], tool: { name: config.toolName || 'Forja' }, features: { conversation: !!config.conversation?.enabled }, now: this.clock().toISOString() };
+    this.state = { boards: config.boards.map(({ id, name, columns, groups, routines, customers }) => ({ id, name, columns, groups, ...(routines ? { routines } : {}), ...(customers ? { customers } : {}) })), cards: [], inbox: [], others: [], tool: { name: config.toolName || 'Forja' }, features: { conversation: !!config.conversation?.enabled }, stuck: 0, now: this.clock().toISOString() };
   }
   pane(id: string) { return this.paneByCard.get(id); }
   now() { return this.clock(); }
-  card(id: string) { return this.state.cards.find(card => card.id === id); }
+  card(id: string) {
+    const visible = this.state.cards.find(card => card.id === id);
+    if (visible) return visible;
+    const saved = this.store.cards[id];
+    if (saved?.kind !== 'note') return undefined;
+    const board = this.config.boards.find(item => item.id === saved.board) || this.config.boards[0];
+    const note = { ...baseCard(id, 'note', board, saved.title || ''), ...saved, column: -1, why: 'note', line: saved.title || '' } as Card;
+    note.brief = noteBrief(note);
+    return note;
+  }
   conversationSource(id: string) {
     const agent = this.conversationAgents.get(id);
     const saved = this.store.cards[id];
@@ -188,7 +200,7 @@ export class BoardService {
   private rerun: Promise<State> | null = null;
   async refresh(): Promise<State> {
     if (this.refreshPromise) { this.rerun ||= this.refreshPromise.catch(() => undefined).then(() => { this.rerun = null; return this.refresh(); }); return this.rerun; }
-    this.refreshPromise = this.rebuild().then(state => { void this.migratePass(); return state; }).finally(() => { this.refreshPromise = null; }); return this.refreshPromise;
+    this.refreshPromise = this.rebuild().then(state => { void this.migratePass(); void this.wakerPass().catch(() => console.error('waker pass failed')); return state; }).finally(() => { this.refreshPromise = null; }); return this.refreshPromise;
   }
   // A fresh page load (GET /api/state) reads the outside list again when the last read is older than 10 s, so a question
   // answered elsewhere leaves at once instead of after the 60 s cache; the new state reaches the page through its
@@ -755,7 +767,7 @@ export class BoardService {
         card.brief = noteBrief(card);
         this.placeCard(card, { running: false, screenWorking: false, terminalWaiting: false, goneAt: null });
         if (card.closedAt) { card.turn = 'rest'; card.dot = false; card.column = column(board, 'archived'); }
-        cards.push(card);
+        // Notes are addressed by id for give/close, but have no board column.
       }
       if (saved.kind === 'session' && !this.hiddenSessions.has(saved.id) && !this.config.routines?.some(routine => routine.session === saved.id) && !cards.some(card => card.id === saved.id)) {
         const board = boardFor(this.config, saved.id, this.customerMembers);
@@ -786,7 +798,7 @@ export class BoardService {
     if (dirty) await this.store.save();
     this.paneByCard = paneByCard;
     this.conversationAgents = conversationAgents;
-    this.state = { ...this.state, cards: ordered.cards.map(card => ({ ...card, conversation: !!this.config.conversation?.enabled && !!card.conversation, canMessage: !!this.messageRoute(card), ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}) })), inbox: this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, now: this.clock().toISOString() };
+    this.state = { ...this.state, cards: ordered.cards.map(card => { const { pendingBriefs: _private, ...publicCard } = card as StoredCard & Card; return { ...publicCard, conversation: !!this.config.conversation?.enabled && !!card.conversation, canMessage: !!this.messageRoute(card), ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}) }; }), inbox: this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString() };
     const inboxIds = this.state.inbox.filter(item => item.cardId && !item.old).map(item => item.cardId!);
     inboxIds.forEach((id, index) => this.followers.set(id, inboxIds.slice(index + 1)));
     this.publish();
@@ -1047,10 +1059,14 @@ export class BoardService {
   }
   async deliver(id: string, reason: unknown, result?: unknown) {
     const card = this.card(id); if (!card) throw new Error('card not found');
+    if (card.kind === 'note') return this.closeNote(id, reason);
     if (typeof reason !== 'string' || !reason.trim() || reason.length > 240 || /[\r\n\u2028\u2029]/.test(reason)) throw new Error('invalid reason');
     if (result !== undefined && (typeof result !== 'string' || !validManualLink(result))) throw new Error('invalid result');
     const at = this.clock().toISOString();
-    const next = { ...(this.store.cards[id] || card), delivery: { reason, ...(result ? { result } : {}), at }, updatedAt: at } as Card;
+    const previous = this.store.cards[id] || card;
+    const pending = (previous.pending || []).filter(item => Date.parse(item.at) >= Date.parse(at));
+    const briefs = Object.fromEntries(Object.entries(previous.pendingBriefs || {}).filter(([noteId]) => pending.some(item => item.noteId === noteId)));
+    const next = { ...previous, delivery: { reason, ...(result ? { result } : {}), at }, pending, pendingBriefs: briefs, updatedAt: at } as Card;
     if (result) addLink(next, result.startsWith('/') ? result.split('/').at(-1)! : new URL(result).pathname.split('/').filter(Boolean).at(-1) || new URL(result).hostname, result, at);
     await this.store.set(next); await this.refresh(); return this.card(id)!;
   }
@@ -1098,6 +1114,7 @@ export class BoardService {
   async reopenCard(id: string) { const card = this.archivable(id); if (!card.closedAt) return card; return this.wake(id); }
   async move(id: string, to: unknown, before: unknown = null, expected?: { sessionId: string; sessionCreated: string }) {
     const card = this.card(id); if (!card) throw new Error('card not found');
+    if (card.kind === 'note' && to === 'working') throw new Error('invalid move');
     if (before !== null && typeof before !== 'string') throw new Error('invalid before');
     const board = this.config.boards.find(item => item.id === card.board)!;
     const from = board.groups[card.column];
@@ -1112,12 +1129,7 @@ export class BoardService {
     } else if (to === 'archived' && card.kind === 'note') {
       await this.store.set({ ...(this.store.cards[id] || card), closedAt: this.clock().toISOString() }); await this.refresh();
     } else if (to === 'archived') { const ended = await this.endCard(id, false, expected); return before !== null ? this.order(ended.id, before) : ended; }
-    else if (to === 'working' && card.kind === 'note') {
-      const agent = Object.entries(this.config.agents)[0]; if (!agent?.[1].models[0]) throw new Error('no agent');
-      const created = await createSession(this, { name: normalizeSessionName(card.title), agent: agent[0], model: agent[1].models[0], account: 'auto', fromNote: id });
-      if (before !== null) await this.order(created.id, before);
-      return created;
-    } else if (to === 'working') throw new Error('only the session decides it is working');
+    else if (to === 'working') throw new Error('only the session decides it is working');
     else throw new Error('invalid move');
     if (before !== null) return this.order(id, before);
     return this.card(id)!;
@@ -1498,8 +1510,89 @@ export class BoardService {
     const brief = note.brief || noteBrief(note);
     await this.messageToSession(target, `${from ? `[NOTA de ${from}]` : '[OWNER]'} ${brief}`);
     await this.recordOwnerMessage(target, brief.split('\n')[0], brief);
+    await this.addPending(target, note, from || 'owner');
     await this.store.set({ ...(this.store.cards[id] || note), givenTo: target, closedAt: this.clock().toISOString() });
     await this.refresh(); return this.card(id)!;
+  }
+  async addPending(target: string, note: Card, by = note.createdBy || note.requestedBy || 'owner') {
+    const card = this.card(target); if (!card || !['session', 'routine'].includes(card.kind)) throw new Error('card not found');
+    const saved = this.store.cards[target] || card;
+    const at = this.clock().toISOString();
+    await this.store.set({ ...saved, pending: [...(saved.pending || []).filter(item => item.noteId !== note.id), { noteId: note.id, title: note.title, at, by: by === 'owner' ? 'owner' : by }], pendingBriefs: { ...saved.pendingBriefs, [note.id]: note.brief || noteBrief(note) } });
+    await this.refresh();
+  }
+  async closeNote(id: unknown, reason: unknown, givenTo?: unknown, by = 'owner') {
+    const note = typeof id === 'string' ? this.card(id) : undefined;
+    if (note?.kind !== 'note') throw new Error('not a note');
+    if (typeof reason !== 'string' || !reason.trim() || reason.length > 240 || /[\r\n\u2028\u2029]/.test(reason)) throw new Error('invalid reason');
+    if (note.closedAt) return note;
+    let target: Card | undefined;
+    if (givenTo !== undefined) {
+      if (typeof givenTo !== 'string') throw new Error('card not found');
+      const resolved = this.resolveSession(givenTo);
+      target = this.card(givenTo) || this.card(this.cardForSession(resolved)) || this.state.cards.find(card => card.session === resolved);
+      if (!target || !['session', 'routine'].includes(target.kind)) throw new Error('card not found');
+      await this.addPending(target.id, note, by);
+    }
+    await this.store.set({ ...(this.store.cards[note.id] || note), closedAt: this.clock().toISOString(), closeReason: reason.trim(), ...(target ? { givenTo: target.id } : {}) });
+    await this.refresh(); return this.card(note.id)!;
+  }
+  private stuckReason(card: Card): string | null {
+    if (!card.pending?.length || card.turn === 'working' || card.questionsOpen || card.why === 'question') return null;
+    if (card.closedAt) return 'closed';
+    if (card.asleep) return 'asleep';
+    if (card.agentState === 'gone' || !card.session && card.kind === 'session') return 'gone';
+    const last = card.activityAt || card.pending.at(-1)!.at;
+    return this.clock().getTime() - Date.parse(last) >= 48 * 3600000 ? 'idle' : null;
+  }
+  private async wakerPass() {
+    if (this.wakerRunning) return;
+    this.wakerRunning = true;
+    try {
+      const file = join(dirname(this.store.path), 'waker.jsonl');
+      if (!this.wakerHistory) {
+        const lines = await readFile(file, 'utf8').catch(error => { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return ''; throw error; });
+        this.wakerHistory = lines.split('\n').filter(Boolean).flatMap(line => { try { const row = JSON.parse(line); return typeof row.at === 'string' && typeof row.card === 'string' ? [{ at: row.at, card: row.card }] : []; } catch { return []; } });
+      }
+      const now = this.clock().getTime();
+      const recent = this.wakerHistory.filter(row => now - Date.parse(row.at) < 3600000 && now >= Date.parse(row.at));
+      if (recent.length >= 10 || recent.some(row => now - Date.parse(row.at) < 120000)) return;
+      const card = this.state.cards.find(item => this.stuckReason(item) && !this.wakerHistory!.some(row => row.card === item.id && now >= Date.parse(row.at) && now - Date.parse(row.at) < 86400000));
+      if (!card) return;
+      const reason = this.stuckReason(card)!;
+      const customer = this.config.boards.find(board => board.id === card.board)?.customers;
+      const live = !!this.pane(card.id) && card.agentState !== 'gone' && !card.closedAt;
+      const action = live ? 'message' : !customer && card.kind === 'session' && card.canWake ? 'wake' : customer && this.config.hooks?.messageSession ? 'messageSession' : 'create';
+      const at = this.clock().toISOString();
+      await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+      await appendFile(file, JSON.stringify({ at, card: card.id, reason, action }) + '\n', { mode: 0o600 });
+      this.wakerHistory.push({ at, card: card.id });
+      if (this.config.waker?.mode !== 'on') return;
+      const line = `[FORJA] Trabajo aprobado pendiente: ${card.pending!.map(item => item.title).join(', ')}. Síguelo hasta producción y ciérralo con forja card done.`;
+      if (action === 'message' || action === 'messageSession') await this.messageToSession(card.id, line);
+      else if (action === 'wake') {
+        const woken = await this.wake(card.id);
+        await waitForSessionReady(this, card.id, woken.agent!);
+        await this.messageToSession(card.id, line);
+      } else {
+        const agentEntry = this.config.agents.claude ? ['claude', this.config.agents.claude] as const : Object.entries(this.config.agents)[0];
+        if (!agentEntry?.[1].models[0]) throw new Error('no agent');
+        const model = agentEntry[0] === 'claude' && agentEntry[1].models.includes('claude-opus-5-5') ? 'claude-opus-5-5' : agentEntry[1].models[0];
+        const base = normalizeSessionName(card.session || card.id);
+        let name = '';
+        for (let suffix = 2; !name; suffix++) {
+          const candidate = `${base.slice(0, 48 - String(suffix).length - 1)}-${suffix}`;
+          if (!this.card(candidate) && !this.state.others.some(other => other.session === candidate) && !this.config.routines?.some(routine => routine.session === candidate)) name = candidate;
+        }
+        const saved = this.store.cards[card.id] || card;
+        const briefs = card.pending!.map(item => saved.pendingBriefs?.[item.noteId] || this.card(item.noteId)?.brief || `Tarea: ${item.title}`);
+        const created = await createSession(this, { name, agent: agentEntry[0], model, account: 'auto', task: briefs.join('\n\n') });
+        const pending = saved.pending || [];
+        await this.store.set({ ...(this.store.cards[created.id] || created), pending, pendingBriefs: saved.pendingBriefs });
+        await this.store.set({ ...saved, pending: [], pendingBriefs: {} });
+        await this.refresh();
+      }
+    } finally { this.wakerRunning = false; }
   }
   async pollQuestions() { if (this.questionPoll) return this.questionPoll; this.questionPoll = this.loadQuestions().finally(() => { this.questionPoll = null; }); return this.questionPoll; }
   private async loadQuestions() {

@@ -49,7 +49,7 @@ async function runRoutine(board: BoardService, id: unknown, context: unknown) {
 async function startNote(board: BoardService, request: { session?: string; pane?: string }, args: Record<string, unknown>, noteId: unknown) {
   const note = typeof noteId === 'string' ? board.card(noteId) : null;
   if (note?.kind !== 'note') throw new Error('not a note');
-  const starter = await sessionName(board, request.session, request.pane);
+  const starter = request.session ? await sessionName(board, request.session, request.pane) : typeof args.from === 'string' ? board.config.routines?.find(routine => routine.id === args.from)?.session || `routine-${args.from}` : 'una sesión';
   if (args.to !== undefined) {
     const target = typeof args.to === 'string' ? board.card(args.to) || board.card(board.cardForSession(args.to)) || board.state.cards.find(card => card.session === args.to) : null;
     if (!target || !['session', 'routine'].includes(target.kind)) throw new Error('card not found');
@@ -78,7 +78,7 @@ async function startNote(board: BoardService, request: { session?: string; pane?
 }
 export async function handleAgentRequest(board: BoardService, request: { cmd?: string; args?: Record<string, unknown>; session?: string; pane?: string }): Promise<{ ok: boolean; card?: import('./types.js').Card; state?: import('./types.js').State | 'open' | 'answered' | 'closed'; cardId?: string; questionId?: string; questions?: { id: string; askedAt: string; text: string }[]; url?: string; updated?: boolean; answer?: string | null; saved?: unknown; answeredAt?: string | null; }> {
   const args = request.args || {};
-  if (request.session && (args.card !== undefined || args.session !== undefined)) throw new Error('explicit card or session only outside tmux');
+  if (request.session && (args.card !== undefined || args.session !== undefined) && !(request.cmd === 'done' && typeof args.card === 'string' && board.card(args.card)?.kind === 'note')) throw new Error('explicit card or session only outside tmux');
   if (request.cmd === 'ask-mine') {
     if (args.card !== undefined) throw new Error('session required');
     const session = await sessionName(board, args.session || request.session, request.pane);
@@ -106,9 +106,13 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
   }
   if (request.cmd === 'note-add') {
     const card = await board.addRoutineNote(args.title, args.work ?? '', args.board, args.from, args.from === undefined ? await sessionName(board, request.session, request.pane).catch(() => undefined) || undefined : undefined);
-    return args.start === true ? startNote(board, request, args, card.id) : { ok: true, card };
+    return args.keep === true ? { ok: true, card } : startNote(board, request, args, card.id);
   }
   if (request.cmd === 'note-start') return startNote(board, request, args, args.noteId);
+  if (request.cmd === 'note-close') {
+    const by = request.session ? await sessionName(board, request.session, request.pane) : 'owner';
+    return { ok: true, card: await board.closeNote(args.noteId, args.reason, args.givenTo, by) };
+  }
   if (request.cmd === 'ask-close') {
     if (typeof args.questionId !== 'string' || typeof args.reason !== 'string' || !args.reason.trim()) throw new Error('questionId and reason required');
     if (request.session && board.questionCard(args.questionId) !== board.cardForSession(await sessionName(board, request.session, request.pane))) throw new Error('question belongs to another card');
@@ -125,7 +129,7 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
   const card = board.card(id) || (['ask', 'page-publish'].includes(request.cmd || '') && typeof args.card !== 'string' ? await board.attachSession(id).catch(error => { if (moving) return null; throw error; }) : null);
   if (!card && !moving) throw new Error('card not found');
   if (request.cmd === 'note') return { ok: true, card: await board.patch(id, { ...(args.work !== undefined ? { work: String(args.work) } : {}), ...(args.touches !== undefined ? { touches: String(args.touches).split(',').map(item => item.trim()).filter(Boolean) } : {}), ...(args.requestedBy !== undefined ? { requestedBy: String(args.requestedBy) } : {}) }) };
-  if (request.cmd === 'done') return { ok: true, card: await board.deliver(id, args.reason, args.result) };
+  if (request.cmd === 'done') return { ok: true, card: card?.kind === 'note' ? await board.closeNote(id, args.reason) : await board.deliver(id, args.reason, args.result) };
   if (request.cmd === 'link') return { ok: true, card: await board.addCardLink(id, args.title, args.url) };
   if (request.cmd === 'clear') return { ok: true, card: await board.patch(id, { need: null, needReason: '' }) };
   if (request.cmd === 'ask') { const question = await board.ask(id, String(args.text || ''), args.recommendation as string | undefined, args.context as string | undefined, args.page as string | undefined, args.label as string | undefined, { askedAt: args.askedAt as string | undefined, silent: args.silent === true, notifyId: args.notifyId, legacyId: args.legacyId }); return { ok: true, questionId: question.id }; }
