@@ -3,6 +3,7 @@
 // or shown twice. Every reconnection reads the newest page again the same way; older pages come on demand.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, conversationEvents } from '../api';
+import { useAwake } from '../store';
 import type { ChatEvent, ConversationPage, ConversationStatus, Task, TaskChunk } from './types';
 
 /** Human turns in the first page: a huge session opens on its newest part at once. */
@@ -108,6 +109,8 @@ export function useConversationFeed(cardId: string): Feed {
   const olderBusy = useRef(false);
   // bumps on every (re)connection: an older page asked for under a previous one is dropped
   const generation = useRef(0);
+  // a tab hidden for a while closes the stream; shown again, it reconnects and reads the newest page like any reconnection
+  const awake = useAwake();
 
   const commit = useCallback((next: ChatEvent[]) => {
     if (next === list.current) return;
@@ -116,6 +119,7 @@ export function useConversationFeed(cardId: string): Feed {
   }, []);
 
   useEffect(() => {
+    if (!awake) return;
     let closed = false;
     let stream: AbortController | null = null;
     let retryTimer: number | undefined;
@@ -240,7 +244,7 @@ export function useConversationFeed(cardId: string): Feed {
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('online', onOnline);
     };
-  }, [cardId, attempt, watched, commit]);
+  }, [cardId, attempt, watched, commit, awake]);
 
   const loadOlder = useCallback(async () => {
     const from = cursor.current;

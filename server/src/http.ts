@@ -14,6 +14,7 @@ import type { PushService } from './push.js';
 import { ConversationService } from './conversation.js';
 import { ConversationParity, automaticSend, sendGuard } from './conversation-parity.js';
 import { Uploads } from './uploads.js';
+import type { State } from './types.js';
 
 const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' };
 function json(res: ServerResponse, status: number, value: unknown) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); }
@@ -59,12 +60,19 @@ export function expiryTimer(exp: number, close: () => void) {
   return handle;
 }
 function sendUpgradeError(socket: import('node:stream').Duplex, status: number) { socket.end(`HTTP/1.1 ${status} ${status === 401 ? 'Unauthorized' : 'Forbidden'}\r\nContent-Type: application/json\r\nContent-Security-Policy: ${csp}\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n${JSON.stringify({ error: status === 401 ? 'unauthorized' : 'forbidden' })}`); }
+// The board publishes after every pass (about every second while a page listens). Between real changes a pass only moves
+// the moments a working session was last seen (activityAt, since, workedAt) and the clock (now): those ride along with
+// the next real change, or go out on their own at most every STAMPS_MS, so a page does not read and draw the whole board
+// every second for times it shows in minutes.
+export const STAMPS_MS = 15000;
+export const stateChangeKey = (state: State) => JSON.stringify({ ...state, now: undefined, cards: state.cards.map(card => ({ ...card, activityAt: undefined, since: undefined, workedAt: undefined })) });
+const stampsKey = (state: State) => JSON.stringify(state.cards.map(card => [card.id, card.activityAt, card.since, card.workedAt ?? null]));
 export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, push?: PushService) {
   const auth = new Auth(board.config, keySource);
   const conversation = new ConversationService(board);
   const parity = new ConversationParity(board);
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
-  const clients = new Map<ServerResponse, { stable: string; timer?: { timer?: NodeJS.Timeout }; only?: boolean; cleanup?: () => void }>();
+  const clients = new Map<ServerResponse, { stable: string; stamps: string; sentAt: number; timer?: { timer?: NodeJS.Timeout }; only?: boolean; cleanup?: () => void }>();
   let opening = 0;
   const terminals = new Map<import('ws').WebSocket, string>();
   const uploadsRoot = () => join(dirname(board.store.path), 'uploads');
@@ -111,7 +119,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         const state = board.state;
         const timer = expiryTimer(identity.exp, () => res.end());
         const cleanup = () => { closed = true; if (timer) clearTimeout(timer.timer); if (parityTimer) clearInterval(parityTimer); clients.delete(res); unwatch?.(); unwatch = null; };
-        clients.set(res, { stable: JSON.stringify({ ...state, now: undefined }), timer, only: only === 'conversation', cleanup });
+        clients.set(res, only === 'conversation' ? { stable: '', stamps: '', sentAt: 0, timer, only: true, cleanup } : { stable: stateChangeKey(state), stamps: stampsKey(state), sentAt: Date.now(), timer, cleanup });
         res.on('close', cleanup);
         if (only !== 'conversation') res.write(`event: state\ndata: ${JSON.stringify(state)}\n\n`);
         streaming = true;
@@ -408,8 +416,16 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
   // A connection that died without a close event is dropped here, so it frees its slot and its watcher.
   const heartbeat = setInterval(() => { for (const [res, client] of clients) { if (res.destroyed || res.writableEnded) { client.cleanup?.(); clients.delete(res); continue; } res.write(': heartbeat\n\n'); } }, 20000);
   const unsubscribe = board.subscribe(state => {
-    const stable = JSON.stringify({ ...state, now: undefined });
-    for (const [res, client] of clients) if (!client.only && stable !== client.stable) { client.stable = stable; res.write(`event: state\ndata: ${JSON.stringify(state)}\n\n`); }
+    if (![...clients.values()].some(client => !client.only)) return;
+    const stable = stateChangeKey(state), stamps = stampsKey(state), now = Date.now();
+    // one serialization per pass, whatever the number of pages
+    let frame: string | undefined;
+    for (const [res, client] of clients) {
+      if (client.only || stable === client.stable && (stamps === client.stamps || now - client.sentAt < STAMPS_MS)) continue;
+      frame ??= `event: state\ndata: ${JSON.stringify(state)}\n\n`;
+      client.stable = stable; client.stamps = stamps; client.sentAt = now;
+      res.write(frame);
+    }
   });
   let polling = false;
   let lastPoll = 0;

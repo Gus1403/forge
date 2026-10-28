@@ -35,14 +35,23 @@ function share(prev: State | null, next: State): State {
   return { ...next, cards };
 }
 
-/** Live board state: initial fetch, SSE with reconnect + refetch. The server places every card. */
+/**
+ * Live board state: initial fetch, SSE with reconnect + refetch. The server places every card. A tab hidden for a while
+ * lets go of its stream (useAwake) and reads the whole state again when it is shown, unless this page is the one that
+ * notifies (pageNotifies): then it keeps listening.
+ */
 export function useForja() {
   const [state, setState] = useState<State | null>(null);
   const [phase, setPhase] = useState<Phase>('loading');
   const [offline, setOffline] = useState(false);
   const [options, setOptions] = useState<Options | null>(null);
+  const awake = useAwake();
+  const pushNow = usePushState();
+  const listen = awake || pageNotifies(pushNow);
+  const unauthorized = useRef(false);
 
   useEffect(() => {
+    if (!listen || unauthorized.current) return;
     let closed = false;
     let stream: AbortController | null = null;
     let retry = 0;
@@ -93,6 +102,7 @@ export function useForja() {
     };
 
     setUnauthorizedHandler(() => {
+      unauthorized.current = true;
       closed = true;
       stream?.abort();
       window.clearTimeout(retryTimer);
@@ -102,7 +112,6 @@ export function useForja() {
       setPhase('unauthorized');
     });
     void connect();
-    api.options().then((o) => !closed && setOptions(o)).catch(() => {});
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
     document.addEventListener('visibilitychange', onVisible);
@@ -117,6 +126,14 @@ export function useForja() {
       window.removeEventListener('offline', onOffline);
       document.removeEventListener('visibilitychange', onVisible);
       setUnauthorizedHandler(() => {});
+    };
+  }, [listen]);
+
+  useEffect(() => {
+    let closed = false;
+    api.options().then((o) => !closed && setOptions(o)).catch(() => {});
+    return () => {
+      closed = true;
     };
   }, []);
 
@@ -263,6 +280,35 @@ export function useNow(): number {
     },
     () => clock,
   );
+}
+
+// ---------- hidden tabs ----------
+// The server keeps a few event streams and terminals for all the open tabs together (docs/ref-api.md): a tab hidden
+// for longer than this lets go of its own and takes them again the moment it is shown. A tab opened hidden waits.
+export const HIDDEN_GRACE_MS = 30000;
+let awake = typeof document === 'undefined' || !document.hidden;
+let sleepTimer: number | undefined;
+const awakeListeners = new Set<() => void>();
+function setAwake(next: boolean) {
+  if (next === awake) return;
+  awake = next;
+  for (const fn of awakeListeners) fn();
+}
+if (typeof window !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    window.clearTimeout(sleepTimer);
+    if (!document.hidden) setAwake(true);
+    else sleepTimer = window.setTimeout(() => setAwake(false), HIDDEN_GRACE_MS);
+  });
+}
+/** False while the tab has been hidden for longer than HIDDEN_GRACE_MS: its streams and its terminal stay closed. */
+export const isAwake = () => awake;
+export function onAwakeChange(fn: () => void): () => void {
+  awakeListeners.add(fn);
+  return () => awakeListeners.delete(fn);
+}
+export function useAwake(): boolean {
+  return useSyncExternalStore(onAwakeChange, isAwake);
 }
 
 // ---------- small hooks ----------
@@ -493,6 +539,11 @@ export function usePushState(): PushState {
   );
 }
 
+/** This page shows the notifications itself (permission granted, and the server cannot push to this browser). */
+function pageNotifies(state: PushState): boolean {
+  return notifications.permission() === 'granted' && !(push.supported() && state !== 'failed');
+}
+
 /**
  * Notifies when a card gets the blue dot (the owner's turn) while the tab is hidden. Only
  * where the server cannot push to this browser: with push, the service worker shows the server's
@@ -504,8 +555,7 @@ export function useNeedNotifications(cards: Card[], ready: boolean) {
     if (!ready) return;
     const before = prev.current;
     prev.current = new Map(cards.map((c) => [c.id, !!c.dot]));
-    if (!before || !document.hidden || notifications.permission() !== 'granted') return;
-    if (push.supported() && pushState !== 'failed') return;
+    if (!before || !document.hidden || !pageNotifies(pushState)) return;
     for (const c of cards) {
       if (c.dot && before.get(c.id) === false) void notifications.show(c);
     }

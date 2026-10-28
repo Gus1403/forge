@@ -1003,8 +1003,9 @@ export class BoardService {
   async seen(id: string) {
     const card = this.card(id); if (!card) throw new Error('card not found');
     // A working card has no dot to clear, and the owner has not seen the stop that may come before the next pass:
-    // opening it marks nothing (otherwise a stop right after the click would never reach Para ti).
-    if (card.turn === 'working') { await this.refresh(); return this.card(id)!; }
+    // opening it marks nothing (otherwise a stop right after the click would never reach Para ti). Nothing was written,
+    // so nothing waits for a pass (one takes about a second on a full board).
+    if (card.turn === 'working') return card;
     const saved = this.store.cards[id];
     const at = this.clock().toISOString();
     if (saved) await this.store.set({ ...saved, seenAt: at, repliedAt: undefined }); else await this.store.set({ ...card, seenAt: at, repliedAt: undefined });
