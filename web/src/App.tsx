@@ -126,7 +126,6 @@ export function App() {
             backHref={listHref}
             toast={show}
             upsert={forja.upsert}
-            features={state?.features}
             inbox={inbox}
             boards={boards}
           />

@@ -252,11 +252,8 @@ export const api = {
     throw new ApiError(404);
   },
   // Iteration 9: the maqueta's cards have no live conversation (its own chat view lives on branch `chat`); these
-  // answer like a server whose conversation switch is off, so the real view never opens here.
+  // answer like a server whose general conversation switch is off, so the real view never opens here.
   send: async (_id: string, _text: string) => ({ ok: true as const }),
-  setConversation: async (_id: string, _on: boolean): Promise<Card> => {
-    throw new ApiError(409);
-  },
   conversation: async (_id: string, _before: string | null, _limit: number, _signal?: AbortSignal): Promise<ConversationPage> => {
     throw new ApiError(409);
   },

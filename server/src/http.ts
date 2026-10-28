@@ -330,7 +330,6 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           if (match[2] === 'order') { json(res, 200, await board.order(id, input.before)); return; }
           if (match[2] === 'move') { const expected = input.to === 'archived' ? destructiveMatches(board, id, input) : undefined; json(res, 200, await board.move(id, input.to, input.before, expected)); return; }
           if (match[2] === 'end') { const expected = destructiveMatches(board, id, input); if (input.force !== undefined && typeof input.force !== 'boolean') throw new Error('invalid force'); json(res, 200, await board.endCard(id, input.force === true, expected)); return; }
-          if (match[2] === 'conversation') { if (identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; } json(res, 200, await board.setConversation(id, input.on)); return; }
           if (match[2] === 'answer') { if (typeof input.questionId !== 'string' || typeof input.text !== 'string' || (input.affirm !== undefined && typeof input.affirm !== 'boolean')) throw new Error('questionId and text required'); json(res, 200, await board.answer(id, input.questionId, input.text, input.affirm === true)); return; }
           if (match[2] === 'message') { json(res, 200, await board.message(id, input.text)); return; }
           if (match[2] === 'give') { json(res, 200, await board.give(id, input.cardId)); return; }
@@ -339,6 +338,8 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           if (match[2] === 'close') { const expected = destructiveMatches(board, id, input); json(res, 200, await board.closeCard(id, input.force === true, expected)); return; }
           if (match[2] === 'reopen') { json(res, 200, await board.reopenCard(id)); return; }
           if (match[2] === 'missing') { json(res, 200, await board.missingCard(id, input.text)); return; }
+          // only send and key type into the pane; any other POST (the removed conversation switch among them) is unknown
+          if (match[2] !== 'send' && match[2] !== 'key') { json(res, 404, { error: 'not found' }); return; }
           const pane = board.pane(id); if (!pane) throw new Error('session not running');
           if (match[2] === 'send') {
             if (typeof input.text !== 'string') throw new Error('text required');

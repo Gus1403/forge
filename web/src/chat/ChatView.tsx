@@ -71,6 +71,21 @@ function buildBlocks(events: ChatEvent[], unreadId: string | null): { blocks: Bl
 const firstId = (b: Block | undefined) => (!b ? null : b.t === 'act' ? b.evs[0].id : b.t === 'one' ? b.ev.id : null);
 /** Older pages start at a human turn, so a block's key stays the same when they are put before it. */
 const keyOf = (b: Block | undefined) => b?.key ?? null;
+/** The first block whose bottom is below `top` (the scroller's top edge): binary search, the blocks are in order. */
+function firstInView(el: HTMLElement, top: number): HTMLElement | null {
+  const nodes = el.querySelectorAll<HTMLElement>('.cbk[data-id]');
+  let lo = 0;
+  let hi = nodes.length - 1;
+  let found: HTMLElement | null = null;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (nodes[mid].getBoundingClientRect().bottom > top) {
+      found = nodes[mid];
+      hi = mid - 1;
+    } else lo = mid + 1;
+  }
+  return found;
+}
 
 // What deep rows need from the view: the card, the background task of a tool call, the screen, answering keys.
 interface Ctx {
@@ -845,12 +860,18 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
     });
   }, []);
 
+  // Where the owner is reading, taken while the view is on screen: the first block in view and how far it sits from
+  // the top, or the end. A view behind the Terminal tab is `display: none`, which drops its scroll offset (it reads 0
+  // there), so this is what brings him back to the same place.
+  const reading = useRef<{ id: string | null; offset: number; top: number; bottom: boolean } | null>(null);
   const measure = useCallback(() => {
     const el = scroller.current;
     if (!el || !el.clientHeight) return;
     const bottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     atBottom.current = bottom < 80;
     const view = el.getBoundingClientRect();
+    const firstShown = firstInView(el, view.top);
+    reading.current = { id: firstShown?.dataset.id ?? null, offset: firstShown ? firstShown.getBoundingClientRect().top - view.top : 0, top: el.scrollTop, bottom: atBottom.current };
     const next = [...el.querySelectorAll<HTMLElement>('[data-u="1"]')].some((n) => n.getBoundingClientRect().top > view.bottom - 24);
     setNav((p) => (p.next === next && p.end === bottom > 400 ? p : { next, end: bottom > 400 }));
   }, []);
@@ -900,6 +921,23 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
     }
   }, [first, feed.loadingOlder, reveal]);
 
+  // back from the Terminal tab: the same block at the same height, or the end (with what arrived meanwhile) when he was
+  // there. Before the effect below, which follows the end and measures: it must not take the hidden view's 0 first.
+  const wasActive = useRef(active);
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    const back = active && !wasActive.current;
+    wasActive.current = active;
+    const r = reading.current;
+    if (!el || !back || !r || !placed.current) return;
+    atBottom.current = r.bottom;
+    if (r.bottom) el.scrollTop = el.scrollHeight;
+    else {
+      const node = r.id ? el.querySelector<HTMLElement>(`.cbk[data-id="${CSS.escape(r.id)}"]`) : null;
+      el.scrollTop = node ? el.scrollTop + node.getBoundingClientRect().top - el.getBoundingClientRect().top - r.offset : r.top;
+    }
+  }, [active]);
+
   // something new at the end: follow it when the owner is at the end, else it starts the unread part
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -917,23 +955,6 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
     if (atBottom.current && active) el.scrollTop = el.scrollHeight;
     measure();
   }, [events, writing, pending, working, active, unreadId, measure]);
-
-  // the conversation was hidden behind the Terminal tab: back at the end when it was there
-  const hiddenAt = useRef<{ top: number; bottom: boolean } | null>(null);
-  useLayoutEffect(() => {
-    const el = scroller.current;
-    if (!el) return;
-    if (!active) {
-      hiddenAt.current = { top: el.scrollTop, bottom: atBottom.current };
-      return;
-    }
-    const h = hiddenAt.current;
-    if (h) {
-      el.scrollTop = h.bottom ? el.scrollHeight : h.top;
-      hiddenAt.current = null;
-      measure();
-    }
-  }, [active, measure]);
 
   const onScroll = () => {
     const el = scroller.current;

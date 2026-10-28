@@ -75,6 +75,8 @@ interface Props {
   overlay?: React.ReactNode;
   /** Short notices from the terminal ("Copiado"). */
   toast?: (text: string) => void;
+  /** Kept mounted behind another view (the Conversación tab): socket and screen stay; shown again it fits its box. */
+  hidden?: boolean;
 }
 
 const hasFiles = (dt: DataTransfer | null) => !!dt && Array.from(dt.types).includes('Files');
@@ -105,7 +107,7 @@ function decodeBase64Utf8(b64: string): string | null {
  * (never under 10 px, the box scrolls sideways) with a bar that offers to take the window back.
  * A tab hidden for a while closes the socket (the screen stays as it was) and opens it again when shown.
  */
-export function TerminalView({ cardId, title, touch, fitHeight, fit: fitMode, fontSize, claimRef, hint, onHintOk, onFiles, overlay, toast }: Props) {
+export function TerminalView({ cardId, title, touch, fitHeight, fit: fitMode, fontSize, claimRef, hint, onHintOk, onFiles, overlay, toast, hidden = false }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -113,6 +115,7 @@ export function TerminalView({ cardId, title, touch, fitHeight, fit: fitMode, fo
   const [held, setHeld] = useState(false);
   const [dropping, setDropping] = useState(false);
   const takeRef = useRef<() => void>(() => {});
+  const claimShown = useRef<() => void>(() => {});
   const retryRef = useRef<() => void>(() => {});
   const filesRef = useRef(onFiles);
   filesRef.current = onFiles;
@@ -406,6 +409,7 @@ export function TerminalView({ cardId, title, touch, fitHeight, fit: fitMode, fo
     const onTap = () => claim();
     wrap.addEventListener('pointerdown', onTap, { passive: true });
     if (claimRef) claimRef.current = claim;
+    claimShown.current = claim;
     takeRef.current = take;
     // The box changed (window, rotation, a question that came or went): original mode rescales the
     // font; fit mode asks for the new size once the change settles.
@@ -577,6 +581,11 @@ export function TerminalView({ cardId, title, touch, fitHeight, fit: fitMode, fo
       }
     };
   }, [cardId, touch, fitHeight, fitMode, fontSize, claimRef, hug]);
+  // Shown again from behind another tab: like opening it, this screen is where the owner is (fit mode). Its box
+  // observer measures it again by itself (a hidden box reads 0 and is never measured).
+  useEffect(() => {
+    if (!hidden) claimShown.current();
+  }, [hidden]);
 
   // A paperclip in the corner: the way to send a file where nothing can be dragged (the phone).
   const clip = onFiles ? (
@@ -589,6 +598,7 @@ export function TerminalView({ cardId, title, touch, fitHeight, fit: fitMode, fo
     <div
       className="termbox"
       ref={boxRef}
+      hidden={hidden}
       data-fit={fitMode ? '1' : '0'}
       data-held={held ? '1' : '0'}
       data-hug={hug ? '1' : '0'}

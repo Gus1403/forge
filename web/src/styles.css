@@ -304,6 +304,7 @@ a.tag:hover { color: var(--tx); }
 }
 
 .termbox { flex: 1; min-height: 230px; margin: 12px 14px 0; position: relative; display: flex; flex-direction: column; }
+.termbox[hidden] { display: none; }
 /* original size on a desktop: the box is as wide as the columns it draws, not as wide as the page */
 .termbox[data-hug="1"] { align-self: flex-start; max-width: calc(100% - 28px); }
 .termbox[data-hug="1"] .term { scrollbar-gutter: stable; }
@@ -704,15 +705,6 @@ a.tag:hover { color: var(--tx); }
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
 
-/* Iteration 9: the card's Conversación switch (Técnico) */
-.convsw { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
-.sw { display: inline-flex; align-items: center; gap: 10px; min-height: 32px; padding: 0; border: 0; background: transparent; color: var(--tx); font-size: 13.5px; }
-.sw i { position: relative; flex: none; width: 36px; height: 22px; border-radius: 11px; background: var(--bd2); transition: background .15s; }
-.sw i::after { content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 9px; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .25); transition: transform .15s; }
-.sw.on i { background: var(--pri); }
-.sw.on i::after { transform: translateX(14px); }
-.sw:disabled { opacity: .6; }
-.sw:focus-visible i { outline: 2px solid var(--pri); outline-offset: 2px; }
 .givedlg { width: min(400px, calc(100vw - 32px)); }
 .givedlg p { color: var(--tx); font-weight: 500; overflow-wrap: anywhere; }
 .givedlg .give { flex-direction: column; align-items: stretch; gap: 8px; margin-top: 0; }

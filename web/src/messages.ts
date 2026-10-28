@@ -289,7 +289,7 @@ export const m = {
   optionsFailed: 'No se pudieron cargar las opciones.',
   retry: 'Reintentar',
 
-  // Iteration 9: the conversation view (a card whose Conversación switch is on)
+  // Iteration 9: the conversation view (every Claude session card)
   chat: {
     tabChat: 'Conversación',
     tabTerminal: 'Terminal',
@@ -353,11 +353,6 @@ export const m = {
     empty: 'Todavía no hay mensajes en esta sesión.',
     failed: 'No se pudo cargar la conversación.',
     unavailable: 'La conversación de esta sesión no está disponible.',
-    switchLabel: 'Conversación',
-    switchOn: 'Activada',
-    switchOff: 'Desactivada',
-    switchUnavailable: 'El servidor todavía no tiene activada la conversación.',
-    switchForbidden: 'Solo el dueño puede cambiar esto.',
     // parity contract: the status strip, its pickers, background tasks, prompts
     stripLabel: 'Estado de la sesión',
     unknown: 'Modelo',

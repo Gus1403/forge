@@ -81,7 +81,7 @@ function baseCard(id: string, kind: Card['kind'], board: BoardConfig, title: str
   return { id, kind, session: kind === 'session' ? id : null, board: board.id, column: column(board, 'rest'), conversation: false, title, work: '', touches: [], crosses: [], requestedBy: null, agent: null, model: null, account: null, agentState: null, need: null, needReason: '', questions: [], questionsOpen: 0, thread: [], awaitingReply: false, summary: '', contextPct: null, activityAt: null, size: null, updatedAt: iso(), delivery: null, closedAt: null, customer: null, links: [], turn: 'rest', dot: false, why: null, line: '', since: null, lastSaid: '', asleep: false, canWake: false, canMessage: false, seenAt: null };
 }
 // The persisted part of a card, compared to decide whether the store needs a write.
-const STORED = ['board', 'title', 'work', 'touches', 'requestedBy', 'startedBy', 'delivery', 'closedAt', 'closeReason', 'customer', 'links', 'republishRequestedWalks', 'workedAt', 'lastSaid', 'replyKey', 'seenAt', 'resumeId', 'resumeHome', 'resumeCwd', 'need', 'needReason', 'agent', 'model', 'account', 'sessionId', 'sessionCreated', 'createdBy', 'createdAt', 'thread', 'awaitingReply', 'replyWorkSeen', 'replyBaselineHash', 'replyBaselineKey', 'replyEchoText', 'repliedAt', 'givenTo', 'conversation', 'pending', 'pendingBriefs'] as const;
+const STORED = ['board', 'title', 'work', 'touches', 'requestedBy', 'startedBy', 'delivery', 'closedAt', 'closeReason', 'customer', 'links', 'republishRequestedWalks', 'workedAt', 'lastSaid', 'replyKey', 'seenAt', 'resumeId', 'resumeHome', 'resumeCwd', 'need', 'needReason', 'agent', 'model', 'account', 'sessionId', 'sessionCreated', 'createdBy', 'createdAt', 'thread', 'awaitingReply', 'replyWorkSeen', 'replyBaselineHash', 'replyBaselineKey', 'replyEchoText', 'repliedAt', 'givenTo', 'pending', 'pendingBriefs'] as const;
 // A refresh pass awaits tmux and transcripts between reading a stored card and writing it back; meanwhile an action
 // (seen, ask, answer, done, PATCH, wake) may have written. The pass writes only the fields it changed itself, onto the
 // latest stored card; links it found are added to the links already there.
@@ -177,6 +177,8 @@ export class BoardService {
     note.brief = noteBrief(note);
     return note;
   }
+  /** Every Claude session card has the conversation view while the general switch is on (docs/ref-api.md, iteration 9). */
+  hasConversation(card: Pick<Card, 'kind' | 'agent'>) { return !!this.config.conversation?.enabled && card.kind === 'session' && card.agent === 'claude'; }
   conversationSource(id: string) {
     const agent = this.conversationAgents.get(id);
     const saved = this.store.cards[id];
@@ -798,7 +800,7 @@ export class BoardService {
     if (dirty) await this.store.save();
     this.paneByCard = paneByCard;
     this.conversationAgents = conversationAgents;
-    this.state = { ...this.state, cards: ordered.cards.map(card => { const { pendingBriefs: _private, ...publicCard } = card as StoredCard & Card; return { ...publicCard, stuck: this.stuckReason(card), conversation: !!this.config.conversation?.enabled && !!card.conversation, canMessage: !!this.messageRoute(card), ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}) }; }), inbox: this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString() };
+    this.state = { ...this.state, cards: ordered.cards.map(card => { const { pendingBriefs: _private, ...publicCard } = card as StoredCard & Card; return { ...publicCard, stuck: this.stuckReason(card), conversation: this.hasConversation(card), canMessage: !!this.messageRoute(card), ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}) }; }), inbox: this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString() };
     const inboxIds = this.state.inbox.filter(item => item.cardId && !item.old).map(item => item.cardId!);
     inboxIds.forEach((id, index) => this.followers.set(id, inboxIds.slice(index + 1)));
     this.publish();
@@ -1022,15 +1024,6 @@ export class BoardService {
     const at = this.clock().toISOString();
     if (saved) await this.store.set({ ...saved, seenAt: at, repliedAt: undefined }); else await this.store.set({ ...card, seenAt: at, repliedAt: undefined });
     await this.refresh(); return this.card(id)!;
-  }
-  async setConversation(id: string, on: unknown) {
-    const card = this.card(id);
-    if (!card) throw new Error('card not found');
-    if (!this.config.conversation?.enabled || card.kind !== 'session' || card.agent !== 'claude') throw new Error('conversation unavailable');
-    if (typeof on !== 'boolean') throw new Error('invalid conversation switch');
-    await this.store.set({ ...(this.store.cards[id] || card), conversation: on });
-    await this.refresh();
-    return this.card(id)!;
   }
   async wake(id: string) {
     const card = this.card(id); if (!card) throw new Error('card not found');

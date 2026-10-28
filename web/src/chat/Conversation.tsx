@@ -1,9 +1,11 @@
-// Iteration 9: the open card of a session with its Conversación switch on. Two views of the same session:
-// Conversación (the default, owner 2026-10-19) and Terminal, one tap away. The conversation stays mounted
-// behind the terminal (its stream and scroll position survive the switch); the terminal mounts when shown.
+// Iteration 9: the open card of every Claude session. Two views of the same session: Conversación (the default,
+// owner 2026-10-19) and Terminal, one tap away; the last one chosen for the card is remembered in this browser.
+// Both stay mounted once shown and the other one is only hidden: the conversation keeps its stream and where the owner
+// was reading behind the terminal, and the terminal (mounted the first time it is shown) keeps its socket.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { cx } from '../format';
 import { m } from '../messages';
+import { stored } from '../store';
 import type { Card } from '../types';
 import { ChatView } from './ChatView';
 import { nextModel } from './Controls';
@@ -12,8 +14,8 @@ import './chat.css';
 
 interface Props {
   card: Card;
-  /** The live terminal, exactly as a card without the switch shows it. */
-  terminal: () => React.ReactNode;
+  /** The live terminal, exactly as a card without the conversation shows it; `hidden` while Conversación is shown. */
+  terminal: (hidden: boolean) => React.ReactNode;
   /** The card's `seenAt` when it was opened (opening marks it seen): where "Hasta aquí leíste" goes. */
   seenAtOpen: string | null;
   /** The models the "Modelo" picker offers (the agent's list in /api/options). */
@@ -25,8 +27,18 @@ interface Props {
   onModel?: (model: string | null) => void;
 }
 
+type Tab = 'chat' | 'term';
+const tabKey = (id: string) => `forja.conv.tab.${id}`;
+
 export default function Conversation({ card, terminal, seenAtOpen, models, toast, touch, onModel }: Props) {
-  const [tab, setTab] = useState<'chat' | 'term'>('chat');
+  const [tab, setTabState] = useState<Tab>(() => (stored.get(tabKey(card.id)) === 'term' ? 'term' : 'chat'));
+  // the terminal mounts the first time its tab is shown and stays (hidden) after that
+  const [termOn, setTermOn] = useState(tab === 'term');
+  const setTab = (next: Tab) => {
+    setTabState(next);
+    if (next === 'term') setTermOn(true);
+    stored.set(tabKey(card.id), next === 'term' ? 'term' : null);
+  };
   const feed = useConversationFeed(card.id);
   const model = nextModel(feed.status, null);
   useEffect(() => onModel?.(model), [model, onModel]);
@@ -64,7 +76,7 @@ export default function Conversation({ card, terminal, seenAtOpen, models, toast
       <div className="chatpane" hidden={tab !== 'chat'}>
         <ChatView card={card} feed={feed} models={models} active={tab === 'chat'} touch={touch} seenAtOpen={seenAtOpen} onTerminal={() => setTab('term')} toast={toast} />
       </div>
-      {tab === 'term' && terminal()}
+      {termOn && terminal(tab !== 'term')}
     </div>
   );
 }

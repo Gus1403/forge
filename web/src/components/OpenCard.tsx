@@ -6,7 +6,7 @@ import { absolute, agentLine, cardName, cx, dayLabel, dueLocal, humanTitle, mode
 import { m } from '../messages';
 import { UploadBar, uploadError, type UploadProgress } from './UploadBar';
 import { href, stored, useNow } from '../store';
-import type { AgentOption, Board, Card, CardLink, InboxItem, KeyName, State } from '../types';
+import type { AgentOption, Board, Card, CardLink, InboxItem, KeyName } from '../types';
 import { Ago } from './Ago';
 import { SignalMark } from './Board';
 import { currentDelivery, makeActs, subjectFromCard, TeToca } from './TeToca';
@@ -29,8 +29,6 @@ interface Props {
   backHref: string;
   toast: (text: string) => void;
   upsert: (card: Card) => void;
-  /** Iteration 9: what the server says it has on (absent on a server that does not say). */
-  features?: State['features'];
   /** Iteration 10: Para ti (Siguiente walks it) and the boards (the ⋯ menu's columns). */
   inbox: InboxItem[];
   boards: Board[];
@@ -39,7 +37,7 @@ interface Props {
 const FIT = 'forja.term.fit';
 const FIT_HINT = 'forja.term.fit.hint';
 
-export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHref, toast, upsert, features, inbox, boards }: Props) {
+export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHref, toast, upsert, inbox, boards }: Props) {
   // Fit the remote window to this screen: the default on every device, remembered per device once changed.
   const [fit, setFit] = useState(() => stored.get(FIT) !== '0');
   const [hintOff, setHintOff] = useState(() => !!stored.get(FIT_HINT));
@@ -157,8 +155,8 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
     uploadStop.current = new AbortController();
   };
 
-  const terminal = () => (
-    <TerminalView key={`${c.sessionId ?? ''}:${fit ? 1 : 0}`} cardId={c.id} title={c.title} touch={touch} fitHeight={!phone} fit={fit} fontSize={phone ? 13 : 14} claimRef={claimRef} hint={hint} onHintOk={() => setHintOff(true)} onFiles={upload} overlay={uploading && <UploadBar progress={uploading} onCancel={cancelUpload} />} toast={toast} />
+  const terminal = (hidden = false) => (
+    <TerminalView key={`${c.sessionId ?? ''}:${fit ? 1 : 0}`} hidden={hidden} cardId={c.id} title={c.title} touch={touch} fitHeight={!phone} fit={fit} fontSize={phone ? 13 : 14} claimRef={claimRef} hint={hint} onHintOk={() => setHintOff(true)} onFiles={upload} overlay={uploading && <UploadBar progress={uploading} onCancel={cancelUpload} />} toast={toast} />
   );
 
   const resultUrl = c.resultUrl ? linkHref(c.id, c.resultUrl) : null;
@@ -184,7 +182,7 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
       onVisto={() => void nav.next()}
     />
   );
-  const details = <Panel card={shown} cards={cards} agents={agents} patch={patch} toast={toast} upsert={upsert} features={features} />;
+  const details = <Panel card={shown} cards={cards} agents={agents} patch={patch} />;
   const attached = (folded: boolean) => (
     <>
       {!ttTop && tt}
@@ -440,13 +438,10 @@ interface PanelProps {
   cards: Card[];
   agents: AgentOption[];
   patch: (body: Parameters<typeof api.patchCard>[1]) => Promise<void>;
-  toast: (text: string) => void;
-  upsert: (card: Card) => void;
-  features?: State['features'];
 }
 
 /** Details: what it works on, activity, context, what it touches, who asked, the agent. No stage: the board places the card. */
-function Panel({ card: c, cards, agents, patch, toast, upsert, features }: PanelProps) {
+function Panel({ card: c, cards, agents, patch }: PanelProps) {
   const line = agentLine(c, agents);
   const requester = c.requestedBy ? cards.find((x) => x.id === c.requestedBy) : undefined;
   const pct = typeof c.contextPct === 'number' ? Math.max(0, Math.min(100, Math.round(c.contextPct))) : null;
@@ -529,44 +524,6 @@ function Panel({ card: c, cards, agents, patch, toast, upsert, features }: Panel
           <div className="v agentline">{line}</div>
         </>
       )}
-      <ConversationSwitch card={c} toast={toast} upsert={upsert} features={features} />
-    </>
-  );
-}
-
-/**
- * Iteration 9: the card's own Conversación switch (a Claude session; the server lets only the owner change it). A
- * server that says its general switch is off hides it; one that says nothing gets it, and its 409 is explained.
- */
-function ConversationSwitch({ card: c, toast, upsert, features }: { card: Card; toast: (t: string) => void; upsert: (c: Card) => void; features?: State['features'] }) {
-  const [busy, setBusy] = useState(false);
-  const [refused, setRefused] = useState(false);
-  if (c.kind !== 'session' || c.agent !== 'claude' || (features?.conversation === false && !c.conversation)) return null;
-  const on = !!c.conversation;
-  const flip = async () => {
-    setBusy(true);
-    try {
-      upsert(await api.setConversation(c.id, !on));
-      setRefused(false);
-    } catch (err) {
-      const status = err instanceof ApiError ? err.status : 0;
-      if (status === 401) return;
-      if (status === 409) setRefused(true);
-      else toast(status === 403 ? m.chat.switchForbidden : m.saveFailed);
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <>
-      <div className="lab">{m.chat.switchLabel}</div>
-      <div className="v convsw">
-        <button role="switch" aria-checked={on} className={cx('sw', on && 'on')} disabled={busy} onClick={() => void flip()}>
-          <i aria-hidden="true" />
-          <span>{on ? m.chat.switchOn : m.chat.switchOff}</span>
-        </button>
-        {refused && <p className="small muted">{m.chat.switchUnavailable}</p>}
-      </div>
     </>
   );
 }

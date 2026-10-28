@@ -293,7 +293,6 @@ export const api = {
    * dialog (Enter would pick one of its options). */
   compose: (id: string, text: string, uploadIds: string[]) => request<{ ok: true }>('POST', `${card(id)}/send`, { text, ...(uploadIds.length ? { uploadIds } : {}), requireComposer: true }),
   /** Iteration 9: the card's own Conversación switch (owner only; 409 while the server's general switch is off). */
-  setConversation: (id: string, on: boolean) => request<Card>('POST', `${card(id)}/conversation`, { on }),
   /** Iteration 9: one page of the conversation, newest first page when `before` is empty (docs/ref-api.md). */
   conversation: (id: string, before: string | null, limit: number, signal?: AbortSignal) =>
     request<ConversationPage>('GET', `${card(id)}/conversation?limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ''}`, undefined, undefined, signal),
