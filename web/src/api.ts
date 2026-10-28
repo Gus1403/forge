@@ -98,9 +98,11 @@ const UPLOAD_TRIES = 4;
 export interface PageRouted { questionId: string; ok: boolean; reason?: string }
 export interface UploadOptions { composeOnly?: boolean; onProgress?: (sent: number, total: number) => void; signal?: AbortSignal }
 export interface UploadResult { path: string; uploadId: string; composed: boolean }
+/** A file a stored page attached to its answer, uploaded on the question's own routes (docs/ref-api.md §4). */
+export interface PageUpload { uploadId: string; label?: string }
 const aborted = () => new DOMException('Aborted', 'AbortError');
 /** One chunk through XMLHttpRequest, the one browser API that reports how much of a request body went out. */
-function putChunk(path: string, cardId: string, blob: Blob, onSent: (bytes: number) => void, signal: AbortSignal): Promise<void> {
+function putChunk(path: string, cardId: string | undefined, blob: Blob, onSent: (bytes: number) => void, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) return reject(aborted());
     const xhr = new XMLHttpRequest();
@@ -109,7 +111,7 @@ function putChunk(path: string, cardId: string, blob: Blob, onSent: (bytes: numb
     const done = () => signal.removeEventListener('abort', abort);
     xhr.open('PUT', path);
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-    const sessionId = sessionIdFor(cardId);
+    const sessionId = cardId && sessionIdFor(cardId);
     if (sessionId) xhr.setRequestHeader('X-Forja-Session-Id', sessionId);
     xhr.upload.onprogress = (e) => onSent(e.loaded);
     xhr.onload = () => {
@@ -131,21 +133,20 @@ const pause = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, r
   const timer = setTimeout(resolve, ms);
   signal.addEventListener('abort', () => { clearTimeout(timer); reject(aborted()); }, { once: true });
 });
-/** Announces the file, sends its chunks a few at a time (each retried a few times), then finishes it. A failure or a
- * cancel drops what the server kept. */
-async function uploadFile(cardId: string, file: File, { composeOnly = false, onProgress, signal }: UploadOptions): Promise<UploadResult> {
+/** Announces the file on `route` (a card's uploads, with its session header, or a page question's), sends its chunks a
+ * few at a time (each retried a few times), then finishes it. A failure or a cancel drops what the server kept. */
+async function uploadTo<T>(route: string, cardId: string | undefined, file: Blob, start: Record<string, unknown>, { onProgress, signal }: UploadOptions): Promise<T> {
   if (file.size > UPLOAD_MAX) throw new ApiError(413, 'file too large');
   const own = new AbortController();
   const cancel = () => own.abort();
   if (signal?.aborted) throw aborted();
   signal?.addEventListener('abort', cancel, { once: true });
-  const route = `${card(cardId)}/uploads`;
   let uploadId = '';
   let reported = 0;
   let trailing: ReturnType<typeof setTimeout> | undefined;
   let finished = false;
   try {
-    const started = await request<{ uploadId: string; chunkSize: number }>('POST', route, { name: file.name || 'archivo', size: file.size, composeOnly }, undefined, own.signal);
+    const started = await request<{ uploadId: string; chunkSize: number }>('POST', route, { ...start, size: file.size }, undefined, own.signal);
     uploadId = started.uploadId;
     const count = Math.ceil(file.size / started.chunkSize);
     const sent = new Array<number>(count).fill(0);
@@ -187,7 +188,7 @@ async function uploadFile(cardId: string, file: File, { composeOnly = false, onP
       }
     };
     await Promise.all(Array.from({ length: Math.min(UPLOAD_PARALLEL, count) }, worker));
-    return await request<UploadResult>('POST', `${route}/${encodeURIComponent(uploadId)}/finish`, {}, undefined, own.signal);
+    return await request<T>('POST', `${route}/${encodeURIComponent(uploadId)}/finish`, {}, undefined, own.signal);
   } catch (err) {
     const wasCancelled = own.signal.aborted;
     own.abort();
@@ -199,6 +200,9 @@ async function uploadFile(cardId: string, file: File, { composeOnly = false, onP
     signal?.removeEventListener('abort', cancel);
   }
 }
+const uploadFile = (cardId: string, file: File, options: UploadOptions) =>
+  uploadTo<UploadResult>(`${card(cardId)}/uploads`, cardId, file, { name: file.name || 'archivo', composeOnly: options.composeOnly ?? false }, options);
+const pageUploads = (questionId: string) => `/api/pages/${encodeURIComponent(questionId)}/uploads`;
 
 /**
  * A link a session made: a board route (`/#/pagina/<id>` in this tab, `/pages/<id>` as a page, links/boardRoute) as
@@ -256,8 +260,15 @@ export const api = {
   dismissQuestion: (questionId: string) => request<unknown>('POST', `/api/questions/${encodeURIComponent(questionId).replace(/%3A/gi, ':')}/dismiss`, {}),
   answerQuestion: (questionId: string, text: string) => request<unknown>('POST', `/api/questions/${encodeURIComponent(questionId).replace(/%3A/gi, ':')}/answer`, { text }),
   /** A stored page's answer, relayed by the board from the page's postMessage (the page itself runs sandboxed). */
-  /** `routes` (from the page) answer other sessions' open questions in the same call; the reply says which went through. */
-  answerPage: (questionId: string, text: string, routes?: unknown[]) => request<{ ok: true; routed?: PageRouted[] }>('POST', `/api/pages/${encodeURIComponent(questionId)}/answers`, routes ? { text, routes } : { text }),
+  /** `routes` (from the page) answer other sessions' open questions in the same call; the reply says which went through.
+   * `uploads` (the page's files, already uploaded with `pageUpload`) go with the answer, in order. */
+  answerPage: (questionId: string, text: string, routes?: unknown[], uploads?: PageUpload[]) =>
+    request<{ ok: true; routed?: PageRouted[] }>('POST', `/api/pages/${encodeURIComponent(questionId)}/answers`, { text, ...(routes ? { routes } : {}), ...(uploads?.length ? { uploads } : {}) }),
+  /** One file a stored page attached to its answer, on the question's own routes (same chunks as `upload`; no pane). */
+  pageUpload: (questionId: string, file: Blob, options: Omit<UploadOptions, 'composeOnly'> = {}) =>
+    uploadTo<{ path: string; uploadId: string }>(pageUploads(questionId), undefined, file, { name: file instanceof File && file.name ? file.name : 'archivo' }, options),
+  /** Drops a page file that will not be sent (its answer failed); unknown ids are fine. */
+  cancelPageUpload: (questionId: string, uploadId: string) => request<void>('DELETE', `${pageUploads(questionId)}/${encodeURIComponent(uploadId)}`),
   /** A migrated walk page autosaves drafts: stored with the page, the question stays open (docs/ref-api.md §4). */
   pageDraft: (questionId: string, text: string) => request<unknown>('POST', `/api/pages/${encodeURIComponent(questionId)}/draft`, { text }),
   /** What the page saved so far (its last draft); the board's own "Enviar respuestas" sends it as the answer. */

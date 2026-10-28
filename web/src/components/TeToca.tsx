@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowUp, Check, ChevronDown, ExternalLink, FileText, FileX2, Maximize2, Minimize2, Square, X } from 'lucide-react';
-import { api, ApiError, linkHref, type PageRouted } from '../api';
+import { api, ApiError, linkHref, UPLOAD_MAX, type PageRouted, type PageUpload } from '../api';
 import { linkAttrs } from '../links';
 import { writeClipboard } from '../clipboard';
 import { cx, framable, pageName, relative, whyText } from '../format';
@@ -92,7 +92,10 @@ export interface Acts {
   seen: (s: Subject) => Promise<boolean>;
   /** A stored page's own answer, relayed by the board (the page runs sandboxed and cannot call the API); its `routes`
    * answer other sessions' questions in the same call, and `routed` says which went through. */
-  page: (q: Question, text: string, done?: string, routes?: unknown[]) => Promise<{ ok: boolean; routed?: PageRouted[] }>;
+  page: (q: Question, text: string, done?: string, routes?: unknown[], uploads?: PageUpload[]) => Promise<{ ok: boolean; routed?: PageRouted[] }>;
+  /** The files a stored page attached to its answer, uploaded one after another on its question's routes; `onSent`
+   * gets the bytes sent across all of them. A failure says why (a toast and `error`) and drops what went up. */
+  pageFiles: (q: Question, files: PageFile[], onSent: (sent: number) => void, signal: AbortSignal) => Promise<{ uploads: PageUpload[] } | { error: string }>;
   /** A migrated walk page's autosave: stored as a draft, the question stays open and nothing is said. */
   draft: (q: Question, text: string) => Promise<boolean>;
   /** What such a page saved so far, as the text to send; null (after saying why) when there is nothing to send, or
@@ -102,6 +105,11 @@ export interface Acts {
 
 /** The longest page answer or draft the server takes (docs/ref-api.md §4). */
 export const PAGE_TEXT_MAX = 65536;
+/** A file a page attached to its answer (docs/ref-api.md §4, Attachments): at most 20, a label of at most 120. */
+export interface PageFile { file: Blob; label?: string }
+const PAGE_FILES_MAX = 20;
+const PAGE_LABEL_MAX = 120;
+const fileName = (file: Blob) => (file instanceof File && file.name ? file.name : 'archivo');
 
 const quiet401 = (err: unknown) => err instanceof ApiError && err.status === 401;
 /** The session's terminal holds text nobody sent: the server refuses rather than add to it (409 'draft in composer'). */
@@ -149,14 +157,39 @@ export function makeActs(toast: (t: string) => void, upsert: (c: Card) => void):
       }
     },
     // the question leaves the screen only after the page heard back (PageFrame), so its frame is still there to tell it
-    page: async (q, text, done, routes) => {
+    page: async (q, text, done, routes, uploads) => {
       try {
-        const { routed } = await api.answerPage(q.id, text, routes);
+        const { routed } = await api.answerPage(q.id, text, routes, uploads);
         toast(done ?? m.answered(text));
         return { ok: true, routed };
       } catch (err) {
         if (!quiet401(err)) toast(draftRefused(err) ? m.draftInTerminal : m.answerFailed);
+        // the files that went up for this answer are not sent: the page keeps its own and may send again
+        for (const u of uploads ?? []) void api.cancelPageUpload(q.id, u.uploadId).catch(() => {});
         return { ok: false };
+      }
+    },
+    pageFiles: async (q, files, onSent, signal) => {
+      const uploads: PageUpload[] = [];
+      let before = 0;
+      let current = files[0]?.file;
+      try {
+        for (const { file, label } of files) {
+          current = file;
+          const { uploadId } = await api.pageUpload(q.id, file, { signal, onProgress: (sent) => onSent(before + sent) });
+          before += file.size;
+          onSent(before);
+          uploads.push(label ? { uploadId, label } : { uploadId });
+        }
+        return { uploads };
+      } catch (err) {
+        // the failed one is already dropped by the upload; the ones before it are dropped here, the rest never start
+        for (const u of uploads) void api.cancelPageUpload(q.id, u.uploadId).catch(() => {});
+        const status = err instanceof ApiError ? err.status : 0;
+        const name = current ? fileName(current) : 'archivo';
+        const error = status === 404 ? m.pageGone : status === 413 ? m.pageFileBig(name) : status === 507 ? m.uploadNoSpace : m.pageFileFailed(name);
+        if (!quiet401(err) && !signal.aborted) toast(error);
+        return { error };
       }
     },
     draft: async (q, text) => {
@@ -551,9 +584,10 @@ function flushPage(id: string): Promise<void> {
 
 /**
  * A stored page in a sandboxed frame (opaque origin, never allow-same-origin): it cannot read the board or call its API.
- * It answers with `parent.postMessage({type: 'forja-page-answer', text, routes?}, '*')`; only this frame is heard, the
- * board posts the answer (and its routes to other sessions' questions) itself and tells the page
- * `{type: 'forja-page-answered', ok, routed?, error?}` (docs/ref-api.md §4).
+ * It answers with `parent.postMessage({type: 'forja-page-answer', text, routes?, files?}, '*')`; only this frame is
+ * heard, the board uploads its `files` ({file, label?}, in order, telling it `{type: 'forja-page-progress', sent,
+ * total}` at most five times a second), posts the answer (with those uploads and its routes to other sessions'
+ * questions) itself and tells the page `{type: 'forja-page-answered', ok, routed?, error?}` (docs/ref-api.md §4).
  * A migrated walk page also autosaves `{type: 'forja-page-draft', text}`: the board stores it as a draft and tells it
  * `{type: 'forja-page-drafted', ok, error?}`; the question stays open (its answer is the board's "Enviar respuestas").
  * Copying: the server puts a copy script in every page (server/src/page-copy.mjs); when the page's own clipboard call and
@@ -565,6 +599,8 @@ export function PageFrame({ q, url, title, acts, onStatus }: { q: Question; url:
   latest.current = { q, acts, onStatus };
   useEffect(() => {
     let busy = false;
+    // leaving the page stops its files on their way up (the upload drops what the server kept)
+    const gone = new AbortController();
     // one draft in flight per frame; a newer one waits and replaces any older waiting one (each is the whole page), and
     // every draft message still hears back once, with the result of the save that carried its content
     let drafting = false;
@@ -589,7 +625,7 @@ export function PageFrame({ q, url, title, acts, onStatus }: { q: Question; url:
     const onMessage = async (e: MessageEvent) => {
       const own = ref.current?.contentWindow;
       if (!own || e.source !== own) return;
-      const data = e.data as { type?: unknown; text?: unknown; id?: unknown; routes?: unknown } | null;
+      const data = e.data as { type?: unknown; text?: unknown; id?: unknown; routes?: unknown; files?: unknown } | null;
       if (!data || typeof data !== 'object' || (data.type !== 'forja-page-answer' && data.type !== 'forja-page-draft' && data.type !== 'forja-page-copy')) return;
       const source = e.source as Window;
       if (data.type === 'forja-page-copy') {
@@ -611,12 +647,27 @@ export function PageFrame({ q, url, title, acts, onStatus }: { q: Question; url:
       const reply = (ok: boolean, error?: string, routed?: PageRouted[]) => source.postMessage({ type: 'forja-page-answered', ok, ...(routed ? { routed } : {}), ...(error ? { error } : {}) }, '*');
       if (!text) return reply(false, m.pageAnswerEmpty);
       if (text.length > PAGE_TEXT_MAX) return reply(false, m.pageAnswerLong);
+      const files = readPageFiles(data.files);
+      if (typeof files === 'string') return reply(false, files);
       if (busy) return;
       busy = true;
       const { q: question, acts: now, onStatus: status } = latest.current;
       status?.('sending');
+      let uploads: PageUpload[] | undefined;
+      if (files.length) {
+        const progress = pageProgress(source, files.reduce((sum, f) => sum + f.file.size, 0));
+        const up = await now.pageFiles(question, files, progress.sent, gone.signal);
+        await progress.done('uploads' in up);
+        if ('error' in up) {
+          busy = false;
+          if (gone.signal.aborted) return;
+          reply(false, up.error);
+          return status?.('failed');
+        }
+        uploads = up.uploads;
+      }
       // the server checks each route's shape and question; the board only passes them on
-      const { ok, routed } = await now.page(question, text, undefined, Array.isArray(data.routes) ? data.routes : undefined);
+      const { ok, routed } = await now.page(question, text, undefined, Array.isArray(data.routes) ? data.routes : undefined, uploads);
       busy = false;
       reply(ok, ok ? undefined : m.answerFailed, routed);
       status?.(ok ? 'ok' : 'failed');
@@ -627,11 +678,61 @@ export function PageFrame({ q, url, title, acts, onStatus }: { q: Question; url:
     const own = ref.current?.contentWindow;
     if (own) pageFrames.set(id, own);
     return () => {
+      gone.abort();
       window.removeEventListener('message', onMessage);
       if (own && pageFrames.get(id) === own) pageFrames.delete(id);
     };
   }, []);
   return <iframe ref={ref} className="pgf" src={url} title={title} sandbox={SANDBOX} allow={PAGE_ALLOW} />;
+}
+
+/** The page's `files` as the contract has them, or why they are refused (then nothing is uploaded). */
+function readPageFiles(files: unknown): PageFile[] | string {
+  if (files === undefined) return [];
+  if (!Array.isArray(files)) return m.pageFileBad;
+  if (files.length > PAGE_FILES_MAX) return m.pageFilesMany;
+  const out: PageFile[] = [];
+  for (const x of files as unknown[]) {
+    const { file, label } = (x && typeof x === 'object' ? x : {}) as { file?: unknown; label?: unknown };
+    if (!(file instanceof Blob) || (label !== undefined && (typeof label !== 'string' || label.length > PAGE_LABEL_MAX))) return m.pageFileBad;
+    if (file.size > UPLOAD_MAX) return m.pageFileBig(fileName(file));
+    out.push(label ? { file, label } : { file });
+  }
+  return out;
+}
+
+/** Tells the page how many bytes of its files went up, at most five times a second; `done(true)` sends the full count
+ * once that is allowed again, `done(false)` (a failure) stops. */
+function pageProgress(page: Window, total: number) {
+  let last = -Infinity;
+  let shown = -1;
+  let now = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const post = () => {
+    timer = undefined;
+    last = performance.now();
+    shown = now;
+    page.postMessage({ type: 'forja-page-progress', sent: now, total }, '*');
+  };
+  const sent = (bytes: number) => {
+    now = Math.min(bytes, total);
+    const wait = 200 - (performance.now() - last);
+    if (wait <= 0) {
+      clearTimeout(timer);
+      post();
+    } else timer ??= setTimeout(post, wait);
+  };
+  const done = async (all: boolean) => {
+    clearTimeout(timer);
+    timer = undefined;
+    if (!all) return;
+    now = total;
+    if (shown === now) return;
+    const wait = 200 - (performance.now() - last);
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    post();
+  };
+  return { sent, done };
 }
 
 /**

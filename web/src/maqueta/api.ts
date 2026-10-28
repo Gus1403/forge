@@ -2,7 +2,7 @@
 // (mock/engine.mjs) over data generated at build time (maqueta-seed.json). Nothing leaves the page.
 import { createEngine, type Engine, type Result } from '../../mock/engine.mjs';
 import type { Card, GiveOption, KeyName, Options, State } from '../types';
-import type { ConversationHandlers, PageRouted } from '../api';
+import type { ConversationHandlers, PageRouted, PageUpload } from '../api';
 import { boardRoute, type Link } from '../links';
 import type { ControlOp, ControlResult, ConversationPage, ConversationStatus, Expanded, TaskChunk, TasksPayload } from '../chat/types';
 
@@ -13,6 +13,11 @@ export class ApiError extends Error {
     super(`HTTP ${status}`);
   }
 }
+
+export const UPLOAD_MAX = 2 * 1024 ** 3;
+// a page's finished attachments waiting for its answer (uploadId → {question, path}), as the server keeps them
+const pageFiles = new Map<string, { question: string; path: string }>();
+let pageFileSeq = 0;
 
 export function setUnauthorizedHandler(_fn: () => void) {}
 export function sessionIdFor(_cardId: string): string | undefined {
@@ -158,14 +163,30 @@ export const api = {
     if (r.status !== 200) throw new ApiError(r.status);
     return { ok: true };
   },
-  answerPage: async (questionId: string, text: string, routes?: unknown[]) => {
+  answerPage: async (questionId: string, text: string, routes?: unknown[], uploads?: PageUpload[]) => {
     const engine = await boot();
-    const r = engine.pageAnswer(questionId, text);
+    const said = uploads?.length ? engine.attachments(questionId, text, uploads, pageFiles) : text;
+    if (said === null) throw new ApiError(400, 'bad uploads');
+    const r = engine.pageAnswer(questionId, said);
     if (r.status !== 200) throw new ApiError(r.status);
+    for (const u of uploads ?? []) pageFiles.delete(u.uploadId);
     if (!routes) return { ok: true as const };
     const valid = routes.length <= 40 && routes.every((x) => !!x && typeof x === 'object' && typeof (x as PageRoute).questionId === 'string' && typeof (x as PageRoute).text === 'string' && (x as PageRoute).text.length <= 2000);
     const routed: PageRouted[] = (valid ? (routes as PageRoute[]) : []).map(({ questionId: id, text: said }) => (engine.pageAnswer(id, said).status === 200 ? { questionId: id, ok: true } : { questionId: id, ok: false, reason: 'unknown' }));
     return { ok: true as const, routed };
+  },
+  /** A page's attachment stays in the browser: only its id and a stand-in path, kept for that page's answer. */
+  pageUpload: async (questionId: string, file: Blob, { onProgress }: { onProgress?: (sent: number, total: number) => void; signal?: AbortSignal } = {}) => {
+    if (!(await boot()).openPage(questionId)) throw new ApiError(404, 'page not found');
+    if (file.size > UPLOAD_MAX) throw new ApiError(413, 'file too large');
+    const uploadId = `pg-${++pageFileSeq}`;
+    const path = `/maqueta/${uploadId}-${file instanceof File && file.name ? file.name : 'archivo'}`;
+    pageFiles.set(uploadId, { question: questionId, path });
+    onProgress?.(file.size, file.size);
+    return { path, uploadId };
+  },
+  cancelPageUpload: async (questionId: string, uploadId: string) => {
+    if (pageFiles.get(uploadId)?.question === questionId) pageFiles.delete(uploadId);
   },
   // the maqueta serves no migrated walk page: no drafts to keep
   pageDraft: async (_questionId: string, _text: string) => ({ ok: true }),
