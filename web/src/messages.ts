@@ -99,6 +99,7 @@ export const m = {
   draftInTerminal: 'La terminal de esta sesión tiene texto escrito sin enviar. Envíalo o bórralo y vuelve a intentar.',
   seenBtn: 'Visto',
   notApplicable: 'Ya no aplica',
+  answerSending: 'Respuesta enviada: le llega en cuanto la sesión pueda leerla.',
   dismissed: 'Pregunta quitada.',
   recommends: 'Recomienda:',
   contextMore: 'Ver contexto',

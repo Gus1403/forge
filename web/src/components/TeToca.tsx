@@ -372,6 +372,9 @@ function QuestionCard({ n, q, subject, acts, touch, phone }: { n: number; q: Que
       )}
       {q.context && <Context text={q.context} />}
       {page && <PagePreview q={q} page={page} subject={subject} acts={acts} phone={phone} />}
+      {q.answerPending ? (
+        <p className="small muted">{m.answerSending}</p>
+      ) : (
       <div className="qca">
         {!onPage && answerable(subject, q) && (
           <>
@@ -392,6 +395,7 @@ function QuestionCard({ n, q, subject, acts, touch, phone }: { n: number; q: Que
           {m.notApplicable}
         </button>
       </div>
+      )}
       {box && <InlineBox touch={touch} placeholder={m.answerPlaceholder} onCancel={() => setBox(false)} onSend={(text) => acts.answer(subject, q, text)} />}
     </li>
   );

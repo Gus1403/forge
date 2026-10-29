@@ -42,6 +42,8 @@ export interface Question {
   old: boolean;
   via: 'board' | 'whatsapp';
   answerable: boolean;
+  /** Answered; Forja delivers it as soon as the session can take it (docs/ref-api.md, owner answers). */
+  answerPending?: boolean;
 }
 
 /** Iteration 8: what the owner and the session said to each other about its questions. */
