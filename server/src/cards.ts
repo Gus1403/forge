@@ -202,7 +202,7 @@ export class BoardService {
   private rerun: Promise<State> | null = null;
   async refresh(): Promise<State> {
     if (this.refreshPromise) { this.rerun ||= this.refreshPromise.catch(() => undefined).then(() => { this.rerun = null; return this.refresh(); }); return this.rerun; }
-    this.refreshPromise = this.rebuild().then(state => { void this.migratePass(); void this.wakerPass().catch(() => console.error('waker pass failed')); return state; }).finally(() => { this.refreshPromise = null; }); return this.refreshPromise;
+    this.refreshPromise = this.rebuild().then(state => { void this.migratePass(); void this.wakerPass().catch(() => console.error('waker pass failed')); this.retryPendingAnswers(); return state; }).finally(() => { this.refreshPromise = null; }); return this.refreshPromise;
   }
   // A fresh page load (GET /api/state) reads the outside list again when the last read is older than 10 s, so a question
   // answered elsewhere leaves at once instead of after the 60 s cache; the new state reaches the page through its
@@ -243,12 +243,12 @@ export class BoardService {
   private questionsFor(id: string): StoredQuestion[] {
     return Object.values(this.store.questions).filter(q => !q.closedAt && (q.cardId === id || q.cardId === null && this.cardForSession(this.resolveSession(q.session)) === id)).sort((a, b) => Date.parse(a.askedAt) - Date.parse(b.askedAt)).reverse();
   }
-  openQuestions(id: string) { return this.questionsFor(id).map(q => ({ id: q.id, askedAt: q.askedAt, text: q.text })); }
+  openQuestions(id: string) { return this.questionsFor(id).filter(q => !q.pendingAnswer).map(q => ({ id: q.id, askedAt: q.askedAt, text: q.text })); }
   private publicQuestion(q: StoredQuestion): Question {
     const url = this.questionUrl(q);
     const state = url ? q.storedPage ? 'tablero' as const : q.pageUnrecoverable ? 'expired' as const : this.pagePattern().test(url) ? this.pageChecks.get(url)?.state || 'unknown' as const : 'unknown' as const : undefined;
     const page = state ? state === 'expired' ? { state } : { url, state, ...(q.pageDrafts || q.pageId && this.store.walkPages[q.pageId]?.nativeSubmit === false ? { drafts: true } : {}) } : undefined;
-    return { id: q.id, text: pageAsk(q.text).text, ...(q.recommendation ? { recommendation: q.recommendation } : {}), ...(q.context ? { context: q.context } : {}), askedAt: q.askedAt, ...(page ? { page } : {}), old: this.oldAsk({ since: q.askedAt }), via: q.via, answerable: this.canAnswer(q) };
+    return { id: q.id, text: pageAsk(q.text).text, ...(q.recommendation ? { recommendation: q.recommendation } : {}), ...(q.context ? { context: q.context } : {}), askedAt: q.askedAt, ...(page ? { page } : {}), old: this.oldAsk({ since: q.askedAt }), via: q.via, answerable: !q.pendingAnswer && this.canAnswer(q), ...(q.pendingAnswer ? { answerPending: true } : {}) };
   }
   private pagePattern() { return new RegExp(this.config.pageCheck?.pattern || DEFAULT_PAGE_PATTERN, 'i'); }
   private questionUrl(q: StoredQuestion) { return q.storedPage ? `/pages/${q.pageId || q.id}` : q.url || pageAsk(q.text).url || q.text.match(/https?:\/\/\S+/g)?.find(url => this.pagePattern().test(url)); }
@@ -291,7 +291,7 @@ export class BoardService {
       this.externalFetched = false;
       const open = new Set(this.externalAsks.map(ask => ask.id));
       let confirmations = 0;
-      for (const q of Object.values(this.store.questions)) if (q.externalId && !q.closedAt && !open.has(q.externalId) && !this.answering.has(q.id)) {
+      for (const q of Object.values(this.store.questions)) if (q.externalId && !q.closedAt && !q.pendingAnswer && !open.has(q.externalId) && !this.answering.has(q.id)) {
         if (!this.config.hooks?.answerExternalAsk || confirmations >= 4) break;
         const now = this.clock().getTime();
         if (now - (this.externalConfirmAt.get(q.externalId) ?? -Infinity) < 600000) continue;
@@ -324,7 +324,7 @@ export class BoardService {
       this.pageQueue.push(url);
     }
     this.startPageChecks();
-    for (const q of Object.values(this.store.questions)) if (q.via === 'board' && !q.closedAt && !q.notifyId && !q.notifyError?.startsWith('silent') && (q.notifyAttempts || 0) < 3 && (!q.notifyLastAttemptAt || this.clock().getTime() - Date.parse(q.notifyLastAttemptAt) >= 600000)) void this.notifyQuestion(q);
+    for (const q of Object.values(this.store.questions)) if (q.via === 'board' && !q.closedAt && !q.pendingAnswer && !q.notifyId && !q.notifyError?.startsWith('silent') && (q.notifyAttempts || 0) < 3 && (!q.notifyLastAttemptAt || this.clock().getTime() - Date.parse(q.notifyLastAttemptAt) >= 600000)) void this.notifyQuestion(q);
   }
   private startPageChecks() {
     while (this.pageRunning < 2 && this.pageQueue.length) {
@@ -883,8 +883,9 @@ export class BoardService {
     card.workActive = !!(live.workActive || live.screenWorking || card.agentState === 'busy');
     const board = this.config.boards.find(item => item.id === card.board)!;
     card.questions = this.questionsFor(card.id).map(q => this.publicQuestion(q));
-    card.questionsOpen = card.questions.length;
-    const question = card.questions[0] ? { text: card.questions[0].text, at: card.questions[0].askedAt } : null;
+    card.questionsOpen = card.questions.filter(q => !q.answerPending).length;
+    const firstOpen = card.questions.find(q => !q.answerPending);
+    const question = firstOpen ? { text: firstOpen.text, at: firstOpen.askedAt } : null;
     const oldest = card.questions.length ? card.questions.at(-1)!.askedAt : undefined;
     card.thread = (card.thread || []).filter(entry => !oldest || Date.parse(entry.at) >= Date.parse(oldest)).slice(-3);
     const routineAt = card.lastStatus === 'failed' || card.lastStatus === 'missed'
@@ -968,7 +969,7 @@ export class BoardService {
     }
     for (const q of Object.values(this.store.questions)) if (!q.closedAt && !this.store.tombstones[q.cardId || q.session] && !cards.some(card => card.id === this.questionCard(q.id))) {
       const question = this.publicQuestion(q);
-      items.push({ id: q.id, cardId: null, title: q.label || q.session, priority: 'decision', why: 'question', line: question.text, questions: [question], thread: [], awaitingReply: false, since: q.askedAt, ...(question.page?.url ? { url: question.page.url } : {}) });
+      items.push({ id: q.id, cardId: null, title: q.label || q.session, priority: q.pendingAnswer ? 'notice' : 'decision', why: q.pendingAnswer ? 'replied' : 'question', line: question.text, questions: [question], thread: [], awaitingReply: false, since: q.askedAt, ...(question.page?.url ? { url: question.page.url } : {}) });
     }
     const rank = { decision: 0, notice: 1, customer: 2 };
     const positions = new Map(cards.map((card, index) => [card.id, index]));
@@ -1320,9 +1321,9 @@ export class BoardService {
       Object.values(this.store.questions).find(item => item.storedPage && item.pageId === page.id)));
     if (!q && !page) throw new Error('page not found');
     const answer = q && [...this.store.answers].reverse().find(item => item.questionId === q.id);
-    const state: 'open' | 'answered' | 'closed' = answer ? 'answered' : q?.closedAt ? 'closed' : 'open';
-    return { questionId: q?.id || page!.id, state, answer: answer?.text || null,
-      saved: q?.savedAnswers ?? page?.savedAnswers ?? null, answeredAt: answer?.answeredAt || null, ...(answer?.routed ? { routed: answer.routed } : {}) };
+    const state: 'open' | 'answered' | 'closed' = answer || q?.pendingAnswer ? 'answered' : q?.closedAt ? 'closed' : 'open';
+    return { questionId: q?.id || page!.id, state, answer: answer?.text || q?.pendingAnswer?.deliveredText || q?.pendingAnswer?.text || null,
+      saved: q?.savedAnswers ?? page?.savedAnswers ?? null, answeredAt: answer?.answeredAt || null, ...(answer?.routed || q?.pendingAnswer?.routed ? { routed: answer?.routed || q?.pendingAnswer?.routed } : {}) };
   }
   pageReference(ref: unknown) {
     if (typeof ref !== 'string' || !ref.trim()) throw new Error('page not found');
@@ -1383,39 +1384,64 @@ export class BoardService {
     if (route === 'routine') { await this.startRoutineSession(id.slice('routine-'.length), line); return; }
     throw new Error('session not running');
   }
-  async answerQuestion(id: string, value: unknown, deliveredText?: string) {
-    const q = this.store.questions[id]; if (!q) throw new Error('question not found');
-    if (q.closedAt || this.answering.has(id)) throw new Error('question already answered');
-    if (typeof value !== 'string' || !value.trim() || value.length > 65536) throw new Error('text required');
+  private retryPendingAnswers() {
+    for (const q of Object.values(this.store.questions)) if (q.pendingAnswer && !q.closedAt && !this.answering.has(q.id) && (!q.pendingAnswer.nextAt || Date.parse(q.pendingAnswer.nextAt) <= this.clock().getTime())) void this.deliverPendingAnswer(q.id).catch(() => console.error(`answer ${q.id} to ${q.session} pending: retry failed`));
+  }
+  private async deliverPendingAnswer(id: string) {
+    const q = this.store.questions[id];
+    if (!q?.pendingAnswer || q.closedAt || this.answering.has(id)) return;
     this.answering.add(id);
-    const text = deliveredText ?? value.trim(); const short = q.text.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 160);
+    const pending = q.pendingAnswer;
+    const short = q.text.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 160);
     try {
-      await this.deliverLine(q, `[OWNER] Sobre «${short}»: ${text}`, text);
+      await this.deliverLine(q, `[OWNER] Sobre «${short}»: ${pending.deliveredText ?? pending.text}`, pending.deliveredText ?? pending.text);
+      if (q.closedAt || q.pendingAnswer !== pending) return;
       this.notifyAborts.get(id)?.abort();
-      q.closedAt = this.clock().toISOString(); q.closeReason = 'answered';
+      q.closedAt = this.clock().toISOString(); q.closeReason = 'answered'; delete q.pendingAnswer;
       if (q.externalId && !this.store.dismissed.includes(q.externalId)) this.store.dismissed.push(q.externalId);
-      await this.store.recordAnswer(q.cardId || q.session, id, text);
-      if (this.config.hooks?.answerQuestion && !q.externalId) void hook(this.config.hooks.answerQuestion, [id, text]).catch(() => console.error('answerQuestion hook failed'));
+      await this.store.recordAnswer(q.cardId || q.session, id, pending.deliveredText ?? pending.text, pending.routed);
+      if (this.config.hooks?.answerQuestion && !q.externalId) void hook(this.config.hooks.answerQuestion, [id, pending.deliveredText ?? pending.text]).catch(() => console.error('answerQuestion hook failed'));
       await this.refresh();
-      return q.cardId ? this.card(q.cardId) : { ok: true };
+    } catch (error) {
+      if (q.closedAt || q.pendingAnswer !== pending) return;
+      const reason = error instanceof Error && ['screen blocked', 'draft in composer', 'session not running', 'hook unavailable', 'hook failed'].includes(error.message) ? error.message : 'delivery failed';
+      pending.attempts = (pending.attempts || 0) + 1;
+      pending.nextAt = new Date(this.clock().getTime() + ([10_000, 30_000, 60_000][pending.attempts - 1] ?? 120_000)).toISOString();
+      await this.store.save();
+      console.error(`answer ${id} to ${q.session} pending: ${reason}`);
+      await this.refresh();
     } finally { this.answering.delete(id); }
+  }
+  async answerQuestion(id: string, value: unknown, deliveredText?: string, via: 'board' | 'page' | 'whatsapp' = 'board') {
+    const q = this.store.questions[id]; if (!q) throw new Error('question not found');
+    if (q.closedAt || q.pendingAnswer || this.answering.has(id)) throw new Error('question already answered');
+    if (typeof value !== 'string' || !value.trim() || value.length > 65536) throw new Error('text required');
+    q.pendingAnswer = { text: value.trim(), at: this.clock().toISOString(), via, ...(deliveredText === undefined ? {} : { deliveredText }) };
+    try { await this.store.save(); } catch (error) { delete q.pendingAnswer; throw error; }
+    this.notifyAborts.get(id)?.abort();
+    void this.deliverPendingAnswer(id).catch(() => console.error(`answer ${id} to ${q.session} pending: retry failed`));
+    void this.refresh().catch(() => console.error('board refresh failed'));
+    return q.cardId ? this.card(q.cardId) : { ok: true };
   }
   async answer(id: string, questionId: string, text: string, _affirm = false) {
     const q = this.store.questions[questionId]; if (!q || (q.cardId !== id && this.resolveSession(q.session) !== id)) throw new Error('question not found');
-    await this.answerQuestion(questionId, text); return this.card(id)!;
+    await this.answerQuestion(questionId, text);
+    const card = this.card(id)!;
+    const questions = card.questions.filter(item => !this.store.questions[item.id]?.closedAt).map(item => this.publicQuestion(this.store.questions[item.id]));
+    return { ...card, questions, questionsOpen: questions.filter(item => !item.answerPending).length };
   }
   async answerByNotice(questionId: unknown, notifyId: unknown, text: unknown) {
     const q = typeof questionId === 'string' ? this.store.questions[questionId] : Object.values(this.store.questions).find(item => !item.closedAt && item.notifyId && item.notifyId === notifyId);
-    if (!q) throw new Error('question not found'); return this.answerQuestion(q.id, text);
+    if (!q) throw new Error('question not found'); return this.answerQuestion(q.id, text, undefined, 'whatsapp');
   }
   openStoredPage(id: string) {
     const q = this.store.questions[id];
-    if (!q?.storedPage || q.closedAt || this.pageAnswering.has(id) || this.answering.has(id)) throw new Error('page not found');
+    if (!q?.storedPage || q.closedAt || q.pendingAnswer || this.pageAnswering.has(id) || this.answering.has(id)) throw new Error('page not found');
   }
   async answerPage(id: string, text: unknown, deliveredText?: string) {
     const q = this.store.questions[id];
     if (!q?.storedPage) throw new Error('page not found');
-    if (q.closedAt || this.pageAnswering.has(id) || this.answering.has(id)) throw new Error('question already answered');
+    if (q.closedAt || q.pendingAnswer || this.pageAnswering.has(id) || this.answering.has(id)) throw new Error('question already answered');
     if (typeof text !== 'string' || !text.trim() || text.length > 65536) throw new Error('text required');
     this.pageAnswering.add(id);
     try {
@@ -1426,7 +1452,7 @@ export class BoardService {
         const page = q.pageId ? this.store.walkPages[q.pageId] : undefined; if (page) page.savedAnswers = saved;
         await this.store.save();
       }
-      return await this.answerQuestion(id, text, deliveredText);
+      return await this.answerQuestion(id, text, deliveredText, 'page');
     } finally { this.pageAnswering.delete(id); }
   }
   /** A page's answer may carry cards that other sessions asked (`routes`): each text answers that open question through
@@ -1439,7 +1465,7 @@ export class BoardService {
     for (const { questionId, text } of routes as { questionId: string; text: string }[]) {
       const q = this.store.questions[questionId];
       if (!q) { routed.push({ questionId, ok: false, reason: 'unknown' }); continue; }
-      if (q.closedAt) { routed.push({ questionId, ok: false, reason: q.closeReason === 'dismissed' ? 'dismissed' : 'closed' }); continue; }
+      if (q.closedAt || q.pendingAnswer) { routed.push({ questionId, ok: false, reason: q.closeReason === 'dismissed' ? 'dismissed' : 'closed' }); continue; }
       try { await this.answerQuestion(questionId, text); routed.push({ questionId, ok: true }); }
       catch (error) { routed.push({ questionId, ok: false, reason: (error instanceof Error ? error.message : String(error)).split(/\r?\n/)[0] }); }
     }
@@ -1449,13 +1475,15 @@ export class BoardService {
   async recordRouted(id: string, routed: { questionId: string; ok: boolean; reason?: string }[]) {
     for (const item of routed) if (!item.ok) console.error(`page ${id} route ${item.questionId} failed: ${item.reason || 'unknown'}`);
     const answer = [...this.store.answers].reverse().find(item => item.questionId === id);
-    if (!answer) return;
-    answer.routed = routed; await this.store.save();
+    if (answer) answer.routed = routed;
+    else if (this.store.questions[id]?.pendingAnswer) this.store.questions[id].pendingAnswer.routed = routed;
+    else return;
+    await this.store.save();
   }
   async draftPage(id: string, text: unknown) {
     const q = this.store.questions[id];
     if (!q?.storedPage || !q.pageId && !q.pageDrafts) throw new Error('page not found');
-    if (q.closedAt || this.pageAnswering.has(id) || this.answering.has(id)) throw new Error('question already answered');
+    if (q.closedAt || q.pendingAnswer || this.pageAnswering.has(id) || this.answering.has(id)) throw new Error('question already answered');
     if (typeof text !== 'string' || !text.trim() || text.length > 65536) throw new Error('text required');
     let saved: unknown = text;
     try { saved = JSON.parse(text); } catch { /* plain text is a valid draft */ }
@@ -1474,8 +1502,9 @@ export class BoardService {
       try { await runHook(this.config.hooks.answerExternalAsk, [q.externalId, '--close', reason.trim()], 20000); }
       catch (error) { if (!(error instanceof Error && /already answered|unknown ask id/.test(error.message))) throw error; }
     }
+    if (q.closedAt) throw new Error('question not found');
     this.notifyAborts.get(id)?.abort();
-    q.closedAt = this.clock().toISOString(); q.closeReason = reason.trim();
+    q.closedAt = this.clock().toISOString(); q.closeReason = reason.trim(); delete q.pendingAnswer;
     if (q.externalId && !this.store.dismissed.includes(q.externalId)) this.store.dismissed.push(q.externalId);
     await this.store.save(); await this.refresh(); return { ok: true };
   }

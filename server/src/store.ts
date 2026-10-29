@@ -41,5 +41,5 @@ export class Store {
     this.cards[card.id] = { ...saved, ...kept }; return this.save();
   }
   delete(id: string) { delete this.cards[id]; return this.save(); }
-  recordAnswer(card: string, questionId: string, value: string) { this.answers.push({ card, questionId, text: value, answeredAt: new Date().toISOString() }); this.answers = this.answers.slice(-500); return this.save(); }
+  recordAnswer(card: string, questionId: string, value: string, routed?: { questionId: string; ok: boolean; reason?: string }[]) { this.answers.push({ card, questionId, text: value, answeredAt: new Date().toISOString(), ...(routed ? { routed } : {}) }); this.answers = this.answers.slice(-500); return this.save(); }
 }

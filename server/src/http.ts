@@ -259,7 +259,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       const inbox = path.match(/^\/api\/inbox\/(x(?::|%3[Aa])[^/]+)\/(answer|dismiss)$/);
       if (req.method === 'POST' && inbox) {
         const id = decodeURIComponent(inbox[1]);
-        if (inbox[2] === 'answer') { try { await board.answerExternal(id, JSON.parse((await body(req)).toString()).text); } catch (error) { if (error instanceof Error && !/item not found|text required|hook timeout/.test(error.message)) { json(res, 502, { error: error.message.split(/\r?\n/)[0] }); return; } throw error; } }
+        if (inbox[2] === 'answer') await board.answerExternal(id, JSON.parse((await body(req)).toString()).text);
         else await board.dismissExternal([id]);
         json(res, 200, { ok: true }); return;
       }
