@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import type { Config } from './config.js';
+import { expand, type Config } from './config.js';
 import type { AgentState } from './types.js';
 const execFileAsync = promisify(execFile);
 
@@ -43,12 +43,14 @@ function isAgent(proc: Process, expected: string) {
   const first = proc.args.trim().split(/\s+/).slice(0, 2).map(part => basename(part));
   return basename(proc.comm) === expected || first.includes(expected);
 }
-export async function agentHome(pid: number, key: string): Promise<string | null> {
+/** The agent's home: its `homeEnv` variable, else the CLI's own default home (`defaultHome`, e.g. Claude Code uses
+ * ~/.claude when CLAUDE_CONFIG_DIR is unset), so a session started without the variable still has its transcript. */
+export async function agentHome(pid: number, key: string, fallback?: string): Promise<string | null> {
   try {
     const env = await readFile(`/proc/${pid}/environ`);
     const prefix = `${key}=`;
     const entry = env.toString().split('\0').find(part => part.startsWith(prefix));
-    return entry?.slice(prefix.length) || null;
+    return entry?.slice(prefix.length) || (fallback ? expand(fallback) : null);
   } catch { return null; }
 }
 export function accountLabel(home: string | null) {
@@ -104,7 +106,7 @@ export async function detectAgents(config: Config, paneRoots: { pid: number; com
     }
     if (!detected) continue;
     const { proc, kind } = detected;
-    const home = await agentHome(proc.pid, config.agents[kind].homeEnv);
+    const home = await agentHome(proc.pid, config.agents[kind].homeEnv, config.agents[kind].defaultHome);
     const state = kind === 'claude' && home ? await claudeRegistry(home, proc.pid, root) : null;
     found.set(root.pid, { kind, pid: proc.pid, args: proc.args, home, model: modelFromArgs(proc.args), account: accountLabel(home), state });
   }

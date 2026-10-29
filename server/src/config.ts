@@ -5,7 +5,7 @@ import { basename, resolve } from 'node:path';
 export type Group = 'you' | 'working' | 'rest' | 'todo' | 'archived';
 export const GROUPS: Group[] = ['you', 'working', 'rest', 'todo', 'archived'];
 export interface BoardConfig { id: string; name: string; columns: string[]; groups: Group[]; default?: boolean; customers?: boolean; match?: string[]; routines?: boolean }
-export interface AgentConfig { label: string; process: string; models: string[]; homesGlob: string; homeEnv: string; launch: string; readyPattern?: string; workingPattern?: string; resume?: string }
+export interface AgentConfig { label: string; process: string; models: string[]; homesGlob: string; homeEnv: string; defaultHome?: string; launch: string; readyPattern?: string; workingPattern?: string; resume?: string }
 export interface Config {
   listen: { host: string; port: number };
   auth: { mode: 'none' | 'cloudflare-access'; teamDomain?: string; audience?: string; allowEmails?: string[]; allowServiceTokens?: string[]; certsUrl?: string; publicOrigin?: string };
