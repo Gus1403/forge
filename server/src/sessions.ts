@@ -74,7 +74,7 @@ export async function createSession(board: BoardService, input: Record<string, u
     if (startedBy) card = await board.recordStartedBy(name, startedBy);
     if (sourceNote) {
       await board.addPending(name, sourceNote, startedBy || sourceNote.createdBy || 'owner');
-      await board.removeNote(sourceNote.id);
+      await board.archiveNote(sourceNote.id, name);
     }
     return board.card(routineCardId || name)!;
   } catch (error) {

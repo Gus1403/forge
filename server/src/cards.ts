@@ -1222,6 +1222,8 @@ export class BoardService {
     await this.refresh();
     return this.card(id)!;
   }
+  /** A note started into a new session stays archived with `givenTo`, like a given note, so its pending can be started again by id. */
+  async archiveNote(id: string, givenTo: string) { const note = this.card(id); if (note?.kind !== 'note') throw new Error('not a note'); await this.store.set({ ...(this.store.cards[id] || note), givenTo, closedAt: this.clock().toISOString() }); await this.refresh(); }
   async removeNote(id: string) { if (this.card(id)?.kind !== 'note') throw new Error('not a note'); await this.store.delete(id); await this.refresh(); }
   private notifyQuestion(q: StoredQuestion) {
     if (!this.config.hooks?.notifyQuestion || q.closedAt || q.notifyId || this.notifying.has(q.id) || (q.notifyAttempts || 0) >= 3 || q.notifyLastAttemptAt && this.clock().getTime() - Date.parse(q.notifyLastAttemptAt) < 600000) return;
