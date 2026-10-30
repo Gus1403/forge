@@ -5,7 +5,7 @@ import type { Config, BoardConfig } from './config.js';
 import { detectAgents, processes } from './agents.js';
 import { openCodexTurn, ownedLaneActive, screenWork } from './work-active.js';
 import { exactSessionTarget, panes, paneText, send, tmux } from './tmux.js';
-import { automaticSend } from './conversation-parity.js';
+import { automaticSend, routineDraftWait } from './conversation-parity.js';
 import type { Pane } from './tmux.js';
 import type { Card, Question, State, StoredCard, StoredQuestion, ThreadEntry } from './types.js';
 import type { ExternalAsk, CustomerStatus, InboxItem, HistoryEntry } from './types.js';
@@ -1062,7 +1062,19 @@ export class BoardService {
     const briefs = Object.fromEntries(Object.entries(previous.pendingBriefs || {}).filter(([noteId]) => pending.some(item => item.noteId === noteId)));
     const next = { ...previous, delivery: { reason, ...(result ? { result } : {}), at }, pending, pendingBriefs: briefs, updatedAt: at } as Card;
     if (result) addLink(next, result.startsWith('/') ? result.split('/').at(-1)! : new URL(result).pathname.split('/').filter(Boolean).at(-1) || new URL(result).hostname, result, at);
-    await this.store.set(next); await this.refresh(); return this.card(id)!;
+    await this.store.set(next); await this.refresh();
+    if (previous.delivery?.reason !== reason || previous.delivery?.result !== result) this.tellRequester(card, reason, result);
+    return this.card(id)!;
+  }
+  // Telling who asked is the system's end-of-work duty, not the finishing session's memory (docs/ref-api.md, Delivery).
+  // It never fails or delays the delivery; a stopped routine or a requester with no way to receive a line is left alone.
+  private tellRequester(card: Card, reason: string, result?: string) {
+    const from = card.requestedBy || card.createdBy;
+    const id = from ? this.cardForSession(this.resolveSession(from)) : '';
+    const requester = id && id !== card.id ? this.card(id) : undefined;
+    const route = requester && !requester.closedAt ? this.messageRoute(requester) : null;
+    if (!route || route === 'routine') return;
+    void this.messageToSession(id, `[FORJA] ${card.id} terminó lo que pediste: ${reason}${result ? ` Resultado: ${result}` : ''}`, routineDraftWait()).catch(() => console.error(`done notice ${card.id} to ${id} failed`));
   }
   async addCardLink(id: string, title: unknown, url: unknown) {
     const card = this.card(id); if (!card) throw new Error('card not found');
@@ -1373,15 +1385,15 @@ export class BoardService {
     if (['sh', 'bash', 'zsh', 'fish', 'dash', 'ksh', 'nu', 'pwsh', 'powershell'].includes(pane.command)) await send(this.config, pane.id, line);
     else await automaticSend(this.config, pane.id, line);
   }
-  private async sendMessageToPane(id: string, line: string) {
+  private async sendMessageToPane(id: string, line: string, waitMs = 0) {
     const pane = this.pane(id)!;
-    if (this.card(id)?.agent === 'claude') await automaticSend(this.config, pane.id, line, this.conversationSource(id));
+    if (this.card(id)?.agent === 'claude') await automaticSend(this.config, pane.id, line, this.conversationSource(id), waitMs);
     else await send(this.config, pane.id, line);
   }
-  private async messageToSession(id: string, line: string) {
+  private async messageToSession(id: string, line: string, waitMs = 0) {
     const card = this.card(id); if (!card) throw new Error('card not found');
     const route = this.messageRoute(card);
-    if (route === 'pane') { await this.sendMessageToPane(id, line); return; }
+    if (route === 'pane') { await this.sendMessageToPane(id, line, waitMs); return; }
     if (route === 'hook') { await runHook(this.config.hooks!.messageSession!, [card.session || card.id, line], 20000); return; }
     if (route === 'routine') { await this.startRoutineSession(id.slice('routine-'.length), line); return; }
     throw new Error('session not running');

@@ -1000,7 +1000,7 @@ export function routineDraftWait() {
   return Number.isFinite(override) && override > 0 ? override : 600_000;
 }
 /** `waitMs` 0 (anything the owner did by hand) refuses at once with 'draft in composer' or 'screen blocked'; only an
- * automatic routine run waits (routineDraftWait). */
+ * automatic line (a routine run, a delivery notice) waits (routineDraftWait). */
 export async function automaticSend(config: Config, pane: string, text: string, source?: { home: string; pid?: number } | null, waitMs = 0) {
   const deadline = Date.now() + waitMs;
   const check = async () => {
