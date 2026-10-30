@@ -6,7 +6,7 @@ import type { BoardService } from './cards.js';
 import type { Config } from './config.js';
 import { conversationFiles, transcriptLaunchedUnits, type Launch } from './links.js';
 import { laneUnitEvidence } from './work-active.js';
-import { guardedKey, guardedKeys, guardedSend, paneScreen, paneStep, tmux, type PaneIo } from './tmux.js';
+import { guardedKey, guardedKeys, guardedEnter, guardedSend, paneScreen, paneStep, tmux, type PaneIo } from './tmux.js';
 import { claudeRegistry, claudeRegistryStartedAt } from './agents.js';
 import { ClaudeNormalizer, normalizeClaude, normalizeCodex, claudeTaskNotice, clip, redact } from '../../shared/transcript.mjs';
 import { parseClaudeScreen, type ClaudeScreen, type PermissionMode } from './claude-screen.js';
@@ -47,6 +47,8 @@ const MODE_REDRAW_MS = 4000;
 const STILL_MS = 300;
 /** How long a pasted text may take to show in the input box before Enter. */
 const PASTE_SHOW_MS = 1500;
+/** How long the input box may take to let go of a submitted text before Enter is pressed again. */
+const SUBMIT_SHOW_MS = 1500;
 // The CLI shows a long paste, an image path or a truncated paste as one of these tokens instead of the text.
 const PASTE_TOKEN = /\[(?:Pasted text #\d+(?: \+\d+ lines)?|Image #\d+|\.\.\.Truncated text #\d+ \+\d+ lines\.\.\.)\]/;
 
@@ -61,10 +63,12 @@ async function readScreen(config: Config, pane: string, source?: { home: string;
  * what was pasted at the end of the input box. A dialog that opened meanwhile gets no key at all (any key would answer
  * it); a box that shows something else is cleared with the CLI's own Ctrl+U (delete to line start, then the newline)
  * when it was empty before the paste. Either way the Enter is not pressed. */
+const squash = (value: string) => value.replace(/\s+/g, '');
+/** Forja's own text in the box: all of it, or the tail a short pane shows of a long text (the box keeps its last rows). */
+function ownText(draft: string, text: string) { const shown = squash(draft), sent = squash(text); return shown === sent || shown.length >= 40 && sent.endsWith(shown); }
 async function confirmTyped(config: Config, pane: string, source: { home: string; pid?: number } | null | undefined, text: string, prior: string, kinds = SENDABLE, exact = false) {
-  const squash = (value: string) => value.replace(/\s+/g, '');
   const landed = (screen: ClaudeScreen) => !!screen.draft && (exact
-    ? squash(screen.draft) === squash(text) || /^\[(?:Pasted text #\d+(?: \+\d+ lines)?|Image #\d+|\.\.\.Truncated text #\d+ \+\d+ lines\.\.\.)\]$/.test(screen.draft)
+    ? ownText(screen.draft, text) || /^\[(?:Pasted text #\d+(?: \+\d+ lines)?|Image #\d+|\.\.\.Truncated text #\d+ \+\d+ lines\.\.\.)\]$/.test(screen.draft)
     : PASTE_TOKEN.test(screen.draft) || squash(screen.draft).endsWith(squash(text)));
   const deadline = Date.now() + PASTE_SHOW_MS;
   let screen = await readScreen(config, pane, source);
@@ -1006,17 +1010,32 @@ export async function automaticSend(config: Config, pane: string, text: string, 
   const check = async () => {
     const screen = await readScreen(config, pane, source);
     if (!SENDABLE.includes(screen.screen.kind)) return 'screen blocked';
-    if (screen.draft) return 'draft in composer';
+    if (screen.draft) return ownText(screen.draft, text) ? 'own text' : 'draft in composer';
     return null;
   };
+  // After Enter the box no longer holds this text (it is empty, or the CLI took it and shows something else).
+  const submitted = async () => {
+    const end = Date.now() + SUBMIT_SHOW_MS;
+    for (;;) {
+      const screen = await readScreen(config, pane, source);
+      if (!screen.draft || !ownText(screen.draft, text)) return true;
+      if (Date.now() >= end) return false;
+      await wait(100);
+    }
+  };
   let blocked = await check();
-  while (blocked && Date.now() < deadline) {
+  while (blocked && blocked !== 'own text' && Date.now() < deadline) {
     await wait(Math.min(2000, deadline - Date.now()));
     blocked = await check();
   }
+  if (blocked === 'own text') {
+    await guardedEnter(config, pane, { before: async () => { const reason = await check(); if (reason !== 'own text') throw new Error(reason || 'screen blocked'); }, submitted });
+    return;
+  }
   if (blocked) throw new Error(blocked);
   await guardedSend(config, pane, text, {
-    before: async () => { const reason = await check(); if (reason) throw new Error(reason); },
+    before: async () => { const reason = await check(); if (reason) throw new Error(reason === 'own text' ? 'draft in composer' : reason); },
     beforeEnter: () => confirmTyped(config, pane, source, text, '', SENDABLE, true),
+    submitted,
   });
 }

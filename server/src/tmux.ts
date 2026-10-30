@@ -70,17 +70,26 @@ export async function claimFitClient(config: Config, pane: string, pid?: number)
 export function send(config: Config, pane: string, value: string) { return enqueuePane(pane, () => sendNow(config, pane, value)); }
 /** A send checked twice inside one step of the pane's queue: `before` ahead of the paste, `beforeEnter` between the
  * paste and the Enter (it throws, and may clear what was pasted, when the screen no longer takes the text). */
-export function guardedSend(config: Config, pane: string, value: string, guard: { before: () => Promise<void>; beforeEnter: () => Promise<void> }) { return enqueuePane(pane, async () => { await guard.before(); await sendNow(config, pane, value, guard.beforeEnter); }); }
+export function guardedSend(config: Config, pane: string, value: string, guard: { before: () => Promise<void>; beforeEnter: () => Promise<void>; submitted?: () => Promise<boolean> }) { return enqueuePane(pane, async () => { await guard.before(); await sendNow(config, pane, value, guard.beforeEnter, guard.submitted); }); }
+/** Enter on text already in the box (Forja's own text left by an Enter that did not submit). */
+export function guardedEnter(config: Config, pane: string, guard: { before: () => Promise<void>; submitted: () => Promise<boolean> }) { return enqueuePane(pane, async () => { await guard.before(); await leaveMode(config, pane); await enter(config, pane, guard.submitted); }); }
 export function paste(config: Config, pane: string, value: string) { return enqueuePane(pane, async () => { await leaveMode(config, pane); await pasteBuffer(config, pane, value); await claimFitClient(config, pane); }); }
 // A pane left in copy or view mode (a mouse wheel does that) would swallow the Enter that submits the text.
 async function leaveMode(config: Config, pane: string) { if ((await tmux(config, ['display-message', '-p', '-t', pane, '#{pane_in_mode}'])).trim() === '1') await tmux(config, ['send-keys', '-t', pane, '-X', 'cancel']); }
-async function sendNow(config: Config, pane: string, value: string, beforeEnter?: () => Promise<void>) {
+async function sendNow(config: Config, pane: string, value: string, beforeEnter?: () => Promise<void>, submitted?: () => Promise<boolean>) {
   await leaveMode(config, pane);
   await pasteBuffer(config, pane, value);
   await new Promise(resolve => setTimeout(resolve, 400));
   if (beforeEnter) await beforeEnter();
+  await enter(config, pane, submitted);
+}
+// An Enter the CLI did not take leaves the text in the box: press it again, up to 3 times, like fleet-say.
+async function enter(config: Config, pane: string, submitted?: () => Promise<boolean>) {
   await tmux(config, ['send-keys', '-t', pane, 'Enter']);
+  let done = !submitted || await submitted();
+  for (let i = 0; i < 3 && !done; i++) { await tmux(config, ['send-keys', '-t', pane, 'Enter']); done = await submitted!(); }
   await claimFitClient(config, pane);
+  if (!done) throw new Error('draft in composer');
 }
 async function pasteBuffer(config: Config, pane: string, value: string) {
   const buffer = `forja-${Math.random().toString(36).slice(2)}`;
