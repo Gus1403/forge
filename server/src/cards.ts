@@ -1540,6 +1540,11 @@ export class BoardService {
     const card = this.card(target); if (!card || !['session', 'routine'].includes(card.kind)) throw new Error('card not found');
     const saved = this.store.cards[target] || card;
     const at = this.clock().toISOString();
+    // A note is owed by one card only: handing it on releases the card that had it (docs/ref-api.md §2).
+    for (const other of Object.values(this.store.cards)) if (other.id !== target && other.pending?.some(item => item.noteId === note.id)) {
+      const { [note.id]: _moved, ...briefs } = other.pendingBriefs || {};
+      await this.store.set({ ...other, pending: other.pending.filter(item => item.noteId !== note.id), pendingBriefs: briefs });
+    }
     await this.store.set({ ...saved, pending: [...(saved.pending || []).filter(item => item.noteId !== note.id), { noteId: note.id, title: note.title, at, by: by === 'owner' ? 'owner' : by }], pendingBriefs: { ...saved.pendingBriefs, [note.id]: note.brief || noteBrief(note) } });
     await this.refresh();
   }
