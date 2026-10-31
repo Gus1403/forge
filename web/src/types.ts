@@ -46,6 +46,9 @@ export interface Question {
   answerPending?: boolean;
 }
 
+/** An open question of a card that this card asked for, with the asking card's id (docs/ref-api.md, Card.waiting). */
+export type WaitingQuestion = Question & { cardId: string };
+
 /** Iteration 8: what the owner and the session said to each other about its questions. */
 export interface ThreadEntry {
   from: 'owner' | 'session';
@@ -83,6 +86,8 @@ export interface Card {
   questions: Question[];
   /** Open questions of a card that is working: it stays in Trabajando and says "1 pregunta para ti". */
   questionsOpen?: number;
+  /** What the cards it asked for ask the owner (one level); shown only in the open card, never in Para ti. */
+  waiting?: WaitingQuestion[];
   /** Iteration 8: the last 3 messages since the oldest open question (or the last 3 overall). */
   thread: ThreadEntry[];
   /** Iteration 8: the owner wrote and the session has not answered yet ("Pensando…"). */

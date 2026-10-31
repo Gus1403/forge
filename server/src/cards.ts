@@ -7,7 +7,7 @@ import { openCodexTurn, ownedLaneActive, screenWork } from './work-active.js';
 import { exactSessionTarget, panes, paneText, send, tmux } from './tmux.js';
 import { automaticSend, routineDraftWait } from './conversation-parity.js';
 import type { Pane } from './tmux.js';
-import type { Card, Question, State, StoredCard, StoredQuestion, ThreadEntry } from './types.js';
+import type { Card, Question, State, StoredCard, StoredQuestion, ThreadEntry, WaitingQuestion } from './types.js';
 import type { ExternalAsk, CustomerStatus, InboxItem, HistoryEntry } from './types.js';
 import { Store } from './store.js';
 import { runHook } from './hooks.js';
@@ -799,6 +799,14 @@ export class BoardService {
       }
     }
     for (const card of cards) if (!archivedColumn(this.config, card)) card.crosses = cards.filter(other => other.id !== card.id && !archivedColumn(this.config, other) && crosses(card.touches, other.touches)).map(other => other.title);
+    // What the cards this card asked for ask the owner (docs/ref-api.md, Card.waiting): one level, shown only on the open
+    // card, never in the inbox, column or dot.
+    const waiting = new Map<string, WaitingQuestion[]>();
+    for (const card of cards) {
+      const id = card.requestedBy ? this.cardForSession(this.resolveSession(card.requestedBy)) : '';
+      if (id && id !== card.id) waiting.set(id, [...(waiting.get(id) || []), ...card.questions.filter(q => !q.answerPending).map(q => ({ ...q, cardId: card.id }))]);
+    }
+    for (const card of cards) card.waiting = waiting.get(card.id) || [];
     const ordered = this.orderCards(cards);
     if (ordered.changed) dirty = true;
     if (dirty) await this.store.save();

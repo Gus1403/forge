@@ -90,6 +90,7 @@ export const m = {
   tabConversation: 'Conversación',
   moreQuestions: (n: number) => (n === 1 ? 'y 1 pregunta más' : `y ${n} preguntas más`),
   oldQuestions: (n: number) => `Antiguas (${n})`,
+  waitingFrom: (name: string) => `Para esta tarea te pregunta ${name}`,
   you: 'Tú',
   thinking: 'Pensando…',
   writeTo: (name: string) => `Escribirle a ${name}…`,

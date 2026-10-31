@@ -264,19 +264,23 @@ interface TeTocaProps {
   noSay?: boolean;
   /** Iteration 10, the open card: Visto goes on to the next card of Para ti. */
   onVisto?: () => void;
+  /** The open card: what the cards it asked for ask the owner, one group per asking card, answered as that card's. */
+  waiting?: { subject: Subject; questions: Question[] }[];
 }
 
 const NOTICE_WHY = new Set<Why>(['replied', 'finished', 'stopped', 'closed', 'done', 'failed', 'missed', 'customer']);
 
 /** "Te toca" with what to do, "Trabajando" or "Nada pendiente"; then the questions or the last state, then the conversation. */
-export function TeToca({ subject: s, acts, touch, phone, inCard, extra, noSay, onVisto }: TeTocaProps) {
+export function TeToca({ subject: s, acts, touch, phone, inCard, extra, noSay, onVisto, waiting = [] }: TeTocaProps) {
   useHiddenVersion();
   const now = useNow();
   const questions = s.questions.filter((q) => !isHiddenQuestion(q.id));
   const open = fresh(questions);
   const old = questions.filter((q) => q.old);
   const [oldOpen, setOldOpen] = useState(open.length === 0);
-  const yours = open.length > 0 || s.dot || (s.kind === 'outside' && questions.length > 0);
+  const asked = waiting.map((w) => ({ ...w, questions: w.questions.filter((q) => !isHiddenQuestion(q.id)) })).filter((w) => w.questions.length);
+  const askedCount = asked.reduce((n, w) => n + w.questions.length, 0);
+  const yours = open.length > 0 || askedCount > 0 || s.dot || (s.kind === 'outside' && questions.length > 0);
   const state = yours ? 'you' : s.turn === 'working' || s.awaitingReply ? 'working' : 'rest';
   const said = whyText(s.why, s.line, s.since, now);
   const notice = !open.length && s.why && NOTICE_WHY.has(s.why) && s.why !== 'question' ? said : null;
@@ -290,10 +294,10 @@ export function TeToca({ subject: s, acts, touch, phone, inCard, extra, noSay, o
   );
   const showVisto = (!inCard || !!onVisto) && s.dot && !open.length && s.why !== 'customer' && s.kind !== 'note';
 
-  const list = (qs: Question[], from: number) => (
+  const list = (qs: Question[], from: number, subject = s) => (
     <ol className="tq">
       {qs.map((q, i) => (
-        <QuestionCard key={q.id} n={from + i + 1} q={q} subject={s} acts={acts} touch={touch} phone={phone} />
+        <QuestionCard key={q.id} n={from + i + 1} q={q} subject={subject} acts={acts} touch={touch} phone={phone} />
       ))}
     </ol>
   );
@@ -311,6 +315,13 @@ export function TeToca({ subject: s, acts, touch, phone, inCard, extra, noSay, o
       {/* a result stays in view while the session also asks something */}
       {!notice && result && <div className="ttr">{result}</div>}
       {open.length > 0 && list(open, 0)}
+      {/* the questions of the cards this one asked for stay theirs: answered as the asking card's */}
+      {asked.map((w, i) => (
+        <div key={w.subject.cardId} className="tqw">
+          <p className="tqh">{m.waitingFrom(w.subject.name)}</p>
+          {list(w.questions, open.length + asked.slice(0, i).reduce((n, x) => n + x.questions.length, 0), w.subject)}
+        </div>
+      ))}
       {notice && (
         <div className="ttn">
           <p className="w">
@@ -343,7 +354,7 @@ export function TeToca({ subject: s, acts, touch, phone, inCard, extra, noSay, o
             <ChevronDown size={15} className={cx('chev', !oldOpen && 'shut')} aria-hidden="true" />
             {m.oldQuestions(old.length)}
           </button>
-          {oldOpen && list(old, open.length)}
+          {oldOpen && list(old, open.length + askedCount)}
         </div>
       )}
       {canTalk && <Conversation subject={s} acts={acts} touch={touch} noSay={noSay || !s.canMessage} />}

@@ -582,6 +582,9 @@ a.tag:hover { color: var(--tx); }
 .qq.long { font-weight: 500; font-size: 14.5px; }
 .qc.old .qq { color: var(--tx2); font-weight: 500; }
 .tqold { margin-top: 6px; border-top: 1px solid var(--bd); padding-top: 4px; }
+.tqw { margin-top: 6px; border-top: 1px solid var(--bd); padding-top: 10px; }
+.ttl + .tqw { border-top: 0; padding-top: 6px; }
+.tqh { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--tx2); overflow-wrap: anywhere; }
 .ttn { margin-top: 8px; }
 .ttr { display: flex; margin-top: 8px; }
 .ttn .w { margin: 0; font-size: 15px; }

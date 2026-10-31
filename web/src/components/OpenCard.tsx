@@ -170,9 +170,15 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
   const delivered = deliveryState(c) === 'review';
   const board = boards.find((item) => item.id === c.board);
   const canArchiveDelivery = delivered && c.kind === 'session' && !!board && !board.customers && !board.routines && !!board.groups?.includes('archived');
+  // what the cards this one asked for ask the owner (docs/ref-api.md, Card.waiting), grouped by the asking card
+  const waiting = [...new Set((c.waiting ?? []).map((q) => q.cardId))].flatMap((id) => {
+    const asker = cards.find((x) => x.id === id);
+    return asker ? [{ subject: subjectFromCard(asker, cardName(asker)), questions: c.waiting!.filter((q) => q.cardId === id) }] : [];
+  });
   const tt = (
     <TeToca
       subject={subjectFromCard(c, cardName(c), !!openedWithDot.current)}
+      waiting={waiting}
       acts={makeActs(toast, upsert)}
       touch={touch}
       phone={phone}

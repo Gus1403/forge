@@ -3,6 +3,8 @@ export type AgentState = 'busy' | 'idle' | 'waiting' | 'gone' | null;
 export type Turn = 'working' | 'you' | 'rest';
 export type Why = 'question' | 'replied' | 'finished' | 'stopped' | 'closed' | 'customer' | 'failed' | 'missed' | 'done' | 'note' | null;
 export interface Question { id: string; text: string; recommendation?: string; context?: string; askedAt: string; page?: { url?: string; state: 'tablero' | 'live' | 'expired' | 'unknown'; drafts?: boolean }; old: boolean; via: 'board' | 'whatsapp'; answerable: boolean; answerPending?: boolean }
+/** An open question of a card whose `requestedBy` is this card, with the asking card's id (docs/ref-api.md, Card.waiting). */
+export type WaitingQuestion = Question & { cardId: string };
 export interface StoredQuestion { id: string; cardId: string | null; session: string; label?: string; text: string; recommendation?: string; context?: string; askedAt: string; url?: string; storedPage?: boolean; pageId?: string; pageKey?: string; pageDrafts?: boolean; savedAnswers?: unknown; republishRequestedAt?: string; pageUnrecoverable?: boolean; via: 'board' | 'whatsapp'; notifyId?: string; notifyAttempts?: number; notifyLastAttemptAt?: string; notifyError?: string; externalId?: string; legacyId?: string; pendingAnswer?: { text: string; at: string; via: 'board' | 'page' | 'whatsapp'; deliveredText?: string; routed?: { questionId: string; ok: boolean; reason?: string }[]; attempts?: number; nextAt?: string }; closedAt?: string; closeReason?: string }
 export interface StoredWalkPage { id: string; erpId: string; sourceUrl?: string; savedAnswers: unknown; nativeSubmit?: boolean; copiedAt: string; deletedAt?: string }
 export interface ThreadEntry { from: 'owner' | 'session'; text: string; at: string }
@@ -17,7 +19,7 @@ export interface Card {
   title: string; work: string; touches: string[]; crosses: string[]; requestedBy: string | null; startedBy?: string;
   agent: string | null; model: string | null; account: string | null; agentState: AgentState;
   workActive?: boolean;
-  need: Need; needReason: string; questions: Question[]; questionsOpen: number; thread: ThreadEntry[]; awaitingReply: boolean; cadence?: string; resultUrl?: string;
+  need: Need; needReason: string; questions: Question[]; questionsOpen: number; waiting?: WaitingQuestion[]; thread: ThreadEntry[]; awaitingReply: boolean; cadence?: string; resultUrl?: string;
   summary: string; contextPct: number | null; lastRunAt?: string | null;
   runningSince?: string | null; lastStatus?: 'ok' | 'needs' | 'failed' | 'missed' | null; lastSummary?: string; dueAt?: string;
   delivery: { reason: string; result?: string; at: string } | null; closedAt: string | null;
