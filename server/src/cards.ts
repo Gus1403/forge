@@ -11,7 +11,7 @@ import type { Card, Question, State, StoredCard, StoredQuestion, ThreadEntry } f
 import type { ExternalAsk, CustomerStatus, InboxItem, HistoryEntry } from './types.js';
 import { Store } from './store.js';
 import { runHook } from './hooks.js';
-import { addLink, lastSentence, transcriptById, transcriptFacts, validManualLink } from './links.js';
+import { addLink, lastSentence, linkTitle as defaultLinkTitle, transcriptById, transcriptFacts, validManualLink } from './links.js';
 import { column, place, type Facts } from './turns.js';
 import { createSession, waitForSessionReady } from './sessions.js';
 import { normalizeSessionName } from './config.js';
@@ -657,7 +657,11 @@ export class BoardService {
         for (const link of facts.links) {
           const migrated = walkLinks(link.url, this.config).find(item => !!this.store.walkPages[walkPageId(item.id)]);
           const url = migrated ? `/pages/${walkPageId(migrated.id)}` : link.url;
-          if (!card.links.some(saved => saved.url === url)) addLink(card, link.title, url, this.clock().toISOString());
+          const title = this.linkTitle(url, link.title);
+          const saved = card.links.find(item => item.url === url);
+          if (!saved) addLink(card, title, url, this.clock().toISOString());
+          // a page link first saved under its bare host takes its question's title
+          else if (saved.title !== title && !isAbsolute(url) && saved.title === new URL(url, 'https://x').hostname) saved.title = title;
         }
         card.lastSaid = facts.lastText || this.paneHints.get(card.id)?.said || card.lastSaid;
         if (facts.lastMessageKey) card.replyKey = facts.lastMessageKey;
@@ -1061,7 +1065,7 @@ export class BoardService {
     const pending = (previous.pending || []).filter(item => Date.parse(item.at) >= Date.parse(at));
     const briefs = Object.fromEntries(Object.entries(previous.pendingBriefs || {}).filter(([noteId]) => pending.some(item => item.noteId === noteId)));
     const next = { ...previous, delivery: { reason, ...(result ? { result } : {}), at }, pending, pendingBriefs: briefs, updatedAt: at } as Card;
-    if (result) addLink(next, result.startsWith('/') ? result.split('/').at(-1)! : new URL(result).pathname.split('/').filter(Boolean).at(-1) || new URL(result).hostname, result, at);
+    if (result) addLink(next, this.linkTitle(result), result, at);
     await this.store.set(next); await this.refresh();
     if (previous.delivery?.reason !== reason || previous.delivery?.result !== result) this.tellRequester(card, reason, result);
     return this.card(id)!;
@@ -1080,7 +1084,18 @@ export class BoardService {
     const card = this.card(id); if (!card) throw new Error('card not found');
     if (typeof title !== 'string' || !title.trim() || title.length > 240 || typeof url !== 'string' || !validManualLink(url)) throw new Error('invalid link');
     const base = (this.store.cards[id] || card) as Card; const next = { ...base, links: [...(base.links || [])] }; addLink(next, title.trim(), url, this.clock().toISOString());
-    await this.store.set(next); await this.refresh(); return this.card(id)!;
+    await this.store.set(next);
+    // A link changes only this card: show it now and let the full board pass (slow with many panes) follow.
+    this.state = { ...this.state, cards: this.state.cards.map(item => item.id === id ? { ...item, links: next.links } : item) }; this.publish();
+    void this.refresh().catch(() => console.error('board refresh failed'));
+    return this.card(id)!;
+  }
+  /** A board page is named by its question; any other link by linkTitle (docs/ref-api.md §5). */
+  private linkTitle(url: string, fallback?: string) {
+    const page = /(?:#\/pagina\/|\/pages\/)([\w-]+)/.exec(url)?.[1];
+    const q = page ? Object.values(this.store.questions).find(item => (item.pageId || item.id) === page) : undefined;
+    if (q) return (q.label || q.text.split('\n')[0]).slice(0, 120);
+    return fallback ?? defaultLinkTitle(url);
   }
   private archivable(id: string) { const card = this.card(id); if (!card) throw new Error('card not found'); const board = this.config.boards.find(item => item.id === card.board)!; if (card.kind !== 'session' || board.customers || board.routines || !board.groups.includes('archived')) throw new Error('cannot archive'); return card; }
   private async stopSession(card: Card) {

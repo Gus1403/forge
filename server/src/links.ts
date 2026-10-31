@@ -12,6 +12,13 @@ const pathCache = new Map<string, { path: string; fingerprint: string }>();
 const projectIndexes = new Map<string, { at: number; paths: Map<string, string> }>();
 export type Launch = { unit: string; calledAt: number; answeredAt: number; name: string | null; log: string | null; answer: string | null; runId: string | null };
 const launchCache = new Map<string, { fingerprint: string; offset: number; mtimeMs: number; prefix: Buffer; units: Launch[]; attempted: Map<string, { named: string[]; calledAt: number; name: string | null; log: string | null; answer: string | null; runId: string | null }> }>();
+/** A link's default name: the file name, the URL path's last segment, the `#` route's last segment, or the host. */
+export function linkTitle(value: string) {
+  if (isAbsolute(value)) return basename(value);
+  const url = new URL(value);
+  const last = (path: string) => path.split('/').filter(Boolean).at(-1);
+  return last(url.pathname) || last(url.hash.slice(1)) || url.hostname;
+}
 export function addLink(card: Card, title: string, url: string, at: string) {
   card.links = [{ title: title.slice(0, 240), url, at }, ...(card.links || []).filter(link => link.url !== url)].slice(0, 30);
 }
@@ -244,8 +251,9 @@ export async function transcriptById(config: Config, home: string, id: string): 
       for (const block of blocks) if (block?.type === 'text' && typeof block.text === 'string') {
         if (block.text.trim()) { lastText = block.text; lastMessageKey = `t:${id}:${typeof item.uuid === 'string' ? item.uuid : `${transcript.size - Buffer.byteLength(raw) + index}:${line.length}`}`; }
         for (const match of block.text.matchAll(/https:\/\/[^\s<>"'`]+|\/(?:[^\s<>"'`]+\/)*[^\s<>"'`]+\.(?:html|pdf|md|png|jpg)/g)) {
-          const value = match[0].replace(/[),.;]+$/, '');
-          if (validLink(config, value)) found.set(value, isAbsolute(value) ? basename(value) : new URL(value).pathname.split('/').filter(Boolean).at(-1) || new URL(value).hostname);
+          // markdown and punctuation glued to the end ("…/precios#x):**") are not part of the URL
+          const value = match[0].replace(/[)\]}>,.;:!?*_~]+$/, '');
+          if (validLink(config, value)) found.set(value, linkTitle(value));
         }
       }
     }
