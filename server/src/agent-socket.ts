@@ -51,7 +51,8 @@ async function startNote(board: BoardService, request: { session?: string; pane?
   if (note?.kind !== 'note') throw new Error('not a note');
   const starter = request.session ? await sessionName(board, request.session, request.pane) : typeof args.from === 'string' ? board.config.routines?.find(routine => routine.id === args.from)?.session || `routine-${args.from}` : 'una sesión';
   if (args.to !== undefined) {
-    const target = typeof args.to === 'string' ? board.card(args.to) || board.card(board.cardForSession(args.to)) || board.state.cards.find(card => card.session === args.to) : null;
+    const find = () => typeof args.to === 'string' ? board.card(args.to) || board.card(board.cardForSession(args.to)) || board.state.cards.find(card => card.session === args.to) : null;
+    const target = find() || (typeof args.to === 'string' ? await board.refresh().then(find) : null);
     if (!target || !['session', 'routine'].includes(target.kind)) throw new Error('card not found');
     const targetBoard = board.config.boards.find(item => item.id === target.board);
     if (target.kind === 'session' && !targetBoard?.customers && (!board.pane(target.id) || target.agentState === 'gone')) {
@@ -89,7 +90,7 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
     if (request.session && board.questionCardByNotice(args.questionId, args.notifyId) !== board.cardForSession(await sessionName(board, request.session, request.pane))) throw new Error('question belongs to another card');
     await board.answerByNotice(args.questionId, args.notifyId, args.text); return { ok: true };
   }
-  await board.refresh();
+  // The board refreshes on its own; a full pass here made every command wait 6–20 s under load (2026-10-31).
   if (request.cmd === 'board') return { ok: true, state: board.state };
   if (request.cmd === 'page-answers') return { ok: true, ...board.pageAnswers(args.ref) };
   if (request.cmd === 'page-close') {
@@ -124,6 +125,7 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
     return board.closeQuestion(args.questionId, args.reason);
   }
   const id = typeof args.card === 'string' ? args.card : board.cardForSession(await sessionName(board, args.session || request.session, request.pane));
+  if (!board.card(id)) await board.refresh();
   if (request.cmd === 'whoami') return { ok: true, cardId: id };
   const moving = request.cmd === 'ask' && args.silent === true && args.legacyId !== undefined;
   const card = board.card(id) || (['ask', 'page-publish'].includes(request.cmd || '') && typeof args.card !== 'string' ? await board.attachSession(id).catch(error => { if (moving) return null; throw error; }) : null);
