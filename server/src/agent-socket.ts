@@ -134,7 +134,7 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
   if (request.cmd === 'done') return { ok: true, card: card?.kind === 'note' ? await board.closeNote(id, args.reason) : await board.deliver(id, args.reason, args.result) };
   if (request.cmd === 'link') return { ok: true, card: await board.addCardLink(id, args.title, args.url) };
   if (request.cmd === 'clear') return { ok: true, card: await board.patch(id, { need: null, needReason: '' }) };
-  if (request.cmd === 'ask') { const question = await board.ask(id, String(args.text || ''), args.recommendation as string | undefined, args.context as string | undefined, args.page as string | undefined, args.label as string | undefined, { askedAt: args.askedAt as string | undefined, silent: args.silent === true, notifyId: args.notifyId, legacyId: args.legacyId }); return { ok: true, questionId: question.id }; }
+  if (request.cmd === 'ask') { const question = await board.ask(id, String(args.text || ''), args.recommendation as string | undefined, args.context as string | undefined, args.page as string | undefined, args.label as string | undefined, { askedAt: args.askedAt as string | undefined, silent: args.silent === true, notifyId: args.notifyId, legacyId: args.legacyId, for: args.for }); return { ok: true, questionId: question.id }; }
   if (request.cmd === 'page-publish') return { ok: true, ...await board.publishPage(id, args.file, args.title, args.key, args.question, args.recommendation, args.context) };
   throw new Error('unknown command');
 }

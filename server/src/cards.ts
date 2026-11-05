@@ -799,15 +799,12 @@ export class BoardService {
       }
     }
     for (const card of cards) if (!archivedColumn(this.config, card)) card.crosses = cards.filter(other => other.id !== card.id && !archivedColumn(this.config, other) && crosses(card.touches, other.touches)).map(other => other.title);
-    // What other cards ask the owner about work this card gave them (docs/ref-api.md, Card.waiting): only when everything
-    // the asking card owed at that moment was owed to this card; one level, shown only on the open card, never in the inbox,
-    // column or dot.
+    // What other cards ask the owner about work this card gave them (docs/ref-api.md, Card.waiting): only the questions
+    // that say so (StoredQuestion.for); one level, shown only on the open card, never in the inbox, column or dot.
     const waiting = new Map<string, WaitingQuestion[]>();
     for (const card of cards) for (const q of card.questions) {
-      if (q.answerPending) continue;
-      const owners = new Set((card.pending || []).filter(item => Date.parse(item.at) <= Date.parse(q.askedAt)).map(item => this.cardForSession(this.resolveSession(item.by))));
-      const [id] = owners;
-      if (owners.size === 1 && id !== card.id) waiting.set(id, [...(waiting.get(id) || []), { ...q, cardId: card.id }]);
+      const id = this.store.questions[q.id]?.for;
+      if (!q.answerPending && id && id !== card.id) waiting.set(id, [...(waiting.get(id) || []), { ...q, cardId: card.id }]);
     }
     for (const card of cards) card.waiting = waiting.get(card.id) || [];
     const ordered = this.orderCards(cards);
@@ -1078,7 +1075,7 @@ export class BoardService {
     const cleared = [...new Set((previous.pending || []).filter(item => !pending.includes(item)).map(item => this.cardForSession(this.resolveSession(item.by))))];
     const asked = cleared.length ? cleared : previous.delivery?.for || [];
     const briefs = Object.fromEntries(Object.entries(previous.pendingBriefs || {}).filter(([noteId]) => pending.some(item => item.noteId === noteId)));
-    const next = { ...previous, delivery: { reason, ...(result ? { result } : {}), at, ...(asked.length ? { for: asked } : {}) }, pending, pendingBriefs: briefs, updatedAt: at } as Card;
+    const next = { ...previous, delivery: { reason, ...(result ? { result } : {}), at, ...(asked.length ? { for: asked } : {}) }, pending, pendingBriefs: briefs, ...(pending.length ? {} : { requestedBy: null }), updatedAt: at } as Card;
     if (result) addLink(next, this.linkTitle(result), result, at);
     await this.store.set(next); await this.refresh();
     if (previous.delivery?.reason !== reason || previous.delivery?.result !== result) for (const id of asked) this.tellRequester(card, id, reason, result);
@@ -1297,7 +1294,7 @@ export class BoardService {
   // `askedAt`, `silent`, `notifyId` and `legacyId` serve the one-time move of open ask-owner questions: they keep
   // their original time, send no WhatsApp notice (the owner already got one when they were asked), keep that notice's
   // id so a reply quoting it closes the moved question, and make a rerun return the question already moved.
-  async ask(id: string, text: string, recommendation?: string, context?: string, page?: string, label?: string, options: { askedAt?: string; silent?: boolean; notifyId?: unknown; legacyId?: unknown; pageKey?: string } = {}) {
+  async ask(id: string, text: string, recommendation?: string, context?: string, page?: string, label?: string, options: { askedAt?: string; silent?: boolean; notifyId?: unknown; legacyId?: unknown; pageKey?: string; for?: unknown } = {}) {
     if (this.card(id)?.kind === 'note') throw new Error('notes cannot ask');
     // A moved legacy ask (legacyId) may belong to a session that is asleep or gone: it is kept like an imported ask, by
     // session name and without a card, until the session has one.
@@ -1316,7 +1313,8 @@ export class BoardService {
     if (typeof askedAt !== 'string' || !Number.isFinite(Date.parse(askedAt)) || Date.parse(askedAt) > this.clock().getTime() + 60000) throw new Error('invalid question');
     if (typeof text !== 'string' || !text.trim() || text.length > 10000 || [recommendation, context, label].some(value => value !== undefined && (typeof value !== 'string' || value.length > 10000))) throw new Error('invalid question');
     const pageBody = page === undefined ? undefined : await this.pageBytes(page);
-    const question: StoredQuestion = { id: randomUUID(), cardId: this.card(id) ? id : null, session: this.card(id)?.session || id, text: text.trim(), recommendation, context, askedAt: new Date(askedAt).toISOString(), ...(page ? { storedPage: true, pageDrafts: pageBody!.includes('walkSync') && !pageBody!.includes('forja-page-answer') } : {}), ...(options.pageKey ? { pageKey: options.pageKey } : {}), ...(label ? { label } : {}), ...(options.silent ? { notifyError: 'silent migration' } : {}), ...(typeof options.notifyId === 'string' ? { notifyId: options.notifyId } : {}), ...(legacyId ? { legacyId } : {}), via: 'board' };
+    const forCard = this.questionFor(id, options.for);
+    const question: StoredQuestion = { id: randomUUID(), cardId: this.card(id) ? id : null, ...(forCard ? { for: forCard } : {}), session: this.card(id)?.session || id, text: text.trim(), recommendation, context, askedAt: new Date(askedAt).toISOString(), ...(page ? { storedPage: true, pageDrafts: pageBody!.includes('walkSync') && !pageBody!.includes('forja-page-answer') } : {}), ...(options.pageKey ? { pageKey: options.pageKey } : {}), ...(label ? { label } : {}), ...(options.silent ? { notifyError: 'silent migration' } : {}), ...(typeof options.notifyId === 'string' ? { notifyId: options.notifyId } : {}), ...(legacyId ? { legacyId } : {}), via: 'board' };
     // reading a page awaited: a concurrent rerun with the same legacyId may have landed meanwhile
     const landed = legacyId === undefined ? undefined : Object.values(this.store.questions).find(q => q.legacyId === legacyId);
     if (landed) return this.publicQuestion(landed);
@@ -1577,6 +1575,19 @@ export class BoardService {
     await this.store.set({ ...(this.store.cards[id] || note), givenTo: target, closedAt: this.clock().toISOString() });
     await this.refresh(); return this.card(id)!;
   }
+  /** Whose work a question is about (docs/ref-api.md, Card.waiting): the explicit --for, or the one card a session
+   *  started for that card's note owes; never a guess from dates. */
+  private questionFor(id: string, value: unknown) {
+    const card = this.card(id);
+    if (value !== undefined) {
+      const target = typeof value === 'string' && value ? this.cardForSession(this.resolveSession(value)) : '';
+      if (!target || target === id || !this.card(target)) throw new Error('invalid for');
+      return target;
+    }
+    const owners = new Set((card?.pending || []).map(item => this.cardForSession(this.resolveSession(item.by))));
+    const [only] = owners;
+    return owners.size === 1 && card?.startedBy && this.cardForSession(this.resolveSession(card.startedBy)) === only && only !== id && this.card(only) ? only : undefined;
+  }
   async addPending(target: string, note: Card, by = note.createdBy || note.requestedBy || 'owner') {
     const card = this.card(target); if (!card || !['session', 'routine'].includes(card.kind)) throw new Error('card not found');
     const saved = this.store.cards[target] || card;
@@ -1586,7 +1597,8 @@ export class BoardService {
       const { [note.id]: _moved, ...briefs } = other.pendingBriefs || {};
       await this.store.set({ ...other, pending: other.pending.filter(item => item.noteId !== note.id), pendingBriefs: briefs });
     }
-    await this.store.set({ ...saved, pending: [...(saved.pending || []).filter(item => item.noteId !== note.id), { noteId: note.id, title: note.title, at, by: by === 'owner' ? 'owner' : by }], pendingBriefs: { ...saved.pendingBriefs, [note.id]: note.brief || noteBrief(note) } });
+    const giver = this.cardForSession(this.resolveSession(by));
+    await this.store.set({ ...saved, ...(giver !== target && this.card(giver) ? { requestedBy: giver } : {}), pending: [...(saved.pending || []).filter(item => item.noteId !== note.id), { noteId: note.id, title: note.title, at, by: by === 'owner' ? 'owner' : by }], pendingBriefs: { ...saved.pendingBriefs, [note.id]: note.brief || noteBrief(note) } });
     await this.refresh();
   }
   async closeNote(id: unknown, reason: unknown, givenTo?: unknown, by = 'owner') {
