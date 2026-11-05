@@ -799,14 +799,15 @@ export class BoardService {
       }
     }
     for (const card of cards) if (!archivedColumn(this.config, card)) card.crosses = cards.filter(other => other.id !== card.id && !archivedColumn(this.config, other) && crosses(card.touches, other.touches)).map(other => other.title);
-    // What other cards ask the owner about work this card gave them (docs/ref-api.md, Card.waiting): a question belongs
-    // to the newest pending entry given before it; one level, shown only on the open card, never in the inbox, column or dot.
+    // What other cards ask the owner about work this card gave them (docs/ref-api.md, Card.waiting): only when everything
+    // the asking card owed at that moment was owed to this card; one level, shown only on the open card, never in the inbox,
+    // column or dot.
     const waiting = new Map<string, WaitingQuestion[]>();
     for (const card of cards) for (const q of card.questions) {
       if (q.answerPending) continue;
-      const owed = (card.pending || []).filter(item => Date.parse(item.at) <= Date.parse(q.askedAt)).sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).at(-1);
-      const id = owed ? this.cardForSession(this.resolveSession(owed.by)) : '';
-      if (id && id !== card.id) waiting.set(id, [...(waiting.get(id) || []), { ...q, cardId: card.id }]);
+      const owners = new Set((card.pending || []).filter(item => Date.parse(item.at) <= Date.parse(q.askedAt)).map(item => this.cardForSession(this.resolveSession(item.by))));
+      const [id] = owners;
+      if (owners.size === 1 && id !== card.id) waiting.set(id, [...(waiting.get(id) || []), { ...q, cardId: card.id }]);
     }
     for (const card of cards) card.waiting = waiting.get(card.id) || [];
     const ordered = this.orderCards(cards);
@@ -1073,18 +1074,19 @@ export class BoardService {
     const at = this.clock().toISOString();
     const previous = this.store.cards[id] || card;
     const pending = (previous.pending || []).filter(item => Date.parse(item.at) >= Date.parse(at));
+    // who gave the work this delivery clears; a fix after a delivery goes to the same cards
+    const cleared = [...new Set((previous.pending || []).filter(item => !pending.includes(item)).map(item => this.cardForSession(this.resolveSession(item.by))))];
+    const asked = cleared.length ? cleared : previous.delivery?.for || [];
     const briefs = Object.fromEntries(Object.entries(previous.pendingBriefs || {}).filter(([noteId]) => pending.some(item => item.noteId === noteId)));
-    const next = { ...previous, delivery: { reason, ...(result ? { result } : {}), at }, pending, pendingBriefs: briefs, updatedAt: at } as Card;
+    const next = { ...previous, delivery: { reason, ...(result ? { result } : {}), at, ...(asked.length ? { for: asked } : {}) }, pending, pendingBriefs: briefs, updatedAt: at } as Card;
     if (result) addLink(next, this.linkTitle(result), result, at);
     await this.store.set(next); await this.refresh();
-    if (previous.delivery?.reason !== reason || previous.delivery?.result !== result) this.tellRequester(card, reason, result);
+    if (previous.delivery?.reason !== reason || previous.delivery?.result !== result) for (const id of asked) this.tellRequester(card, id, reason, result);
     return this.card(id)!;
   }
   // Telling who asked is the system's end-of-work duty, not the finishing session's memory (docs/ref-api.md, Delivery).
   // It never fails or delays the delivery; a stopped routine or a requester with no way to receive a line is left alone.
-  private tellRequester(card: Card, reason: string, result?: string) {
-    const from = card.requestedBy || card.createdBy;
-    const id = from ? this.cardForSession(this.resolveSession(from)) : '';
+  private tellRequester(card: Card, id: string, reason: string, result?: string) {
     const requester = id && id !== card.id ? this.card(id) : undefined;
     const route = requester && !requester.closedAt ? this.messageRoute(requester) : null;
     if (!route || route === 'routine') return;

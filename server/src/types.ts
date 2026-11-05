@@ -22,7 +22,7 @@ export interface Card {
   need: Need; needReason: string; questions: Question[]; questionsOpen: number; waiting?: WaitingQuestion[]; thread: ThreadEntry[]; awaitingReply: boolean; cadence?: string; resultUrl?: string;
   summary: string; contextPct: number | null; lastRunAt?: string | null;
   runningSince?: string | null; lastStatus?: 'ok' | 'needs' | 'failed' | 'missed' | null; lastSummary?: string; dueAt?: string;
-  delivery: { reason: string; result?: string; at: string } | null; closedAt: string | null;
+  delivery: { reason: string; result?: string; at: string; for?: string[] } | null; closedAt: string | null;
   pending?: { noteId: string; title: string; at: string; by: string }[]; closeReason?: string;
   /** Iteration 11: why the waker counts this card as atorada (`closed`, `asleep`, `gone`, `idle`), else null. */
   stuck?: string | null;
