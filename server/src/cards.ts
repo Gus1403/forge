@@ -799,12 +799,14 @@ export class BoardService {
       }
     }
     for (const card of cards) if (!archivedColumn(this.config, card)) card.crosses = cards.filter(other => other.id !== card.id && !archivedColumn(this.config, other) && crosses(card.touches, other.touches)).map(other => other.title);
-    // What the cards this card asked for ask the owner (docs/ref-api.md, Card.waiting): one level, shown only on the open
-    // card, never in the inbox, column or dot.
+    // What other cards ask the owner about work this card gave them (docs/ref-api.md, Card.waiting): a question belongs
+    // to the newest pending entry given before it; one level, shown only on the open card, never in the inbox, column or dot.
     const waiting = new Map<string, WaitingQuestion[]>();
-    for (const card of cards) {
-      const id = card.requestedBy ? this.cardForSession(this.resolveSession(card.requestedBy)) : '';
-      if (id && id !== card.id) waiting.set(id, [...(waiting.get(id) || []), ...card.questions.filter(q => !q.answerPending).map(q => ({ ...q, cardId: card.id }))]);
+    for (const card of cards) for (const q of card.questions) {
+      if (q.answerPending) continue;
+      const owed = (card.pending || []).filter(item => Date.parse(item.at) <= Date.parse(q.askedAt)).sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).at(-1);
+      const id = owed ? this.cardForSession(this.resolveSession(owed.by)) : '';
+      if (id && id !== card.id) waiting.set(id, [...(waiting.get(id) || []), { ...q, cardId: card.id }]);
     }
     for (const card of cards) card.waiting = waiting.get(card.id) || [];
     const ordered = this.orderCards(cards);
