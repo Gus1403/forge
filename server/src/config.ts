@@ -12,6 +12,7 @@ export interface Config {
   push?: { vapidFile?: string; subject?: string };
   conversation?: { enabled?: boolean; shadow?: boolean };
   waker?: { mode?: 'log' | 'on' };
+  sleeper?: { mode?: 'log' | 'on'; idleHours?: number; sessionIdleHours?: Record<string, number> };
   boards: BoardConfig[];
   routines?: { id: string; name: string; cadence: string; days?: string[]; dueAt?: string; graceMinutes?: number; maxMinutes?: number; session?: string; agent?: string; model?: string; prompt?: string }[];
   agents: Record<string, AgentConfig>;
@@ -46,6 +47,13 @@ export function validate(config: Config): Config {
   if (config.auth.mode === 'none' && process.env.FORJA_ALLOW_NO_AUTH !== '1') throw new Error('Unauthenticated mode requires FORJA_ALLOW_NO_AUTH=1');
   if (config.conversation !== undefined && (typeof config.conversation !== 'object' || config.conversation === null || ['enabled', 'shadow'].some(key => (config.conversation as Record<string, unknown>)[key] !== undefined && typeof (config.conversation as Record<string, unknown>)[key] !== 'boolean'))) throw new Error('Invalid conversation config');
   if (config.waker !== undefined && (typeof config.waker !== 'object' || config.waker === null || (config.waker.mode !== undefined && !['log', 'on'].includes(config.waker.mode)))) throw new Error('Invalid waker config');
+  if (config.sleeper !== undefined) {
+    const sleeper = config.sleeper as Record<string, unknown> | null;
+    const hours = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value > 0;
+    if (typeof sleeper !== 'object' || sleeper === null || Object.keys(sleeper).some(key => !['mode', 'idleHours', 'sessionIdleHours'].includes(key)) ||
+      sleeper.mode !== undefined && !['log', 'on'].includes(sleeper.mode as string) || sleeper.idleHours !== undefined && !hours(sleeper.idleHours) ||
+      sleeper.sessionIdleHours !== undefined && (typeof sleeper.sessionIdleHours !== 'object' || sleeper.sessionIdleHours === null || Array.isArray(sleeper.sessionIdleHours) || !Object.values(sleeper.sessionIdleHours).every(hours))) throw new Error('Invalid sleeper config');
+  }
   if (!config.boards?.length || !config.agents) throw new Error('Missing boards or agents');
   for (const board of config.boards) {
     if (!Array.isArray(board.columns) || !board.columns.length) throw new Error(`Invalid columns for ${board.id}`);

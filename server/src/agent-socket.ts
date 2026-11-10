@@ -35,7 +35,9 @@ async function runRoutine(board: BoardService, id: unknown, context: unknown) {
     const card = board.card(`routine-${routine.id}`)!;
     if (card.runningSince && board.now().getTime() < Date.parse(card.runningSince) + (routine.maxMinutes ?? 120) * 60000) throw new Error('routine already running');
     const prompt = `${routine.prompt ?? 'Corre tu rutina de hoy.'}${context ? `\n${context}` : ''}`;
-    const pane = board.pane(card.id);
+    let pane = board.pane(card.id);
+    // Its session is gone or its pane is at a shell, and its conversation is known: resume it (iteration 12).
+    if ((!pane || card.agentState === 'gone') && card.canWake) { await board.wakeReady(card.id); pane = board.pane(card.id); }
     if (pane) {
       if (card.agent === 'claude' || (routine.agent ?? Object.keys(board.config.agents)[0]) === 'claude') await automaticSend(board.config, pane.id, prompt, board.conversationSource(card.id), routineDraftWait());
       else await send(board.config, pane.id, prompt);
@@ -92,6 +94,18 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
   }
   // The board refreshes on its own; a full pass here made every command wait 6–20 s under load (2026-10-31).
   if (request.cmd === 'board') return { ok: true, state: board.state };
+  // `forja wake <session>` (iteration 12): from any pane, for another session; it waits until that one is ready.
+  if (request.cmd === 'wake') {
+    const target = args.target;
+    if (typeof target !== 'string' || !target) throw new Error('card not found');
+    const find = () => board.card(target) || board.card(board.cardForSession(target)) || board.state.cards.find(card => card.session === target);
+    const card = find() || await board.refresh().then(find);
+    if (!card || !['session', 'routine'].includes(card.kind)) throw new Error('card not found');
+    if (board.pane(card.id) && card.agentState !== 'gone') return { ok: true, card };
+    if (board.config.boards.find(item => item.id === card.board)?.customers) return { ok: true, card: await board.wake(card.id) };
+    await board.wakeReady(card.id);
+    return { ok: true, card: board.card(card.id)! };
+  }
   if (request.cmd === 'page-answers') return { ok: true, ...board.pageAnswers(args.ref) };
   if (request.cmd === 'page-close') {
     if (typeof args.reason !== 'string' || !args.reason.trim()) throw new Error('reason required');

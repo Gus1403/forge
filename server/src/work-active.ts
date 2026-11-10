@@ -136,3 +136,25 @@ export async function ownedLaneActive(agentPid: number, _all: Process[], checked
   }
   return false;
 }
+/** A `cx-*` unit this conversation launched (its own systemd-run call and systemd's answer) that is active now, with or
+ * without a Codex process in it (the sleeper's `lane` check, docs/ref-api.md iteration 12). */
+export async function ownedUnitLive(agentPid: number, config: Config, home: string): Promise<string | null> {
+  for (const { unit, calledAt, answeredAt } of await transcriptLaunchedUnits(config, home, agentPid)) {
+    const evidence = await laneUnitEvidence(unit);
+    if (evidence?.active && evidence.startedAt >= calledAt - LAUNCH_SLACK_MS && evidence.startedAt <= answeredAt + LAUNCH_SLACK_MS) return unit;
+  }
+  return null;
+}
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'fish', 'ksh']);
+/** The live processes under the Claude process other than its MCP servers: Claude runs every tool call, background shell
+ * and Monitor through a shell, and an MCP server as its own program. So a direct child that is a shell, and everything
+ * under it, is work; a direct child that is not a shell is an MCP server, ignored with its subtree. */
+export async function liveChildren(agentPid: number): Promise<Process[]> {
+  const all = await processes([agentPid]);
+  const children = new Map<number, Process[]>();
+  for (const proc of all) children.set(proc.ppid, [...(children.get(proc.ppid) || []), proc]);
+  const found: Process[] = [];
+  const queue = (children.get(agentPid) || []).filter(proc => SHELLS.has(proc.comm));
+  while (queue.length) { const proc = queue.shift()!; found.push(proc); queue.push(...(children.get(proc.pid) || [])); }
+  return found;
+}

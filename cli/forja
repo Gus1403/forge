@@ -39,6 +39,10 @@ else if (head === 'page' && action === 'publish') {
 else if (head === 'answer') { cmd = 'answer'; args.text = positionals.slice(1).join(' '); }
 else if (head === 'board') cmd = 'board';
 else if (head === 'whoami') cmd = 'whoami';
+else if (head === 'wake') {
+  if (!action || positionals.length !== 2) { fail('wake needs a session name'); process.exit(); }
+  cmd = 'wake'; args.target = action;
+}
 else if (head === 'routine' && ['start', 'done', 'run'].includes(action)) { cmd = 'routine'; args.action = action; args.id = value; }
 else if (head === 'note' && action === 'add') { cmd = 'note-add'; }
 else if (head === 'note' && action === 'start') {
@@ -49,7 +53,7 @@ else if (head === 'note' && action === 'close') {
   if (!value || positionals.length !== 3 || !flags.reason) { fail('note close needs a note id and --reason'); process.exit(); }
   cmd = 'note-close'; args.noteId = value; args.givenTo = args.to; delete args.to;
 }
-else { fail('usage: forja card note|clear|done|link, ask, page publish|answers|close, answer, board, whoami, routine start|run|done, note add|start'); process.exit(); }
+else { fail('usage: forja card note|clear|done|link, ask, page publish|answers|close, answer, board, whoami, wake, routine start|run|done, note add|start'); process.exit(); }
 
 const socketPath = process.env.FORJA_AGENT_SOCKET || path.join(os.homedir(), '.local/state/forja/agent.sock');
 const socket = net.createConnection(socketPath);
@@ -73,7 +77,7 @@ socket.on('end', () => {
     else if (cmd === 'whoami') console.log(response.cardId);
     else if (cmd === 'note-start' || cmd === 'note-add' && !flags.keep) console.log(JSON.stringify(response.card));
     else if (cmd === 'note-add') console.log(`${response.card.id}\t${response.card.title}: ${response.card.need || response.card.column}`);
-    else if (cmd === 'note-close') console.log(JSON.stringify(response.card));
+    else if (cmd === 'note-close' || cmd === 'wake') console.log(JSON.stringify(response.card));
     else if (cmd === 'board') {
       for (const card of response.state.cards) {
         const board = response.state.boards.find(item => item.id === card.board);
@@ -85,6 +89,6 @@ socket.on('end', () => {
 });
 socket.on('error', error => {
   finished = true;
-  if (error.code === 'ENOENT' && process.env.FORJA_STRICT !== '1' && !(cmd === 'routine' && action === 'run')) return;
+  if (error.code === 'ENOENT' && process.env.FORJA_STRICT !== '1' && !(cmd === 'routine' && action === 'run') && cmd !== 'wake') return;
   fail(error.message);
 });

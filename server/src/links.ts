@@ -276,3 +276,90 @@ export function lastSentence(text: string) {
   const end = last.split(/(?<=[.!?…])\s+/u).at(-1)!.trim();
   return end.length > 200 ? `…${end.slice(-199)}` : end;
 }
+// The account-move handoffs subswitch types into a moved Claude session (docs/ref-api.md, iteration 12): they and the
+// turn that answers them are not the session's own activity, otherwise every account move resets its idle clock.
+const HANDOFFS = [/^The account was moved after a usage wall\b/, /^This session hit the weekly limit of its model\b/, /^The old account reached its usage wall\b/, /^subswitch moved this session to a working Claude account\b/, /^Te reinicie en otra cuenta de Claude\b/];
+const CANCEL_TOOLS = new Set(['CronDelete', 'CronCancel', 'ScheduleCancel', 'ScheduleDelete', 'Stop', 'TaskStop', 'AgentStop', 'MonitorStop', 'BashStop', 'LoopStop', 'KillShell', 'KillBash']);
+const TERMINAL = new Set(['completed', 'complete', 'failed', 'killed', 'stopped', 'cancelled', 'canceled', 'error', 'errored', 'timeout', 'timed_out', 'exited']);
+const ID_PATTERNS = [/\bwith ID:\s*([A-Za-z0-9_-]+)/g, /\(task ([A-Za-z0-9_-]+)/g, /\bagentId:\s*([A-Za-z0-9_-]+)/g, /\bScheduled (?:one-shot |recurring )?(?:task|job) ([A-Za-z0-9_-]+)/g];
+export type Activity = { lastTurnAt: number | null; scheduled: { id: string; name: string; expiresAt: number | null }[] };
+const activityCache = new Map<string, { fingerprint: string; size: number; result: Activity }>();
+function rowTexts(row: any): string[] {
+  if (row?.type === 'attachment' && row.attachment?.type === 'queued_command' && typeof row.attachment.prompt === 'string') return [row.attachment.prompt];
+  const content = row?.message?.content;
+  if (typeof content === 'string') return [content];
+  return Array.isArray(content) ? content.filter((block: any) => block?.type === 'text' && typeof block.text === 'string').map((block: any) => block.text) : [];
+}
+/** The conversation's last real turn, and the scheduled or background work it started that is still owed (a minimal
+ * port of subswitch's rearm manifest): one bounded read of the transcript tail, cached until the file changes. */
+export async function transcriptActivity(config: Config, home: string, pid: number | undefined, knownId?: string): Promise<Activity | null> {
+  const id = (pid ? await sessionId(config, home, pid) : null) || (knownId && /^[\w-]+$/.test(knownId) ? knownId : null);
+  if (!id) return null;
+  const transcript = await transcriptHandle(config, home, id).catch(() => null);
+  if (!transcript) return null;
+  try {
+    const details = await transcript.handle.stat();
+    const key = `${home}\0${id}`, fingerprint = `${details.dev}:${details.ino}:${details.mtimeMs}`;
+    const cached = activityCache.get(key);
+    if (cached && cached.fingerprint === fingerprint && cached.size === details.size) return cached.result;
+    const length = Math.min(details.size, TRANSCRIPT_LIMIT);
+    let raw = (await readBounded(transcript.handle, length, details.size - length)).toString('utf8');
+    if (details.size > length) raw = raw.slice(raw.indexOf('\n') + 1);
+    let lastTurnAt: number | null = null, handoff = false;
+    const running = new Map<string, { name: string; prompt: string | null; expiresAt: number | null }>();
+    const aliases = new Map<string, string>();
+    const owner = (value: unknown) => { const key = String(value ?? '').trim(); return !key ? null : running.has(key) ? key : running.has(aliases.get(key) || '') ? aliases.get(key)! : null; };
+    for (const line of raw.split('\n')) {
+      let row: any; try { row = JSON.parse(line); } catch { continue; }
+      if (!row || typeof row !== 'object' || row.isMeta === true) continue;
+      const at = Date.parse(row.timestamp);
+      const blocks = Array.isArray(row.message?.content) ? row.message.content : [];
+      const prompt = (row.type === 'user' && !blocks.some((block: any) => block?.type === 'tool_result')) || row.type === 'attachment' && row.attachment?.type === 'queued_command';
+      if (prompt) {
+        const texts = rowTexts(row);
+        for (const text of texts) {
+          for (const [, body] of text.matchAll(/<task-notification>([\s\S]*?)<\/task-notification>/g)) {
+            const fields = Object.fromEntries([...body.matchAll(/<(task-id|tool-use-id|status)>\s*([^<]*?)\s*<\/\1>/g)].map(match => [match[1], match[2]]));
+            if (!TERMINAL.has(String(fields.status || '').toLowerCase())) continue;
+            const done = owner(fields['tool-use-id']) || owner(fields['task-id']);
+            if (done) running.delete(done);
+          }
+          // a one-shot schedule fired: its prompt arrived as a turn
+          for (const [key, item] of running) if (item.prompt && item.prompt === text.trim()) { running.delete(key); break; }
+        }
+        handoff = HANDOFFS.some(pattern => pattern.test(texts.join('\n').trim()));
+        if (!handoff && Number.isFinite(at)) lastTurnAt = at;
+      } else if ((row.type === 'assistant' || row.type === 'user') && !handoff && Number.isFinite(at)) lastTurnAt = at;
+      for (const block of blocks) {
+        if (block?.type === 'tool_result' && running.has(String(block.tool_use_id || ''))) {
+          const toolId = String(block.tool_use_id);
+          const item = running.get(toolId)!;
+          const result = typeof block.content === 'string' ? block.content : Array.isArray(block.content) ? block.content.map((part: any) => typeof part?.text === 'string' ? part.text : '').join(' ') : '';
+          const receipt = row.toolUseResult && typeof row.toolUseResult === 'object' ? row.toolUseResult : {};
+          if (block.is_error === true || receipt.interrupted === true || TERMINAL.has(String(receipt.status || '').toLowerCase())) { running.delete(toolId); continue; }
+          for (const field of ['taskId', 'backgroundTaskId', 'agentId', 'shellId', 'bashId', 'jobId', 'id', 'task_id']) if (receipt[field]) aliases.set(String(receipt[field]), toolId);
+          for (const pattern of ID_PATTERNS) for (const match of result.matchAll(pattern)) aliases.set(match[1], toolId);
+          const timeout = Number(receipt.timeoutMs);
+          if (item.name === 'Monitor' && timeout > 0 && !receipt.persistent && Number.isFinite(at)) item.expiresAt = at + timeout;
+          if (!['CronCreate', 'ScheduleWakeup'].includes(item.name) && /\b(?:complet(?:e|ed)|finished|stopped|terminated|cancelled|canceled|exit code)\b/i.test(result)) running.delete(toolId);
+          continue;
+        }
+        if (block?.type !== 'tool_use' || !block.input || typeof block.input !== 'object') continue;
+        const name = String(block.name || '');
+        if (CANCEL_TOOLS.has(name)) {
+          for (const field of ['id', 'task_id', 'taskId', 'shell_id', 'shellId', 'bash_id', 'agent_id', 'agentId', 'job_id', 'jobId']) { const done = owner(block.input[field]); if (done) running.delete(done); }
+          continue;
+        }
+        const background = ['ScheduleWakeup', 'CronCreate', 'Monitor', 'Schedule', 'Loop'].includes(name) || ['Agent', 'Task'].includes(name) && block.input.run_in_background === true;
+        if (!background || typeof block.id !== 'string') continue;
+        const oneShot = name === 'ScheduleWakeup' || name === 'CronCreate' && block.input.recurring === false;
+        running.set(block.id, { name, prompt: oneShot && typeof block.input.prompt === 'string' && block.input.prompt.trim() ? block.input.prompt.trim() : null, expiresAt: null });
+      }
+    }
+    const result = { lastTurnAt, scheduled: [...running].map(([key, item]) => ({ id: key, name: item.name, expiresAt: item.expiresAt })) };
+    activityCache.delete(key); activityCache.set(key, { fingerprint, size: details.size, result });
+    if (activityCache.size > 512) activityCache.delete(activityCache.keys().next().value as string);
+    return result;
+  } catch { return null; }
+  finally { await transcript.handle.close(); }
+}
