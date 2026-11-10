@@ -25,6 +25,9 @@ export async function processes(roots?: number[]): Promise<Process[]> {
           ]);
           const end = stat.lastIndexOf(')');
           const fields = stat.slice(end + 2).split(' ');
+          // An exited program its parent has not reaped yet (a zombie, e.g. the program of a pane kept open by tmux
+          // remain-on-exit) still has its name but runs nothing: it is not a live process.
+          if (fields[0] === 'Z' || fields[0] === 'X') return null;
           return { proc: { pid, ppid: Number(fields[1]), comm: stat.slice(stat.indexOf('(') + 1, end), args: command.toString().replaceAll('\0', ' ').trim() } as Process,
             children: children.trim().split(/\s+/).map(Number).filter(Boolean) };
         } catch { return null; }
