@@ -1084,7 +1084,9 @@ export class BoardService {
       const cwd = saved.resumeCwd || expand(this.config.sessionCwd || '~');
       const name = routine ? routine.session! : card.id;
       // The program exited in a pane that is still open (a shell prompt): resume it there, as the owner would type it.
-      if (pane) { await send(this.config, pane.id, `cd ${quote(cwd)} && exec env ${agent.homeEnv}=${quote(saved.resumeHome)} ${command}`); await this.store.set({ ...saved, closedAt: null, goneSince: undefined, sleptAt: undefined }); await this.refresh(); return this.card(id)!; }
+      // A pane kept open after its program exited (tmux remain-on-exit) takes no input: the program starts again in it.
+      if (pane?.dead) await tmux(this.config, ['respawn-pane', '-t', pane.id, '-c', cwd, `exec env ${agent.homeEnv}=${quote(saved.resumeHome)} ${command}`]);
+      if (pane) { if (!pane.dead) await send(this.config, pane.id, `cd ${quote(cwd)} && exec env ${agent.homeEnv}=${quote(saved.resumeHome)} ${command}`); await this.store.set({ ...saved, closedAt: null, goneSince: undefined, sleptAt: undefined }); await this.refresh(); return this.card(id)!; }
       // The new tmux session has a new identity; the card keeps its history and follows it. The old identity goes first:
       // a board pass that sees the new pane before this write would take it for another conversation and drop the card.
       if (!routine) await this.store.set({ ...saved, sessionId: undefined, sessionCreated: undefined });
