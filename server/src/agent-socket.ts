@@ -6,6 +6,7 @@ import { normalizeSessionName, socketPath } from './config.js';
 import { send, tmux } from './tmux.js';
 import { automaticSend, routineDraftWait } from './conversation-parity.js';
 import { createSession, waitForSessionReady } from './sessions.js';
+import { askFormat, askHint } from './ask-format.js';
 
 // $TMUX is "<socket>,<server pid>,<session number>" (the number has no "$"); $TMUX_PANE ("%N") is the most exact target.
 export function tmuxTarget(raw: string, pane?: unknown): string | null {
@@ -79,7 +80,7 @@ async function startNote(board: BoardService, request: { session?: string; pane?
   }
   return { ok: true, card: await createSession(board, { name, agent: agentEntry[0], model, account: 'auto', fromNote: note.id }, undefined, starter) };
 }
-export async function handleAgentRequest(board: BoardService, request: { cmd?: string; args?: Record<string, unknown>; session?: string; pane?: string }): Promise<{ ok: boolean; card?: import('./types.js').Card; state?: import('./types.js').State | 'open' | 'answered' | 'closed'; cardId?: string; questionId?: string; questions?: { id: string; askedAt: string; text: string }[]; url?: string; updated?: boolean; answer?: string | null; saved?: unknown; answeredAt?: string | null; }> {
+export async function handleAgentRequest(board: BoardService, request: { cmd?: string; args?: Record<string, unknown>; session?: string; pane?: string }): Promise<{ ok: boolean; card?: import('./types.js').Card; state?: import('./types.js').State | 'open' | 'answered' | 'closed'; cardId?: string; questionId?: string; questions?: unknown[]; action?: string; hint?: string; url?: string; updated?: boolean; answer?: string | null; saved?: unknown; answeredAt?: string | null; }> {
   const args = request.args || {};
   if (request.session && (args.card !== undefined || args.session !== undefined) && !(request.cmd === 'done' && typeof args.card === 'string' && board.card(args.card)?.kind === 'note')) throw new Error('explicit card or session only outside tmux');
   if (request.cmd === 'ask-mine') {
@@ -113,7 +114,7 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
     if (!board.store.questions[questionId]) throw new Error('question not found');
     if (request.session && board.questionCard(questionId) !== board.cardForSession(await sessionName(board, request.session, request.pane))) throw new Error('question belongs to another card');
     if (board.store.questions[questionId].closedAt) return { ok: true };
-    return board.closeQuestion(questionId, args.reason);
+    return board.closeQuestion(questionId, args.reason, request.session ? 'session' : 'outside');
   }
   if (request.cmd === 'routine') {
     let id = args.id;
@@ -136,8 +137,16 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
   if (request.cmd === 'ask-close') {
     if (typeof args.questionId !== 'string' || typeof args.reason !== 'string' || !args.reason.trim()) throw new Error('questionId and reason required');
     if (request.session && board.questionCard(args.questionId) !== board.cardForSession(await sessionName(board, request.session, request.pane))) throw new Error('question belongs to another card');
-    return board.closeQuestion(args.questionId, args.reason);
+    return board.closeQuestion(args.questionId, args.reason, request.session ? 'session' : 'outside');
   }
+  // Iteration 13: open questions with staleness facts, and the daily routine's verdict on one (log-only until `on`).
+  if (request.cmd === 'questions') return { ok: true, questions: board.questionFacts() };
+  // Iteration 13: one line on another card (the coordination rule's trace); no wake, no note, no move.
+  if (request.cmd === 'card-line') {
+    const by = request.session ? await sessionName(board, request.session, request.pane) : typeof args.from === 'string' && args.from.trim() ? args.from.trim().slice(0, 80) : 'fuera de tmux';
+    return { ok: true, card: await board.addCardLine(args.to, args.text, by) };
+  }
+  if (request.cmd === 'close-stale') return board.closeStale(args.questionId, args.reason, request.session ? await sessionName(board, request.session, request.pane).catch(() => 'tmux') : 'outside');
   const id = typeof args.card === 'string' ? args.card : board.cardForSession(await sessionName(board, args.session || request.session, request.pane));
   if (!board.card(id)) await board.refresh();
   if (request.cmd === 'whoami') return { ok: true, cardId: id };
@@ -148,7 +157,15 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
   if (request.cmd === 'done') return { ok: true, card: card?.kind === 'note' ? await board.closeNote(id, args.reason) : await board.deliver(id, args.reason, args.result) };
   if (request.cmd === 'link') return { ok: true, card: await board.addCardLink(id, args.title, args.url) };
   if (request.cmd === 'clear') return { ok: true, card: await board.patch(id, { need: null, needReason: '' }) };
-  if (request.cmd === 'ask') { const question = await board.ask(id, String(args.text || ''), args.recommendation as string | undefined, args.context as string | undefined, args.page as string | undefined, args.label as string | undefined, { askedAt: args.askedAt as string | undefined, silent: args.silent === true, notifyId: args.notifyId, legacyId: args.legacyId, for: args.for }); return { ok: true, questionId: question.id }; }
+  if (request.cmd === 'ask') {
+    const question = await board.ask(id, String(args.text || ''), args.recommendation as string | undefined, args.context as string | undefined, args.page as string | undefined, args.label as string | undefined, { askedAt: args.askedAt as string | undefined, silent: args.silent === true, notifyId: args.notifyId, legacyId: args.legacyId, for: args.for });
+    // Iteration 13, NEW MACHINERY (log-only first): what the question carries of the decision format; never refuses.
+    if (args.silent === true) return { ok: true, questionId: question.id };
+    const format = askFormat(args);
+    const held = await board.recordAskFormat(question.id, format);
+    const hint = askHint(format, question.id, held);
+    return { ok: true, questionId: question.id, ...(hint ? { hint } : {}) };
+  }
   if (request.cmd === 'page-publish') return { ok: true, ...await board.publishPage(id, args.file, args.title, args.key, args.question, args.recommendation, args.context) };
   throw new Error('unknown command');
 }

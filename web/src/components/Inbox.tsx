@@ -1,12 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
-import { api } from '../api';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react';
+import { api, ApiError } from '../api';
 import { cardName, cx, since, whyText } from '../format';
 import { m } from '../messages';
 import { go, hide, href, inboxKey, stored, useNow } from '../store';
-import type { Card, InboxItem, Priority, Question } from '../types';
+import type { Card, ClosedQuestion, InboxItem, Priority, Question } from '../types';
 import { SignalMark } from './Board';
-import { answerable, makeActs, SayBox, subjectFromItem, TeToca, Thinking, Thread, type Acts, type Subject } from './TeToca';
+import { answerable, Context, makeActs, SayBox, subjectFromItem, TeToca, Thinking, Thread, WaitsLine, type Acts, type Subject } from './TeToca';
 import { TerminalView } from './TerminalView';
 
 interface Props {
@@ -29,6 +29,36 @@ const ORDER: Priority[] = ['customer', 'decision', 'notice'];
 const sectionOrder = (items: InboxItem[]): Priority[] => [...new Set([...items.map((i) => i.priority), ...ORDER])];
 const ROW_QUESTIONS = 3;
 
+/** The question last chosen in Decisiones: a detail opened on its own page shows it in view. */
+const focusQuestion: { id: string | null } = { id: null };
+
+/** A row of Decisiones: one question with its item, or an item with no stored question (a prompt in its pane). */
+interface DecisionRowItem {
+  item: InboxItem;
+  q: Question | null;
+  /** The item's first row in the list: it stands for the item when no question was chosen. */
+  first: boolean;
+}
+
+/**
+ * Iteration 13: Decisiones one row per question, the most blocked first (a customer, the card that gave the work, a
+ * session stopped on it, one still working: `waits.rank`), then the one waiting longest.
+ */
+export function decisionRows(items: InboxItem[]): DecisionRowItem[] {
+  const rows: (DecisionRowItem & { rank: number; at: number; id: string })[] = [];
+  for (const item of items) {
+    if (!item.questions.length) rows.push({ item, q: null, first: true, rank: 2, at: Date.parse(item.since), id: item.id });
+    for (const q of item.questions) rows.push({ item, q, first: false, rank: q.waits?.rank ?? 2, at: Date.parse(q.askedAt), id: q.id });
+  }
+  rows.sort((a, b) => a.rank - b.rank || a.at - b.at || a.id.localeCompare(b.id));
+  const seen = new Set<string>();
+  return rows.map(({ item, q }) => {
+    const first = !seen.has(item.id);
+    seen.add(item.id);
+    return { item, q, first };
+  });
+}
+
 /** The name the owner knows a row's session by. */
 export function itemName(item: InboxItem, card: Card | undefined): string {
   return card ? cardName(card) : item.title;
@@ -46,6 +76,13 @@ export function ParaTi({ inbox, cards, stuck, touch, phone, wide, selected, toas
   const acts = useMemo(() => makeActs(toast, upsert), [toast, upsert]);
   const fresh = inbox.filter((i) => !i.old);
   const old = inbox.filter((i) => i.old);
+  // the question row the owner chose: its card's detail opens with that question in view
+  const [focus, setFocus] = useState<string | null>(null);
+  const pick = useCallback((item: InboxItem, q: string) => {
+    setFocus(q);
+    focusQuestion.id = q;
+    go(href.item(item.id));
+  }, []);
   // a wide screen always shows one detail: the chosen row, else the first one
   const current = wide ? (inbox.find((i) => i.id === selected) ?? fresh[0] ?? null) : null;
 
@@ -71,13 +108,26 @@ export function ParaTi({ inbox, cards, stuck, touch, phone, wide, selected, toas
       {sectionOrder(fresh).map((p) => {
         const items = fresh.filter((i) => i.priority === p);
         if (!items.length) return null;
+        // Iteration 13: Decisiones is one row per question, titled by its own label; a decision with no stored question
+        // (a prompt waiting in its pane) keeps its session row
+        const rows = p === 'decision' ? decisionRows(items) : null;
         return (
           <section key={p} className={cx('ps', `p-${p}`)} aria-label={m.sections[p]}>
             <h3>
               {m.sections[p]}
-              <span>{items.length}</span>
+              <span>{rows ? rows.length : items.length}</span>
             </h3>
-            <ul className="srl">{items.map(row)}</ul>
+            <ul className="srl">
+              {rows
+                ? rows.map((r) =>
+                    r.q ? (
+                      <DecisionRow key={`${inboxKey(r.item)}:${r.q.id}`} item={r.item} q={r.q} card={r.item.cardId ? byId.get(r.item.cardId) : undefined} selected={current?.id === r.item.id && (focus === r.q.id || (!focus && r.first))} acts={acts} onSelect={() => pick(r.item, r.q!.id)} />
+                    ) : (
+                      row(r.item)
+                    ),
+                  )
+                : items.map(row)}
+            </ul>
           </section>
         );
       })}
@@ -109,6 +159,7 @@ export function ParaTi({ inbox, cards, stuck, touch, phone, wide, selected, toas
           {oldOpen && <ul className="srl">{old.map(row)}</ul>}
         </section>
       )}
+      <ClosedWithoutYou open={fresh} toast={toast} />
     </div>
   );
 
@@ -118,7 +169,7 @@ export function ParaTi({ inbox, cards, stuck, touch, phone, wide, selected, toas
       {list}
       <div className="ptd">
         {current ? (
-          <Detail key={current.id} item={current} card={current.cardId ? byId.get(current.cardId) : undefined} acts={acts} touch={touch} phone={false} toast={toast} />
+          <Detail key={current.id} item={current} card={current.cardId ? byId.get(current.cardId) : undefined} acts={acts} touch={touch} phone={false} toast={toast} focus={focus} />
         ) : (
           <p className="empty">{fresh.length ? m.pickOne : m.inboxEmpty}</p>
         )}
@@ -282,6 +333,161 @@ function RowQuestion({ n, q, subject, acts, onSelect }: { n: number; q: Question
   );
 }
 
+/**
+ * One question of Decisiones (iteration 13): titled by its own label (else its text), then who asks and who waits since
+ * when, the question, the recommendation and the context in view (a long context folds), and Sí / No in place. A page
+ * or a question that needs words opens the detail, where pages show inline next to the conversation with the session.
+ */
+function DecisionRow({ item, q, card, selected, acts, onSelect }: { item: InboxItem; q: Question; card: Card | undefined; selected: boolean; acts: Acts; onSelect: () => void }) {
+  const now = useNow();
+  const name = itemName(item, card);
+  const s = subjectFromItem(item, card, name);
+  const labelled = !!q.label && q.label !== q.text;
+  const title = labelled ? q.label! : q.text;
+  // the card (its customer, else its session) the question comes from; never what the card works on now
+  const who = card ? card.customer?.name || card.title : item.title;
+  return (
+    <li
+      className={cx('sr dr', selected && 'cur', q.old && 'old')}
+      data-id={item.id}
+      data-q={q.id}
+      onClick={(e) => {
+        if (!(e.target as HTMLElement).closest('button, a, input, textarea, form')) onSelect();
+      }}
+    >
+      <div className="srh">
+        {s.dot ? <span className="sig bdot" aria-hidden="true" /> : <span className="sig nodot" aria-hidden="true" />}
+        <a
+          className="who"
+          href={href.item(item.id)}
+          aria-current={selected ? 'true' : undefined}
+          onClick={(e) => {
+            e.preventDefault();
+            onSelect();
+          }}
+        >
+          {title}
+        </a>
+        <time className="when" dateTime={q.askedAt}>
+          {since(q.askedAt, now)}
+        </time>
+      </div>
+      <div className="drb">
+        {q.waits ? <WaitsLine q={q} who={who} /> : <p className="qw">{who}</p>}
+        {labelled && <p className="drq">{q.text}</p>}
+        {q.recommendation && (
+          <p className="qr">
+            <b>{m.recommends}</b> {q.recommendation}
+          </p>
+        )}
+        {q.context && <Context text={q.context} />}
+        <div className="rqa dra">
+          {q.answerPending ? (
+            <p className="small muted">{m.answerSending}</p>
+          ) : q.page || !answerable(s, q) ? (
+            <button className="btn sm" onClick={onSelect}>
+              {q.page ? m.viewPage : m.open}
+            </button>
+          ) : (
+            <>
+              <button className="btn sm yn" onClick={() => void acts.answer(s, q, m.yes, true)}>
+                {m.yes}
+              </button>
+              <button className="btn sm yn" onClick={() => void acts.answer(s, q, m.no)}>
+                {m.no}
+              </button>
+              <button className="btn sm quiet" onClick={onSelect}>
+                {m.open}
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </li>
+  );
+}
+
+/**
+ * Iteration 13, "Cerradas sin ti": what was closed without the owner's answer in the last 14 days (by its session, by
+ * another session or by the daily check), each with why, and Reabrir to put it back to the same session. Folded; read
+ * again whenever the open questions change.
+ */
+function ClosedWithoutYou({ open, toast }: { open: InboxItem[]; toast: (text: string) => void }) {
+  const now = useNow();
+  const [items, setItems] = useState<ClosedQuestion[]>([]);
+  const [shown, setShown] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const openKey = open.flatMap((i) => i.questions.map((q) => q.id)).sort().join(',');
+  const load = useCallback(() => {
+    api.closedQuestions().then((r) => setItems(r.items), () => {});
+  }, []);
+  useEffect(() => load(), [load, openKey]);
+  if (!items.length) return null;
+  const reopen = async (c: ClosedQuestion) => {
+    setBusy(c.id);
+    try {
+      await api.reopenQuestion(c.id);
+      setItems((list) => list.filter((x) => x.id !== c.id));
+      toast(m.questionReopened);
+    } catch (err) {
+      if (!(err instanceof ApiError && err.status === 401)) toast(m.actionFailed);
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <section className="ps g-closed" aria-label={m.closedGroup(items.length)}>
+      <div className="oldh">
+        <button className="tg" aria-expanded={shown} onClick={() => setShown((o) => !o)}>
+          {shown ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+          {m.closedGroup(items.length)}
+        </button>
+      </div>
+      {shown && (
+        <ul className="srl">
+          {items.map((c) => (
+            <li key={c.id} className="sr cl" data-q={c.id}>
+              <div className="srh">
+                <span className="sig nodot" aria-hidden="true" />
+                {c.cardId ? (
+                  <a className="who" href={href.card(c.cardId)} title={c.title}>
+                    {c.title}
+                  </a>
+                ) : (
+                  <span className="who">{c.title}</span>
+                )}
+                <time className="when" dateTime={c.closedAt}>
+                  {since(c.closedAt, now)}
+                </time>
+              </div>
+              <div className="drb">
+                <p className="qw">
+                  <span className="by">{c.name} · </span>
+                  {m.closedBy[c.by]}
+                </p>
+                {c.title !== c.text && <p className="drq">{c.text}</p>}
+                {c.reason && (
+                  <p className="clr">
+                    <b>{m.closedWhy}</b> {c.reason}
+                  </p>
+                )}
+                {c.reopenable && (
+                  <div className="rqa dra">
+                    <button className="btn sm" disabled={busy === c.id} onClick={() => void reopen(c)}>
+                      <RotateCcw size={13} aria-hidden="true" />
+                      {m.reopen}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 interface DetailProps {
   item: InboxItem;
   card: Card | undefined;
@@ -291,19 +497,28 @@ interface DetailProps {
   toast: (text: string) => void;
   /** On its own page: where back goes. */
   back?: string;
+  /** Iteration 13: the question chosen in Decisiones. */
+  focus?: string | null;
 }
 
 const FIT = 'forja.term.fit';
 
 /** The selected session: "Te toca" with every question in full and its pages, or its live terminal. */
-export function Detail({ item, card, acts, touch, phone, toast, back }: DetailProps) {
+export function Detail({ item, card, acts, touch, phone, toast, back, focus }: DetailProps) {
   const [tab, setTab] = useState<'q' | 'c'>('q');
   const name = itemName(item, card);
   const s = subjectFromItem(item, card, name);
   const talk = !!card;
   const n = s.questions.length;
+  const box = useRef<HTMLElement>(null);
+  // the chosen question in view (after the old ones it may be among have opened)
+  useEffect(() => {
+    if (!focus || tab !== 'q') return;
+    const t = window.setTimeout(() => box.current?.querySelector(`[data-q="${CSS.escape(focus)}"]`)?.scrollIntoView({ block: 'nearest' }), 0);
+    return () => window.clearTimeout(t);
+  }, [focus, tab]);
   return (
-    <section className="dt" aria-label={name}>
+    <section ref={box} className="dt" aria-label={name}>
       <div className="oh dth">
         {back && (
           <a className="back" href={back} title={m.back} aria-label={m.back}>
@@ -348,7 +563,7 @@ export function Detail({ item, card, acts, touch, phone, toast, back }: DetailPr
         </div>
       ) : (
         <div className="dtb">
-          <TeToca subject={s} acts={acts} touch={touch} phone={phone} />
+          <TeToca subject={s} acts={acts} touch={touch} phone={phone} focus={focus} />
         </div>
       )}
     </section>
@@ -367,7 +582,7 @@ export function DetailPage({ id, inbox, cards, touch, phone, toast, upsert }: { 
   const card = item.cardId ? cards.find((c) => c.id === item.cardId) : undefined;
   return (
     <div className="open dpage">
-      <Detail key={item.id} item={item} card={card} acts={acts} touch={touch} phone={phone} toast={toast} back={href.inbox} />
+      <Detail key={item.id} item={item} card={card} acts={acts} touch={touch} phone={phone} toast={toast} back={href.inbox} focus={focusQuestion.id} />
     </div>
   );
 }

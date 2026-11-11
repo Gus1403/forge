@@ -19,7 +19,10 @@ const [head, action, value] = positionals;
 let cmd, args = { ...flags };
 if (args['question-id'] !== undefined) { args.questionId = args['question-id']; delete args['question-id']; }
 if (args['notify-id'] !== undefined) { args.notifyId = args['notify-id']; delete args['notify-id']; }
-if (head === 'card' && ['note', 'done', 'clear', 'link'].includes(action)) {
+if (head === 'card' && action === 'line') {
+  if (!flags.to || positionals.length < 3) { fail('card line needs --to <card or session> and the text'); process.exit(); }
+  cmd = 'card-line'; args.text = positionals.slice(2).join(' ');
+} else if (head === 'card' && ['note', 'done', 'clear', 'link'].includes(action)) {
   cmd = action;
   if (action === 'note' && !['work', 'touches', 'requested-by'].some(key => Object.hasOwn(flags, key))) { fail('card note needs an update'); process.exit(); }
   if (action === 'done' && !flags.reason) { fail('card done needs --reason'); process.exit(); }
@@ -37,6 +40,12 @@ else if (head === 'page' && action === 'publish') {
   cmd = 'page-close'; args.ref = value;
 }
 else if (head === 'answer') { cmd = 'answer'; args.text = positionals.slice(1).join(' '); }
+else if (head === 'questions') {
+  if (flags['close-stale'] !== undefined) {
+    if (!flags.reason) { fail('questions --close-stale needs --reason'); process.exit(); }
+    cmd = 'close-stale'; args.questionId = flags['close-stale']; delete args['close-stale'];
+  } else { cmd = 'questions'; delete args.json; }
+}
 else if (head === 'board') cmd = 'board';
 else if (head === 'whoami') cmd = 'whoami';
 else if (head === 'wake') {
@@ -53,7 +62,7 @@ else if (head === 'note' && action === 'close') {
   if (!value || positionals.length !== 3 || !flags.reason) { fail('note close needs a note id and --reason'); process.exit(); }
   cmd = 'note-close'; args.noteId = value; args.givenTo = args.to; delete args.to;
 }
-else { fail('usage: forja card note|clear|done|link, ask, page publish|answers|close, answer, board, whoami, wake, routine start|run|done, note add|start'); process.exit(); }
+else { fail('usage: forja card note|clear|done|link|line, ask, questions [--json] [--close-stale <id> --reason r], page publish|answers|close, answer, board, whoami, wake, routine start|run|done, note add|start'); process.exit(); }
 
 const socketPath = process.env.FORJA_AGENT_SOCKET || path.join(os.homedir(), '.local/state/forja/agent.sock');
 const socket = net.createConnection(socketPath);
@@ -67,7 +76,13 @@ socket.on('end', () => {
   try {
     const response = JSON.parse(output.trim());
     if (!response.ok) { fail(response.error || 'server error', ['routine not found', 'routine has no session'].includes(response.error) ? 2 : response.error === 'routine already running' ? 3 : 1); return; }
-    if (cmd === 'ask') console.log(response.questionId);
+    if (cmd === 'ask') { console.log(response.questionId); if (response.hint) console.error(response.hint); }
+    else if (cmd === 'questions') {
+      if (flags.json) console.log(JSON.stringify(response.questions));
+      else for (const q of response.questions) console.log([q.id, `${q.ageDays}d`, q.asker, q.workedSinceAsked ? 'trabajó' : 'quieta', q.saysShipped ? 'dice-en-prod' : '-', String(q.label || q.text).replace(/[\t\r\n\u2028\u2029]+/g, ' ')].join('\t'));
+    }
+    else if (cmd === 'card-line') console.log(`${response.card.id}\t${response.card.lines.at(-1).at}`);
+    else if (cmd === 'close-stale') console.log(`${response.action}\t${args.questionId}`);
     else if (cmd === 'page-publish') console.log(JSON.stringify({ questionId: response.questionId, url: response.url, updated: response.updated }));
     else if (cmd === 'page-answers') console.log(JSON.stringify({ questionId: response.questionId, state: response.state, answer: response.answer, saved: response.saved, answeredAt: response.answeredAt, ...(response.routed ? { routed: response.routed } : {}) }));
     else if (cmd === 'ask-mine') {
@@ -89,6 +104,6 @@ socket.on('end', () => {
 });
 socket.on('error', error => {
   finished = true;
-  if (error.code === 'ENOENT' && process.env.FORJA_STRICT !== '1' && !(cmd === 'routine' && action === 'run') && cmd !== 'wake') return;
+  if (error.code === 'ENOENT' && process.env.FORJA_STRICT !== '1' && !(cmd === 'routine' && action === 'run') && !['wake', 'questions', 'close-stale'].includes(cmd)) return;
   fail(error.message);
 });

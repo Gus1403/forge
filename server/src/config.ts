@@ -13,6 +13,11 @@ export interface Config {
   conversation?: { enabled?: boolean; shadow?: boolean };
   waker?: { mode?: 'log' | 'on' };
   sleeper?: { mode?: 'log' | 'on'; idleHours?: number; sessionIdleHours?: Record<string, number> };
+  /** Iteration 13, NEW MACHINERY (log-only first): `forja ask` records which parts of the decision format a question has;
+   * `on` keeps an incomplete question off Para ti until it is asked complete. */
+  askFormat?: { mode?: 'log' | 'on' };
+  /** Iteration 13, NEW MACHINERY (log-only first): `forja questions --close-stale` closes into "Cerradas sin ti" only when `on`. */
+  staleCheck?: { mode?: 'log' | 'on' };
   boards: BoardConfig[];
   routines?: { id: string; name: string; cadence: string; days?: string[]; dueAt?: string; graceMinutes?: number; maxMinutes?: number; session?: string; agent?: string; model?: string; prompt?: string }[];
   agents: Record<string, AgentConfig>;
@@ -47,6 +52,10 @@ export function validate(config: Config): Config {
   if (config.auth.mode === 'none' && process.env.FORJA_ALLOW_NO_AUTH !== '1') throw new Error('Unauthenticated mode requires FORJA_ALLOW_NO_AUTH=1');
   if (config.conversation !== undefined && (typeof config.conversation !== 'object' || config.conversation === null || ['enabled', 'shadow'].some(key => (config.conversation as Record<string, unknown>)[key] !== undefined && typeof (config.conversation as Record<string, unknown>)[key] !== 'boolean'))) throw new Error('Invalid conversation config');
   if (config.waker !== undefined && (typeof config.waker !== 'object' || config.waker === null || (config.waker.mode !== undefined && !['log', 'on'].includes(config.waker.mode)))) throw new Error('Invalid waker config');
+  for (const key of ['askFormat', 'staleCheck'] as const) {
+    const value = config[key] as Record<string, unknown> | null | undefined;
+    if (value !== undefined && (typeof value !== 'object' || value === null || Object.keys(value).some(name => name !== 'mode') || value.mode !== undefined && !['log', 'on'].includes(value.mode as string))) throw new Error(`Invalid ${key} config`);
+  }
   if (config.sleeper !== undefined) {
     const sleeper = config.sleeper as Record<string, unknown> | null;
     const hours = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value > 0;

@@ -1,4 +1,4 @@
-import type { Card, GiveOption, KeyName, Options, State } from './types';
+import type { Card, ClosedQuestion, GiveOption, KeyName, Options, State } from './types';
 import type { ControlOp, ControlResult, ConversationFrame, ConversationPage, ConversationStatus, Expanded, TaskChunk, TasksPayload } from './chat/types';
 import { boardRoute, setPublicUrl, type Link } from './links';
 
@@ -258,6 +258,9 @@ export const api = {
   /** "Ya no aplica": closes a question without sending anything to the session. */
   // the colon of an outside ask ("x:<id>") stays literal: the server matches /api/questions/[\w:-]+/dismiss
   dismissQuestion: (questionId: string) => request<unknown>('POST', `/api/questions/${encodeURIComponent(questionId).replace(/%3A/gi, ':')}/dismiss`, {}),
+  /** Iteration 13: "Cerradas sin ti" and its Reabrir. */
+  closedQuestions: () => request<{ items: ClosedQuestion[] }>('GET', '/api/questions/closed'),
+  reopenQuestion: (questionId: string) => request<unknown>('POST', `/api/questions/${encodeURIComponent(questionId).replace(/%3A/gi, ':')}/reopen`, {}),
   answerQuestion: (questionId: string, text: string) => request<unknown>('POST', `/api/questions/${encodeURIComponent(questionId).replace(/%3A/gi, ':')}/answer`, { text }),
   /** A stored page's answer, relayed by the board from the page's postMessage (the page itself runs sandboxed). */
   /** `routes` (from the page) answer other sessions' open questions in the same call; the reply says which went through.

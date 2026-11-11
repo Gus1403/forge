@@ -7,7 +7,8 @@ import { liveChildren, openCodexTurn, ownedLaneActive, ownedUnitLive, screenWork
 import { panes, paneScreen, paneText, send, tmux } from './tmux.js';
 import { automaticSend, parseClaudeScreen, routineDraftWait } from './conversation-parity.js';
 import type { Pane } from './tmux.js';
-import type { Card, Question, State, StoredCard, StoredQuestion, ThreadEntry, WaitingQuestion } from './types.js';
+import type { Card, ClosedQuestion, Question, QuestionCloser, QuestionWaits, State, StoredCard, StoredQuestion, ThreadEntry, WaitingQuestion } from './types.js';
+import type { AskFormat } from './ask-format.js';
 import type { ExternalAsk, CustomerStatus, InboxItem, HistoryEntry } from './types.js';
 import { Store } from './store.js';
 import { runHook } from './hooks.js';
@@ -81,7 +82,7 @@ function baseCard(id: string, kind: Card['kind'], board: BoardConfig, title: str
   return { id, kind, session: kind === 'session' ? id : null, board: board.id, column: column(board, 'rest'), conversation: false, title, work: '', touches: [], crosses: [], requestedBy: null, agent: null, model: null, account: null, agentState: null, need: null, needReason: '', questions: [], questionsOpen: 0, thread: [], awaitingReply: false, summary: '', contextPct: null, activityAt: null, size: null, updatedAt: iso(), delivery: null, closedAt: null, customer: null, links: [], turn: 'rest', dot: false, why: null, line: '', since: null, lastSaid: '', asleep: false, canWake: false, canMessage: false, seenAt: null };
 }
 // The persisted part of a card, compared to decide whether the store needs a write.
-const STORED = ['board', 'title', 'work', 'touches', 'requestedBy', 'startedBy', 'delivery', 'closedAt', 'closeReason', 'customer', 'links', 'republishRequestedWalks', 'workedAt', 'lastSaid', 'replyKey', 'seenAt', 'resumeId', 'resumeHome', 'resumeCwd', 'need', 'needReason', 'agent', 'model', 'account', 'sessionId', 'sessionCreated', 'createdBy', 'createdAt', 'thread', 'awaitingReply', 'replyWorkSeen', 'replyBaselineHash', 'replyBaselineKey', 'replyEchoText', 'repliedAt', 'givenTo', 'pending', 'pendingBriefs', 'sleptAt'] as const;
+const STORED = ['board', 'title', 'work', 'touches', 'requestedBy', 'startedBy', 'delivery', 'closedAt', 'closeReason', 'customer', 'links', 'republishRequestedWalks', 'workedAt', 'lastSaid', 'replyKey', 'seenAt', 'resumeId', 'resumeHome', 'resumeCwd', 'need', 'needReason', 'agent', 'model', 'account', 'sessionId', 'sessionCreated', 'createdBy', 'createdAt', 'thread', 'awaitingReply', 'replyWorkSeen', 'replyBaselineHash', 'replyBaselineKey', 'replyEchoText', 'repliedAt', 'givenTo', 'pending', 'pendingBriefs', 'sleptAt', 'lines'] as const;
 // A refresh pass awaits tmux and transcripts between reading a stored card and writing it back; meanwhile an action
 // (seen, ask, answer, done, PATCH, wake) may have written. The pass writes only the fields it changed itself, onto the
 // latest stored card; links it found are added to the links already there.
@@ -253,7 +254,7 @@ export class BoardService {
     const url = this.questionUrl(q);
     const state = url ? q.storedPage ? 'tablero' as const : q.pageUnrecoverable ? 'expired' as const : this.pagePattern().test(url) ? this.pageChecks.get(url)?.state || 'unknown' as const : 'unknown' as const : undefined;
     const page = state ? state === 'expired' ? { state } : { url, state, ...(q.pageDrafts || q.pageId && this.store.walkPages[q.pageId]?.nativeSubmit === false ? { drafts: true } : {}) } : undefined;
-    return { id: q.id, text: pageAsk(q.text).text, ...(q.recommendation ? { recommendation: q.recommendation } : {}), ...(q.context ? { context: q.context } : {}), askedAt: q.askedAt, ...(page ? { page } : {}), old: this.oldAsk({ since: q.askedAt }), via: q.via, answerable: !q.pendingAnswer && this.canAnswer(q), ...(q.pendingAnswer ? { answerPending: true } : {}) };
+    return { id: q.id, ...(q.label ? { label: q.label } : {}), text: pageAsk(q.text).text, ...(q.recommendation ? { recommendation: q.recommendation } : {}), ...(q.context ? { context: q.context } : {}), askedAt: q.askedAt, ...(page ? { page } : {}), old: this.oldAsk({ since: q.askedAt }), via: q.via, answerable: !q.pendingAnswer && this.canAnswer(q), ...(q.pendingAnswer ? { answerPending: true } : {}) };
   }
   private pagePattern() { return new RegExp(this.config.pageCheck?.pattern || DEFAULT_PAGE_PATTERN, 'i'); }
   private questionUrl(q: StoredQuestion) { return q.storedPage ? `/pages/${q.pageId || q.id}` : q.url || pageAsk(q.text).url || q.text.match(/https?:\/\/\S+/g)?.find(url => this.pagePattern().test(url)); }
@@ -825,6 +826,8 @@ export class BoardService {
     for (const card of cards) if (!archivedColumn(this.config, card)) card.crosses = cards.filter(other => other.id !== card.id && !archivedColumn(this.config, other) && crosses(card.touches, other.touches)).map(other => other.title);
     // What other cards ask the owner about work this card gave them (docs/ref-api.md, Card.waiting): only the questions
     // that say so (StoredQuestion.for); one level, shown only on the open card, never in the inbox, column or dot.
+    // Who waits for each open question and since when (iteration 13): it orders Decisiones and says who is blocked.
+    for (const card of cards) for (const q of card.questions) q.waits = this.questionWaits(card, q, cards);
     const waiting = new Map<string, WaitingQuestion[]>();
     for (const card of cards) for (const q of card.questions) {
       const id = this.store.questions[q.id]?.for;
@@ -993,25 +996,53 @@ export class BoardService {
     }
     return { cardId: ordered[index + 1] || null };
   }
+  /**
+   * Who waits for an open question's answer and since when (iteration 13): the customer of a Clientes card, the card that
+   * gave the work it is about (`for`), else the asking session, blocked unless it is still working.
+   */
+  private questionWaits(card: Card, q: Question, cards: Card[]): QuestionWaits {
+    if (this.config.boards.find(board => board.id === card.board)?.customers) return { who: 'customer', name: card.customer?.name || card.title, since: q.askedAt, blocked: true, rank: 0 };
+    const forId = this.store.questions[q.id]?.for;
+    const giver = forId && forId !== card.id ? cards.find(item => item.id === forId) : undefined;
+    if (giver) return { who: 'card', name: giver.customer?.name || giver.title, since: q.askedAt, blocked: true, rank: 1 };
+    const blocked = card.turn !== 'working';
+    return { who: 'session', name: card.title, since: q.askedAt, blocked, rank: blocked ? 2 : 3 };
+  }
+  /** Iteration 13 `askFormat.mode: "on"`: a question asked without its whole format stays off Para ti until asked complete. */
+  private heldOff(id: string) { return this.config.askFormat?.mode === 'on' && !!this.store.questions[id]?.formatMissing?.length; }
   private makeInbox(cards: Card[]): InboxItem[] {
     const items: InboxItem[] = [];
     for (const card of cards) {
       if (card.kind === 'note') continue;
       const inYou = card.column === column(this.config.boards.find(board => board.id === card.board)!, 'you');
-      const questionSignal = !!card.questionsOpen || inYou && card.why === 'question';
+      const questions = card.questions.filter(q => !this.heldOff(q.id));
+      const held = questions.length < card.questions.length;
+      const questionSignal = questions.some(q => !q.answerPending) || inYou && card.why === 'question' && !held;
       if (card.closedAt || !questionSignal && !(inYou && ['finished', 'customer', 'done'].includes(card.why || ''))) continue;
       const priority = questionSignal ? 'decision' : card.why === 'customer' ? 'customer' : 'notice';
-      const since = card.questions.at(-1)?.askedAt || card.since || card.updatedAt;
-      items.push({ id: `c:${card.id}`, cardId: card.id, title: name(card), priority, why: questionSignal ? 'question' : card.why, line: card.questionsOpen ? card.questions[0].text : card.line, questions: card.questions, thread: card.thread, awaitingReply: card.awaitingReply, since, ...(card.questions[0]?.page?.state === 'expired' ? {} : card.why === 'finished' && card.delivery?.result ? { url: card.delivery.result } : card.questions[0]?.page?.url ? { url: card.questions[0].page.url } : card.kind === 'routine' && card.resultUrl ? { url: card.resultUrl } : {}) });
+      const since = questions.at(-1)?.askedAt || card.since || card.updatedAt;
+      items.push({ id: `c:${card.id}`, cardId: card.id, title: name(card), priority, why: questionSignal ? 'question' : card.why, line: questions.some(q => !q.answerPending) ? questions[0].text : card.line, questions, thread: card.thread, awaitingReply: card.awaitingReply, since, ...(questions[0]?.page?.state === 'expired' ? {} : card.why === 'finished' && card.delivery?.result ? { url: card.delivery.result } : questions[0]?.page?.url ? { url: questions[0].page.url } : card.kind === 'routine' && card.resultUrl ? { url: card.resultUrl } : {}) });
     }
-    for (const q of Object.values(this.store.questions)) if (!q.closedAt && !this.store.tombstones[q.cardId || q.session] && !cards.some(card => card.id === this.questionCard(q.id))) {
-      const question = this.publicQuestion(q);
+    for (const q of Object.values(this.store.questions)) if (!q.closedAt && !this.store.tombstones[q.cardId || q.session] && !cards.some(card => card.id === this.questionCard(q.id)) && !this.heldOff(q.id)) {
+      const question = { ...this.publicQuestion(q), waits: { who: 'session' as const, name: q.label || q.session, since: q.askedAt, blocked: true, rank: 2 as const } };
       items.push({ id: q.id, cardId: null, title: q.label || q.session, priority: q.pendingAnswer ? 'notice' : 'decision', why: q.pendingAnswer ? 'replied' : 'question', line: question.text, questions: [question], thread: [], awaitingReply: false, since: q.askedAt, ...(question.page?.url ? { url: question.page.url } : {}) });
     }
     const rank = { decision: 0, notice: 1, customer: 2 };
     const positions = new Map(cards.map((card, index) => [card.id, index]));
     const byId = new Map(cards.map(card => [card.id, card]));
-    return items.sort((a, b) => (a.cardId && b.cardId && byId.get(a.cardId)?.board === byId.get(b.cardId)?.board && byId.get(a.cardId)?.column === byId.get(b.cardId)?.column ? positions.get(a.cardId)! - positions.get(b.cardId)! : 0) || rank[a.priority] - rank[b.priority] || Date.parse(a.since) - Date.parse(b.since) || a.id.localeCompare(b.id));
+    // Decisiones (iteration 13): the item whose most blocked question waits longest first: a customer, then a card that
+    // gave the work, then a stopped session, then one still working; a pane prompt with no stored question is a stopped
+    // session waiting since its card's `since`. The other groups keep the manual order of their column, then oldest first.
+    const decisionKey = (item: InboxItem): [number, number] => {
+      const open = item.questions.filter(q => !q.answerPending && q.waits);
+      if (!open.length) return [2, Date.parse(item.since)];
+      return open.map(q => [q.waits!.rank, Date.parse(q.askedAt)] as [number, number]).sort((a, b) => a[0] - b[0] || a[1] - b[1])[0];
+    };
+    const keys = new Map(items.filter(item => item.priority === 'decision').map(item => [item.id, decisionKey(item)]));
+    return items.sort((a, b) => {
+      if (a.priority === 'decision' && b.priority === 'decision') { const x = keys.get(a.id)!, y = keys.get(b.id)!; return x[0] - y[0] || x[1] - y[1] || a.id.localeCompare(b.id); }
+      return (a.cardId && b.cardId && a.priority === b.priority && byId.get(a.cardId)?.board === byId.get(b.cardId)?.board && byId.get(a.cardId)?.column === byId.get(b.cardId)?.column ? positions.get(a.cardId)! - positions.get(b.cardId)! : 0) || rank[a.priority] - rank[b.priority] || Date.parse(a.since) - Date.parse(b.since) || a.id.localeCompare(b.id);
+    });
   }
   // NEW MACHINERY, counter only (owner's GO 2026-10-17): every 5 min the board checks what it shows against facts it
   // reads again on its own, writes each difference to audit.log and never moves a card. Delete it if it counts 0 for
@@ -1135,6 +1166,21 @@ export class BoardService {
     void this.refresh().catch(() => console.error('board refresh failed'));
     return this.card(id)!;
   }
+  /**
+   * Iteration 13 (`forja card line --to <card> "<text>"`): one dated line on another card, saying who wrote it. It wakes
+   * nothing, starts nothing and moves nothing: the card only shows it (the last 20).
+   */
+  async addCardLine(target: unknown, text: unknown, by: string) {
+    const find = () => typeof target === 'string' && target ? this.card(target) || this.card(this.cardForSession(this.resolveSession(target))) || this.state.cards.find(card => card.session === target) : undefined;
+    const card = find() || (typeof target === 'string' && target ? await this.refresh().then(find) : undefined);
+    if (!card || card.kind === 'note') throw new Error('card not found');
+    if (typeof text !== 'string' || !text.trim() || text.length > 500 || /[\r\n\u2028\u2029]/.test(text.trim())) throw new Error('invalid line');
+    const base = (this.store.cards[card.id] || card) as Card;
+    const lines = [...(base.lines || []), { by, text: text.trim(), at: this.clock().toISOString() }].slice(-20);
+    await this.store.set({ ...base, lines });
+    this.state = { ...this.state, cards: this.state.cards.map(item => item.id === card.id ? { ...item, lines } : item) }; this.publish();
+    return { ...card, lines };
+  }
   /** A board page is named by its question; any other link by linkTitle (docs/ref-api.md §5). */
   private linkTitle(url: string, fallback?: string) {
     const page = /(?:#\/pagina\/|\/pages\/)([\w-]+)/.exec(url)?.[1];
@@ -1162,7 +1208,7 @@ export class BoardService {
     for (const q of this.questionsFor(id)) {
       this.notifyAborts.get(q.id)?.abort();
       if (q.externalId && this.config.hooks?.answerExternalAsk) await runHook(this.config.hooks.answerExternalAsk, [q.externalId, '--close', reason], 20000).catch(() => {});
-      q.closedAt = this.clock().toISOString(); q.closeReason = reason;
+      q.closedAt = this.clock().toISOString(); q.closeReason = reason; q.closedBy = 'owner';
       if (q.externalId && !this.store.dismissed.includes(q.externalId)) this.store.dismissed.push(q.externalId);
     }
   }
@@ -1219,7 +1265,7 @@ export class BoardService {
   async missingCard(id: string, text: unknown) { const card = this.card(id); if (!card) throw new Error('card not found'); if (typeof text !== 'string' || !text.trim()) throw new Error('text required'); const pane = this.pane(id); if (!pane) throw new Error('session not running'); await this.sendMessageToPane(id, `[owner, revisando tu entrega] ${text}`); await this.refresh(); return this.card(id)!; }
   history(id: string) { const card = this.store.cards[id]; if (card?.kind !== 'routine') throw new Error('card not found'); return card.history || []; }
   async answerExternal(id: string, text: unknown) { await this.answerQuestion(id, text); }
-  async dismissExternal(ids: unknown) { if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string')) throw new Error('invalid ids'); for (const id of ids) await this.closeQuestion(id, 'dismissed'); }
+  async dismissExternal(ids: unknown) { if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string')) throw new Error('invalid ids'); for (const id of ids) await this.closeQuestion(id, 'dismissed', 'owner'); }
   async patch(id: string, input: Record<string, unknown>) {
     const current = this.card(id); if (!current) throw new Error('card not found');
     const allowed = ['board', 'column', 'work', 'touches', 'need', 'needReason', 'title', 'requestedBy', 'resultUrl', 'lastRunAt'];
@@ -1590,7 +1636,7 @@ export class BoardService {
   }
   /** A question the owner was already told about on WhatsApp (an imported outside ask, or a silent move): no Web Push. */
   quietQuestion(id: string) { const q = this.store.questions[id]; return !!q && (q.via === 'whatsapp' || !!q.notifyError?.startsWith('silent')); }
-  async closeQuestion(id: string, reason: unknown) {
+  async closeQuestion(id: string, reason: unknown, by: QuestionCloser = 'system') {
     const q = this.store.questions[id]; if (!q || q.closedAt) throw new Error('question not found');
     if (typeof reason !== 'string' || !reason.trim() || reason.length > 10000) throw new Error('reason required');
     if (q.externalId) {
@@ -1601,9 +1647,88 @@ export class BoardService {
     }
     if (q.closedAt) throw new Error('question not found');
     this.notifyAborts.get(id)?.abort();
-    q.closedAt = this.clock().toISOString(); q.closeReason = reason.trim(); delete q.pendingAnswer;
+    q.closedAt = this.clock().toISOString(); q.closeReason = reason.trim(); q.closedBy = by; delete q.pendingAnswer;
     if (q.externalId && !this.store.dismissed.includes(q.externalId)) this.store.dismissed.push(q.externalId);
     await this.store.save(); await this.refresh(); return { ok: true };
+  }
+  /**
+   * "Cerradas sin ti" (iteration 13): questions closed in the last 14 days without the owner's answer, by their session,
+   * by an agent outside tmux or by the daily staleness check, newest first. A question closed before `closedBy` existed
+   * counts when its reason is a session's own words (not the board's answered, dismissed, deleted, closed or moved).
+   */
+  closedWithoutOwner(): ClosedQuestion[] {
+    const since = this.clock().getTime() - 14 * 86400000;
+    const items: ClosedQuestion[] = [];
+    for (const q of Object.values(this.store.questions)) {
+      const by = this.closedWithout(q);
+      if (!by || Date.parse(q.closedAt!) < since) continue;
+      const cardId = q.cardId || this.cardForSession(this.resolveSession(q.session));
+      const card = this.card(cardId);
+      const text = pageAsk(q.text).text;
+      items.push({ id: q.id, cardId: card ? card.id : null, name: card ? card.customer?.name || card.title : q.session, title: (q.label || text.split('\n')[0]).slice(0, 160), text: text.slice(0, 600), askedAt: q.askedAt, closedAt: q.closedAt!, reason: (q.closeReason || '').slice(0, 600), by, reopenable: !q.externalId && !this.store.tombstones[cardId] });
+    }
+    return items.sort((a, b) => Date.parse(b.closedAt) - Date.parse(a.closedAt) || a.id.localeCompare(b.id));
+  }
+  private closedWithout(q: StoredQuestion): ClosedQuestion['by'] | null {
+    if (!q.closedAt || q.pendingAnswer) return null;
+    if (q.closedBy) return q.closedBy === 'session' || q.closedBy === 'outside' || q.closedBy === 'check' ? q.closedBy : null;
+    const reason = (q.closeReason || '').trim();
+    return !reason || ['answered', 'answered outside', 'dismissed', 'deleted', 'closed', 'movida a Forja'].includes(reason) || this.store.answers.some(answer => answer.questionId === q.id) ? null : 'session';
+  }
+  /** "Reabrir": a question closed without the owner is open again on the same card, for the same session. */
+  async reopenQuestion(id: string) {
+    const q = this.store.questions[id];
+    if (!q) throw new Error('question not found');
+    if (!this.closedWithout(q) || q.externalId || this.store.tombstones[q.cardId || this.cardForSession(this.resolveSession(q.session))]) throw new Error('cannot reopen');
+    delete q.closedAt; delete q.closeReason; delete q.closedBy; q.reopenedAt = this.clock().toISOString();
+    await this.store.save(); await this.refresh(); return { ok: true };
+  }
+  /**
+   * Iteration 13, NEW MACHINERY (log-only first): what `forja ask` carried of the decision format, one metadata line in
+   * `<state dir>/ask-format.jsonl` (never the question's text). `on` keeps an incomplete question off Para ti.
+   */
+  async recordAskFormat(id: string, format: AskFormat) {
+    const q = this.store.questions[id]; if (!q) return false;
+    const mode = this.config.askFormat?.mode ?? 'log';
+    if (format.missing.length) q.formatMissing = format.missing; else delete q.formatMissing;
+    const line = JSON.stringify({ at: this.clock().toISOString(), questionId: id, card: q.cardId, session: q.session, mode, present: format.present, visible: format.visible, missing: format.missing }) + '\n';
+    try { await appendFile(join(dirname(this.store.path), 'ask-format.jsonl'), line, { mode: 0o600 }); } catch { console.error('ask format log failed'); }
+    await this.store.save();
+    if (mode === 'on' && format.missing.length) await this.refresh();
+    return mode === 'on' && format.missing.length > 0;
+  }
+  /**
+   * Iteration 13 (`forja questions`): every open question with the facts the daily routine judges staleness by. Facts only:
+   * the routine decides.
+   */
+  questionFacts() {
+    const now = this.clock().getTime();
+    const shipped = /\b(?:EN PRODUCCI[ÓO]N|EN PROD|IN PROD(?:UCTION)?|EN MASTER|MERGED|SHIPPED|DESPLEGAD[OA])\b/i;
+    return Object.values(this.store.questions).filter(q => !q.closedAt && !q.pendingAnswer).sort((a, b) => Date.parse(a.askedAt) - Date.parse(b.askedAt) || a.id.localeCompare(b.id)).map(q => {
+      const cardId = q.cardId || this.cardForSession(this.resolveSession(q.session));
+      const card = this.card(cardId);
+      const live = !!card && !!this.pane(card.id) && card.agentState !== 'gone';
+      const asker = !card ? 'none' : card.closedAt ? 'closed' : card.asleep ? 'asleep' : !live ? 'gone' : card.turn === 'working' ? 'working' : 'stopped';
+      const worked = card?.workedAt ?? card?.activityAt ?? null;
+      const delivered = card?.delivery && Date.parse(card.delivery.at) > Date.parse(q.askedAt) ? { at: card.delivery.at, reason: card.delivery.reason } : null;
+      const says = [card?.kind === 'session' ? card.work : '', delivered?.reason || ''].find(text => text && shipped.test(text)) || null;
+      return { id: q.id, card: card ? card.id : null, session: q.session, label: q.label || null, text: pageAsk(q.text).text.replace(/\s+/g, ' ').slice(0, 300), askedAt: q.askedAt, ageDays: Math.round((now - Date.parse(q.askedAt)) / 8640000) / 10, asker, alive: live, workedSinceAsked: !!worked && Date.parse(worked) > Date.parse(q.askedAt), workedAt: worked, deliveredSinceAsked: delivered, cardWork: card?.kind === 'session' ? (card.work || '').slice(0, 300) : '', saysShipped: !!says, page: !!this.questionUrl(q) };
+    });
+  }
+  /**
+   * Iteration 13, NEW MACHINERY (log-only first): the daily routine's verdict on one stale question. `staleCheck.mode`
+   * "log" (default) only records "would close" in `<state dir>/stale-check.jsonl`; "on" closes it into "Cerradas sin ti".
+   */
+  async closeStale(id: unknown, reason: unknown, by: string) {
+    const q = typeof id === 'string' ? this.store.questions[id] : undefined;
+    if (!q || q.closedAt) throw new Error('question not found');
+    if (typeof reason !== 'string' || !reason.trim() || reason.length > 1000) throw new Error('reason required');
+    const mode = this.config.staleCheck?.mode ?? 'log';
+    const action = mode === 'on' ? 'closed' : 'would close';
+    const line = JSON.stringify({ at: this.clock().toISOString(), action, questionId: q.id, card: q.cardId, session: q.session, by, reason: reason.trim() }) + '\n';
+    if (mode === 'on') await this.closeQuestion(q.id, reason, 'check');
+    try { await appendFile(join(dirname(this.store.path), 'stale-check.jsonl'), line, { mode: 0o600 }); } catch { console.error('stale check log failed'); }
+    return { ok: true, action };
   }
   async message(id: string, value: unknown) {
     if (typeof value !== 'string' || !value.trim() || value.length > 10000) throw new Error('text required');

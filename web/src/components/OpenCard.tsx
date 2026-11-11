@@ -194,6 +194,7 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
       {!ttTop && tt}
       <DeliveryBox card={c} toast={toast} upsert={upsert} />
       <PendingBox card={c} />
+      <LinesBox card={c} />
       <LinksBox card={c} />
       {c.kind === 'routine' && <HistoryBox card={c} resultUrl={resultUrl} />}
       {folded ? <DetailsFold>{details}</DetailsFold> : <div className="sec quiet">{details}</div>}
@@ -796,6 +797,27 @@ function PendingBox({ card: c }: { card: Card }) {
             <span className="t">{p.title}</span>
             <span className="s">
               {m.noteFrom(p.by)} · <Ago at={p.at} />
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** Iteration 13: the lines other sessions left on this card (`forja card line --to`), newest first: who, when, what. */
+function LinesBox({ card: c }: { card: Card }) {
+  const lines = c.lines ?? [];
+  if (!lines.length) return null;
+  return (
+    <div className="sec lines">
+      <div className="lab">{m.cardLines}</div>
+      <ul>
+        {[...lines].reverse().map((l, i) => (
+          <li key={`${l.at}-${i}`}>
+            <span className="t">{l.text}</span>
+            <span className="s">
+              {l.by} · <Ago at={l.at} />
             </span>
           </li>
         ))}

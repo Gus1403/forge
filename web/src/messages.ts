@@ -103,6 +103,17 @@ export const m = {
   answerSending: 'Respuesta enviada: le llega en cuanto la sesión pueda leerla.',
   dismissed: 'Pregunta quitada.',
   recommends: 'Recomienda:',
+  // Iteration 13: Decisiones one per question, who waits and since when, "Cerradas sin ti"
+  waits: {
+    customer: (when: string) => `Cliente esperando desde ${when}`,
+    card: (name: string, when: string) => `Para ${name}, que espera desde ${when}`,
+    session: (when: string) => `Espera tu respuesta desde ${when}`,
+    working: (when: string) => `Sigue trabajando; pregunta desde ${when}`,
+  },
+  closedGroup: (n: number) => `Cerradas sin ti (${n})`,
+  closedBy: { session: 'La cerró su sesión', outside: 'La cerró otra sesión', check: 'La cerró la revisión diaria' },
+  questionReopened: 'Reabierta: vuelve a Decisiones.',
+  closedWhy: 'Por qué:',
   contextMore: 'Ver contexto',
   contextLess: 'Ocultar contexto',
   pageFor: 'Página para decidir',
@@ -144,6 +155,7 @@ export const m = {
   // Iteration 11: a note is started when it is written; approved work a card still owes; the atoradas
   giveTitle: '¿Quién la hace?',
   pendingApproved: 'Pendiente aprobado',
+  cardLines: 'Notas de otras sesiones',
   stuck: (n: number) => `Atorados: ${n}`,
   closedTab: 'La sesión está cerrada. Despiértala para verla en vivo.',
   maqueta: 'Maqueta · datos de ejemplo de hoy, nada se envía',

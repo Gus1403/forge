@@ -3,7 +3,7 @@ import { ArrowLeft, ArrowUp, Check, ChevronDown, ExternalLink, FileText, FileX2,
 import { api, ApiError, linkHref, UPLOAD_MAX, type PageRouted, type PageUpload } from '../api';
 import { linkAttrs } from '../links';
 import { writeClipboard } from '../clipboard';
-import { cx, framable, pageName, relative, whyText } from '../format';
+import { cx, framable, pageName, relative, since, whyText } from '../format';
 import { m } from '../messages';
 import { hide, href, isHiddenQuestion, useHiddenVersion, useNow } from '../store';
 import type { Card, GiveOption, InboxItem, Question, QuestionPage, ThreadEntry, Turn, Why } from '../types';
@@ -266,18 +266,25 @@ interface TeTocaProps {
   onVisto?: () => void;
   /** The open card: what the cards it asked for ask the owner, one group per asking card, answered as that card's. */
   waiting?: { subject: Subject; questions: Question[] }[];
+  /** Iteration 13: the question chosen in Decisiones, shown in view and marked. */
+  focus?: string | null;
 }
 
 const NOTICE_WHY = new Set<Why>(['replied', 'finished', 'stopped', 'closed', 'done', 'failed', 'missed', 'customer']);
 
 /** "Te toca" with what to do, "Trabajando" or "Nada pendiente"; then the questions or the last state, then the conversation. */
-export function TeToca({ subject: s, acts, touch, phone, inCard, extra, noSay, onVisto, waiting = [] }: TeTocaProps) {
+export function TeToca({ subject: s, acts, touch, phone, inCard, extra, noSay, onVisto, waiting = [], focus }: TeTocaProps) {
   useHiddenVersion();
   const now = useNow();
   const questions = s.questions.filter((q) => !isHiddenQuestion(q.id));
   const open = fresh(questions);
   const old = questions.filter((q) => q.old);
   const [oldOpen, setOldOpen] = useState(open.length === 0);
+  // a chosen question among the old ones opens them
+  const focusOld = !!focus && old.some((q) => q.id === focus);
+  useEffect(() => {
+    if (focusOld) setOldOpen(true);
+  }, [focusOld]);
   const asked = waiting.map((w) => ({ ...w, questions: w.questions.filter((q) => !isHiddenQuestion(q.id)) })).filter((w) => w.questions.length);
   const askedCount = asked.reduce((n, w) => n + w.questions.length, 0);
   const yours = open.length > 0 || askedCount > 0 || s.dot || (s.kind === 'outside' && questions.length > 0);
@@ -297,7 +304,7 @@ export function TeToca({ subject: s, acts, touch, phone, inCard, extra, noSay, o
   const list = (qs: Question[], from: number, subject = s) => (
     <ol className="tq">
       {qs.map((q, i) => (
-        <QuestionCard key={q.id} n={from + i + 1} q={q} subject={subject} acts={acts} touch={touch} phone={phone} />
+        <QuestionCard key={q.id} n={from + i + 1} q={q} subject={subject} acts={acts} touch={touch} phone={phone} focused={q.id === focus} />
       ))}
     </ol>
   );
@@ -363,19 +370,23 @@ export function TeToca({ subject: s, acts, touch, phone, inCard, extra, noSay, o
 }
 
 /** One question, in full: what it asks, the recommendation, the context, its page, and the answers. */
-function QuestionCard({ n, q, subject, acts, touch, phone }: { n: number; q: Question; subject: Subject; acts: Acts; touch: boolean; phone: boolean }) {
+function QuestionCard({ n, q, subject, acts, touch, phone, focused }: { n: number; q: Question; subject: Subject; acts: Acts; touch: boolean; phone: boolean; focused?: boolean }) {
   const [box, setBox] = useState(false);
   const page = q.page;
   // a page question is answered on its page (or with words), not with a bare Sí / No
   const onPage = !!page;
   return (
-    <li className={cx('qc', q.old && 'old')} data-q={q.id}>
+    <li className={cx('qc', q.old && 'old', focused && 'focus')} data-q={q.id}>
       <div className="qch">
         <span className="qn" aria-hidden="true">
           {n}
         </span>
-        <p className={cx('qq', q.text.length > 140 && 'long')}>{q.text}</p>
+        <div className="qht">
+          {q.label && q.label !== q.text && <p className="ql">{q.label}</p>}
+          <p className={cx('qq', q.text.length > 140 && 'long', q.label && q.label !== q.text && 'sub')}>{q.text}</p>
+        </div>
       </div>
+      {q.waits && <WaitsLine q={q} />}
       {q.recommendation && (
         <p className="qr">
           <b>{m.recommends}</b> {q.recommendation}
@@ -412,7 +423,25 @@ function QuestionCard({ n, q, subject, acts, touch, phone }: { n: number; q: Que
   );
 }
 
-function Context({ text }: { text: string }) {
+/**
+ * Iteration 13: who waits for the answer and since when ("Espera tu respuesta desde hace 3 h"); `who` puts the asking
+ * card's name first where the row does not already say it.
+ */
+export function WaitsLine({ q, who }: { q: Question; who?: string }) {
+  const now = useNow();
+  const w = q.waits;
+  if (!w) return null;
+  const when = since(w.since, now);
+  const text = w.who === 'customer' ? m.waits.customer(when) : w.who === 'card' ? m.waits.card(w.name, when) : w.blocked ? m.waits.session(when) : m.waits.working(when);
+  return (
+    <p className={cx('qw', w.blocked && 'blocked')}>
+      {who && <span className="by">{who} · </span>}
+      {text}
+    </p>
+  );
+}
+
+export function Context({ text }: { text: string }) {
   const long = text.length > 220;
   const [open, setOpen] = useState(!long);
   return (

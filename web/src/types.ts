@@ -31,11 +31,26 @@ export interface QuestionPage {
 }
 
 /** Iteration 8: every open question to the owner, whatever asked it (one store: Forja). */
+/**
+ * Iteration 13: who waits for a question's answer and since when. `rank` orders Decisiones: 0 a customer, 1 the card that
+ * gave the work, 2 the asking session stopped on it, 3 the asking session still working.
+ */
+export interface QuestionWaits {
+  who: 'customer' | 'card' | 'session';
+  name: string;
+  since: string;
+  blocked: boolean;
+  rank: 0 | 1 | 2 | 3;
+}
+
 export interface Question {
   id: string;
+  /** Iteration 13: the question's own short name (`forja ask --label`), its title in Decisiones. */
+  label?: string;
   text: string;
   recommendation?: string;
   context?: string;
+  waits?: QuestionWaits;
   askedAt: string;
   page?: QuestionPage;
   /** Asked more than 7 days ago: shown under Antiguas, no dot. */
@@ -141,6 +156,8 @@ export interface Card {
   workedAt?: string | null;
   size: { cols: number; rows: number } | null;
   updatedAt: string;
+  /** Iteration 13: one-line notes other sessions left on this card (`forja card line --to`), oldest first, the last 20. */
+  lines?: { by: string; text: string; at: string }[];
 }
 
 /** Iteration 11: approved work a card still owes (a note given to it): who gave it (`by`) and when. */
@@ -184,6 +201,21 @@ export interface HistoryEntry {
 export type Priority = 'customer' | 'decision' | 'notice';
 
 /** Iteration 8: one item per card (and one per outside question with no card), grouped by session. */
+/** Iteration 13, "Cerradas sin ti": a question closed without the owner's answer in the last 14 days. */
+export interface ClosedQuestion {
+  id: string;
+  cardId: string | null;
+  /** The card's customer or title, else the session name. */
+  name: string;
+  title: string;
+  text: string;
+  askedAt: string;
+  closedAt: string;
+  reason: string;
+  by: 'session' | 'outside' | 'check';
+  reopenable: boolean;
+}
+
 export interface InboxItem {
   id: string;
   cardId: string | null;
