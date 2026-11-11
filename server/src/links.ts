@@ -363,3 +363,44 @@ export async function transcriptActivity(config: Config, home: string, pid: numb
   } catch { return null; }
   finally { await transcript.handle.close(); }
 }
+
+// The owner's own words in a conversation (docs/ref-api.md, iteration 13): what he typed in that session's prompts,
+// which is the proof `forja answer --relay` needs. A pasted block, a system reminder and a prompt that another session or
+// Forja delivered ([COORD] …, [CLIENTE] …, [OWNER] …, `prog-x: …`, a task notice, a slash command) are not his words.
+const OWNER_LIMIT = 32 * 1024 * 1024;
+export function ownerText(text: string) {
+  const own = text.replace(/<pasted_content\b[^>]*>[\s\S]*?<\/pasted_content\b[^>]*>/g, ' ').replace(/<pasted_content\b[\s\S]*$/, ' ')
+    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, ' ').trim();
+  if (/^["'\s]*(?:\[[^\]\n]{1,80}\]|[a-z0-9]+(?:-[a-z0-9]+)+:\s|<(?:task-notification|command-name|command-message|local-command|bash-)|Caveat:)/.test(own)) return '';
+  return own;
+}
+export const plainWords = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+/** Whether `words` (a fragment is enough, whole words, case, accents and punctuation ignored) is in what he typed. */
+export function ownerSaid(typed: string[], words: string) {
+  const want = plainWords(words);
+  return !!want && typed.some(text => ` ${plainWords(text)} `.includes(` ${want} `));
+}
+/** His prompts in this conversation since `since` (ms), each without what others put in it; one bounded tail read. */
+export async function ownerTyped(config: Config, home: string, pid: number | undefined, knownId: string | undefined, since: number): Promise<string[]> {
+  const id = (pid ? await sessionId(config, home, pid) : null) || (knownId && /^[\w-]+$/.test(knownId) ? knownId : null);
+  if (!id) return [];
+  const transcript = await transcriptHandle(config, home, id).catch(() => null);
+  if (!transcript) return [];
+  try {
+    const details = await transcript.handle.stat();
+    const length = Math.min(details.size, OWNER_LIMIT);
+    let raw = (await readBounded(transcript.handle, length, details.size - length)).toString('utf8');
+    if (details.size > length) raw = raw.slice(raw.indexOf('\n') + 1);
+    const typed: string[] = [];
+    for (const line of raw.split('\n')) {
+      if (!line.includes('"user"')) continue;
+      let row: any; try { row = JSON.parse(line); } catch { continue; }
+      if (row?.type !== 'user' || row.isMeta === true || !(Date.parse(row.timestamp) >= since)) continue;
+      const content = row.message?.content;
+      const texts = typeof content === 'string' ? [content] : Array.isArray(content) && !content.some((block: any) => block?.type === 'tool_result') ? content.filter((block: any) => block?.type === 'text' && typeof block.text === 'string').map((block: any) => block.text as string) : [];
+      for (const text of texts) { const own = ownerText(text); if (own) typed.push(own); }
+    }
+    return typed;
+  } catch { return []; }
+  finally { await transcript.handle.close(); }
+}

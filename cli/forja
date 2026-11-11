@@ -36,7 +36,7 @@ else if (head === 'page' && action === 'publish') {
   if (!value || !flags.reason) { fail('page close needs a question id or URL and --reason'); process.exit(); }
   cmd = 'page-close'; args.ref = value;
 }
-else if (head === 'answer') { cmd = 'answer'; args.text = positionals.slice(1).join(' '); }
+else if (head === 'answer') { cmd = 'answer'; if (flags.relay === undefined) args.text = positionals.slice(1).join(' '); else if (positionals.length > 1) { fail('answer --relay takes the words in --relay only'); process.exit(); } }
 else if (head === 'board') cmd = 'board';
 else if (head === 'whoami') cmd = 'whoami';
 else if (head === 'wake') {
