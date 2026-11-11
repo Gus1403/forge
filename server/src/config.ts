@@ -12,7 +12,7 @@ export interface Config {
   push?: { vapidFile?: string; subject?: string };
   conversation?: { enabled?: boolean; shadow?: boolean };
   waker?: { mode?: 'log' | 'on' };
-  sleeper?: { mode?: 'log' | 'on'; idleHours?: number; sessionIdleHours?: Record<string, number> };
+  sleeper?: { mode?: 'log' | 'on'; idleHours?: number; sessionIdleHours?: Record<string, number>; maxPerPass?: number };
   /** Iteration 13, NEW MACHINERY (log-only first): `forja ask` records which parts of the decision format a question has;
    * `on` keeps an incomplete question off Para ti until it is asked complete. */
   askFormat?: { mode?: 'log' | 'on' };
@@ -59,7 +59,8 @@ export function validate(config: Config): Config {
   if (config.sleeper !== undefined) {
     const sleeper = config.sleeper as Record<string, unknown> | null;
     const hours = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value > 0;
-    if (typeof sleeper !== 'object' || sleeper === null || Object.keys(sleeper).some(key => !['mode', 'idleHours', 'sessionIdleHours'].includes(key)) ||
+    if (typeof sleeper !== 'object' || sleeper === null || Object.keys(sleeper).some(key => !['mode', 'idleHours', 'sessionIdleHours', 'maxPerPass'].includes(key)) ||
+      sleeper.maxPerPass !== undefined && !(Number.isInteger(sleeper.maxPerPass) && (sleeper.maxPerPass as number) > 0) ||
       sleeper.mode !== undefined && !['log', 'on'].includes(sleeper.mode as string) || sleeper.idleHours !== undefined && !hours(sleeper.idleHours) ||
       sleeper.sessionIdleHours !== undefined && (typeof sleeper.sessionIdleHours !== 'object' || sleeper.sessionIdleHours === null || Array.isArray(sleeper.sessionIdleHours) || !Object.values(sleeper.sessionIdleHours).every(hours))) throw new Error('Invalid sleeper config');
   }
