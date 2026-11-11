@@ -5,7 +5,7 @@ import type { BoardService } from './cards.js';
 import { normalizeSessionName, socketPath } from './config.js';
 import { send, tmux } from './tmux.js';
 import { automaticSend, routineDraftWait } from './conversation-parity.js';
-import { createSession, waitForSessionReady } from './sessions.js';
+import { createSession } from './sessions.js';
 
 // $TMUX is "<socket>,<server pid>,<session number>" (the number has no "$"); $TMUX_PANE ("%N") is the most exact target.
 export function tmuxTarget(raw: string, pane?: unknown): string | null {
@@ -37,7 +37,7 @@ async function runRoutine(board: BoardService, id: unknown, context: unknown) {
     const prompt = `${routine.prompt ?? 'Corre tu rutina de hoy.'}${context ? `\n${context}` : ''}`;
     let pane = board.pane(card.id);
     // Its session is gone or its pane is at a shell, and its conversation is known: resume it (iteration 12).
-    if ((!pane || card.agentState === 'gone') && card.canWake) { await board.wakeReady(card.id); pane = board.pane(card.id); }
+    if ((!pane || card.agentState === 'gone') && card.canWake) { await board.wakeReady(card.id, 'routine run'); pane = board.pane(card.id); }
     if (pane) {
       if (card.agent === 'claude' || (routine.agent ?? Object.keys(board.config.agents)[0]) === 'claude') await automaticSend(board.config, pane.id, prompt, board.conversationSource(card.id), routineDraftWait());
       else await send(board.config, pane.id, prompt);
@@ -58,8 +58,7 @@ async function startNote(board: BoardService, request: { session?: string; pane?
     if (!target || !['session', 'routine'].includes(target.kind)) throw new Error('card not found');
     const targetBoard = board.config.boards.find(item => item.id === target.board);
     if (target.kind === 'session' && !targetBoard?.customers && (!board.pane(target.id) || target.agentState === 'gone')) {
-      const woken = await board.wake(target.id);
-      await waitForSessionReady(board, target.id, woken.agent!);
+      await board.wakeReady(target.id, `note start --to (${starter})`);
     }
     await board.give(note.id, target.id, starter);
     return { ok: true, card: await board.recordStartedBy(note.id, starter) };
@@ -108,8 +107,8 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
     const card = find() || await board.refresh().then(find);
     if (!card || !['session', 'routine'].includes(card.kind)) throw new Error('card not found');
     if (board.pane(card.id) && card.agentState !== 'gone') return { ok: true, card };
-    if (board.config.boards.find(item => item.id === card.board)?.customers) return { ok: true, card: await board.wake(card.id) };
-    await board.wakeReady(card.id);
+    if (board.config.boards.find(item => item.id === card.board)?.customers) return { ok: true, card: await board.wake(card.id, 'forja wake') };
+    await board.wakeReady(card.id, 'forja wake');
     return { ok: true, card: board.card(card.id)! };
   }
   if (request.cmd === 'page-answers') return { ok: true, ...board.pageAnswers(args.ref) };

@@ -1063,7 +1063,20 @@ export class BoardService {
     if (saved) await this.store.set({ ...saved, seenAt: at, repliedAt: undefined }); else await this.store.set({ ...card, seenAt: at, repliedAt: undefined });
     await this.refresh(); return this.card(id)!;
   }
-  async wake(id: string) {
+  /** Despertar, `forja wake` for a customer, reopening: starts it and logs the wake (iteration 12, sleeper.jsonl). */
+  async wake(id: string, reason = 'despertar') {
+    const started = Date.now(), slept = !!this.store.cards[id]?.sleptAt;
+    try { const card = await this.startWake(id); void this.logWake(id, reason, slept, started); return card; }
+    catch (error) { void this.logWake(id, reason, slept, started, error); throw error; }
+  }
+  /** One line per wake in sleeper.jsonl: what woke it, whether the sleeper had put it to sleep, how long until it was
+   * running (ready, for a wake that waits), and whether it worked. */
+  private async logWake(card: string, reason: string, slept: boolean, started: number, error?: unknown) {
+    const row = { at: this.clock().toISOString(), card, action: 'wake', reason: reason.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 120), slept, ms: Date.now() - started, ok: !error, ...(error ? { error: error instanceof Error ? error.message : String(error) } : {}) };
+    try { const file = join(dirname(this.store.path), 'sleeper.jsonl'); await mkdir(dirname(file), { recursive: true, mode: 0o700 }); await appendFile(file, JSON.stringify(row) + '\n', { mode: 0o600 }); }
+    catch { console.error('sleeper log failed'); }
+  }
+  private async startWake(id: string) {
     const card = this.card(id); if (!card) throw new Error('card not found');
     const pane = card.session ? this.pane(id) : undefined;
     if (pane && card.agentState !== 'gone') throw new Error('session running');
@@ -1177,7 +1190,7 @@ export class BoardService {
     await this.refresh(); return this.card(id)!;
   }
   async closeCard(id: string, force = false, expected?: { sessionId: string; sessionCreated: string }) { return this.endCard(id, force, expected); }
-  async reopenCard(id: string) { const card = this.archivable(id); if (!card.closedAt) return card; return this.wake(id); }
+  async reopenCard(id: string) { const card = this.archivable(id); if (!card.closedAt) return card; return this.wake(id, 'reabrir'); }
   async move(id: string, to: unknown, before: unknown = null, expected?: { sessionId: string; sessionCreated: string }) {
     const card = this.card(id); if (!card) throw new Error('card not found');
     if (card.kind === 'note' && to === 'working') throw new Error('invalid move');
@@ -1459,22 +1472,26 @@ export class BoardService {
     const route = this.messageRoute(card);
     if (route === 'pane') { await this.sendMessageToPane(id, line, waitMs); return; }
     if (route === 'hook') { await runHook(this.config.hooks!.messageSession!, [card.session || card.id, line], 20000); return; }
-    if (route === 'wake') { await this.wakeReady(id); await this.sendMessageToPane(id, line, waitMs); return; }
+    if (route === 'wake') { await this.wakeReady(id, `mensaje: ${line.slice(0, 80)}`); await this.sendMessageToPane(id, line, waitMs); return; }
     if (route === 'routine') { await this.startRoutineSession(id.slice('routine-'.length), line); return; }
     throw new Error('session not running');
   }
   /** Wakes a gone program or routine and waits until it is ready; lines for the same card share one wake. */
-  async wakeReady(id: string) {
+  async wakeReady(id: string, reason = 'mensaje') {
     let running = this.waking.get(id);
     if (!running) {
       running = (async () => {
         const card = this.card(id); if (!card) throw new Error('card not found');
         const routine = card.kind === 'routine' ? this.config.routines?.find(item => `routine-${item.id}` === id) : undefined;
+        const started = Date.now(), slept = !!this.store.cards[id]?.sleptAt;
         let woken: Card;
-        try { woken = await this.wake(id); }
-        catch (error) { if ((error as Error).message !== 'session running') throw error; await this.refresh(); woken = this.card(id)!; }
-        const kind = woken.agent || card.agent || routine?.agent || Object.keys(this.config.agents)[0];
-        await waitForSessionReady(this, id, kind, routine?.session || id);
+        try {
+          try { woken = await this.startWake(id); }
+          catch (error) { if ((error as Error).message !== 'session running') throw error; await this.refresh(); woken = this.card(id)!; }
+          const kind = woken.agent || card.agent || routine?.agent || Object.keys(this.config.agents)[0];
+          await waitForSessionReady(this, id, kind, routine?.session || id);
+          void this.logWake(id, reason, slept, started);
+        } catch (error) { void this.logWake(id, reason, slept, started, error); throw error; }
       })().finally(() => this.waking.delete(id));
       this.waking.set(id, running);
     }
@@ -1724,8 +1741,7 @@ export class BoardService {
       const line = `[FORJA] Trabajo aprobado pendiente: ${card.pending!.map(item => item.title).join(', ')}. Síguelo hasta producción y ciérralo con forja card done.`;
       if (action === 'message' || action === 'messageSession') await this.messageToSession(card.id, line);
       else if (action === 'wake') {
-        const woken = await this.wake(card.id);
-        await waitForSessionReady(this, card.id, woken.agent!);
+        await this.wakeReady(card.id, 'waker');
         await this.messageToSession(card.id, line);
       } else {
         const agentEntry = this.config.agents.claude ? ['claude', this.config.agents.claude] as const : Object.entries(this.config.agents)[0];
@@ -1797,7 +1813,7 @@ export class BoardService {
       }
       if (this.state.sleepy !== asleep.length) { this.state = { ...this.state, sleepy: asleep.length }; this.publish(); }
       if (this.config.sleeper?.mode !== 'on' || !asleep.length) return;
-      for (const card of asleep) {
+      for (const card of asleep.slice(0, this.config.sleeper?.maxPerPass ?? asleep.length)) {
         try {
           // read once more right before acting: a line may have just arrived in the box
           const pane = this.pane(card.id);
@@ -1806,6 +1822,7 @@ export class BoardService {
           await this.stopSession(card);
           const saved = this.store.cards[card.id];
           if (saved) await this.store.set({ ...saved, sleptAt: new Date(now).toISOString() });
+          await appendFile(file, JSON.stringify({ at: new Date(now).toISOString(), card: card.id, action: 'slept' }) + '\n', { mode: 0o600 });
         } catch { console.error(`sleep ${card.id} failed`); }
       }
       await this.refresh();
