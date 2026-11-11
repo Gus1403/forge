@@ -77,7 +77,8 @@ socket.on('end', () => {
   try {
     const response = JSON.parse(output.trim());
     if (!response.ok) { fail(response.error || 'server error', ['routine not found', 'routine has no session'].includes(response.error) ? 2 : response.error === 'routine already running' ? 3 : 1); return; }
-    if (cmd === 'ask') { console.log(response.questionId); if (response.hint) console.error(response.hint); }
+    // the hint first on stderr, the id last on stdout: a caller reading stdout, or the last line of both, gets the id
+    if (cmd === 'ask') { if (response.hint) console.error(response.hint); console.log(response.questionId); }
     else if (cmd === 'questions') {
       if (flags.json) console.log(JSON.stringify(response.questions));
       else for (const q of response.questions) console.log([q.id, `${q.ageDays}d`, q.asker, q.workedSinceAsked ? 'trabajó' : 'quieta', q.saysShipped ? 'dice-en-prod' : '-', String(q.label || q.text).replace(/[\t\r\n\u2028\u2029]+/g, ' ')].join('\t'));
