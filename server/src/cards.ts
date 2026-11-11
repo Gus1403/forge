@@ -589,6 +589,8 @@ export class BoardService {
     await this.resetRoutines();
     await this.pollDerived();
     await this.syncQuestions();
+    // when this pass looked at the panes and processes: an agent it saw alive was alive then, not necessarily now
+    const snapshotAt = this.clock().getTime();
     const allPanes = await panes(this.config);
     const allProcesses = await processes(allPanes.map(pane => pane.pid));
     const detected = await detectAgents(this.config, allPanes.map(p => ({ pid: p.pid, command: p.command, session: p.session, id: p.id })), allProcesses);
@@ -709,7 +711,7 @@ export class BoardService {
       card.canWake = agentGone && !!(resume?.id || saved?.resumeId) && !!(card.agent && this.config.agents[card.agent]?.resume);
       // Asleep: the sleeper stopped it (iteration 12); it runs again when woken.
       card.asleep = agentGone && !!saved?.sleptAt;
-      const persisted = { ...card, thread: threadHistory, crosses: [], lastSeenAt: saved?.lastSeenAt, resumeId: resume?.id || saved?.resumeId, resumeHome: resume?.home || saved?.resumeHome, resumeCwd: resume?.cwd || saved?.resumeCwd, goneSince, sleptAt: agentGone ? saved?.sleptAt : undefined };
+      const persisted = { ...card, thread: threadHistory, crosses: [], lastSeenAt: saved?.lastSeenAt, resumeId: resume?.id || saved?.resumeId, resumeHome: resume?.home || saved?.resumeHome, resumeCwd: resume?.cwd || saved?.resumeCwd, goneSince, sleptAt: agentGone || !saved?.sleptAt || snapshotAt <= Date.parse(saved.sleptAt) ? saved?.sleptAt : undefined };
       if (this.store.tombstones[card.id]?.sessionId === pane.sessionId && this.store.tombstones[card.id]?.sessionCreated === pane.sessionCreated && this.store.tombstones[card.id]?.panePid === pane.pid) continue;
       if (!saved || stored(saved) !== stored(persisted) || !saved.lastSeenAt || this.clock().getTime() - Date.parse(saved.lastSeenAt) > 60000) {
         this.store.cards[card.id] = mergePass(saved, { ...persisted, lastSeenAt: this.clock().toISOString() } as StoredCard, this.store.cards[card.id]); dirty = true;
@@ -780,7 +782,7 @@ export class BoardService {
       const routineAgent = card.agent || routine.agent || Object.keys(this.config.agents)[0];
       card.canWake = !routineAgentLive && !!routineResume && !!this.config.agents[routineAgent]?.resume;
       card.asleep = !routineAgentLive && !!saved?.sleptAt;
-      const routineSleptAt = routineAgentLive ? undefined : saved?.sleptAt;
+      const routineSleptAt = routineAgentLive && saved?.sleptAt && snapshotAt > Date.parse(saved.sleptAt) ? undefined : saved?.sleptAt;
       const { resumeId: _rId, resumeHome: _rHome, resumeCwd: _rCwd, sleptAt: _rSlept, ...publicRoutine } = card as Card & StoredCard;
       cards.push(publicRoutine as Card);
       const resumeChanged = (routineResume?.id || undefined) !== saved?.resumeId || routineSleptAt !== saved?.sleptAt;
@@ -1130,7 +1132,7 @@ export class BoardService {
       // The program exited in a pane that is still open (a shell prompt): resume it there, as the owner would type it.
       // A pane kept open after its program exited (tmux remain-on-exit) takes no input: the program starts again in it.
       if (pane?.dead) await tmux(this.config, ['respawn-pane', '-t', pane.id, '-c', cwd, `exec env ${agent.homeEnv}=${quote(saved.resumeHome)} ${command}`]);
-      if (pane) { if (!pane.dead) await send(this.config, pane.id, `cd ${quote(cwd)} && exec env ${agent.homeEnv}=${quote(saved.resumeHome)} ${command}`); await this.store.set({ ...saved, closedAt: null, goneSince: undefined, sleptAt: undefined }); await this.refresh(); return this.card(id)!; }
+      if (pane) { if (!pane.dead) await send(this.config, pane.id, `cd ${quote(cwd)} && exec env ${agent.homeEnv}=${quote(saved.resumeHome)} ${command}`); await this.store.set({ ...saved, closedAt: null, goneSince: undefined, sleptAt: undefined, wokeAt: this.clock().toISOString() }); await this.refresh(); return this.card(id)!; }
       // The new tmux session has a new identity; the card keeps its history and follows it. The old identity goes first:
       // a board pass that sees the new pane before this write would take it for another conversation and drop the card.
       if (!routine) await this.store.set({ ...saved, sessionId: undefined, sessionCreated: undefined });
@@ -1139,7 +1141,7 @@ export class BoardService {
       catch (error) { throw new Error(/duplicate session|already exists/i.test(String(error)) ? 'session running' : 'agent did not start'); }
       // A routine card takes the new identity at once, so its open questions are not read as another conversation's.
       const [sessionId, sessionCreated] = created.trim().split('\t');
-      await this.store.set({ ...this.store.cards[id], sessionId: routine ? sessionId || undefined : undefined, sessionCreated: routine ? sessionCreated || undefined : undefined, closedAt: null, goneSince: undefined, sleptAt: undefined });
+      await this.store.set({ ...this.store.cards[id], sessionId: routine ? sessionId || undefined : undefined, sessionCreated: routine ? sessionCreated || undefined : undefined, closedAt: null, goneSince: undefined, sleptAt: undefined, wokeAt: this.clock().toISOString() });
     }
     await this.refresh(); return this.card(id)!;
   }
@@ -1909,7 +1911,9 @@ export class BoardService {
     const activity = await transcriptActivity(this.config, agent.home, agent.pid, resumeId);
     if (!activity?.lastTurnAt) return null;
     const session = card.session || card.id;
-    const idleHours = (now - activity.lastTurnAt) / 3600000;
+    // a wake is activity too: a session woken with nothing typed yet does not go back to sleep on the next pass
+    const woke = Date.parse(this.store.cards[card.id]?.wokeAt || '');
+    const idleHours = (now - Math.max(activity.lastTurnAt, Number.isFinite(woke) ? woke : -Infinity)) / 3600000;
     if (idleHours < (this.config.sleeper?.sessionIdleHours?.[session] ?? this.config.sleeper?.idleHours ?? 12)) return null;
     const base = { card: card.id, session, idleHours: Math.round(idleHours * 10) / 10 };
     const skip = (reason: string) => ({ ...base, action: 'skip' as const, reason });
@@ -1956,8 +1960,10 @@ export class BoardService {
           if (screen?.screen.kind !== 'composer' || screen.draft) continue;
           await this.stopSession(card);
           const saved = this.store.cards[card.id];
-          if (saved) await this.store.set({ ...saved, sleptAt: new Date(now).toISOString() });
-          await appendFile(file, JSON.stringify({ at: new Date(now).toISOString(), card: card.id, action: 'slept' }) + '\n', { mode: 0o600 });
+          // stamped after it stopped: a board pass that looked at the processes before this moment cannot clear it
+          const sleptAt = this.clock().toISOString();
+          if (saved) await this.store.set({ ...saved, sleptAt });
+          await appendFile(file, JSON.stringify({ at: sleptAt, card: card.id, action: 'slept' }) + '\n', { mode: 0o600 });
         } catch { console.error(`sleep ${card.id} failed`); }
       }
       await this.refresh();
