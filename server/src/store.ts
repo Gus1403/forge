@@ -9,7 +9,7 @@ export class Store {
   cards: Record<string, StoredCard> = Object.create(null);
   questions: Record<string, StoredQuestion> = Object.create(null);
   walkPages: Record<string, StoredWalkPage> = Object.create(null);
-  answers: { card: string; questionId: string; text: string; answeredAt: string; routed?: { questionId: string; ok: boolean; reason?: string }[] }[] = [];
+  answers: { card: string; questionId: string; text: string; answeredAt: string; relayedBy?: string; routed?: { questionId: string; ok: boolean; reason?: string }[] }[] = [];
   subscriptions: PushSubscriptionRecord[] = [];
   routineDay = '';
   dismissed: string[] = [];
@@ -41,5 +41,5 @@ export class Store {
     this.cards[card.id] = { ...saved, ...kept }; return this.save();
   }
   delete(id: string) { delete this.cards[id]; return this.save(); }
-  recordAnswer(card: string, questionId: string, value: string, routed?: { questionId: string; ok: boolean; reason?: string }[]) { this.answers.push({ card, questionId, text: value, answeredAt: new Date().toISOString(), ...(routed ? { routed } : {}) }); this.answers = this.answers.slice(-500); return this.save(); }
+  recordAnswer(card: string, questionId: string, value: string, routed?: { questionId: string; ok: boolean; reason?: string }[], relayedBy?: string) { this.answers.push({ card, questionId, text: value, answeredAt: new Date().toISOString(), ...(routed ? { routed } : {}), ...(relayedBy ? { relayedBy } : {}) }); this.answers = this.answers.slice(-500); return this.save(); }
 }

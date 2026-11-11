@@ -12,7 +12,7 @@ import type { AskFormat } from './ask-format.js';
 import type { ExternalAsk, CustomerStatus, InboxItem, HistoryEntry } from './types.js';
 import { Store } from './store.js';
 import { runHook } from './hooks.js';
-import { addLink, lastSentence, linkTitle as defaultLinkTitle, transcriptActivity, transcriptById, transcriptFacts, validManualLink } from './links.js';
+import { addLink, lastSentence, linkTitle as defaultLinkTitle, ownerSaid, ownerTyped, transcriptActivity, transcriptById, transcriptFacts, validManualLink } from './links.js';
 import { column, place, type Facts } from './turns.js';
 import { createSession, waitForSessionReady } from './sessions.js';
 import { normalizeSessionName } from './config.js';
@@ -1537,12 +1537,12 @@ export class BoardService {
     const pending = q.pendingAnswer;
     const short = q.text.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 160);
     try {
-      await this.deliverLine(q, `[OWNER] Sobre «${short}»: ${pending.deliveredText ?? pending.text}`, pending.deliveredText ?? pending.text);
+      await this.deliverLine(q, `[OWNER] Sobre «${short}»${pending.relayedBy ? ` (lo contestó en ${pending.relayedBy})` : ''}: ${pending.deliveredText ?? pending.text}`, pending.deliveredText ?? pending.text);
       if (q.closedAt || q.pendingAnswer !== pending) return;
       this.notifyAborts.get(id)?.abort();
       q.closedAt = this.clock().toISOString(); q.closeReason = 'answered'; delete q.pendingAnswer;
       if (q.externalId && !this.store.dismissed.includes(q.externalId)) this.store.dismissed.push(q.externalId);
-      await this.store.recordAnswer(q.cardId || q.session, id, pending.deliveredText ?? pending.text, pending.routed);
+      await this.store.recordAnswer(q.cardId || q.session, id, pending.deliveredText ?? pending.text, pending.routed, pending.relayedBy);
       if (this.config.hooks?.answerQuestion && !q.externalId) void hook(this.config.hooks.answerQuestion, [id, pending.deliveredText ?? pending.text]).catch(() => console.error('answerQuestion hook failed'));
       await this.refresh();
     } catch (error) {
@@ -1555,11 +1555,11 @@ export class BoardService {
       await this.refresh();
     } finally { this.answering.delete(id); }
   }
-  async answerQuestion(id: string, value: unknown, deliveredText?: string, via: 'board' | 'page' | 'whatsapp' = 'board') {
+  async answerQuestion(id: string, value: unknown, deliveredText?: string, via: 'board' | 'page' | 'whatsapp' | 'relay' = 'board', relayedBy?: string) {
     const q = this.store.questions[id]; if (!q) throw new Error('question not found');
     if (q.closedAt || q.pendingAnswer || this.answering.has(id)) throw new Error('question already answered');
     if (typeof value !== 'string' || !value.trim() || value.length > 65536) throw new Error('text required');
-    q.pendingAnswer = { text: value.trim(), at: this.clock().toISOString(), via, ...(deliveredText === undefined ? {} : { deliveredText }) };
+    q.pendingAnswer = { text: value.trim(), at: this.clock().toISOString(), via, ...(relayedBy ? { relayedBy } : {}), ...(deliveredText === undefined ? {} : { deliveredText }) };
     try { await this.store.save(); } catch (error) { delete q.pendingAnswer; throw error; }
     this.notifyAborts.get(id)?.abort();
     void this.deliverPendingAnswer(id).catch(() => console.error(`answer ${id} to ${q.session} pending: retry failed`));
@@ -1572,6 +1572,21 @@ export class BoardService {
     const card = this.card(id)!;
     const questions = card.questions.filter(item => !this.store.questions[item.id]?.closedAt).map(item => this.publicQuestion(this.store.questions[item.id]));
     return { ...card, questions, questionsOpen: questions.filter(item => !item.answerPending).length };
+  }
+  /** The owner answered in another session's pane: that session passes his exact words on (`forja answer --relay`,
+   * docs/ref-api.md iteration 13). Accepted only when they are words he typed in that session in the last 12 h; then it
+   * is his answer, delivered and recorded like one from the board, saying where he gave it. */
+  async relayAnswer(relayer: string, questionId: unknown, notifyId: unknown, words: unknown) {
+    const q = typeof questionId === 'string' ? this.store.questions[questionId] : Object.values(this.store.questions).find(item => !item.closedAt && item.notifyId && item.notifyId === notifyId);
+    if (!q) throw new Error('question not found');
+    if (q.closedAt || q.pendingAnswer || this.answering.has(q.id)) throw new Error('question already answered');
+    if (typeof words !== 'string' || !words.trim() || words.length > 65536) throw new Error('text required');
+    const card = this.card(relayer);
+    const source = this.conversationSource(relayer);
+    const typed = source ? await ownerTyped(this.config, source.home, source.pid, source.id, this.clock().getTime() - 12 * 3600000) : [];
+    const name = card?.session || relayer;
+    if (!ownerSaid(typed, words)) throw new Error(`relay not verified: owner did not type those words in ${name} in the last 12 h; pass his exact words (a fragment is enough), not a summary`);
+    return this.answerQuestion(q.id, words, undefined, 'relay', name);
   }
   async answerByNotice(questionId: unknown, notifyId: unknown, text: unknown) {
     const q = typeof questionId === 'string' ? this.store.questions[questionId] : Object.values(this.store.questions).find(item => !item.closedAt && item.notifyId && item.notifyId === notifyId);
