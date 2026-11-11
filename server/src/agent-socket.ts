@@ -137,7 +137,7 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
   if (request.cmd === 'ask-close') {
     if (typeof args.questionId !== 'string' || typeof args.reason !== 'string' || !args.reason.trim()) throw new Error('questionId and reason required');
     if (request.session && board.questionCard(args.questionId) !== board.cardForSession(await sessionName(board, request.session, request.pane))) throw new Error('question belongs to another card');
-    return board.closeQuestion(args.questionId, args.reason, request.session ? 'session' : 'outside');
+    return board.closeQuestion(args.questionId, args.reason, board.replacement(args.questionId, args.replacedBy) ? 'system' : request.session ? 'session' : 'outside');
   }
   // Iteration 13: open questions with staleness facts, and the daily routine's verdict on one (log-only until `on`).
   if (request.cmd === 'questions') return { ok: true, questions: board.questionFacts() };

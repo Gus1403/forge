@@ -48,7 +48,8 @@ export function decisionRows(items: InboxItem[]): DecisionRowItem[] {
   const rows: (DecisionRowItem & { rank: number; at: number; id: string })[] = [];
   for (const item of items) {
     if (!item.questions.length) rows.push({ item, q: null, first: true, rank: 2, at: Date.parse(item.since), id: item.id });
-    for (const q of item.questions) rows.push({ item, q, first: false, rank: q.waits?.rank ?? 2, at: Date.parse(q.askedAt), id: q.id });
+    // an answer still being sent ranks last, as the server's order (Siguiente) leaves it out
+    for (const q of item.questions) rows.push({ item, q, first: false, rank: q.answerPending ? 9 : (q.waits?.rank ?? 2), at: Date.parse(q.askedAt), id: q.id });
   }
   rows.sort((a, b) => a.rank - b.rank || a.at - b.at || a.id.localeCompare(b.id));
   const seen = new Set<string>();
@@ -121,7 +122,7 @@ export function ParaTi({ inbox, cards, stuck, touch, phone, wide, selected, toas
               {rows
                 ? rows.map((r) =>
                     r.q ? (
-                      <DecisionRow key={`${inboxKey(r.item)}:${r.q.id}`} item={r.item} q={r.q} card={r.item.cardId ? byId.get(r.item.cardId) : undefined} selected={current?.id === r.item.id && (focus === r.q.id || (!focus && r.first))} acts={acts} onSelect={() => pick(r.item, r.q!.id)} />
+                      <DecisionRow key={`${inboxKey(r.item)}:${r.q.id}`} item={r.item} q={r.q} card={r.item.cardId ? byId.get(r.item.cardId) : undefined} selected={current?.id === r.item.id && (focus && r.item.questions.some((x) => x.id === focus) ? focus === r.q.id : r.first)} acts={acts} onSelect={() => pick(r.item, r.q!.id)} />
                     ) : (
                       row(r.item)
                     ),

@@ -59,6 +59,6 @@ export function askHint(format: AskFormat, questionId: string, held: boolean) {
   if (!format.missing.length) return null;
   const parts = format.missing.map(part => WORDS[part]).join(', ');
   const lead = held ? 'forja: pregunta guardada fuera de Para ti hasta que esté completa' : 'forja: pregunta guardada';
-  const fix = held ? ` Vuelve a preguntar completa y cierra esta con forja ask --close ${questionId} --reason "Reemplazada por la versión completa".` : '';
+  const fix = held ? ` Vuelve a preguntar completa y cierra esta con forja ask --close ${questionId} --replaced-by <id nueva> --reason "Reemplazada por la versión completa".` : '';
   return `${lead}; para que owner la conteste sin abrirla le falta: ${parts}. Contexto: --context "Qué pasó: … Quién pidió: … Qué nota el cliente: … Sí: … No: …".${fix}`;
 }

@@ -19,6 +19,7 @@ const [head, action, value] = positionals;
 let cmd, args = { ...flags };
 if (args['question-id'] !== undefined) { args.questionId = args['question-id']; delete args['question-id']; }
 if (args['notify-id'] !== undefined) { args.notifyId = args['notify-id']; delete args['notify-id']; }
+if (args['replaced-by'] !== undefined) { args.replacedBy = args['replaced-by']; delete args['replaced-by']; }
 if (head === 'card' && action === 'line') {
   if (!flags.to || positionals.length < 3) { fail('card line needs --to <card or session> and the text'); process.exit(); }
   cmd = 'card-line'; args.text = positionals.slice(2).join(' ');

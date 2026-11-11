@@ -840,7 +840,7 @@ export class BoardService {
     this.paneByCard = paneByCard;
     this.conversationAgents = conversationAgents;
     this.liveAgents = liveAgents;
-    this.state = { ...this.state, cards: ordered.cards.map(card => { const { pendingBriefs: _private, ...publicCard } = card as StoredCard & Card; return { ...publicCard, stuck: this.stuckReason(card), conversation: this.hasConversation(card), canMessage: !!this.messageRoute(card), ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}) }; }), inbox: this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString() };
+    this.state = { ...this.state, cards: ordered.cards.map(card => { const { pendingBriefs: _private, ...publicCard } = card as StoredCard & Card; return { ...publicCard, ...(this.store.cards[card.id]?.lines ? { lines: this.store.cards[card.id].lines } : {}), stuck: this.stuckReason(card), conversation: this.hasConversation(card), canMessage: !!this.messageRoute(card), ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}) }; }), inbox: this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString() };
     const inboxIds = this.state.inbox.filter(item => item.cardId && !item.old).map(item => item.cardId!);
     inboxIds.forEach((id, index) => this.followers.set(id, inboxIds.slice(index + 1)));
     this.publish();
@@ -1651,6 +1651,14 @@ export class BoardService {
     if (q.externalId && !this.store.dismissed.includes(q.externalId)) this.store.dismissed.push(q.externalId);
     await this.store.save(); await this.refresh(); return { ok: true };
   }
+  /** `forja ask --close <id> --replaced-by <newer id>`: the newer open question of the same card carries it on (a daily
+   * page replaced by today's, an incomplete ask asked again complete); the board records the close as its own. */
+  replacement(id: string, by: unknown) {
+    if (by === undefined) return false;
+    const q = this.store.questions[id], next = typeof by === 'string' ? this.store.questions[by] : undefined;
+    if (!q || !next || next.id === q.id || next.closedAt || this.questionCard(next.id) !== this.questionCard(q.id)) throw new Error('invalid replaced-by');
+    return true;
+  }
   /**
    * "Cerradas sin ti" (iteration 13): questions closed in the last 14 days without the owner's answer, by their session,
    * by an agent outside tmux or by the daily staleness check, newest first. A question closed before `closedBy` existed
@@ -1722,6 +1730,8 @@ export class BoardService {
   async closeStale(id: unknown, reason: unknown, by: string) {
     const q = typeof id === 'string' ? this.store.questions[id] : undefined;
     if (!q || q.closedAt) throw new Error('question not found');
+    // answered and still being delivered: the owner's answer is never thrown away by a staleness verdict
+    if (q.pendingAnswer) throw new Error('already answered');
     if (typeof reason !== 'string' || !reason.trim() || reason.length > 1000) throw new Error('reason required');
     const mode = this.config.staleCheck?.mode ?? 'log';
     const action = mode === 'on' ? 'closed' : 'would close';

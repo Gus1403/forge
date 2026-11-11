@@ -234,7 +234,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         json(res, 404, { error: 'not found' }); return;
       }
       const dismissQuestion = path.match(/^\/api\/questions\/([\w:-]+)\/dismiss$/);
-      if (req.method === 'POST' && dismissQuestion) { await board.closeQuestion(dismissQuestion[1], 'dismissed', 'owner'); json(res, 200, { ok: true }); return; }
+      if (req.method === 'POST' && dismissQuestion) { await board.closeQuestion(dismissQuestion[1], 'dismissed', identity.owner.startsWith('service:') ? 'outside' : 'owner'); json(res, 200, { ok: true }); return; }
       const reopenQuestion = path.match(/^\/api\/questions\/([\w:-]+)\/reopen$/);
       if (req.method === 'POST' && reopenQuestion) { if (identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; } json(res, 200, await board.reopenQuestion(reopenQuestion[1])); return; }
       if (req.method === 'GET' && path === '/api/questions/closed') { json(res, 200, { items: board.closedWithoutOwner() }); return; }
