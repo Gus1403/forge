@@ -57,6 +57,20 @@ const BUSY_MS = 30000;
 const QUIET_MS = 120000;
 const askedAt = new Map<string, number>();
 const due = (c: Card, now: number) => now - (askedAt.get(c.id) ?? 0) >= ((c.background ?? 0) > 0 || runningOf(byCard.get(c.id)).length > 0 ? BUSY_MS : QUIET_MS);
+/** When each card was first seen with its conversation (this session identity): a session that just started has no
+ * transcript to read yet and the route answers 409, so it is asked only once it has had its conversation for a pass.
+ * What already had it when the page opened is asked at once. */
+const conversationSince = new Map<string, { since: number; session: string }>();
+let opened = false;
+function settled(c: Card, now: number): boolean {
+  const identity = `${c.sessionId ?? ''}:${c.sessionCreated ?? ''}`;
+  const seen = conversationSince.get(c.id);
+  if (!seen || seen.session !== identity) {
+    conversationSince.set(c.id, { since: now, session: identity });
+    return false;
+  }
+  return now - seen.since >= POLL_MS;
+}
 /** The cards worth asking about: a live conversation that works, or one with background shells or running tasks. */
 const wanted = (c: Card) => !!c.conversation && !!c.session && !c.closedAt && (c.turn === 'working' || (c.background ?? 0) > 0 || runningOf(byCard.get(c.id)).length > 0);
 
@@ -74,11 +88,19 @@ export function useTaskPoller(cards: Card[], skip: string | null, on: boolean) {
     const pass = async () => {
       if (off || document.hidden || !supported('tasks')) return;
       const now = Date.now();
-      const todo = current.cards.filter((c) => c.id !== current.skip && wanted(c) && due(c, now));
+      for (const c of current.cards) {
+        if (!c.conversation) conversationSince.delete(c.id);
+        else if (!opened) conversationSince.set(c.id, { since: -Infinity, session: `${c.sessionId ?? ''}:${c.sessionCreated ?? ''}` });
+      }
+      if (current.cards.length) opened = true;
+      const todo = current.cards.filter((c) => c.id !== current.skip && wanted(c) && settled(c, now) && due(c, now));
       let at = 0;
       const worker = async () => {
         while (!off && at < todo.length) {
           const c = todo[at++];
+          // the newest state may have taken its conversation away meanwhile (a session that ended or switched)
+          const now = current.cards.find((x) => x.id === c.id);
+          if (!now || !wanted(now) || now.id === current.skip) continue;
           askedAt.set(c.id, Date.now());
           try {
             taskStore.set(c.id, (await api.conversationTasks(c.id)).tasks);
