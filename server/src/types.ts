@@ -17,6 +17,7 @@ export interface ClosedQuestion { id: string; cardId: string | null; name: strin
 export interface StoredWalkPage { id: string; erpId: string; sourceUrl?: string; savedAnswers: unknown; nativeSubmit?: boolean; copiedAt: string; deletedAt?: string }
 /** Iteration 13: a line another session (or an agent outside tmux) left on a card: who, what, when. */
 export interface CardLine { by: string; text: string; at: string }
+export interface HarnessSegment { agent: string; home: string; id: string; startedAt: string; endedAt: string; model?: string }
 export interface ThreadEntry { from: 'owner' | 'session'; text: string; at: string }
 export interface HistoryEntry { date: string; status: 'ok' | 'needs' | 'failed' | 'missed'; summary: string; result: string; startedAt: string | null; endedAt: string }
 export interface InboxItem { id: string; cardId: string | null; title: string; priority: 'customer' | 'decision' | 'notice'; why: Why; line: string; questions: Question[]; thread: ThreadEntry[]; awaitingReply: boolean; since: string; url?: string; old?: boolean }
@@ -29,6 +30,9 @@ export interface Card {
   sessionId?: string; sessionCreated?: string;
   title: string; work: string; touches: string[]; crosses: string[]; requestedBy: string | null; startedBy?: string;
   agent: string | null; model: string | null; account: string | null; agentState: AgentState;
+  segments?: HarnessSegment[];
+  harness?: { canSwitch: boolean; reason?: string; targets: { agent: string; label: string; models: string[] }[] };
+  limit?: { agent: string; resetsAt?: string } | null;
   workActive?: boolean;
   background: number;
   need: Need; needReason: string; questions: Question[]; questionsOpen: number; waiting?: WaitingQuestion[]; thread: ThreadEntry[]; awaitingReply: boolean; cadence?: string; resultUrl?: string;

@@ -477,6 +477,7 @@ export class ClaudeNormalizer {
   /** What a human record (or a queued command) contributes. True when it produced a human `user` event. */
   human(content, at, id, add, touch) {
     const raw = typeof content === 'string' ? content : resultText(content);
+    if (raw.startsWith('[FORJA_HARNESS_HANDOFF]')) return false;
     const notice = taskNotice(content);
     if (notice) {
       const { tool: toolId, status, summary, result } = notice;
@@ -571,6 +572,7 @@ export function normalizeCodex(records) {
           else if (/image/.test(b?.type ?? '')) images++;
         }
         text = humanText(text).text;
+        if (text.startsWith('[FORJA_HARNESS_HANDOFF]')) break;
         if (text || images) events.push({ k: 'user', id: id('u'), at: start, text: redact(text.slice(0, TEXT_CHARS)), ...(images ? { images } : {}) });
         break;
       }

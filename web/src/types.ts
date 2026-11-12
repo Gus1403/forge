@@ -93,6 +93,10 @@ export interface Card {
   requestedBy: string | null;
   agent: AgentKind | null;
   model: string | null;
+  /** Increment 5: current harness choices and pane-observed limit wall. */
+  harness?: { canSwitch: boolean; reason?: string; targets: { agent: string; label: string; models: string[] }[] };
+  limit?: { agent: string; resetsAt?: string } | null;
+  segments?: { agent: string; home: string; id: string; startedAt: string; endedAt: string; model?: string }[];
   account: string | null;
   agentState: AgentState;
   workActive?: boolean;
