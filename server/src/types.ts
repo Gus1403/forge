@@ -45,7 +45,7 @@ export interface Card {
   stuck?: string | null;
   customer: CustomerStatus | null;
   links: { title: string; url: string; at: string }[]; history?: HistoryEntry[];
-  /** Iteration 13: one-line notes other sessions left on this card (`forja card line --to`), oldest first, the last 20. */
+  /** Iteration 13: one-line notes other sessions left on this card (`forge card line --to`), oldest first, the last 20. */
   lines?: CardLine[];
   republishRequestedWalks?: string[];
   activityAt: string | null; size: { cols: number; rows: number } | null; updatedAt: string;

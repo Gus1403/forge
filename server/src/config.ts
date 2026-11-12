@@ -16,10 +16,10 @@ export interface Config {
   accounts?: { stateFile?: string };
   waker?: { mode?: 'log' | 'on' };
   sleeper?: { mode?: 'log' | 'on'; idleHours?: number; sessionIdleHours?: Record<string, number>; maxPerPass?: number };
-  /** Iteration 13, NEW MACHINERY (log-only first): `forja ask` records which parts of the decision format a question has;
+  /** Iteration 13, NEW MACHINERY (log-only first): `forge ask` records which parts of the decision format a question has;
    * `on` keeps an incomplete question off Para ti until it is asked complete. */
   askFormat?: { mode?: 'log' | 'on' };
-  /** Iteration 13, NEW MACHINERY (log-only first): `forja questions --close-stale` closes into "Cerradas sin ti" only when `on`. */
+  /** Iteration 13, NEW MACHINERY (log-only first): `forge questions --close-stale` closes into "Cerradas sin ti" only when `on`. */
   staleCheck?: { mode?: 'log' | 'on' };
   automations?: { scheduler?: 'off' | 'log' | 'on'; dataDir?: string };
   boards: BoardConfig[];
@@ -52,7 +52,7 @@ export const socketPath = (config: Config) => expand(config.agentSocket || '~/.l
 export const tmuxArgs = (config: Config) => process.env.FORJA_TMUX_SOCKET ? ['-L', process.env.FORJA_TMUX_SOCKET] : config.tmuxArgs || [];
 export const normalizeSessionName = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48).replace(/-$/g, '');
 export function validate(config: Config): Config {
-  if (config.listen.host !== '127.0.0.1' && config.listen.host !== '::1') throw new Error('Forja only listens on loopback');
+  if (config.listen.host !== '127.0.0.1' && config.listen.host !== '::1') throw new Error('Forge only listens on loopback');
   if (config.auth.mode === 'none' && process.env.FORJA_ALLOW_NO_AUTH !== '1') throw new Error('Unauthenticated mode requires FORJA_ALLOW_NO_AUTH=1');
   if (config.conversation !== undefined && (typeof config.conversation !== 'object' || config.conversation === null || ['enabled', 'shadow'].some(key => (config.conversation as Record<string, unknown>)[key] !== undefined && typeof (config.conversation as Record<string, unknown>)[key] !== 'boolean'))) throw new Error('Invalid conversation config');
   if (config.dictation !== undefined) {

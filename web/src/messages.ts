@@ -92,7 +92,7 @@ export const m = {
   pageExpiredHint: 'El enlace ya no abre.',
   pageRepublish: 'Pedirle que la vuelva a publicar',
   pageRepublishSent: 'Se lo pedimos. Te avisa aquí.',
-  pageRepublishText: (name: string) => `La página «${name}» de tu pregunta expiró. Vuelve a publicarla en el tablero con forja ask --page.`,
+  pageRepublishText: (name: string) => `La página «${name}» de tu pregunta expiró. Vuelve a publicarla en el tablero con forge ask --page.`,
   pageCannot: 'No se puede mostrar aquí',
   pageCannotHint: 'Esta página solo abre en su propia pestaña.',
   pageBack: 'Volver a Para ti',

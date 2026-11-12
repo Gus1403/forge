@@ -146,7 +146,7 @@ else if (head === 'note' && action === 'close') {
   if (!value || positionals.length !== 3 || !flags.reason) { fail('note close needs a note id and --reason'); process.exit(); }
   cmd = 'note-close'; args.noteId = value; args.givenTo = args.to; delete args.to;
 }
-else { fail('usage: forja card…, automation list|show|create|edit|pause|resume|run|runs|delete|start|done|dir, routine start|run|done, note add|start'); process.exit(); }
+else { fail('usage: forge card…, automation list|show|create|edit|pause|resume|run|runs|delete|start|done|dir, routine start|run|done, note add|start'); process.exit(); }
 
 const socketPath = process.env.FORJA_AGENT_SOCKET || path.join(os.homedir(), '.local/state/forja/agent.sock');
 const socket = net.createConnection(socketPath);

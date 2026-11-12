@@ -49,7 +49,7 @@ export async function runRoutine(board: BoardService, id: unknown, context: unkn
     return await board.routine('start', routine.id, undefined, undefined, undefined);
   } finally { active.delete(routine.id); }
 }
-// `forja note start` and `forja note add --start`: a session starts a note's session at once, or gives the note to the
+// `forge note start` and `forge note add --start`: a session starts a note's session at once, or gives the note to the
 // session that owns the topic (docs/ref-api.md, agent socket).
 async function startNote(board: BoardService, request: { session?: string; pane?: string }, args: Record<string, unknown>, noteId: unknown) {
   const note = typeof noteId === 'string' ? board.card(noteId) : null;
@@ -127,12 +127,12 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
       await board.relayAnswer(board.cardForSession(await sessionName(board, request.session, request.pane)), args.questionId, args.notifyId, args.relay); return { ok: true };
     }
     if (typeof args.text !== 'string') throw new Error('questionId or notifyId and text required');
-    if (request.session && board.questionCardByNotice(args.questionId, args.notifyId) !== board.cardForSession(await sessionName(board, request.session, request.pane))) throw new Error('question belongs to another card; if owner answered it here, pass his exact words with: forja answer --question-id <id> --relay "<his words>"');
+    if (request.session && board.questionCardByNotice(args.questionId, args.notifyId) !== board.cardForSession(await sessionName(board, request.session, request.pane))) throw new Error('question belongs to another card; if owner answered it here, pass his exact words with: forge answer --question-id <id> --relay "<his words>"');
     await board.answerByNotice(args.questionId, args.notifyId, args.text); return { ok: true };
   }
   // The board refreshes on its own; a full pass here made every command wait 6–20 s under load (2026-10-31).
   if (request.cmd === 'board') return { ok: true, state: board.state };
-  // `forja wake <session>` (iteration 12): from any pane, for another session; it waits until that one is ready.
+  // `forge wake <session>` (iteration 12): from any pane, for another session; it waits until that one is ready.
   if (request.cmd === 'wake') {
     const target = args.target;
     if (typeof target !== 'string' || !target) throw new Error('card not found');
@@ -140,8 +140,8 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
     const card = find() || await board.refresh().then(find);
     if (!card || !['session', 'routine'].includes(card.kind)) throw new Error('card not found');
     if (board.pane(card.id) && card.agentState !== 'gone') return { ok: true, card };
-    if (board.config.boards.find(item => item.id === card.board)?.customers) return { ok: true, card: await board.wake(card.id, 'forja wake') };
-    await board.wakeReady(card.id, 'forja wake');
+    if (board.config.boards.find(item => item.id === card.board)?.customers) return { ok: true, card: await board.wake(card.id, 'forge wake') };
+    await board.wakeReady(card.id, 'forge wake');
     return { ok: true, card: board.card(card.id)! };
   }
   if (request.cmd === 'page-answers') return { ok: true, ...board.pageAnswers(args.ref) };

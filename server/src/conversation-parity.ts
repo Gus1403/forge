@@ -67,7 +67,7 @@ async function readScreen(config: Config, pane: string, source?: { home: string;
  * it); a box that shows something else is cleared with the CLI's own Ctrl+U (delete to line start, then the newline)
  * when it was empty before the paste. Either way the Enter is not pressed. */
 const squash = (value: string) => value.replace(/\s+/g, '');
-/** Forja's own text in the box: all of it, or the tail a short pane shows of a long text (the box keeps its last rows). */
+/** Forge's own text in the box: all of it, or the tail a short pane shows of a long text (the box keeps its last rows). */
 function ownText(draft: string, text: string) { const shown = squash(draft), sent = squash(text); return shown === sent || shown.length >= 40 && sent.endsWith(shown); }
 async function confirmTyped(config: Config, pane: string, source: { home: string; pid?: number } | null | undefined, text: string, prior: string, kinds = SENDABLE, exact = false) {
   const landed = (screen: ClaudeScreen) => !!screen.draft && (exact

@@ -37,7 +37,7 @@ export async function switchProtocolToProtocol(board: BoardService, card: Card, 
     const status = await startProtocol(board.store, card.id, { kind: targetKind as 'claude' | 'codex', cwd: old.resumeCwd || priorLaunch.cwd, home, homeEnv: target.homeEnv, model, command: target.process, agentSocket: socketPath(board.config) });
     await board.store.set({ ...old, agent: targetKind, model, account: basename(home), resumeId: status.nativeId, resumeHome: home, segments: [...(old.segments || []), segment], sleptAt: undefined });
     await board.refresh();
-    await protocolRequest(board.store, card.id, { cmd: 'send', text: `[FORJA_HARNESS_HANDOFF] The previous agent was ${card.agent}. Read ${handoff} fully as the conversation so far, then continue this same thread. Reply with one ready line only.` });
+    await protocolRequest(board.store, card.id, { cmd: 'send', text: `[FORGE_HARNESS_HANDOFF] The previous agent was ${card.agent}. Read ${handoff} fully as the conversation so far, then continue this same thread. Reply with one ready line only.` });
     await board.refresh(); return board.card(card.id)!;
   } catch (error) {
     await protocolRequest(board.store, card.id, { cmd: 'stop' }).catch(() => {});
@@ -66,7 +66,7 @@ export async function switchProtocolToTerminal(board: BoardService, card: Card, 
     created = (await tmux(board.config, ['new-session', '-d', '-P', '-F', '#{session_id}', '-s', card.id, '-c', cwd, command])).trim();
     await tmux(board.config, ['set-option', '-t', exactSessionTarget(card.id), '@forja_created', '1']);
     await waitForSessionReady(board, card.id, targetKind, card.id);
-    await send(board.config, board.pane(card.id)!.id, `[FORJA_HARNESS_HANDOFF] The previous agent was ${card.agent}. Read ${handoff} fully as the conversation so far, then continue this same thread. Reply with one ready line only.`);
+    await send(board.config, board.pane(card.id)!.id, `[FORGE_HARNESS_HANDOFF] The previous agent was ${card.agent}. Read ${handoff} fully as the conversation so far, then continue this same thread. Reply with one ready line only.`);
     await board.refresh(); return board.card(card.id)!;
   } catch (error) {
     if (created) await tmux(board.config, ['kill-session', '-t', created]).catch(() => {});
@@ -99,7 +99,7 @@ export async function switchTerminalToProtocol(board: BoardService, card: Card, 
     const status = await startProtocol(board.store, card.id, { kind: targetKind as 'claude' | 'codex', cwd, home, homeEnv: target.homeEnv, model, command: target.process, agentSocket: socketPath(board.config) });
     board.store.cards[card.id].resumeId = status.nativeId; await board.store.save();
     await board.refresh();
-    await protocolRequest(board.store, card.id, { cmd: 'send', text: `[FORJA_HARNESS_HANDOFF] The previous agent was ${card.agent}. Read ${handoff} fully as the conversation so far, then continue this same thread. Reply with one ready line only.` });
+    await protocolRequest(board.store, card.id, { cmd: 'send', text: `[FORGE_HARNESS_HANDOFF] The previous agent was ${card.agent}. Read ${handoff} fully as the conversation so far, then continue this same thread. Reply with one ready line only.` });
     await board.refresh(); return board.card(card.id)!;
   } catch (error) {
     if (!stopped) throw error;

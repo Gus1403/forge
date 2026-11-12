@@ -115,7 +115,7 @@ export function noteBrief(card: Card) {
     card.work ? `\n${card.work}` : '',
     from ? `\nLa pidió: ${from === 'owner' ? 'owner' : from}${created ? ` (${created})` : ''}.` : '',
     card.links.length ? `\nEvidencia:\n${card.links.map(link => `- ${link.title}: ${link.url}`).join('\n')}` : '',
-    '\nCuando termines, entrega con: forja card done --reason "<una frase>" --result <página o enlace>. Si necesitas algo de owner, pregúntalo con forja ask.',
+    '\nCuando termines, entrega con: forge card done --reason "<una frase>" --result <página o enlace>. Si necesitas algo de owner, pregúntalo con forge ask.',
   ].filter(Boolean).join('\n');
 }
 function hook(command: string, args: string[] = [], timeout = 10000): Promise<string> {
@@ -474,7 +474,7 @@ export class BoardService {
     await appendFile(join(dirname(this.store.path), 'page-migrate.jsonl'), JSON.stringify({ at: this.clock().toISOString(), action, id, ...counts }) + '\n', { mode: 0o600 });
   }
   private async requestRepublish(id: string) {
-    const text = '[FORJA] La página de tu pregunta expiró. Vuelve a publicarla en el tablero con forja ask --page.';
+    const text = '[FORGE] La página de tu pregunta expiró. Vuelve a publicarla en el tablero con forge ask --page.';
     const notified = new Set<string>();
     for (const q of Object.values(this.store.questions)) {
       if (q.closedAt || q.republishRequestedAt || ![q.text, q.context, q.recommendation, q.url].some(value => walkLinks(value || '', this.config).some(link => link.id === id))) continue;
@@ -1275,7 +1275,7 @@ export class BoardService {
     if (saved) await this.store.set({ ...saved, seenAt: at, repliedAt: undefined }); else await this.store.set({ ...card, seenAt: at, repliedAt: undefined });
     await this.refresh(); return this.card(id)!;
   }
-  /** Despertar, `forja wake` for a customer, reopening: starts it and logs the wake (iteration 12, sleeper.jsonl). */
+  /** Despertar, `forge wake` for a customer, reopening: starts it and logs the wake (iteration 12, sleeper.jsonl). */
   async wake(id: string, reason = 'despertar') {
     const started = Date.now(), slept = !!this.store.cards[id]?.sleptAt;
     try { const card = await this.startWake(id); void this.logWake(id, reason, slept, started); return card; }
@@ -1362,7 +1362,7 @@ export class BoardService {
     const requester = id && id !== card.id ? this.card(id) : undefined;
     const route = requester && !requester.closedAt ? this.messageRoute(requester) : null;
     if (!route || route === 'routine') return;
-    void this.messageToSession(id, `[FORJA] ${card.id} terminó lo que pediste: ${reason}${result ? ` Resultado: ${result}` : ''}`, routineDraftWait()).catch(() => console.error(`done notice ${card.id} to ${id} failed`));
+    void this.messageToSession(id, `[FORGE] ${card.id} terminó lo que pediste: ${reason}${result ? ` Resultado: ${result}` : ''}`, routineDraftWait()).catch(() => console.error(`done notice ${card.id} to ${id} failed`));
   }
   async addCardLink(id: string, title: unknown, url: unknown) {
     const card = this.card(id); if (!card) throw new Error('card not found');
@@ -1375,7 +1375,7 @@ export class BoardService {
     return this.card(id)!;
   }
   /**
-   * Iteration 13 (`forja card line --to <card> "<text>"`): one dated line on another card, saying who wrote it. It wakes
+   * Iteration 13 (`forge card line --to <card> "<text>"`): one dated line on another card, saying who wrote it. It wakes
    * nothing, starts nothing and moves nothing: the card only shows it (the last 20).
    */
   async addCardLine(target: unknown, text: unknown, by: string) {
@@ -1512,7 +1512,7 @@ export class BoardService {
         if (!current) throw new Error('agent did not start');
         const ready = await this.harnessFacts(this.card(id)!, true);
         if (!ready.harness.canSwitch) throw new Error(ready.harness.reason || 'screen blocked');
-        const prompt = `[FORJA_HARNESS_HANDOFF] The previous agent was ${oldKind}. Read ${handoff} fully as the conversation so far, then continue this same thread. Reply to this message with one line only when ready.`;
+        const prompt = `[FORGE_HARNESS_HANDOFF] The previous agent was ${oldKind}. Read ${handoff} fully as the conversation so far, then continue this same thread. Reply to this message with one line only when ready.`;
         await this.sendMessageToPane(id, prompt, 0);
         await this.refresh();
         const live = this.conversationSource(id);
@@ -1817,7 +1817,7 @@ export class BoardService {
   }
   // How a message reaches the card's session, or null when nothing can receive one (the card's `canMessage`: the web
   // offers no composer then): its running pane, the customer delivery hook, or a routine's own session, started with
-  // the message as its first task when it is not running (the same start as `forja routine run`).
+  // the message as its first task when it is not running (the same start as `forge routine run`).
   // A program or routine whose agent is gone and that can wake is woken first (iteration 12).
   private messageRoute(card: Card): 'pane' | 'hook' | 'wake' | 'routine' | null {
     if (card.kind === 'note') return null;
@@ -1933,7 +1933,7 @@ export class BoardService {
     const questions = card.questions.filter(item => !this.store.questions[item.id]?.closedAt).map(item => this.publicQuestion(this.store.questions[item.id]));
     return { ...card, questions, questionsOpen: questions.filter(item => !item.answerPending).length };
   }
-  /** The owner answered in another session's pane: that session passes his exact words on (`forja answer --relay`,
+  /** The owner answered in another session's pane: that session passes his exact words on (`forge answer --relay`,
    * docs/ref-api.md iteration 13). Accepted only when they are words he typed in that session in the last 12 h; then it
    * is his answer, delivered and recorded like one from the board, saying where he gave it. */
   async relayAnswer(relayer: string, questionId: unknown, notifyId: unknown, words: unknown) {
@@ -2026,7 +2026,7 @@ export class BoardService {
     if (q.externalId && !this.store.dismissed.includes(q.externalId)) this.store.dismissed.push(q.externalId);
     await this.store.save(); await this.refresh(); return { ok: true };
   }
-  /** `forja ask --close <id> --replaced-by <newer id>`: the newer open question of the same card carries it on (a daily
+  /** `forge ask --close <id> --replaced-by <newer id>`: the newer open question of the same card carries it on (a daily
    * page replaced by today's, an incomplete ask asked again complete); the board records the close as its own. */
   replacement(id: string, by: unknown) {
     if (by === undefined) return false;
@@ -2067,7 +2067,7 @@ export class BoardService {
     await this.store.save(); await this.refresh(); return { ok: true };
   }
   /**
-   * Iteration 13, NEW MACHINERY (log-only first): what `forja ask` carried of the decision format, one metadata line in
+   * Iteration 13, NEW MACHINERY (log-only first): what `forge ask` carried of the decision format, one metadata line in
    * `<state dir>/ask-format.jsonl` (never the question's text). `on` keeps an incomplete question off Para ti.
    */
   async recordAskFormat(id: string, format: AskFormat) {
@@ -2081,7 +2081,7 @@ export class BoardService {
     return mode === 'on' && format.missing.length > 0;
   }
   /**
-   * Iteration 13 (`forja questions`): every open question with the facts the daily routine judges staleness by. Facts only:
+   * Iteration 13 (`forge questions`): every open question with the facts the daily routine judges staleness by. Facts only:
    * the routine decides.
    */
   questionFacts() {
@@ -2132,7 +2132,7 @@ export class BoardService {
     const creator = routine ? `routine-${routine.id}` : note.createdBy ? this.cardForSession(this.resolveSession(note.createdBy)) : '';
     return this.state.cards.filter(card => card.kind === 'session' || card.kind === 'routine' && !!card.session).sort((a, b) => Number(b.id === creator) - Number(a.id === creator) || Number(crosses(b.touches, note.touches)) - Number(crosses(a.touches, note.touches)) || Date.parse(b.activityAt || b.updatedAt) - Date.parse(a.activityAt || a.updatedAt)).map(card => ({ cardId: card.id, title: (card.work || card.summary || card.title).split('\n')[0].slice(0, 120), session: card.session, activityAt: card.activityAt, creator: card.id === creator }));
   }
-  /** `from`: the session that gives it (`forja note start --to`); only the owner's own give from the board says [OWNER]. */
+  /** `from`: the session that gives it (`forge note start --to`); only the owner's own give from the board says [OWNER]. */
   async give(id: string, target: unknown, from?: string) {
     const note = this.card(id); if (note?.kind !== 'note') throw new Error('not a note');
     if (typeof target !== 'string' || !this.card(target) || !['session', 'routine'].includes(this.card(target)!.kind)) throw new Error('card not found');
@@ -2216,7 +2216,7 @@ export class BoardService {
       await appendFile(file, JSON.stringify({ at, card: card.id, reason, action }) + '\n', { mode: 0o600 });
       this.wakerHistory.push({ at, card: card.id });
       if (this.config.waker?.mode !== 'on') return;
-      const line = `[FORJA] Trabajo aprobado pendiente: ${card.pending!.map(item => item.title).join(', ')}. Síguelo hasta producción y ciérralo con forja card done.`;
+      const line = `[FORGE] Trabajo aprobado pendiente: ${card.pending!.map(item => item.title).join(', ')}. Síguelo hasta producción y ciérralo con forge card done.`;
       if (action === 'message' || action === 'messageSession') await this.messageToSession(card.id, line);
       else if (action === 'wake') {
         await this.wakeReady(card.id, 'waker');

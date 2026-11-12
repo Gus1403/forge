@@ -381,8 +381,8 @@ export async function transcriptActivity(config: Config, home: string, pid: numb
 }
 
 // The owner's own words in a conversation (docs/ref-api.md, iteration 13): what he typed in that session's prompts,
-// which is the proof `forja answer --relay` needs. A pasted block, a system reminder and a prompt that another session or
-// Forja delivered ([COORD] …, [CLIENTE] …, [OWNER] …, `prog-x: …`, a task notice, a slash command) are not his words.
+// which is the proof `forge answer --relay` needs. A pasted block, a system reminder and a prompt that another session or
+// Forge delivered ([COORD] …, [CLIENTE] …, [OWNER] …, `prog-x: …`, a task notice, a slash command) are not his words.
 const OWNER_LIMIT = 32 * 1024 * 1024;
 export function ownerText(text: string) {
   const own = text.replace(/<pasted_content\b[^>]*>[\s\S]*?<\/pasted_content\b[^>]*>/g, ' ').replace(/<pasted_content\b[\s\S]*$/, ' ')

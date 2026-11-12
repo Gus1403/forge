@@ -118,7 +118,7 @@ export class Automations {
       if (item.consecutiveFailures >= 3) { item.enabled = false; item.pausedReason = 'Tres ejecuciones fallidas seguidas'; item.nextRunAt = null; }
     }
   }
-  private prompt(item: Automation, n: number) { return `Automatización: ${item.name}\nEjecución ${n} · ${this.board.now().toISOString()}\nLee ${join(item.dir, 'instructions.md')} y ${join(item.dir, 'notes.md')}. Haz esta ejecución. Al terminar, usa forja automation done ${item.id} --status ok|needs|failed --summary "<una frase>" [--result <ruta o URL>].`; }
+  private prompt(item: Automation, n: number) { return `Automatización: ${item.name}\nEjecución ${n} · ${this.board.now().toISOString()}\nLee ${join(item.dir, 'instructions.md')} y ${join(item.dir, 'notes.md')}. Haz esta ejecución. Al terminar, usa forge automation done ${item.id} --status ok|needs|failed --summary "<una frase>" [--result <ruta o URL>].`; }
   private async rotate(item: Automation, n: number) {
     if (item.threadMode !== 'new') return;
     const previous = item.session;
