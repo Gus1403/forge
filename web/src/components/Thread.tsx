@@ -46,13 +46,17 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
   // new while the owner looks at it is seen too.
   const seenAtOpen = useRef<string | null | undefined>(undefined);
   if (seenAtOpen.current === undefined) seenAtOpen.current = c.seenAt ?? null;
-  useEffect(() => {
-    void api.seen(c.id).catch(() => undefined);
-  }, [c.id]);
+  // one /seen per open, and one more each time something new arrives while it is open (its dot comes back, or its turn
+  // moves on with the dot still there); opening a thread with a dot is one request, not two
   const dot = !!c.dot;
+  const posted = useRef<{ id: string; dot: boolean; since: string | null } | null>(null);
   useEffect(() => {
-    if (!dot || document.visibilityState !== 'visible') return;
-    void api.seen(c.id).catch(() => undefined);
+    const was = posted.current;
+    const since = c.since ?? null;
+    posted.current = { id: c.id, dot, since };
+    const opened = was?.id !== c.id;
+    const news = !opened && dot && (!was.dot || was.since !== since) && document.visibilityState === 'visible';
+    if (opened || news) void api.seen(c.id).catch(() => undefined);
   }, [c.id, dot, c.since]);
 
   const [tab, setTab] = useConvTab(c.id);
