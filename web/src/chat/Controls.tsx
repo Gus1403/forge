@@ -3,7 +3,8 @@
 // 5 h / 7 d · permission mode · working), its pickers, the background tasks with their live output, the "/" menu
 // and the card for a prompt the pane is showing. Every control types into the same pane through the server.
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowRightLeft, Bot, Check, ChevronDown, CircleAlert, Cpu, Eye, Layers, LoaderCircle, Radio, ShieldQuestion, Square, SquareTerminal, X } from 'lucide-react';
+import { Bot, Check, ChevronDown, CircleAlert, Cpu, Eye, Layers, LoaderCircle, Radio, Shield, ShieldQuestion, SquareTerminal, X } from 'lucide-react';
+import { Menu } from './Menu';
 import { api, ApiError } from '../api';
 import { cx, modelName } from '../format';
 import { m } from '../messages';
@@ -27,40 +28,6 @@ export const effortName = (effort: string | null | undefined) => (effort ? (t.ef
 const pctOf = (n: number | null | undefined) => (typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : null);
 const kTokens = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)} mil` : String(n));
 
-/** A small menu anchored above its button; closes on Esc and on a click outside. The arrow keys, Home and End move
- * between its items (the checked one has the focus when it opens), like a native menu. */
-function Popover({ label, onClose, children }: { label: string; onClose: () => void; children: React.ReactNode }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const down = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && onClose();
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && (e.preventDefault(), onClose());
-    document.addEventListener('pointerdown', down, true);
-    document.addEventListener('keydown', key, true);
-    return () => {
-      document.removeEventListener('pointerdown', down, true);
-      document.removeEventListener('keydown', key, true);
-    };
-  }, [onClose]);
-  const items = () => [...(ref.current?.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]:not(:disabled)') ?? [])];
-  useEffect(() => {
-    const list = items();
-    (list.find((b) => b.getAttribute('aria-checked') === 'true') ?? list[0])?.focus();
-  }, []);
-  const move = (e: React.KeyboardEvent) => {
-    const list = items();
-    if (!list.length || !['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(e.key)) return;
-    e.preventDefault();
-    const at = list.indexOf(document.activeElement as HTMLButtonElement);
-    const next = e.key === 'Home' ? 0 : e.key === 'End' ? list.length - 1 : e.key === 'ArrowDown' || e.key === 'ArrowRight' ? (at + 1) % list.length : (at - 1 + list.length) % list.length;
-    list[next].focus();
-  };
-  return (
-    <div ref={ref} className="cpop" role="menu" aria-label={label} onKeyDown={move}>
-      {children}
-    </div>
-  );
-}
-
 export interface StripProps {
   status: ConversationStatus | null;
   /** The card's own facts, used where the status does not say. */
@@ -72,9 +39,12 @@ export interface StripProps {
   onControl: (op: 'model' | 'effort' | 'permissionMode' | 'interrupt', value?: string) => void;
   /** The session works: model, effort and mode change only when it does not (the CLI opens them over the turn). */
   busy?: boolean;
-  /** The effort levels, the permission mode and changing the model in place are Claude Code's (a Codex conversation
-   * shows its model, checked, with none of them). */
+  /** The effort levels, the permission mode and changing the model in place are Claude Code's on the terminal
+   * transport (a Codex terminal shows its model, checked, with none of them). */
   claude?: boolean;
+  /** A protocol session (docs/ref-api.md "Protocol sessions"): model and effort change for either agent; there is no
+   * permission mode to change. */
+  protocol?: boolean;
   /** Increment 5: the agent this thread runs on now (the menu's first heading) and the ones it can switch to. */
   agentLabel?: string;
   harness?: Card['harness'];
@@ -93,15 +63,122 @@ export function nextModel(status: ConversationStatus | null, fallback: string | 
 /** Context shows only as a warning from this much used on. */
 export const CONTEXT_WARN = 80;
 
+/** The model pill: its name in bold and the effort beside it (hidden on a phone), one for every composer. */
+export function ModelPill({ name, effort, open, onClick, title, anchor }: { name: string; effort?: string | null; open: boolean; onClick: () => void; title?: string; anchor?: React.Ref<HTMLButtonElement> }) {
+  return (
+    <button ref={anchor} className="cchip pill" aria-haspopup="menu" aria-expanded={open} data-slot="model" onClick={onClick} title={title}>
+      <span className="v">{name}</span>
+      {effort && (
+        <>
+          {' '}
+          <span className="e lab">{effort}</span>
+        </>
+      )}
+      <ChevronDown size={14} aria-hidden="true" />
+    </button>
+  );
+}
+
+/** Esfuerzo: five stops on a track; the arrows or a drag move it, it applies on release (the pointer or the key). */
+export function EffortSlider({ value, onChange, disabled }: { value: string | null; onChange: (effort: string) => void; disabled?: boolean }) {
+  // an effort the status line does not report has no stop until he picks one
+  const at = value ? EFFORTS.indexOf(value as (typeof EFFORTS)[number]) : -1;
+  const [shown, setShown] = useState(at);
+  const track = useRef<HTMLDivElement>(null);
+  const held = useRef(false);
+  useEffect(() => {
+    if (!held.current) setShown(at);
+  }, [at]);
+  const fromX = (x: number) => {
+    const r = track.current!.getBoundingClientRect();
+    const inner = r.width - 30;
+    return Math.max(0, Math.min(EFFORTS.length - 1, Math.round(((x - r.left - 15) / inner) * (EFFORTS.length - 1))));
+  };
+  const commit = (i: number) => {
+    held.current = false;
+    if (i !== at && i >= 0) onChange(EFFORTS[i]);
+  };
+  const pct = (Math.max(0, shown) / (EFFORTS.length - 1)) * 100;
+  return (
+    <div className={cx('ceff', disabled && 'off')}>
+      <div className="ceft">
+        <span>{t.effortLabel}</span>
+        <b>{shown >= 0 ? effortName(EFFORTS[shown]) : ''}</b>
+      </div>
+      <div
+        ref={track}
+        className="ctrack"
+        role="slider"
+        tabIndex={disabled ? -1 : 0}
+        aria-label={t.effortLabel}
+        aria-valuemin={0}
+        aria-valuemax={EFFORTS.length - 1}
+        aria-valuenow={shown >= 0 ? shown : undefined}
+        aria-valuetext={shown >= 0 ? effortName(EFFORTS[shown]) : undefined}
+        aria-disabled={disabled || undefined}
+        data-effort={shown >= 0 ? EFFORTS[shown] : undefined}
+        onPointerDown={(e) => {
+          if (disabled) return;
+          e.currentTarget.setPointerCapture?.(e.pointerId);
+          held.current = true;
+          setShown(fromX(e.clientX));
+        }}
+        onPointerMove={(e) => held.current && setShown(fromX(e.clientX))}
+        onPointerUp={(e) => held.current && commit(fromX(e.clientX))}
+        onPointerCancel={() => {
+          held.current = false;
+          setShown(at);
+        }}
+        onKeyDown={(e) => {
+          if (disabled) return;
+          const next = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? shown + 1 : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? shown - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? EFFORTS.length - 1 : null;
+          if (next === null) return;
+          e.preventDefault();
+          e.stopPropagation();
+          held.current = true;
+          setShown(Math.max(0, Math.min(EFFORTS.length - 1, next)));
+        }}
+        onKeyUp={(e) => {
+          if (held.current && ['ArrowRight', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'Home', 'End'].includes(e.key)) commit(shown);
+        }}
+      >
+        {EFFORTS.map((x, i) => (
+          <i key={x} className={cx(i === shown && 'on')} />
+        ))}
+        {shown >= 0 && <span className="knob" style={{ left: `calc(15px + (100% - 30px) * ${pct / 100})` }} />}
+      </div>
+    </div>
+  );
+}
+
+/** The permission modes the CLI cycles through, in the owner's words; bypass only for a session that started in it,
+ * "accept edits" only while it is the one on (the owner does not choose it). */
+const PERMS = ['default', 'acceptEdits', 'auto', 'bypassPermissions', 'plan'] as const;
+const permShown = (x: string, mode: string | null) => (x === 'bypassPermissions' || x === 'acceptEdits' ? mode === x : true);
+
+/** A ring that fills with the context used (shown only from CONTEXT_WARN on). */
+function Ring({ pct }: { pct: number }) {
+  const r = 9;
+  const c = 2 * Math.PI * r;
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="12" cy="12" r={r} fill="none" stroke="currentColor" strokeWidth="2.4" opacity=".25" />
+      <circle cx="12" cy="12" r={r} fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeDasharray={`${(c * pct) / 100} ${c}`} transform="rotate(-90 12 12)" />
+    </svg>
+  );
+}
+
 /**
- * Forge: the composer bar's controls, from the terminal's status line: the model and effort picker and the permission
- * mode (each that the CLI lets change opens its picker), the context only as a warning, what waits in the queue and the
- * background tasks.
+ * Forge: the composer bar's controls, from the terminal's status line: the model pill (its menu: the agent's models, the
+ * effort slider and the switch to the other agent), the permissions shield, the context ring only from 80 %, what waits
+ * in the CLI's queue and the background tasks.
  */
-export function ComposerControls({ status, fallback, models, tasks, tasksOpen, onTasks, onControl, busy, claude = true, agentLabel, harness, onSwitch, menu: shown, onMenu }: StripProps) {
+export function ComposerControls({ status, fallback, models, tasks, tasksOpen, onTasks, onControl, busy, claude = true, protocol = false, agentLabel, harness, onSwitch, menu: shown, onMenu }: StripProps) {
   const [own, setOwn] = useState<'model' | 'mode' | null>(null);
   const menu = onMenu ? (shown ?? null) : own;
   const setMenu = onMenu ?? setOwn;
+  const modelWrap = useRef<HTMLSpanElement>(null);
+  const modeWrap = useRef<HTMLSpanElement>(null);
   // the model the next turn uses (the status line's); the last response's own model is only a hint when it differs
   const model = nextModel(status, fallback.model);
   const actual = status?.model?.actual;
@@ -115,121 +192,102 @@ export function ComposerControls({ status, fallback, models, tasks, tasksOpen, o
   const choices = [...models];
   if (model && !choices.some((id) => same(id, model))) choices.push(model);
   const lastUsed = actual && model && !same(actual, model) ? t.modelLastUsed(modelName(actual)) : null;
+  // what this thread can change in place: Claude on the terminal (model, effort, mode), either agent on the protocol
+  // (model and effort); a Codex terminal changes its model in its own Terminal
+  const changes = claude || protocol;
+  const effortOk = changes;
+  const modes = claude && !protocol && (mode || status);
   return (
     <span className="csl" role="group" aria-label={t.stripLabel}>
-        {(!busy || menu === 'model') && (
-        <span className="cchip-w">
-          <button className="cchip" aria-haspopup="menu" aria-expanded={menu === 'model'} data-slot="model" onClick={() => setMenu(menu === 'model' ? null : 'model')} title={lastUsed ? `${t.changeModel}. ${lastUsed}` : t.changeModel}>
-            <span className="v">{modelName(model) || t.unknown}</span>
-            {claude && status?.effort && <span className="e">· {effortName(status.effort)}</span>}
-            <ChevronDown size={13} aria-hidden="true" />
-          </button>
-          {menu === 'model' && (
-            <Popover label={t.changeModel} onClose={close}>
-              <div className="cph2">{agentLabel || t.model}</div>
-              {lastUsed && <div className="cpnote">{lastUsed}</div>}
-              {/* Claude changes its model in place; another agent's model is shown, its own choice is in its terminal */}
-              {choices.map((id) => (
-                <button key={id} role="menuitemradio" aria-checked={same(id, model)} disabled={!claude && !same(id, model)} title={!claude && !same(id, model) ? m.forge.harness.modelInTerminal : undefined} onClick={() => (close(), claude && !same(id, model) && onControl('model', id))}>
+      <span className="cchip-w" ref={modelWrap}>
+        <ModelPill name={modelName(model) || t.unknown} effort={effortOk ? effortName(status?.effort ?? null) : null} open={menu === 'model'} onClick={() => setMenu(menu === 'model' ? null : 'model')} title={lastUsed ? `${t.changeModel}. ${lastUsed}` : t.changeModel} />
+        {menu === 'model' && (
+          <Menu label={t.changeModel} onClose={close} anchor={modelWrap} className="cmodel">
+            <div className="cph2">{agentLabel || t.model}</div>
+            {lastUsed && <div className="cpnote">{lastUsed}</div>}
+            {busy && changes && <div className="cpnote" data-note="busy">{t.controlWhenIdle}</div>}
+            {/* Claude changes its model in place; another agent's model is shown, its own choice is in its terminal */}
+            {choices.map((id) => {
+              const locked = (!changes && !same(id, model)) || (busy && !same(id, model));
+              return (
+                <button key={id} role="menuitemradio" aria-checked={same(id, model)} disabled={locked} title={!changes && !same(id, model) ? m.forge.harness.modelInTerminal : undefined} onClick={() => (close(), changes && !same(id, model) && onControl('model', id))}>
                   <span>{modelName(id)}</span>
-                  {same(id, model) && <Check size={14} aria-hidden="true" />}
+                  {same(id, model) && <Check size={16} className="ck" aria-hidden="true" />}
                 </button>
-              ))}
-              {claude && (
-                <>
-                  <div className="cph2">{t.effortLabel}</div>
-                  <div className="ceff">
-                    {EFFORTS.map((e) => (
-                      <button key={e} role="menuitemradio" aria-checked={status?.effort === e} className={cx(status?.effort === e && 'on')} onClick={() => (close(), onControl('effort', e))}>
-                        {effortName(e)}
+              );
+            })}
+            {effortOk && <EffortSlider value={status?.effort ?? null} disabled={busy} onChange={(e) => onControl('effort', e)} />}
+            {/* Increment 5: the same thread on the other agent; asks once, then keeps the whole conversation */}
+            {onSwitch &&
+              harness?.targets.map((tg) => (
+                <Fragment key={tg.agent}>
+                  <div className="csep" role="separator" />
+                  <div className="cph2">{m.forge.harness.switchThread(tg.label)}</div>
+                  {!harness.canSwitch && <div className="cpnote" data-reason={harness.reason ?? ''}>{switchReason(harness.reason)}</div>}
+                  <div className="csw" role="group" aria-label={m.forge.harness.switchThread(tg.label)}>
+                    {tg.models.map((id, i) => (
+                      <button key={id} role="menuitem" data-switch={`${tg.agent}:${id}`} disabled={!harness.canSwitch} onClick={() => (close(), onSwitch({ agent: tg.agent, label: tg.label, model: id }))}>
+                        <span>{modelName(id)}</span>
+                        {i === 0 && <small>{m.forge.harness.sameThread}</small>}
                       </button>
                     ))}
                   </div>
-                </>
-              )}
-              {/* Increment 5: the same thread on the other agent; asks once, then keeps the whole conversation */}
-              {onSwitch &&
-                harness?.targets.map((tg) => (
-                  <Fragment key={tg.agent}>
-                    <div className="csep" role="separator" />
-                    <div className="cph2">{m.forge.harness.switchTo(tg.label)}</div>
-                    {!harness.canSwitch && <div className="cpnote" data-reason={harness.reason ?? ''}>{switchReason(harness.reason)}</div>}
-                    <div className="csw" role="group" aria-label={m.forge.harness.switchTo(tg.label)}>
-                      {tg.models.map((id) => (
-                        <button key={id} role="menuitem" data-switch={`${tg.agent}:${id}`} disabled={!harness.canSwitch} onClick={() => (close(), onSwitch({ agent: tg.agent, label: tg.label, model: id }))}>
-                          <span>{modelName(id)}</span>
-                          <ArrowRightLeft size={14} aria-hidden="true" />
-                        </button>
-                      ))}
-                    </div>
-                  </Fragment>
-                ))}
-            </Popover>
+                </Fragment>
+              ))}
+          </Menu>
+        )}
+      </span>
+      {modes && (
+        <span className="cchip-w" ref={modeWrap}>
+          <button className={cx('cchip pill', mode === 'plan' && 'plan', mode === 'bypassPermissions' && 'warn')} aria-haspopup="menu" aria-expanded={menu === 'mode'} data-slot="permission-mode" onClick={() => setMenu(menu === 'mode' ? null : 'mode')} title={t.changeMode}>
+            <Shield size={17} aria-hidden="true" />
+            <span className="v lab">{modeName(mode) || t.modeUnknown}</span>
+          </button>
+          {menu === 'mode' && (
+            <Menu label={t.changeMode} onClose={close} anchor={modeWrap} className="cperm">
+              <div className="cph2">{t.modeLabel}</div>
+              {busy && <div className="cpnote" data-note="busy">{t.controlWhenIdle}</div>}
+              {PERMS.filter((x) => permShown(x, mode)).map((x) => (
+                <button key={x} role="menuitemradio" className="two" aria-checked={mode === x} data-mode={x} disabled={busy && mode !== x} onClick={() => (close(), mode !== x && onControl('permissionMode', x))}>
+                  <span className="tl">
+                    <b className={cx(x === 'bypassPermissions' && 'warn')}>{modeName(x)}</b>
+                    <small>{t.modeHints[x]}</small>
+                  </span>
+                  {mode === x && <Check size={16} className="ck" aria-hidden="true" />}
+                </button>
+              ))}
+            </Menu>
           )}
         </span>
-        )}
-        {ctx !== null && ctx >= CONTEXT_WARN && (
-          <span className="cchip static hi" data-slot="context" title={status?.context?.usedTokens && status.context.sizeTokens ? t.contextTokens(kTokens(status.context.usedTokens), kTokens(status.context.sizeTokens)) : m.contextUsed(ctx)}>
-            <CircleAlert size={13} aria-hidden="true" />
-            {m.forge.contextWarn(ctx)}
-          </span>
-        )}
-        {!busy && claude && (mode || status) && (
-          <span className="cchip-w">
-            <button className={cx('cchip', mode === 'plan' && 'plan', mode === 'bypassPermissions' && 'warn')} aria-haspopup="menu" aria-expanded={menu === 'mode'} data-slot="permission-mode" onClick={() => setMenu(menu === 'mode' ? null : 'mode')} title={t.changeMode}>
-              <span className="v">{modeName(mode) || t.modeUnknown}</span>
-              <ChevronDown size={13} aria-hidden="true" />
-            </button>
-            {menu === 'mode' && (
-              <Popover label={t.changeMode} onClose={close}>
-                <div className="cph2">{t.modeLabel}</div>
-                {MODES.map((x) => {
-                  // the CLI lets a session reach bypass only when it started with it
-                  const locked = x === 'bypassPermissions' && mode !== x;
-                  return (
-                    <button key={x} role="menuitemradio" aria-checked={mode === x} disabled={locked} title={locked ? t.bypassLocked : undefined} onClick={() => (close(), onControl('permissionMode', x))}>
-                      <span>{modeName(x)}</span>
-                      {mode === x && <Check size={14} aria-hidden="true" />}
-                    </button>
-                  );
-                })}
-              </Popover>
-            )}
-          </span>
-        )}
-        {queued > 0 && (
-          <span className="cchip static q" data-slot="queued">
-            {t.queued(queued)}
-          </span>
-        )}
-        {!!tasks?.length && (
-          <button className={cx('cchip', running > 0 && 'run')} aria-expanded={tasksOpen} data-slot="tasks" onClick={onTasks}>
-            {running > 0 ? <LoaderCircle size={13} className="spin" aria-hidden="true" /> : <Layers size={13} aria-hidden="true" />}
-            <span className="v">{running > 0 ? t.tasksRunning(running) : t.tasksAll(tasks.length)}</span>
-          </button>
-        )}
+      )}
+      {ctx !== null && ctx >= CONTEXT_WARN && (
+        <span className="cchip pill static hi" data-slot="context" title={status?.context?.usedTokens && status.context.sizeTokens ? t.contextTokens(kTokens(status.context.usedTokens), kTokens(status.context.sizeTokens)) : m.contextUsed(ctx)}>
+          <Ring pct={ctx} />
+          {ctx}%
+        </span>
+      )}
+      {queued > 0 && (
+        <span className="cchip pill static q" data-slot="queued">
+          {t.queued(queued)}
+        </span>
+      )}
+      {!!tasks?.length && (
+        <button className={cx('cchip pill', running > 0 && 'run')} aria-expanded={tasksOpen} data-slot="tasks" onClick={onTasks} title={running > 0 ? t.tasksRunning(running) : t.tasksAll(tasks.length)}>
+          {running > 0 ? <LoaderCircle size={14} className="spin" aria-hidden="true" /> : <Layers size={14} aria-hidden="true" />}
+          <span className="v">{running > 0 ? <TaskCount n={running} text={t.tasksRunning(running)} /> : <TaskCount n={tasks.length} text={t.tasksAll(tasks.length)} />}</span>
+        </button>
+      )}
     </span>
   );
 }
-
-/** "Cogitating… 41 s · 1.2 mil tokens" and Detener (Esc), in the composer's footer while the session works. */
-export function WorkingLine({ status, elapsed, onStop }: { status: ConversationStatus | null; elapsed: number | null; onStop: () => void }) {
-  // the CLI's own verb ("Cogitating…") already ends in an ellipsis
-  const verb = status?.working?.verb?.replace(/[.…]+$/, '');
-  const tokens = status?.working?.tokens;
+/** "4 en segundo plano": the number always, the words hidden on a phone. */
+function TaskCount({ n, text }: { n: number; text: string }) {
+  const rest = text.startsWith(String(n)) ? text.slice(String(n).length) : ` ${text}`;
   return (
-    <span className="csr">
-      <span className="cwork" role="status">
-        <LoaderCircle size={13} className="spin" aria-hidden="true" />
-        {verb ? `${verb}…` : t.workingShort}
-        {elapsed != null && elapsed >= 1000 && <span className="n"> {fmtElapsed(elapsed)}</span>}
-        {!!tokens && <span className="n"> · {t.tokens(kTokens(tokens))}</span>}
-      </span>
-      <button className="cstop" onClick={onStop} title={t.interrupt} aria-label={t.interrupt}>
-        <Square size={10} fill="currentColor" aria-hidden="true" />
-        <span>{t.stop}</span>
-      </button>
-    </span>
+    <>
+      {n}
+      <span className="lab">{rest}</span>
+    </>
   );
 }
 

@@ -289,8 +289,14 @@ export const api = {
   },
   /** An outside question with no card (it has no session to write to). */
   dismissMany: (ids: string[]) => request<unknown>('POST', '/api/inbox/dismiss', { ids }),
-  createSession: (body: { name: string; task: string; agent: string; model: string; account: string; board: string; fromNote?: string }) =>
+  /** `transport: "protocol"` (docs/ref-api.md "Protocol sessions"): only when the owner turned on Texto en vivo. */
+  createSession: (body: { name: string; task: string; agent: string; model: string; account: string; board: string; fromNote?: string; transport?: 'protocol' }) =>
     request<Card>('POST', '/api/sessions', body),
+  /** Dictation (docs/ref-api.md): the recording as raw bytes; the thread's name is the vocabulary hint. */
+  dictate: (audio: Blob, seconds: number, prompt: string) =>
+    request<{ text: string; seconds: number | null; language: string | null }>('POST', `/api/dictation${prompt ? `?prompt=${encodeURIComponent(prompt.slice(0, 400))}` : ''}`, undefined, { blob: audio, headers: { 'X-Audio-Seconds': String(Math.max(0, Math.round(seconds * 10) / 10)) } }),
+  /** A protocol session's own send (docs/ref-api.md "Protocol sessions"): the worker queues it while a turn runs. */
+  protocolSend: (id: string, text: string) => request<unknown>('POST', `${card(id)}/send`, { text }),
   pushKey: () => request<{ publicKey: string }>('GET', '/api/push/key'),
   pushSubscribe: (subscription: PushSubscriptionJSON) => request<void>('POST', '/api/push/subscribe', subscription),
   pushUnsubscribe: (endpoint: string) => request<void>('POST', '/api/push/unsubscribe', { endpoint }),
@@ -374,6 +380,8 @@ export interface ConversationHandlers {
   status?: (status: ConversationStatus) => void;
   tasks?: (tasks: TasksPayload) => void;
   task?: (chunk: TaskChunk) => void;
+  /** Protocol sessions: `conversation-delta` (partial text of one event, docs/ref-api.md "Protocol sessions"). */
+  delta?: (delta: { eventId: string; seq: number; k: string; append: string }) => void;
   alive: () => void;
 }
 
@@ -396,5 +404,6 @@ export async function conversationEvents(cardId: string, signal: AbortSignal, on
     else if (event === 'conversation-status') on.status?.(value as ConversationStatus);
     else if (event === 'conversation-tasks') on.tasks?.(value as TasksPayload);
     else if (event === 'conversation-task') on.task?.(value as TaskChunk);
+    else if (event === 'conversation-delta') on.delta?.(value as { eventId: string; seq: number; k: string; append: string });
   }, on.alive);
 }

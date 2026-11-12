@@ -58,6 +58,8 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
   const [tab, setTab] = useConvTab(c.id);
   const conv = !!c.conversation;
   const live = !!c.session;
+  // a protocol session (docs/ref-api.md "Protocol sessions") has no terminal to type into: its read-only log instead
+  const protocol = c.transport === 'protocol';
   const view = hasSessionView(c);
   const termShown = live && (!conv || tab === 'term');
   const claimRef = useRef<(() => void) | null>(null);
@@ -170,8 +172,8 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
             <button role="tab" aria-selected={tab === 'chat'} className={cx(tab === 'chat' && 'on')} onClick={() => setTab('chat')}>
               {m.chat.tabChat}
             </button>
-            <button role="tab" aria-selected={tab === 'term'} className={cx(tab === 'term' && 'on')} onClick={() => setTab('term')}>
-              {m.chat.tabTerminal}
+            <button role="tab" aria-selected={tab === 'term'} className={cx(tab === 'term' && 'on')} onClick={() => setTab('term')} data-tab={protocol ? 'log' : 'terminal'}>
+              {protocol ? m.chat.tabLog : m.chat.tabTerminal}
             </button>
           </div>
         )}
@@ -190,7 +192,7 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
               toast={toast}
               upsert={upsert}
               bottom={
-                conv ? (
+                conv && (c.limit || pinned) ? (
                   <>
                     {wall}
                     {pinned}
@@ -201,7 +203,7 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
               answerWith={conv ? answerWith : undefined}
               placeholder={conv ? placeholder : undefined}
             />
-            {phone && termShown && (
+            {phone && termShown && !protocol && (
               <div className="dock">
                 <div className="keys" role="group" aria-label={m.terminalKeys}>
                   {m.keys.map(([label, key, kname]) => (

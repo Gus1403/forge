@@ -95,6 +95,8 @@ interface Start {
   taken: Set<string>;
   upsert: (c: Card) => void;
   toast: (text: string) => void;
+  /** Texto en vivo (beta): a protocol session (docs/ref-api.md "Protocol sessions"). */
+  transport?: 'protocol';
 }
 
 /** A synthetic card the list and the thread show while the server opens the real one. */
@@ -121,12 +123,12 @@ export async function startSession(s: Start): Promise<void> {
   let card: Card;
   try {
     try {
-      card = await api.createSession({ name: id, task: s.text, agent: s.agent, model: s.model, account: s.account, board: s.board.id });
+      card = await api.createSession({ name: id, task: s.text, agent: s.agent, model: s.model, account: s.account, board: s.board.id, ...(s.transport ? { transport: s.transport } : {}) });
     } catch (err) {
       // the name was taken meanwhile: the next free one, once
       if (!(err instanceof ApiError && err.status === 409)) throw err;
       const again = `${id}-${Math.floor(Math.random() * 90 + 10)}`;
-      card = await api.createSession({ name: again, task: s.text, agent: s.agent, model: s.model, account: s.account, board: s.board.id });
+      card = await api.createSession({ name: again, task: s.text, agent: s.agent, model: s.model, account: s.account, board: s.board.id, ...(s.transport ? { transport: s.transport } : {}) });
       firstBubbles.set(again, s.text);
       firstBubbles.delete(id);
     }

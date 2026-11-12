@@ -4,14 +4,15 @@
 // at once as its thread (newSession.ts). Esc with nothing written goes back.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, Folder } from 'lucide-react';
-import { api, ApiError } from '../api';
-import { cx, modelName, proposeName } from '../format';
+import { cx, modelName } from '../format';
 import { m } from '../messages';
-import { go, href } from '../store';
-import { GiveControl } from './TeToca';
-import { Composer, draft, type Attachment } from '../chat/ChatView';
+import { go, href, stored } from '../store';
+import { Menu } from '../chat/Menu';
+import { ModelPill } from '../chat/Controls';
+import { useSaveNote } from './saveNote';
+import { Composer, draft, type Attachment } from '../chat/Composer';
 import { Logo } from './Glyph';
-import { clearRefused, lastFolder, newChoice, readableName, refusedStart, setNewChoice, startSession, useStarting } from './newSession';
+import { clearRefused, lastFolder, newChoice, refusedStart, setNewChoice, startSession, useStarting } from './newSession';
 import type { Board, Card, Options } from '../types';
 
 interface Props {
@@ -27,7 +28,7 @@ interface Props {
 }
 
 const DRAFT = '__new__';
-const NOTE_TITLE_MAX = 120;
+const LIVE_KEY = 'forja.newSession.liveText';
 
 export function NewSession({ options, reloadOptions, boards, board: wanted, cards, touch, toast, upsert }: Props) {
   useStarting();
@@ -59,6 +60,10 @@ export function NewSession({ options, reloadOptions, boards, board: wanted, card
   const ac = account === 'auto' || ag?.accounts.some((a) => a.id === account) ? account : 'auto';
   const target = choices.find((b) => b.id === board) ?? choices[0];
   const folderName = (b: Board) => (b.customers ? m.forge.customersFolder : b.name);
+  // Texto en vivo (beta): offered when the server creates protocol sessions for this agent; remembered in this browser
+  const liveOffered = !!options?.transports?.includes('protocol') && (ag?.id === 'claude' || ag?.id === 'codex');
+  const [live, setLiveState] = useState(() => stored.get(LIVE_KEY) === '1');
+  const setLive = (on: boolean) => (setLiveState(on), stored.set(LIVE_KEY, on ? '1' : null));
 
   // Esc with nothing written goes back where he was
   const box = useRef<HTMLDivElement>(null);
@@ -81,63 +86,21 @@ export function NewSession({ options, reloadOptions, boards, board: wanted, card
     const picked = files.map((f) => f.file);
     for (const f of files) if (f.url) URL.revokeObjectURL(f.url);
     setFiles([]);
-    void startSession({ text: text.trim(), files: picked, agent: ag.id, model: mo, account: ac, board: target, taken: new Set(cards.map((c) => c.id)), upsert, toast });
+    void startSession({ text: text.trim(), files: picked, agent: ag.id, model: mo, account: ac, board: target, taken: new Set(cards.map((c) => c.id)), upsert, toast, ...(liveOffered && live ? { transport: 'protocol' as const } : {}) });
     return true;
   };
 
-  // Guardar como nota: today's note (it asks at once who does it)
-  const [written, setWritten] = useState<Card | null>(null);
-  const unstarted = useRef<string | null>(null);
-  const dropNote = async () => {
-    const id = unstarted.current;
-    if (id) await api.deleteNote(id);
-    unstarted.current = null;
-    setWritten(null);
-  };
-  useEffect(
-    () => () => {
-      if (unstarted.current) void api.deleteNote(unstarted.current).catch(() => undefined);
+  // Guardar como nota: today's note (it asks at once who does it); taken, what he wrote leaves the empty conversation
+  const note = useSaveNote({
+    start: () => (ag && target ? { agent: ag.id, model: mo, account: ac, board: target } : null),
+    cards,
+    toast,
+    upsert,
+    onTaken: () => {
+      draft.set(DRAFT, '');
+      setKeyN((n) => n + 1);
     },
-    [],
-  );
-  const saveNote = async (text: string) => {
-    const [first, ...rest] = text.trim().split('\n');
-    if (!first) return toast(s.noteEmpty);
-    const short = first.length <= NOTE_TITLE_MAX;
-    try {
-      const note = await api.createNote({ title: short ? first : `${first.slice(0, NOTE_TITLE_MAX - 1)}…`, work: short ? rest.join('\n').trim() : text.trim(), board: target?.id });
-      unstarted.current = note.id;
-      setWritten(note);
-    } catch (err) {
-      if (!(err instanceof ApiError && err.status === 401)) toast(m.noteFailed);
-    }
-  };
-  // the note is taken (given, or started in a new session): what he wrote leaves the empty conversation
-  const taken = () => {
-    unstarted.current = null;
-    draft.set(DRAFT, '');
-    setKeyN((n) => n + 1);
-  };
-  const startFromNote = async (note: Card) => {
-    if (!ag || !target) return;
-    const prefix = target.customers ? 'customer-' : 'prog-';
-    const ids = new Set(cards.map((c) => c.id));
-    const base = proposeName(note.title, prefix) || `${prefix}nota`;
-    let name = base;
-    for (let n = 2; ids.has(name); n++) name = `${base}-${n}`;
-    try {
-      const card = await api.createSession({ name, task: '', agent: ag.id, model: mo, account: ac, board: target.id, fromNote: note.id });
-      taken();
-      upsert(card);
-      // like any new session: its readable name is the note's first words (and its address follows)
-      const named = await api.patchCard(card.id, { name: readableName(note.title) || m.forge.start.fallbackName }).catch(() => null);
-      if (named) upsert(named);
-      go(href.card(card.id));
-    } catch (err) {
-      await dropNote().catch(() => undefined);
-      if (!(err instanceof ApiError && err.status === 401)) toast(m.createFailed);
-    }
-  };
+  });
 
   const heading = target ? (
     <h1 className="nsq">
@@ -167,18 +130,19 @@ export function NewSession({ options, reloadOptions, boards, board: wanted, card
         disabled={!ag}
         blocked={null}
         onTerminal={() => undefined}
-        queue={false}
+        working={false}
         controls={
           ag && target ? (
             <span className="csl">
               <FolderChip boards={choices} value={target.id} name={folderName} onPick={setBoard} />
-              <ModelChip options={options!} agent={ag.id} model={mo} account={ac} onPick={(a, mm) => { setAgent(a); setModel(mm); setAccount('auto'); }} onAccount={setAccount} />
+              <ModelChip options={options!} agent={ag.id} model={mo} account={ac} live={liveOffered ? live : null} onLive={setLive} onPick={(a, mm) => { setAgent(a); setModel(mm); setAccount('auto'); }} onAccount={setAccount} />
             </span>
           ) : undefined
         }
         above={refused ? <p className="nserr" role="alert">{refused.error}</p> : undefined}
         placeholder={s.placeholder}
         slashes={false}
+        attach={!(liveOffered && live)}
         onSend={send}
         onPicker={() => undefined}
         restore={restore}
@@ -186,41 +150,9 @@ export function NewSession({ options, reloadOptions, boards, board: wanted, card
         touch={touch}
         uploading={null}
         onCancelUpload={() => undefined}
-        plus={[{ label: s.saveNote, act: 'note', run: (text) => void saveNote(text) }]}
+        plus={[{ label: s.saveNote, act: 'note', run: (text) => void note.save(text) }]}
       />
-      {written && (
-        <GiveDialog
-          note={written}
-          toast={toast}
-          onDone={(cardId) => {
-            taken();
-            go(href.card(cardId));
-          }}
-          onNewSession={() => startFromNote(written)}
-          onCancel={dropNote}
-        />
-      )}
-    </div>
-  );
-}
-
-/** A small menu above a chip in the composer's bar (closes on Esc and a click outside). */
-function Pop({ label, onClose, children }: { label: string; onClose: () => void; children: React.ReactNode }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const down = (e: PointerEvent) => !ref.current?.parentElement?.contains(e.target as Node) && onClose();
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && (e.preventDefault(), e.stopPropagation(), onClose());
-    document.addEventListener('pointerdown', down, true);
-    document.addEventListener('keydown', key, true);
-    (ref.current?.querySelector<HTMLElement>('[aria-checked="true"]') ?? ref.current?.querySelector<HTMLElement>('button'))?.focus();
-    return () => {
-      document.removeEventListener('pointerdown', down, true);
-      document.removeEventListener('keydown', key, true);
-    };
-  }, [onClose]);
-  return (
-    <div ref={ref} className="cpop" role="menu" aria-label={label}>
-      {children}
+      {note.dialog}
     </div>
   );
 }
@@ -228,50 +160,50 @@ function Pop({ label, onClose, children }: { label: string; onClose: () => void;
 /** The folder the session goes to; in the heading it is the changeable word ("¿Qué hacemos en Programas?"). */
 function FolderChip({ boards, value, name, onPick, inline }: { boards: Board[]; value: string; name: (b: Board) => string; onPick: (id: string) => void; inline?: boolean }) {
   const [open, setOpen] = useState(false);
+  const wrap = useRef<HTMLSpanElement>(null);
   const cur = boards.find((b) => b.id === value);
   return (
-    <span className={cx('cchip-w', inline && 'nsin')}>
-      <button className={cx(inline ? 'nsfold' : 'cchip')} data-slot={inline ? 'folder-word' : 'folder'} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        {!inline && <Folder size={13} aria-hidden="true" />}
-        <span className="v">{cur ? name(cur) : ''}</span>
-        <ChevronDown size={inline ? 16 : 13} aria-hidden="true" />
+    <span className={cx('cchip-w', inline && 'nsin')} ref={wrap}>
+      <button className={cx(inline ? 'nsfold' : 'cchip pill')} data-slot={inline ? 'folder-word' : 'folder'} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        {!inline && <Folder size={15} aria-hidden="true" />}
+        <span className={cx('v', !inline && 'lab')}>{cur ? name(cur) : ''}</span>
+        <ChevronDown size={inline ? 16 : 14} aria-hidden="true" />
       </button>
       {open && (
-        <Pop label={m.forge.start.folder} onClose={() => setOpen(false)}>
+        <Menu label={m.forge.start.folder} onClose={() => setOpen(false)} anchor={wrap}>
           <div className="cph2">{m.forge.start.folder}</div>
           {boards.map((b) => (
             <button key={b.id} role="menuitemradio" aria-checked={b.id === value} onClick={() => (setOpen(false), onPick(b.id))}>
               <span>{name(b)}</span>
-              {b.id === value && <Check size={14} aria-hidden="true" />}
+              {b.id === value && <Check size={16} className="ck" aria-hidden="true" />}
             </button>
           ))}
-        </Pop>
+        </Menu>
       )}
     </span>
   );
 }
 
-/** The agent and model, the same choices a thread's menu offers; the account at its foot ("Cuenta: automática ▸"). */
-function ModelChip({ options, agent, model, account, onPick, onAccount }: { options: Options; agent: string; model: string; account: string; onPick: (agent: string, model: string) => void; onAccount: (account: string) => void }) {
+/** The agent and model, the same pill and menu a thread has; the account at its foot ("Cuenta: automática ▸") and, when
+ * the server offers it, Texto en vivo (beta): the session is created on the protocol transport. */
+function ModelChip({ options, agent, model, account, live, onLive, onPick, onAccount }: { options: Options; agent: string; model: string; account: string; live: boolean | null; onLive: (on: boolean) => void; onPick: (agent: string, model: string) => void; onAccount: (account: string) => void }) {
   const [open, setOpen] = useState(false);
   const [accounts, setAccounts] = useState(false);
+  const wrap = useRef<HTMLSpanElement>(null);
   const ag = options.agents.find((a) => a.id === agent);
   const accountLabel = account === 'auto' ? m.forge.start.accountAuto : (ag?.accounts.find((a) => a.id === account)?.label ?? account);
   return (
-    <span className="cchip-w">
-      <button className="cchip" data-slot="model" aria-haspopup="menu" aria-expanded={open} onClick={() => (setOpen((o) => !o), setAccounts(false))}>
-        <span className="v">{modelName(model)}</span>
-        <ChevronDown size={13} aria-hidden="true" />
-      </button>
+    <span className="cchip-w" ref={wrap}>
+      <ModelPill name={modelName(model)} open={open} onClick={() => (setOpen((o) => !o), setAccounts(false))} />
       {open && (
-        <Pop label={m.chat.changeModel} onClose={() => setOpen(false)}>
+        <Menu label={m.chat.changeModel} onClose={() => setOpen(false)} anchor={wrap} className="cmodel">
           {options.agents.map((a) => (
             <div key={a.id} className="csw" role="group" aria-label={a.label}>
               <div className="cph2">{a.label}</div>
               {a.models.map((x) => (
                 <button key={x} role="menuitemradio" aria-checked={a.id === agent && x === model} data-model={`${a.id}:${x}`} onClick={() => (setOpen(false), onPick(a.id, x))}>
                   <span>{modelName(x)}</span>
-                  {a.id === agent && x === model && <Check size={14} aria-hidden="true" />}
+                  {a.id === agent && x === model && <Check size={16} className="ck" aria-hidden="true" />}
                 </button>
               ))}
             </div>
@@ -286,49 +218,22 @@ function ModelChip({ options, agent, model, account, onPick, onAccount }: { opti
               {[{ id: 'auto', label: m.forge.start.accountAuto }, ...ag.accounts].map((a) => (
                 <button key={a.id} role="menuitemradio" aria-checked={a.id === account} onClick={() => (setOpen(false), onAccount(a.id))}>
                   <span>{a.label}</span>
-                  {a.id === account && <Check size={14} aria-hidden="true" />}
+                  {a.id === account && <Check size={16} className="ck" aria-hidden="true" />}
                 </button>
               ))}
             </div>
           )}
-        </Pop>
+          {live !== null && (
+            <button role="menuitemcheckbox" className="two clive" aria-checked={live} data-act="live-text" onClick={() => onLive(!live)}>
+              <span className="tl">
+                <b>{m.chat.liveText}</b>
+                <small>{m.chat.liveTextHint}</small>
+              </span>
+              <span className={cx('tog', live && 'on')} aria-hidden="true" />
+            </button>
+          )}
+        </Menu>
       )}
     </span>
-  );
-}
-
-/** The give dialog over the empty conversation: who does the note just saved. Escape and a tap outside are Cancelar. */
-function GiveDialog({ note, toast, onDone, onNewSession, onCancel }: { note: Card; toast: (t: string) => void; onDone: (cardId: string) => void; onNewSession: () => Promise<unknown>; onCancel: () => Promise<unknown> }) {
-  const box = useRef<HTMLDivElement>(null);
-  const cancel = useRef(onCancel);
-  cancel.current = onCancel;
-  const quit = () => void cancel.current().catch(() => toast(m.actionFailed));
-  useEffect(() => {
-    box.current?.querySelector<HTMLButtonElement>('.give button:not(:disabled)')?.focus();
-    const key = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      // nothing else takes this Escape (the page's own goes back to the list)
-      e.preventDefault();
-      // an open session list closes first (its own Escape)
-      if (box.current?.querySelector('.give .menu')) return;
-      e.stopPropagation();
-      quit();
-    };
-    window.addEventListener('keydown', key, true);
-    return () => window.removeEventListener('keydown', key, true);
-  }, []);
-  return (
-    <div
-      className="cdlgbg"
-      onPointerDown={(e) => {
-        if (e.target === e.currentTarget) quit();
-      }}
-    >
-      <div ref={box} className="cdlg givedlg" role="dialog" aria-modal="true" aria-labelledby="gdlg-t" aria-describedby="gdlg-b">
-        <h2 id="gdlg-t">{m.giveTitle}</h2>
-        <p id="gdlg-b">{note.title}</p>
-        <GiveControl note={note} toast={toast} onDone={onDone} onNewSession={onNewSession} onCancel={onCancel} />
-      </div>
-    </div>
   );
 }

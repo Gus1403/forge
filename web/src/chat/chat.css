@@ -2,21 +2,21 @@
 :root {
   --c-add: #e6ffec; --c-add-s: #abf2bc; --c-add-tx: #1a7f37;
   --c-del: #ffebe9; --c-del-s: #ffcecb; --c-del-tx: #cf222e;
-  --c-code: #f6f8fa; --c-bubble: #f1f3f6;
+  --c-code: #f6f8fa;
   --hk: #cf222e; --hs: #0a3069; --hn: #0550ae; --hc: #6e7781; --ht: #8250df; --hb: #953800; --hv: #116329;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --c-add: rgba(46, 160, 67, .16); --c-add-s: rgba(46, 160, 67, .26); --c-add-tx: #3fb950;
     --c-del: rgba(248, 81, 73, .14); --c-del-s: rgba(248, 81, 73, .26); --c-del-tx: #f85149;
-    --c-code: #131519; --c-bubble: #22252b;
+    --c-code: #131519;
     --hk: #ff7b72; --hs: #a5d6ff; --hn: #79c0ff; --hc: #8b949e; --ht: #d2a8ff; --hb: #ffa657; --hv: #7ee787;
   }
 }
 :root[data-theme="dark"] {
   --c-add: rgba(46, 160, 67, .16); --c-add-s: rgba(46, 160, 67, .26); --c-add-tx: #3fb950;
   --c-del: rgba(248, 81, 73, .14); --c-del-s: rgba(248, 81, 73, .26); --c-del-tx: #f85149;
-  --c-code: #131519; --c-bubble: #22252b;
+  --c-code: #131519;
   --hk: #ff7b72; --hs: #a5d6ff; --hn: #79c0ff; --hc: #8b949e; --ht: #d2a8ff; --hb: #ffa657; --hv: #7ee787;
 }
 
@@ -28,8 +28,8 @@
 .chatv.empty { align-items: center; justify-content: center; gap: 12px; color: var(--tx2); padding: 32px 20px; text-align: center; }
 .chatv.empty p { margin: 0; }
 .cscroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--bd2) transparent; }
-.ccol { max-width: 780px; margin: 0 auto; padding: 22px 28px 16px; font-size: 15px; line-height: 1.65; color: var(--tx); }
-.phone .ccol { padding: 16px 16px 12px; }
+.ccol { max-width: 776px; margin: 0 auto; padding: 22px 28px 16px; font-size: 15px; line-height: 1.62; color: var(--tx); }
+.phone .ccol { padding: 16px 14px 12px; font-size: 16px; }
 .cbk { margin: 0 0 14px; min-width: 0; }
 .cbk.k-act, .cbk.k-edit { margin-bottom: 6px; }
 .cbk.k-act + .cbk.k-text, .cbk.k-edit + .cbk.k-text, .cbk.k-agent + .cbk.k-text { margin-top: 12px; }
@@ -38,7 +38,8 @@
 
 /* ---------- the owner's messages ---------- */
 .cu { display: flex; flex-direction: column; align-items: flex-end; margin: 18px 0 4px; }
-.cub { max-width: min(85%, 620px); background: var(--c-bubble); border-radius: 18px 18px 6px 18px; padding: 10px 14px; font-size: 15px; line-height: 1.55; }
+.cub { max-width: min(82%, 620px); background: var(--bg3); border-radius: 18px 18px 4px 18px; padding: 9px 14px; font-size: 15px; line-height: 1.5; }
+.phone .cub { font-size: 16px; }
 .cut { white-space: pre-wrap; overflow-wrap: anywhere; }
 .cuimg { font-size: 12.5px; color: var(--tx2); margin-top: 4px; }
 .cut + .cuimg { padding-top: 4px; border-top: 1px solid var(--bd); }
@@ -194,18 +195,32 @@
 .cmc { width: 26px; height: 26px; border: 0; border-radius: 6px; background: transparent; color: var(--txq); display: grid; place-items: center; }
 .cmc:hover { background: var(--bg3); color: var(--tx); }
 
-/* ---------- live: Escribiendo…, Pensando… ---------- */
-.cw { border-left: 2px solid var(--bd2); padding: 2px 0 2px 14px; }
-.cwk { font-size: 12px; font-weight: 600; color: var(--txq); margin-bottom: 4px; }
-.cwt { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--tx2); font-size: 15px; line-height: 1.65; }
-.caret { display: inline-block; width: 7px; height: 1.05em; margin-left: 2px; vertical-align: -2px; background: var(--tx2); animation: blink 1s steps(1) infinite; }
-@keyframes blink { 50% { opacity: 0; } }
-.cthink { display: flex; align-items: center; gap: 10px; color: var(--txq); font-size: 13.5px; margin: 4px 0 8px; }
-.dots { display: inline-flex; gap: 4px; }
-.dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--txq); animation: dot 1.2s ease-in-out infinite; }
-.dots i:nth-child(2) { animation-delay: .15s; }
-.dots i:nth-child(3) { animation-delay: .3s; }
-@keyframes dot { 0%, 80%, 100% { opacity: .25; transform: none; } 40% { opacity: 1; transform: translateY(-2px); } }
+/* ---------- live: the turn that runs, its steps, Pensando, the text being written ---------- */
+.cbk.k-work { margin-bottom: 10px; }
+.cwork { display: flex; align-items: center; gap: 8px; padding-bottom: 9px; border-bottom: 1px solid var(--bd); color: var(--tx2); font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.cwork svg { flex: none; color: var(--tx3); }
+.cal.live { margin: 0; padding: 0; border: 0; }
+.cal.live .cai { animation: cin .28s ease both; }
+.cal.live .caib { min-height: 26px; padding: 2px 6px; margin-left: -6px; width: calc(100% + 6px); font-size: 13px; color: var(--tx3); }
+.cal.live .caib > svg { opacity: .8; }
+.cal.live .caio { margin-left: 24px; }
+/* an edit in the turn that runs: one line like the other steps */
+.cbk.run.k-edit .ce .cah { min-height: 26px; padding: 2px 6px; margin-left: -6px; font-size: 13px; color: var(--tx3); }
+.cbk.run.k-edit .ce .cah > svg { color: var(--tx3); opacity: .8; }
+.cbk.run.k-edit { margin-bottom: 4px; }
+.cbk.run.k-act { margin-bottom: 4px; }
+.cthink { display: flex; align-items: center; margin: 2px 0 10px; font-size: 13.5px; }
+.shim { background: linear-gradient(90deg, var(--tx3) 0%, var(--tx3) 35%, var(--tx) 50%, var(--tx3) 65%, var(--tx3) 100%); background-size: 220% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: cshim 1.6s linear infinite; }
+@keyframes cshim { from { background-position: 120% 0; } to { background-position: -100% 0; } }
+/* text being written: finished blocks formatted, the open one plain, each new word fading in, a soft caret */
+.md.streaming .mdh { display: contents; }
+.md.streaming .mdt { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.md.streaming .mdt.code { padding: 12px 14px; border: 1px solid var(--bd); border-radius: 10px; background: var(--c-code); font: 13px/1.6 "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; }
+.w { animation: cin .28s ease both; }
+@keyframes cin { from { opacity: 0; filter: blur(2px); } to { opacity: 1; filter: none; } }
+.caret { display: inline-block; width: 7px; height: 15px; margin-left: 2px; vertical-align: -2px; border-radius: 2px; background: var(--tx); opacity: .7; animation: cblink 1s steps(2) infinite; }
+@keyframes cblink { 50% { opacity: 0; } }
+.cw .cwt { color: var(--tx); }
 
 /* ---------- Siguiente sin leer, Ir al final ---------- */
 .cmain { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
@@ -218,41 +233,168 @@
 .cdraft .btns { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .cdraft .sp { flex: 1; }
 .cnav { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: center; padding: 0 20px 10px; pointer-events: none; max-width: 820px; margin: 0 auto; }
+/* something new arrived while he reads above: one pill to the end */
+.cjump { position: absolute; left: 50%; bottom: 12px; z-index: 5; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border: 1px solid var(--bd2); border-radius: 15px; background: var(--sf); color: var(--tx2); font-size: 12.5px; box-shadow: 0 4px 14px var(--shadow); animation: cpopin .15s ease-out; }
+.cjump:hover { color: var(--tx); }
+.phone .cjump { height: 40px; border-radius: 20px; padding: 0 16px; }
 .cnb { pointer-events: auto; height: 34px; padding: 0 12px 0 14px; border: 1px solid var(--bd); border-radius: 10px; background: var(--sf); color: var(--tx); font-size: 13px; font-weight: 500; display: inline-flex; align-items: center; gap: 4px; box-shadow: 0 4px 14px var(--shadow); }
 .cnb:hover { background: var(--bg2); }
-.cnb.round { width: 34px; padding: 0; justify-content: center; border-radius: 17px; }
 .phone .cnav { padding: 0 12px 8px; }
 .phone .cnb { height: 40px; }
-.phone .cnb.round { width: 40px; border-radius: 20px; }
 
-/* ---------- composer ---------- */
-.cc { flex: none; padding: 8px 20px calc(16px + var(--sab)); background: var(--bg); position: relative; }
-.ccb { max-width: 780px; margin: 0 auto; border: 1px solid var(--bd2); border-radius: 16px; background: var(--sf); box-shadow: 0 2px 10px var(--shadow); transition: border-color .12s, box-shadow .12s; }
-.ccb:focus-within { border-color: var(--pri); box-shadow: 0 0 0 3px var(--pri-l); }
-.ccb textarea { display: block; width: 100%; min-height: 52px; max-height: 200px; border: 0; outline: 0; resize: none; background: transparent; padding: 14px 16px 6px; font-size: 15px; line-height: 1.5; }
-.ccb textarea::placeholder { color: var(--txq); }
+/* ---------- composer (owner's GO 2026-11-12, the approved prototype) ---------- */
+.cc { flex: none; padding: 0 18px calc(14px + var(--sab)); background: var(--bg); position: relative; }
+.ccdock { max-width: 780px; margin: 0 auto; position: relative; }
+.ccb { position: relative; background: var(--sf); border: 1px solid var(--bd2); border-radius: 22px; box-shadow: 0 6px 24px var(--shadow); transition: border-color .15s, box-shadow .15s; }
+.ccb:focus-within { border-color: var(--tx3); box-shadow: 0 8px 28px var(--shadow2); }
 .ccb.off { opacity: .55; }
+.cct { position: relative; }
+.ccb textarea { position: relative; z-index: 1; display: block; width: 100%; min-height: 50px; max-height: 246px; border: 0; outline: 0; resize: none; background: transparent; color: var(--tx); padding: 14px 18px 6px; font-size: 15px; line-height: 1.5; overflow-y: auto; scrollbar-width: thin; }
+.ccb textarea::placeholder { color: var(--tx3); }
 .ccb textarea:disabled { cursor: not-allowed; }
-.cblock { max-width: 780px; margin: 0 auto 8px; display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 6px 8px 6px 14px; border-radius: 12px; background: var(--bg3); color: var(--tx2); font-size: 13.5px; line-height: 1.4; }
+/* "@name" chips: the box's text drawn behind it, each mention on a soft pill */
+.ccmirror { position: absolute; inset: 0; z-index: 0; overflow: hidden; padding: 14px 18px 6px; font-size: 15px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: break-word; color: transparent; pointer-events: none; }
+.ccmirror .mtok { color: transparent; background: var(--pri-s); box-shadow: 0 0 0 1px var(--pri-bd); border-radius: 6px; }
+/* attachments and long pastes, inside the box */
+.ccth { display: flex; gap: 8px; flex-wrap: wrap; padding: 12px 14px 0; }
+.ccth .th { display: inline-flex; align-items: center; gap: 7px; height: 34px; max-width: 260px; padding: 0 4px 0 6px; border-radius: 10px; background: var(--bg3); font-size: 12.5px; color: var(--tx2); }
+.ccth .th.doc { padding-left: 9px; }
+.ccth .th img { flex: none; width: 24px; height: 24px; object-fit: cover; border-radius: 6px; display: block; }
+.ccth .th > svg { flex: none; color: var(--tx3); }
+.ccth .th .dn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ccth .th button { flex: none; width: 24px; height: 24px; border: 0; border-radius: 12px; background: transparent; color: var(--tx3); display: grid; place-items: center; padding: 0; }
+.ccth .th button:hover { background: var(--hov); color: var(--tx); }
+/* the message that waits for the turn to end */
+.cqd { display: flex; align-items: center; gap: 8px; margin: 0 10px 0 14px; padding: 10px 0 0; font-size: 12.5px; color: var(--tx3); }
+.cqd + .cqd { padding-top: 4px; }
+.cqd > svg { flex: none; }
+.cqd b { flex: 0 1 auto; min-width: 4em; color: var(--tx2); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cqd .wt { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.phone .cqd .wt { flex-shrink: 4; }
+.cqd .lnk { flex: none; margin-left: auto; height: 28px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--pri-h); font-size: 12.5px; font-weight: 550; }
+.cqd .lnk:hover { background: var(--pri-s); }
+.cqx { flex: none; width: 28px; height: 28px; border: 0; border-radius: 14px; background: transparent; color: var(--tx3); display: grid; place-items: center; padding: 0; }
+.cqx:hover { background: var(--hov); color: var(--tx); }
+/* dictation: the waveform row while recording, then a quiet line while it transcribes (or why it failed) */
+.cdict { display: flex; align-items: center; gap: 12px; padding: 14px 10px 10px 12px; }
+.cdict .wave { flex: 1; min-width: 0; height: 34px; display: flex; align-items: center; justify-content: flex-end; gap: 3px; overflow: hidden; }
+.cdict .wave i { flex: none; display: block; width: 3px; height: 4px; border-radius: 2px; background: var(--tx2); transition: height .08s linear; }
+.cdict .wave.idle i { animation: cwave 1s ease-in-out infinite; }
+@keyframes cwave { 0%, 100% { height: 5px; } 50% { height: 20px; } }
+.cdict time { flex: none; font-variant-numeric: tabular-nums; color: var(--tx2); font-size: 13.5px; }
+.cdict time.warn { color: var(--amber); font-weight: 600; }
+.cdict .rb { flex: none; width: 34px; height: 34px; border: 0; border-radius: 17px; display: grid; place-items: center; background: var(--bg3); color: var(--tx); padding: 0; }
+.cdict .rb.ok { background: var(--tx); color: var(--on-tx); }
+.cdst { display: flex; align-items: center; gap: 8px; margin: 0 10px 0 16px; padding: 12px 0 0; font-size: 13px; color: var(--tx2); }
+.cdst > svg { flex: none; color: var(--tx3); }
+.cdst span { flex: 1; min-width: 0; }
+.cdst.err { color: var(--red); }
+/* the bar: "+", the pills, the microphone, send / stop */
+.ccf { display: flex; align-items: center; gap: 4px; padding: 4px 8px 8px 10px; min-width: 0; }
+.ccf[hidden] { display: none; }
+.cci { flex: none; width: 34px; height: 34px; border: 0; border-radius: 17px; display: grid; place-items: center; background: transparent; color: var(--tx2); padding: 0; }
+.cci:hover:not(:disabled) { background: var(--hov); color: var(--tx); }
+.ccs { flex: none; width: 34px; height: 34px; margin-left: 4px; border: 0; border-radius: 17px; display: grid; place-items: center; background: var(--tx); color: var(--on-tx); padding: 0; transition: opacity .15s, transform .1s; }
+.ccs:active:not(:disabled) { transform: scale(.94); }
+.ccs:disabled { opacity: .28; }
+.ccs .sq { display: block; width: 11px; height: 11px; border-radius: 3px; background: currentColor; }
+.cchint { margin: 6px 0 0; text-align: center; font-size: 11.5px; color: var(--tx3); }
+.phone .cc { padding: 0 10px calc(10px + var(--sab)); }
+.phone .ccb textarea, .phone .ccmirror { font-size: 16px; padding: 13px 16px 4px; }
+.phone .ccb textarea { min-height: 48px; }
+.phone .cci, .phone .ccs { width: 40px; height: 40px; border-radius: 20px; }
+.phone .ccf { padding: 2px 6px 6px 6px; gap: 2px; }
+.cblock { margin: 0 0 8px; display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 6px 8px 6px 14px; border-radius: 12px; background: var(--bg3); color: var(--tx2); font-size: 13.5px; line-height: 1.4; }
 .cblock span { flex: 1; min-width: 0; }
 .cblock .btn { flex: none; min-height: 40px; }
-.cc > .upbar { max-width: 780px; margin: 0 auto 8px; box-shadow: none; }
+.ccdock > .upbar { margin: 0 0 8px; box-shadow: none; }
 .csr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
-.ccth { display: flex; gap: 8px; flex-wrap: wrap; padding: 12px 14px 0; }
-.ccth .th { position: relative; }
-.ccth img { width: 56px; height: 56px; object-fit: cover; border-radius: 8px; display: block; border: 1px solid var(--bd); }
-.ccth button { position: absolute; top: -6px; right: -6px; width: 20px; height: 20px; border-radius: 10px; border: 0; background: var(--tx); color: var(--on-tx); display: grid; place-items: center; padding: 0; }
-.ccf { display: flex; align-items: center; gap: 4px; padding: 4px 8px 8px 16px; }
-.ccm { font-size: 12.5px; color: var(--tx2); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ccm .e { color: var(--txq); font-weight: 400; }
-.cci, .ccs { flex: none; width: 36px; height: 36px; border-radius: 10px; border: 0; display: grid; place-items: center; }
-.cci { background: transparent; color: var(--tx2); }
-.cci:hover { background: var(--bg3); color: var(--tx); }
-.ccs { background: var(--tx); color: var(--on-tx); }
-.ccs:disabled { background: var(--bg3); color: var(--tx3); opacity: 1; }
-.phone .cc { padding: 6px 10px calc(10px + var(--sab)); }
-.phone .ccb textarea { font-size: 16px; min-height: 48px; padding: 12px 14px 4px; }
-.phone .cci, .phone .ccs { width: 40px; height: 40px; }
+
+/* attached to the box's top as one piece: the pinned question, the usage wall, the terminal's draft */
+.cabove { margin: 0 10px; border: 1px solid var(--bd); border-bottom: 0; border-radius: 16px 16px 0 0; background: var(--bg2); overflow: hidden; }
+.cabove:empty { display: none; }
+.cabove:has(> .qp:not(.old)) { border-color: var(--pri-bd); background: var(--pri-s); }
+.cabove > * + * { border-top: 1px solid var(--bd); }
+.cabove .qp { max-width: none; margin: 0; border: 0; border-radius: 0; background: transparent; padding: 10px 14px 12px; font-size: 13.5px; }
+.cabove .qp .lbl { font-size: 12px; color: var(--pri); }
+.cabove .qp .btns { gap: 8px; margin-top: 8px; }
+.cabove .qp .b { height: 30px; padding: 0 13px; border-radius: 9px; font-size: 13px; font-weight: 550; }
+.cabove .qp .linkb.mode { height: 30px; font-size: 12.5px; color: var(--tx3); }
+.cabove .lim { max-width: none; margin: 0; border: 0; border-radius: 0; background: transparent; padding: 10px 10px 10px 14px; }
+.cabove .lim .b { height: 30px; border-radius: 9px; font-size: 13px; font-weight: 550; }
+.cabove .cdraft { max-width: none; margin: 0; border: 0; border-radius: 0; background: transparent; }
+.cabove .nserr { max-width: none; margin: 0; padding: 10px 14px; }
+.phone .cabove .qp .b.yn { flex: 1; height: 40px; justify-content: center; }
+.phone .cabove .lim .b { height: 40px; }
+
+/* ---------- the bar's pills and their menus (popover on a desk, a bottom sheet on a phone) ---------- */
+.csl { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 2px; flex-wrap: nowrap; }
+.cchip-w { position: relative; flex: none; display: inline-flex; }
+.cchip { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border: 0; border-radius: 16px; background: transparent; color: var(--tx2); font-size: 13px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+button.cchip:hover { background: var(--hov); color: var(--tx); }
+.cchip[aria-expanded="true"] { background: var(--hov); color: var(--tx); }
+.cchip .v { color: inherit; }
+.cchip[data-slot="model"] .v { color: var(--tx); font-weight: 550; }
+.cchip .e { color: var(--tx2); }
+.cchip > svg { flex: none; }
+.cchip.static { cursor: default; }
+.cchip.hi { color: var(--amber); }
+.cchip.plan { color: var(--pri-h); }
+.cchip.warn .v { color: var(--amber); }
+.cchip.q { color: var(--pri-h); }
+.cchip.run > svg { color: var(--pri); }
+.phone .cchip { height: 40px; padding: 0 9px; }
+.phone .cchip .lab { display: none; }
+.cpop { position: absolute; bottom: calc(100% + 10px); left: -6px; z-index: 20; width: 300px; max-height: min(70vh, 560px); overflow-y: auto; overscroll-behavior: contain; padding: 8px; border: 1px solid var(--bd2); border-radius: 16px; background: var(--sf); box-shadow: 0 18px 50px var(--shadow2); display: flex; flex-direction: column; animation: cpopin .14s ease-out; }
+@keyframes cpopin { from { opacity: 0; transform: translateY(4px); } }
+.cpop.cperm { width: 320px; }
+.csw { display: flex; flex-direction: column; }
+.csep { height: 1px; background: var(--bd); margin: 6px 4px; flex: none; }
+.cpop > button, .csw > button { flex: none; display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 0 10px; border: 0; border-radius: 9px; background: transparent; color: var(--tx); font-size: 13.5px; text-align: left; }
+.cpop > button > span:first-child, .csw > button > span:first-child { flex: 1; min-width: 0; }
+.cpop > button:hover:not(:disabled), .csw > button:hover:not(:disabled) { background: var(--hov); }
+.cpop > button:disabled, .csw > button:disabled { color: var(--tx3); cursor: default; opacity: 1; }
+.cpop > button:focus-visible, .csw > button:focus-visible { outline: 2px solid var(--pri); outline-offset: -2px; }
+.cpop .ck { flex: none; margin-left: auto; color: var(--pri); }
+.cpop small { margin-left: auto; color: var(--tx3); font-size: 12px; }
+.cpop > button > svg:first-child { flex: none; color: var(--tx3); }
+.cpop .at { flex: none; width: 16px; text-align: center; color: var(--tx3); font-weight: 600; }
+.cpop button.two { min-height: 0; padding: 8px 10px; align-items: flex-start; }
+.cpop button.two .tl { display: flex; flex-direction: column; gap: 1px; }
+.cpop button.two b { font-weight: 550; }
+.cpop button.two b.warn { color: var(--amber); }
+.cpop button.two small { margin: 0; line-height: 1.35; }
+.cpop button.two .ck { margin-top: 2px; }
+.cph2 { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--tx3); padding: 8px 10px 4px; }
+.cpnote { font-size: 12px; color: var(--tx3); padding: 0 10px 6px; }
+/* Esfuerzo: five stops on a track, a knob that slides */
+.ceff { margin: 6px 10px 10px; }
+.ceff.off { opacity: .5; }
+.ceft { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--tx3); margin-bottom: 8px; }
+.ceft b { color: var(--tx); font-weight: 550; }
+.ctrack { position: relative; height: 36px; border-radius: 18px; background: var(--bg3); display: flex; align-items: center; justify-content: space-between; padding: 0 15px; touch-action: none; cursor: pointer; }
+.ctrack:focus-visible { outline: 2px solid var(--pri); outline-offset: 2px; }
+.ctrack i { position: relative; z-index: 1; display: block; width: 6px; height: 6px; border-radius: 50%; background: var(--tx3); }
+.ctrack i.on { background: var(--on-tx); }
+.ctrack .knob { position: absolute; top: 4px; width: 28px; height: 28px; margin-left: -14px; border-radius: 50%; background: var(--tx); box-shadow: 0 2px 8px var(--shadow2); transition: left .18s cubic-bezier(.3, .9, .3, 1); }
+.ctrack[aria-disabled="true"] { cursor: default; }
+/* Texto en vivo (beta): a small switch */
+.cpop .clive { margin-top: 2px; }
+.tog { flex: none; position: relative; width: 34px; height: 20px; margin: 2px 0 0 auto; border-radius: 10px; background: var(--bd2); transition: background .15s; }
+.tog::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px var(--shadow2); transition: transform .15s; }
+.tog.on { background: var(--pri); }
+.tog.on::after { transform: translateX(14px); }
+/* the phone: a bottom sheet with a grabber over a scrim */
+.csheet-bg { position: fixed; inset: 0; z-index: 80; background: rgba(0, 0, 0, .45); display: flex; flex-direction: column; justify-content: flex-end; animation: cfade .15s ease-out; }
+@keyframes cfade { from { opacity: 0; } }
+.cpop.sheet { position: relative; bottom: auto; left: auto; width: auto; max-height: min(78vh, 640px); border-radius: 22px 22px 0 0; border-bottom: 0; padding: 6px 10px calc(22px + var(--sab)); animation: csheetin .2s cubic-bezier(.3, .9, .3, 1); transition: transform .18s ease-out; }
+@keyframes csheetin { from { transform: translateY(40%); } }
+.cgrab { flex: none; display: block; width: 36px; height: 4px; border-radius: 2px; background: var(--bd2); margin: 4px auto 8px; }
+.cpop.sheet > button, .cpop.sheet .csw > button { min-height: 44px; font-size: 15px; }
+.cpop.sheet button.two { min-height: 52px; }
+.cpop.sheet .ctrack { height: 48px; }
+.cpop.sheet .ctrack .knob { top: 5px; width: 38px; height: 38px; margin-left: -19px; }
+.cpop.sheet .cph2 { font-size: 11.5px; }
 
 /* ---------- the real view (iteration 9 step 2): pane, pending, drop, empty ---------- */
 .chatpane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -268,68 +410,9 @@
 .cprog { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border: 1px solid var(--bd2); border-radius: 8px; background: var(--sf); color: var(--tx); font-size: 12.5px; font-weight: 500; }
 .cprog:hover { background: var(--bg2); }
 .cgb .cprog { margin-top: 10px; }
-.ccth .th.doc { display: inline-flex; }
-.ccth .th .dn { display: inline-flex; align-items: center; gap: 6px; height: 40px; max-width: 220px; padding: 0 12px; border: 1px solid var(--bd); border-radius: 8px; background: var(--bg2); font-size: 12.5px; color: var(--tx); }
-.ccth .th .dn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ccth .th .dn svg { flex: none; color: var(--txq); }
-.cch { font-size: 12px; color: var(--txq); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.phone .cch { display: none; }
 
-/* ---------- the composer bar's controls (model, mode, context warning, tasks) ---------- */
-.csl { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; }
-/* a phone scrolls the chips sideways; their menus then hang from the strip (not clipped by the scroller) */
-.phone .csl { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
-.phone .csl::-webkit-scrollbar { display: none; }
-.ccf .csr { margin-left: 6px; flex: 0 1 auto; min-width: 0; overflow: hidden; }
-.ccf.busy .csl { flex: none; }
-.ccf .cstop { flex: none; }
-.phone .ccf .csr { margin-left: 0; }
-.cchip-w { position: relative; flex: none; display: inline-flex; }
-.cchip { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px; border: 1px solid var(--bd); border-radius: 8px; background: var(--sf); color: var(--tx2); font-size: 12.5px; font-weight: 500; white-space: nowrap; font-variant-numeric: tabular-nums; }
-button.cchip:hover { background: var(--bg2); color: var(--tx); }
-.cchip .v { color: var(--tx); }
-.cchip .e { color: var(--txq); font-weight: 400; }
-.cchip > svg { flex: none; color: var(--txq); }
-.cchip.static { border-color: transparent; background: transparent; padding: 0 4px; }
-.cchip .bar { width: 34px; height: 4px; border-radius: 2px; background: var(--bg3); overflow: hidden; }
-.cchip .bar i { display: block; height: 100%; border-radius: 2px; background: var(--tx2); }
-.cchip.hi .bar i { background: var(--red); }
-.cchip.hi { color: var(--red); }
-.cchip.plan { border-color: var(--pri-l); background: var(--pri-s); }
-.cchip.plan .v { color: var(--pri-h); }
-.cchip.warn .v { color: var(--red); }
-.cchip.q { color: var(--pri-h); }
-.cchip.run { border-color: var(--pri-l); }
-.cchip.run > svg { color: var(--pri); }
-.csr { min-width: 0; display: flex; align-items: center; gap: 8px; }
-.cwork { min-width: 0; display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--tx2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
-.cwork svg { flex: none; color: var(--pri); }
-.cwork .n { color: var(--txq); }
-.cstop { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 1px solid var(--bd2); border-radius: 8px; background: var(--sf); color: var(--tx); font-size: 12.5px; font-weight: 500; }
-.cstop:hover { background: var(--bg2); }
-.phone .cwork .n { display: none; }
-.phone .cchip, .phone .cstop { height: 32px; }
-
-/* popovers: model and effort, permission mode */
-.cpop { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 20; min-width: 280px; padding: 6px; border: 1px solid var(--bd); border-radius: 12px; background: var(--sf); box-shadow: 0 10px 30px var(--shadow); display: flex; flex-direction: column; }
-.cpop, .csw { max-height: min(70vh, 560px); overflow-y: auto; overscroll-behavior: contain; }
-.csw { max-height: none; overflow: visible; display: flex; flex-direction: column; }
-.csep { height: 1px; background: var(--bd); margin: 6px 4px 2px; flex: none; }
-.cpop > button, .csw > button { display: flex; align-items: center; justify-content: space-between; gap: 10px; height: 36px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; color: var(--tx); font-size: 13.5px; text-align: left; }
-.cpop > button:hover:not(:disabled), .csw > button:hover:not(:disabled) { background: var(--bg3); }
-.cpop > button:disabled, .csw > button:disabled { color: var(--txq); cursor: default; opacity: 1; }
-.cpop > button svg, .csw > button svg { color: var(--pri); }
-.csw > button:disabled svg { color: var(--txq); }
 /* Increment 5: the thread switched agents here */
 .cswitch { color: var(--tx3); }
-.cph2 { font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--txq); padding: 8px 10px 4px; }
-.cpnote { font-size: 12px; color: var(--txq); padding: 0 10px 6px; }
-.ceff { display: flex; gap: 4px; padding: 2px 4px 4px; flex-wrap: wrap; }
-.ceff button { height: 30px; padding: 0 9px; border: 1px solid var(--bd); border-radius: 7px; background: var(--sf); color: var(--tx2); font-size: 12.5px; }
-.ceff button.on { border-color: var(--pri); background: var(--pri-s); color: var(--pri-h); font-weight: 600; }
-.ceff button:hover:not(.on) { background: var(--bg3); color: var(--tx); }
-.phone .cchip-w { position: static; }
-.phone .cpop { left: 0; right: 0; }
 
 /* ---------- background tasks: list and live output drawer ---------- */
 .ctasks { position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 15; width: min(420px, 100%); max-height: min(420px, 55vh); display: flex; flex-direction: column; border: 1px solid var(--bd); border-radius: 14px; background: var(--sf); box-shadow: 0 12px 34px var(--shadow); overflow: hidden; }
@@ -371,7 +454,7 @@ button.cchip:hover { background: var(--bg2); color: var(--tx); }
 .cres { margin: 6px 0 4px; padding: 10px 14px 4px; border: 1px solid var(--bd); border-left: 3px solid var(--c-add-tx); border-radius: 12px; background: var(--sf); }
 .cres .lab { margin: 2px 0 4px; }
 
-/* ---------- the "/" menu ---------- */
+/* ---------- the "/" menu, and "@": the threads to mention ---------- */
 .ccb { position: relative; }
 .cslash { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 20; list-style: none; margin: 0; padding: 6px; max-height: 300px; overflow-y: auto; border: 1px solid var(--bd); border-radius: 12px; background: var(--sf); box-shadow: 0 10px 30px var(--shadow); }
 .cslash li { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 4px 10px; border-radius: 8px; cursor: pointer; }
@@ -379,6 +462,11 @@ button.cchip:hover { background: var(--bg2); color: var(--tx); }
 .cslash .c { flex: none; font: 500 13px/1.3 "Geist Mono", ui-monospace, monospace; color: var(--tx); }
 .cslash .d { flex: 1; min-width: 0; font-size: 13px; color: var(--tx2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cslash .p { flex: none; color: var(--txq); }
+.cment .g { flex: none; width: 16px; display: grid; place-items: center; }
+.cment .c { font-family: inherit; font-weight: 550; font-size: 13.5px; }
+.cment .d { flex: 0 1 auto; }
+.cment li.none { cursor: default; color: var(--tx3); font-size: 13px; }
+.phone .cment li { min-height: 44px; }
 
 /* A sleeping session: one calm line above the composer (writing wakes it); "Despertando…" while a send wakes it. */
 .csleep { flex: none; display: flex; align-items: center; justify-content: center; gap: 6px; margin: 0; padding: 6px 20px 0; color: var(--tx2); font-size: 12.5px; line-height: 1.4; text-align: center; }

@@ -3,31 +3,30 @@
 // ./feed.ts; what the owner writes is typed into the session's pane exactly like the terminal does.
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Activity as ActivityIcon, ArrowDown, ArrowUp, Plus, Bell, Bot, Brain, Check, ChevronDown, ChevronRight, CircleAlert, Clock, Copy, FileText, Globe, LoaderCircle, Moon, Paperclip, Pencil, Search, SquareTerminal, Upload, Wrench, X } from 'lucide-react';
+import { attach, Composer, draft, nextKey, type Attachment, type SendOpts, type Waiting } from './Composer';
+import { useThreads } from './mention';
+import { useSaveNote } from '../components/saveNote';
+import { Activity as ActivityIcon, ArrowDown, ArrowUp, Bell, Bot, Brain, Check, ChevronDown, ChevronRight, CircleAlert, Clock, Copy, FileText, Globe, LoaderCircle, Moon, Pencil, Search, SquareTerminal, Upload, Wrench, X } from 'lucide-react';
 import { api, ApiError } from '../api';
 import { agentLabel, chatTime, cx, modelName } from '../format';
 import { m } from '../messages';
 import type { AgentOption, Card } from '../types';
 import { askSwitch, modelMenuAsked, useModelMenuAsk, useSwitching } from '../components/harness';
 import { takeFirstBubble } from '../components/newSession';
-import { pastedName } from '../paste';
-import { UploadBar, type UploadProgress } from '../components/UploadBar';
+import { type UploadProgress } from '../components/UploadBar';
 import { supported, unsupported, type Feed } from './feed';
-import { CLAUDE_MODELS, ComposerControls, EFFORTS, PromptCard, SlashMenu, TaskDrawer, TasksPanel, taskName, useExpand, WorkingLine } from './Controls';
+import { CLAUDE_MODELS, ComposerControls, EFFORTS, fmtElapsed, PromptCard, TaskDrawer, TasksPanel, taskName, useExpand } from './Controls';
 import { docs, useDoc, useDocSlot } from '../store';
 import { taskStore } from '../components/tasks';
 import { ChildDrawer } from './Child';
-import { matchSlash, pickerArg, slashOf, type Slash } from './slash';
-import type { AskQuestion, ChatEvent, ControlOp, Hunk, ScreenKind, Task } from './types';
+import { pickerArg, slashOf } from './slash';
+import type { AskQuestion, ChatEvent, ControlOp, ConversationStatus, Hunk, ScreenKind, Task } from './types';
 import { highlight, langOfFile, Markdown } from './Markdown';
+import { Partials, StreamText, usePartialIds, usePartialText, usePartialThinking } from './stream';
 
 const t = m.chat;
 const WINDOW = 70;
 /** What "Siguiente sin leer" stops at: what the session said or asked, not its tool rows. */
-/** Round 4: `replaceDraft` empties the terminal's box first, only on the owner's own click. */
-interface SendOpts {
-  replaceDraft?: boolean;
-}
 const UNREAD_STOPS = new Set<ChatEvent['k']>(['text', 'question', 'agent', 'error']);
 /** Round 4: where the owner left each thread he scrolled up in, in this browser session (the first block he saw and its
  * height). Opening it again puts him there; at the end, or after a reload, it opens at the end. */
@@ -169,8 +168,20 @@ interface Ctx {
   screen: ScreenKind | null;
   answer: (option: number) => void;
   onTerminal: () => void;
+  /** Live text: the partial text a protocol session is writing, and which text events arrived while he looked. */
+  partials: Partials | null;
+  fresh: (eventId: string) => boolean;
 }
-const ChatCtx = createContext<Ctx>({ cardId: '', expand: true, taskOf: () => undefined, openTask: () => {}, screen: null, answer: () => {}, onTerminal: () => {} });
+const ChatCtx = createContext<Ctx>({ cardId: '', expand: true, taskOf: () => undefined, openTask: () => {}, screen: null, answer: () => {}, onTerminal: () => {}, partials: null, fresh: () => false });
+
+/** A message of the session: revealed word by word while it is written or when it just arrived; else as it is. */
+function TextBlock({ ev }: { ev: Ev<'text'> }) {
+  const ctx = useContext(ChatCtx);
+  const partial = usePartialText(ctx.partials, ev.id);
+  // decided once, when the block appears: a message already there when the thread opened shows at once
+  const [animate] = useState(() => partial !== null || ctx.fresh(ev.id));
+  return <StreamText text={partial ?? ev.md} streaming={partial !== null} animate={animate} className="md ctext" />;
+}
 
 /** "Ver progreso": the background task a tool call started (its output, or a subagent's or Codex agent's steps). */
 function Progress({ eventId }: { eventId: string }) {
@@ -525,7 +536,7 @@ function QuestionCard({ ev, pending, onTerminal }: { ev: Ev<'question'>; pending
   );
 }
 
-const BlockView = memo(function BlockView({ b, open, toggle, pendingQ, live, onTerminal }: { b: Block; open: Set<string>; toggle: (k: string) => void; pendingQ: string | null; live: boolean; onTerminal: () => void }) {
+const BlockView = memo(function BlockView({ b, open, toggle, pendingQ, live, onTerminal, running }: { b: Block; open: Set<string>; toggle: (k: string) => void; pendingQ: string | null; live: boolean; onTerminal: () => void; /** In the turn that runs now: each step on its own line as it starts. */ running?: boolean }) {
   if (b.t === 'divider')
     return (
       <div className="cdiv" id="unread">
@@ -535,13 +546,24 @@ const BlockView = memo(function BlockView({ b, open, toggle, pendingQ, live, onT
   if (b.t === 'meta') return <Meta ms={b.ms} copy={b.copy} bare={b.bare} />;
   if (b.t === 'switch') return <SwitchLine ev={b.ev} />;
   if (b.t === 'steps') return <TurnSteps b={b} open={open} toggle={toggle} pendingQ={pendingQ} onTerminal={onTerminal} />;
+  if (b.t === 'act' && running) {
+    const steps = b.evs.filter((e) => e.k !== 'thinking');
+    if (!steps.length) return null;
+    return (
+      <ul className="cal live">
+        {steps.map((e) => (
+          <ActItem key={e.id} ev={e} live open={open.has(e.id)} toggle={() => toggle(e.id)} />
+        ))}
+      </ul>
+    );
+  }
   if (b.t === 'act') return <Activity b={b} open={open} toggle={toggle} live={live} />;
   const ev = b.ev;
   switch (ev.k) {
     case 'user':
       return <UserBubble ev={ev} />;
     case 'text':
-      return <Markdown text={ev.md} className="md ctext" />;
+      return <TextBlock ev={ev} />;
     case 'edit':
       return <EditRow ev={ev} open={open.has(ev.id)} toggle={() => toggle(ev.id)} />;
     case 'agent':
@@ -593,9 +615,9 @@ function TurnSteps({ b, open, toggle, pendingQ, onTerminal }: { b: Extract<Block
   return (
     <div className={cx('csteps', isOpen && 'open')}>
       <button className="cstb" aria-expanded={isOpen} onClick={() => toggle(b.key)}>
-        <ChevronRight size={14} className="chev" aria-hidden="true" />
         <span>{[d ? t.worked(d) : t.worked(''), t.steps(b.n)].join(' · ')}</span>
         {b.errors > 0 && <span className="caerr">{t.withError(b.errors)}</span>}
+        <ChevronRight size={13} className="chev" aria-hidden="true" />
       </button>
       {isOpen && (
         <div className="cstl">
@@ -638,299 +660,6 @@ function Meta({ ms, copy, bare }: { ms: number; copy: string; bare?: boolean }) 
   );
 }
 
-// ---------- composer ----------
-
-export interface Attachment {
-  key: string;
-  file: File;
-  /** An image's thumbnail (object URL). */
-  url?: string;
-}
-let attachSeq = 0;
-const attach = (file: File): Attachment => ({ key: `f${++attachSeq}`, file, url: file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined });
-const named = (list: File[]) => {
-  const at = new Date();
-  return list.map((f, i) => pastedName(f, i, at));
-};
-
-/** What is written and not sent, per card, for this browser session: in memory, and in sessionStorage so a reload keeps
- * it too (a private window or blocked site data keeps it in memory only). A send clears it. */
-const drafts = new Map<string, string>();
-const draftKey = (cardId: string) => `forja.draft.${cardId}`;
-export const draft = {
-  get: (cardId: string): string => {
-    const now = drafts.get(cardId);
-    if (now !== undefined) return now;
-    try {
-      return sessionStorage.getItem(draftKey(cardId)) ?? '';
-    } catch {
-      return '';
-    }
-  },
-  set: (cardId: string, text: string) => {
-    drafts.set(cardId, text);
-    try {
-      if (text) sessionStorage.setItem(draftKey(cardId), text);
-      else sessionStorage.removeItem(draftKey(cardId));
-    } catch {
-      /* kept in memory only */
-    }
-  },
-};
-
-/** Where the keys belong to what has the focus: a text field (the terminal's included), a menu or a dialog. */
-const ownsKeys = (el: EventTarget | null) => el instanceof Element && !!el.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), .xterm, [role="dialog"], [role="menu"], [role="listbox"], [aria-modal="true"]');
-// Option on a Mac and AltGr elsewhere type characters (accents, @), they are not shortcuts
-const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
-/** A key that types text: one character (or a dead key, the first half of an accent), with no shortcut modifier. */
-function typesText(e: KeyboardEvent): boolean {
-  if (e.isComposing || e.key === 'Process' || e.metaKey) return false;
-  const altGr = e.getModifierState?.('AltGraph');
-  if (!altGr && (e.ctrlKey || (e.altKey && !MAC))) return false;
-  return [...e.key].length === 1 || e.key === 'Dead';
-}
-
-export function Composer({ cardId, name, files, setFiles, disabled, blocked, onTerminal, queue, working, controls, above, placeholder, slashes, onSend, onPicker, restore, active, touch, uploading, onCancelUpload, sendRef, plus }: { cardId: string; active: boolean; touch: boolean; uploading: UploadProgress | null; onCancelUpload: () => void; name: string; files: Attachment[]; setFiles: (fn: (f: Attachment[]) => Attachment[]) => void; disabled: boolean; blocked: string | null; onTerminal: () => void; queue: boolean; working?: React.ReactNode; controls?: React.ReactNode; above?: React.ReactNode; placeholder?: string; slashes: boolean; onSend: (text: string, opts?: SendOpts) => boolean; onPicker: () => void; restore: { text: string; seq: number } | null; sendRef?: React.MutableRefObject<((opts: SendOpts) => void) | null>; /** Round 4 (a new session): a "+" menu with Adjuntar and these items, in place of the paperclip. */ plus?: { label: string; act: string; run: (text: string) => void }[] }) {
-  const [text, setText] = useState(() => draft.get(cardId));
-  useEffect(() => draft.set(cardId, text), [cardId, text]);
-  // a send that failed gives its text back (ahead of anything typed since)
-  useEffect(() => {
-    if (restore) setText((now) => (now.trim() ? `${restore.text}\n${now}` : restore.text));
-  }, [restore]);
-  const [pick, setPick] = useState(0);
-  const [slashOff, setSlashOff] = useState(false);
-  const box = useRef<HTMLTextAreaElement>(null);
-  const picker = useRef<HTMLInputElement>(null);
-  /** The focus in the box with the caret at the end of what it holds. */
-  const focusEnd = useCallback(() => {
-    const el = box.current;
-    if (!el || el.disabled) return;
-    el.focus({ preventScroll: true });
-    el.setSelectionRange(el.value.length, el.value.length);
-  }, []);
-  // The conversation shown (the card opened on it, or back from the terminal): the box has the focus, except on a
-  // touch screen (it would pop the keyboard) or while another text field or a menu has it
-  useEffect(() => {
-    if (active && !touch && !blocked && !ownsKeys(document.activeElement)) focusEnd();
-  }, [active, touch, blocked, focusEnd]);
-  // Like Slack: what is typed anywhere on the page goes here. The focus moves on the keydown, so the browser puts
-  // the key's own text (the first one, an accent, everything typed fast) in the box. Text fields, the terminal,
-  // menus and dialogs keep their keys; Esc, arrows, Tab and shortcuts are not text. Space stays a button's own.
-  // A paste goes here too: Cmd/Ctrl+V moves the focus first (the box's own paste then runs), and a paste that
-  // still lands on the page (the Edit menu) is put in by hand, its files through the same naming.
-  useEffect(() => {
-    if (!active || blocked) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || ownsKeys(e.target)) return;
-      const paste = (e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'v';
-      if (paste || (typesText(e) && (e.key !== ' ' || e.target === document.body))) focusEnd();
-    };
-    const onPaste = (e: ClipboardEvent) => {
-      if (e.defaultPrevented || ownsKeys(e.target) || !e.clipboardData) return;
-      const pasted = Array.from(e.clipboardData.files);
-      const words = pasted.length ? '' : e.clipboardData.getData('text/plain');
-      if (!pasted.length && !words) return;
-      e.preventDefault();
-      if (pasted.length) setFiles((f) => [...f, ...named(pasted).map(attach)]);
-      else setText((now) => now + words);
-      requestAnimationFrame(focusEnd);
-    };
-    window.addEventListener('keydown', onKey);
-    window.addEventListener('paste', onPaste);
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      window.removeEventListener('paste', onPaste);
-    };
-  }, [active, blocked, setFiles, focusEnd]);
-  useLayoutEffect(() => {
-    const el = box.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
-  }, [text]);
-  const slash = slashOff || !slashes ? [] : matchSlash(text);
-  const add = (list: File[]) => !blocked && list.length && setFiles((f) => [...f, ...list.map(attach)]);
-  const remove = (a: Attachment) => {
-    if (a.url) URL.revokeObjectURL(a.url);
-    setFiles((f) => f.filter((x) => x !== a));
-  };
-  const send = (opts?: SendOpts) => {
-    if (disabled || blocked || (!text.trim() && !files.length)) return;
-    if (!onSend(text.trim(), opts)) return;
-    setText('');
-    // sent with the button: the focus comes back to the box (Enter never left it)
-    if (!touch) box.current?.focus();
-  };
-  if (sendRef) sendRef.current = send;
-  const choose = (s: Slash) => {
-    if (s.picker) {
-      setText('');
-      onPicker();
-      return;
-    }
-    setText(s.arg ? `${s.cmd} ` : s.cmd);
-    setSlashOff(!s.arg);
-    box.current?.focus();
-  };
-  return (
-    <div className="cc">
-      {above}
-      {uploading && <UploadBar progress={uploading} onCancel={onCancelUpload} />}
-      {blocked && (
-        <div className="cblock" role="note">
-          <span>{blocked}</span>
-          <button className="btn quiet sm" onClick={onTerminal}>
-            <SquareTerminal size={14} />
-            {t.permTerminal}
-          </button>
-        </div>
-      )}
-      <div className={cx('ccb', blocked && 'off')}>
-        {slash.length > 0 && <SlashMenu items={slash} index={Math.min(pick, slash.length - 1)} onPick={choose} onHover={setPick} />}
-        {files.length > 0 && (
-          <div className="ccth">
-            {files.map((a) => (
-              <span key={a.key} className={cx('th', !a.url && 'doc')} title={a.file.name}>
-                {a.url ? (
-                  <img src={a.url} alt={a.file.name} />
-                ) : (
-                  <span className="dn">
-                    <FileText size={15} aria-hidden="true" />
-                    <span>{a.file.name}</span>
-                  </span>
-                )}
-                <button aria-label={t.removeFile(a.file.name)} onClick={() => remove(a)}>
-                  <X size={12} />
-                </button>
-              </span>
-            ))}
-          </div>
-        )}
-        <textarea
-          ref={box}
-          rows={1}
-          value={text}
-          disabled={!!blocked || disabled}
-          placeholder={queue ? t.placeholderQueue : placeholder ?? t.placeholder(name)}
-          aria-label={t.placeholder(name)}
-          enterKeyHint="send"
-          onChange={(e) => {
-            setText(e.target.value);
-            setPick(0);
-            if (!e.target.value.startsWith('/')) setSlashOff(false);
-          }}
-          onPaste={(e) => {
-            const pasted = Array.from(e.clipboardData?.files ?? []);
-            if (!pasted.length || blocked) return;
-            e.preventDefault();
-            add(named(pasted));
-          }}
-          onKeyDown={(e) => {
-            if (slash.length) {
-              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-                e.preventDefault();
-                setPick((i) => (Math.min(i, slash.length - 1) + (e.key === 'ArrowDown' ? 1 : slash.length - 1)) % slash.length);
-                return;
-              }
-              if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && slash[Math.min(pick, slash.length - 1)].cmd !== text)) {
-                e.preventDefault();
-                choose(slash[Math.min(pick, slash.length - 1)]);
-                return;
-              }
-              if (e.key === 'Escape') {
-                e.preventDefault();
-                setSlashOff(true);
-                return;
-              }
-            }
-            // like Slack: Esc with something written leaves the box and keeps it; the next Esc closes the card
-            if (e.key === 'Escape' && text.trim() && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              e.currentTarget.blur();
-              return;
-            }
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              send();
-            }
-          }}
-        />
-        <div className={cx('ccf', !!working && 'busy')}>
-          {plus && <PlusMenu items={plus} text={text} onAttach={() => picker.current?.click()} disabled={!!blocked} />}
-          {controls ?? <span className="cch">{t.composerHint}</span>}
-          {working}
-          <span className="sp" />
-          <input
-            ref={picker}
-            type="file"
-            multiple
-            hidden
-            aria-hidden="true"
-            tabIndex={-1}
-            onChange={(e) => {
-              const list = Array.from(e.target.files ?? []);
-              e.target.value = '';
-              add(list);
-            }}
-          />
-          {!plus && (
-            <button className="cci" aria-label={t.attach} title={t.attach} disabled={!!blocked} onClick={() => picker.current?.click()}>
-              <Paperclip size={18} />
-            </button>
-          )}
-          <button className="ccs" aria-label={queue ? t.sendQueue : m.send} title={queue ? t.sendQueue : m.send} disabled={disabled || !!blocked || (!text.trim() && !files.length)} onClick={() => send()}>
-            <ArrowUp size={18} />
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/** Round 4: "+" in a new session's composer: attach files or images, and the other things this text can become. */
-function PlusMenu({ items, text, onAttach, disabled }: { items: { label: string; act: string; run: (text: string) => void }[]; text: string; onAttach: () => void; disabled: boolean }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <span className="cchip-w">
-      <button className="cci plus" aria-haspopup="menu" aria-expanded={open} aria-label={t.plus} title={t.plus} disabled={disabled} onClick={() => setOpen((o) => !o)}>
-        <Plus size={18} />
-      </button>
-      {open && (
-        <PlusPopover onClose={() => setOpen(false)}>
-          <button role="menuitem" data-act="attach" onClick={() => (setOpen(false), onAttach())}>
-            <span>{t.attachFiles}</span>
-            <Paperclip size={14} aria-hidden="true" />
-          </button>
-          {items.map((it) => (
-            <button key={it.act} role="menuitem" data-act={it.act} onClick={() => (setOpen(false), it.run(text))}>
-              <span>{it.label}</span>
-            </button>
-          ))}
-        </PlusPopover>
-      )}
-    </span>
-  );
-}
-function PlusPopover({ onClose, children }: { onClose: () => void; children: React.ReactNode }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const down = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && !(e.target as HTMLElement).closest('.plus') && onClose();
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && (e.preventDefault(), e.stopPropagation(), onClose());
-    document.addEventListener('pointerdown', down, true);
-    document.addEventListener('keydown', key, true);
-    ref.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
-    return () => {
-      document.removeEventListener('pointerdown', down, true);
-      document.removeEventListener('keydown', key, true);
-    };
-  }, [onClose]);
-  return (
-    <div ref={ref} className="cpop" role="menu">
-      {children}
-    </div>
-  );
-}
-
 // ---------- the view ----------
 
 interface Pending {
@@ -962,6 +691,20 @@ function useElapsed(base: { ms: number; at: string } | null, since: string | nul
   return Number.isFinite(at) ? Math.max(0, now - at) : null;
 }
 
+/** "Trabajando · 41 s": the turn that runs now, its time counting, a hairline under it. Its own tick: the view around it
+ * does not redraw each second. */
+function WorkRow({ status, since }: { status: ConversationStatus | null; since: string | null | undefined }) {
+  const elapsed = useElapsed(status?.working?.elapsedMs != null ? { ms: status.working.elapsedMs, at: status.observedAt } : null, since, true);
+  return (
+    <div className="cbk k-work">
+      <div className="cwork" role="status">
+        <LoaderCircle size={14} className="spin" aria-hidden="true" />
+        <span>{t.working(elapsed != null && elapsed >= 1000 ? fmtElapsed(elapsed) : '')}</span>
+      </div>
+    </div>
+  );
+}
+
 export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen, onTerminal, toast, bottom, answerWith, placeholder }: { card: Card; feed: Feed; models: string[]; agents: AgentOption[]; active: boolean; touch: boolean; seenAtOpen: string | null; onTerminal: () => void; toast: (text: string) => void; bottom?: React.ReactNode; answerWith?: ((text: string) => Promise<boolean>) | null; placeholder?: string }) {
   const { events, live, phase: status, status: line, tasks, tasksNext } = feed;
   const [tasksOpen, setTasksOpen] = useState(false);
@@ -980,7 +723,8 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   const [anchor, setAnchor] = useState<string | null>(null);
   const [unreadId, setUnreadId] = useState<string | null>(null);
-  const [nav, setNav] = useState({ next: false, end: false, above: 0 });
+  const [nav, setNav] = useState({ next: false, end: false, above: 0, news: false });
+  const newsRef = useRef(false);
   const [files, setFiles] = useState<Attachment[]>([]);
   // round 4: a session he just started shows his first message until its transcript has it
   const [pending, setPending] = useState<Pending[]>(() => {
@@ -1001,13 +745,15 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   const working = line ? screen === 'running' : card.turn === 'working' || card.agentState === 'busy';
   // a dialog on screen: what is typed would answer it (Enter picks an option), so the composer waits
   const dialog = screen === 'question' || screen === 'permission' || screen === 'planApproval' || screen === 'menu';
-  const elapsed = useElapsed(line?.working?.elapsedMs != null ? { ms: line.working.elapsedMs, at: line.observedAt } : null, card.since, working);
 
   // "Escribiendo…": the pane's in-progress text, until the block it becomes is in the transcript
   const textCount = useMemo(() => events.reduce((n, e) => n + (e.k === 'text' ? 1 : 0), 0), [events]);
   const liveAtText = useRef<{ count: number; live: string | null }>({ count: textCount, live: null });
   if (liveAtText.current.count !== textCount) liveAtText.current = { count: textCount, live };
   const writing = live && live !== liveAtText.current.live ? live : null;
+  // the pane's live text was on screen: the message it becomes shows at once (it was already read word by word)
+  const writingAt = useRef(0);
+  if (writing) writingAt.current = Date.now();
 
   // Unread starts after the owner's last message, when what follows is newer than his last visit.
   const firstUnread = (): string | null => {
@@ -1023,10 +769,43 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   };
   const unreadDecided = useRef(false);
 
+  // a protocol session's text still being written is a block of its own at the end, with the id its final event will
+  // have: that event takes the same block, so nothing remounts
+  const partialIds = usePartialIds(feed.partials);
+  const thinkingNow = usePartialThinking(feed.partials);
+  // his message is on its way (not in the transcript yet): the turn that runs is that one, after his bubble
+  const ahead = pending.some((p) => p.state === 'sending' || p.state === 'sent');
   const { blocks } = useMemo(() => {
-    const built = buildBlocks(events, unreadId);
-    return { blocks: groupTurns(built.blocks, working) };
-  }, [events, unreadId, working]);
+    const have = new Set(events.map((e) => e.id));
+    const extra = partialIds.filter((id) => !have.has(id)).map((id): ChatEvent => ({ id, k: 'text', md: '' }));
+    const built = buildBlocks(extra.length ? [...events, ...extra] : events, unreadId);
+    return { blocks: groupTurns(built.blocks, working && !ahead) };
+  }, [events, unreadId, working, partialIds, ahead]);
+  // the turn that runs now starts after the last message of a person
+  const runFrom = useMemo(() => {
+    if (!working || ahead) return Infinity;
+    for (let i = blocks.length - 1; i >= 0; i--) {
+      const b = blocks[i];
+      if (b.t === 'one' && b.ev.k === 'user') return i;
+      if (b.t === 'steps' || b.t === 'switch') return i;
+    }
+    return -1;
+  }, [blocks, working, ahead]);
+  // text events that arrive while he looks are revealed word by word; what was there when the thread opened (and older
+  // pages) shows at once
+  const seenIds = useRef<Set<string> | null>(null);
+  const freshIds = useRef(new Set<string>());
+  const lastKnown = useRef<string | null>(null);
+  if (seenIds.current && events.length) {
+    const from = lastKnown.current ? events.findIndex((e) => e.id === lastKnown.current) : -1;
+    for (let i = 0; i < events.length; i++) {
+      const e = events[i];
+      if (seenIds.current.has(e.id)) continue;
+      seenIds.current.add(e.id);
+      if (from >= 0 && i > from && e.k === 'text' && Date.now() - writingAt.current > 3000) freshIds.current.add(e.id);
+    }
+    lastKnown.current = events.at(-1)?.id ?? lastKnown.current;
+  }
   // the window opens on the newest blocks (and the unread divider) and grows upwards while scrolling up; once placed,
   // an anchor (the first event shown) keeps it where it is while new blocks arrive at the end
   const dividerAt = blocks.findIndex((b) => b.t === 'divider');
@@ -1077,7 +856,9 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     const next = unread.some((n) => n.getBoundingClientRect().top > view.bottom - 24);
     const div = el.querySelector<HTMLElement>('#unread');
     const above = div && div.getBoundingClientRect().bottom < view.top ? unread.filter((n) => n.getBoundingClientRect().bottom < view.top).length : 0;
-    setNav((p) => (p.next === next && p.end === bottom > 400 && p.above === above ? p : { next, end: bottom > 400, above }));
+    if (atBottom.current) newsRef.current = false;
+    const news = newsRef.current;
+    setNav((p) => (p.next === next && p.end === bottom > 400 && p.above === above && p.news === news ? p : { next, end: bottom > 400, above, news }));
   }, [card.id]);
 
   // first paint (round 4): at the end, always, unless the owner scrolled up in this thread earlier in this browser
@@ -1093,6 +874,8 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       if (id) return setUnreadId(id);
     }
     placed.current = true;
+    seenIds.current = new Set(events.map((e) => e.id));
+    lastKnown.current = events.at(-1)?.id ?? null;
     lastSeenEnd.current = events.at(-1)?.id ?? null;
     const saved = readPlaces.get(card.id);
     const at = saved ? blocks.findIndex((b) => firstId(b) === saved.id) : -1;
@@ -1170,6 +953,8 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       if (placed.current && !placeBack.current && atBottom.current && el.clientHeight) el.scrollTop = el.scrollHeight;
     });
     ro.observe(body);
+    // the composer grows (a waiting message, chips, more lines): the end stays in view too
+    ro.observe(el);
     return () => ro.disconnect();
   }, [status]);
 
@@ -1181,6 +966,8 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     if (end !== lastSeenEnd.current) {
       const before = lastSeenEnd.current;
       lastSeenEnd.current = end;
+      // read above: "Ir a lo último" offers the end
+      if (!atBottom.current && before) newsRef.current = true;
       if (!atBottom.current && !unreadId && before) {
         const i = events.findIndex((e) => e.id === before);
         const next = events.slice(i + 1).find((e) => e.k !== 'user');
@@ -1248,6 +1035,9 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   // the model and effort picker, the permission mode, the "/" menu and the guarded controls are Claude Code's; a Codex
   // conversation writes the same way and stops with Escape
   const claude = card.agent === 'claude' || !card.agent;
+  // a protocol session (docs/ref-api.md "Protocol sessions"): text goes through its worker, model, effort and interrupt
+  // through the control route for either agent; no files, no "/" commands, no permission mode
+  const protocol = card.transport === 'protocol';
   const modelChoices = claude ? [...CLAUDE_MODELS] : models;
   // A sleeping session (no running pane) shows its saved conversation; what is written to it wakes it first (the same
   // wake a board message uses, one per card however many sends ask) and then goes in exactly like to a live one.
@@ -1257,6 +1047,19 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   const [waking, setWaking] = useState(false);
   const wakeCall = useRef<Promise<unknown> | null>(null);
   const [stripMenu, setStripMenu] = useState<'model' | 'mode' | null>(null);
+  // "+" → Guardar como nota: what is written becomes a note, given to a session or started in one of its own
+  const threads = useThreads();
+  const note = useSaveNote({
+    start: () => ({ agent: card.agent ?? 'claude', model: card.model ?? '', account: 'auto', board: threads.boards.find((b) => b.id === card.board) ?? null }),
+    cards: threads.cards,
+    toast,
+    onTaken: () => {
+      draft.set(card.id, '');
+      setRestore(null);
+      setComposerKey((k) => k + 1);
+    },
+  });
+  const [composerKey, setComposerKey] = useState(0);
   // Increment 5: the thread's ⋯ "Cambiar a …" opens this menu; while a switch runs the composer waits
   const switching = useSwitching(card.id);
   const takeMenuAsk = useModelMenuAsk(card.id);
@@ -1264,12 +1067,38 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   useEffect(() => {
     if (asked && takeMenuAsk()) setStripMenu('model');
   }, [asked, takeMenuAsk]);
-  /** Files first (each saved next to the session), then their paths, the text and Enter in one guarded send. */
+  // the owner's GO 2026-11-12: what he sends while the session works waits in the box ("se envía cuando termine") and
+  // goes when the turn ends; "Enviar ya" stops the turn and sends it, × gives it back. Kept in this browser session so a
+  // reload gives its text back to the box.
+  const waitKey = `forja.waiting.${card.id}`;
+  const [waiting, setWaitingState] = useState<(Waiting & { files: Attachment[] })[]>([]);
+  const setWaiting = (fn: (w: (Waiting & { files: Attachment[] })[]) => (Waiting & { files: Attachment[] })[]) =>
+    setWaitingState((w) => {
+      const next = fn(w);
+      try {
+        if (next.length) sessionStorage.setItem(waitKey, JSON.stringify(next.map((x) => x.text)));
+        else sessionStorage.removeItem(waitKey);
+      } catch {
+        /* kept in memory only */
+      }
+      return next;
+    });
+  useEffect(() => {
+    try {
+      const left = JSON.parse(sessionStorage.getItem(waitKey) ?? 'null') as string[] | null;
+      sessionStorage.removeItem(waitKey);
+      if (left?.length) setRestore({ text: left.join('\n\n'), seq: Date.now() });
+    } catch {
+      /* nothing kept */
+    }
+  }, [waitKey]);
+  /** What the composer sends: through the control route, as the pinned question's answer, held for the turn's end, or
+   * delivered now. */
   const send = (text: string, opts?: SendOpts): boolean => {
     if (!canWrite || dialog) return false;
     // `/model <x>` and `/effort <x>` would save x as the default of every new session of this Claude home: they go
     // through the control route (this session only), or the picker opens when the value is not one it offers
-    const asControl = claude ? pickerArg(text) : null;
+    const asControl = claude && !protocol ? pickerArg(text) : null;
     if (asControl) {
       const value = asControl.op === 'effort' ? EFFORTS.find((e) => e === asControl.value.toLowerCase()) : modelChoices.find((id) => id === asControl.value || modelName(id).toLowerCase() === asControl.value.toLowerCase() || modelName(id).toLowerCase().split(' ')[0] === asControl.value.toLowerCase());
       if (value) void control(asControl.op, value);
@@ -1284,12 +1113,44 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       return true;
     }
     const sending = files;
-    const key = `p${++attachSeq}`;
     setFiles([]);
+    if (working && !asleep && !opts?.replaceDraft) {
+      setWaiting((w) => [...w, { key: nextKey('w'), text, files: sending }]);
+      return true;
+    }
+    deliver(text, sending, opts);
+    return true;
+  };
+  // the turn ended (the box takes text again): what waited goes as one message
+  const deliverRef = useRef<typeof deliver | null>(null);
+  useEffect(() => {
+    if (working || dialog || !waiting.length || !canWrite) return;
+    const all = waiting;
+    setWaiting(() => []);
+    deliverRef.current?.(all.map((x) => x.text).filter(Boolean).join('\n\n'), all.flatMap((x) => x.files));
+  }, [working, dialog, waiting.length, canWrite]);
+  const sendNow = (key: string) => {
+    const w = waiting.find((x) => x.key === key);
+    if (!w) return;
+    setWaiting((list) => list.filter((x) => x.key !== key));
+    // the turn stops first; the CLI (or the worker) takes the message right after
+    void control('interrupt').then(() => deliverRef.current?.(w.text, w.files));
+  };
+  const takeBack = (key: string) => {
+    const w = waiting.find((x) => x.key === key);
+    if (!w) return;
+    setWaiting((list) => list.filter((x) => x.key !== key));
+    setFiles((f) => [...w.files, ...f]);
+    setRestore({ text: w.text, seq: Date.now() });
+  };
+  /** Files first (each saved next to the session), then their paths, the text and Enter in one guarded send; a protocol
+   * session takes the text through its worker. */
+  const deliver = (text: string, sending: Attachment[], opts?: SendOpts) => {
+    const key = nextKey('m');
     setUnreadId(null);
     atBottom.current = true;
     const queued = working;
-    const command = claude ? slashOf(text) : null;
+    const command = claude && !protocol ? slashOf(text) : null;
     setPending((p) => [...p, { key, text, files: sending.map((a) => ({ name: a.file.name, url: a.url })), state: 'sending', users: userCount }]);
     // the files go with a bar over the composer; cancelling gives the text and the files back, like a refused send
     const stop = new AbortController();
@@ -1325,7 +1186,8 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
           uploadStops.current.delete(stop);
           if (sending.length) setUploading(null);
         }
-        await api.compose(card.id, text, ids, !!opts?.replaceDraft);
+        if (protocol) await api.protocolSend(card.id, text);
+        else await api.compose(card.id, text, ids, !!opts?.replaceDraft);
         setTermDraft(null);
         // a command that answers in a terminal dialog leaves no transcript message: it shows where it answers
         if (command?.pane) {
@@ -1348,8 +1210,8 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         toast(status === 413 ? m.uploadTooBig : status === 507 ? m.uploadNoSpace : status === 409 ? (dialogRef.current ? t.blockedMenu : t.sendRefused) : t.sendFailed);
       }
     })();
-    return true;
   };
+  deliverRef.current = deliver;
 
   /** One change through the guarded control route (it refuses on a changed screen); the report's plain keys and
    * slash commands on a server without it. `accepted` only means typed: the status line confirms. */
@@ -1360,7 +1222,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       return;
     }
     const done = op === 'interrupt' ? t.interrupted : op === 'model' ? t.modelSent(modelName(value ?? '')) : op === 'effort' ? t.effortSent(value ?? '') : t.modeSent(value ?? '');
-    if (claude && supported('control')) {
+    if ((claude || protocol) && supported('control')) {
       try {
         const r = await api.control(card.id, { op, value, expectedSessionId: line?.sessionId ?? null, expectedScreenNonce: line?.screen?.nonce ?? null });
         toast(r.accepted ? done : t.controlRefused);
@@ -1448,19 +1310,28 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     // unit names are [A-Za-z0-9_-] (the server validates them): a whole-word match, ".service" or not
     return lanes.find((x) => new RegExp(`(^|[^\\w-])${x.id}(\\.service)?([^\\w-]|$)`).test(said));
   };
-  const ctx: Ctx = {
-    cardId: card.id,
-    expand: true,
-    taskOf: (id) => tasks?.find((x) => x.toolEventId === id) ?? laneOf(id),
-    openTask: (task) => {
-      setTasksOpen(false);
-      known.current = task;
-      docs.open({ kind: 'task', cardId: card.id, taskId: task.id, title: `${t.taskKind[task.kind] ?? task.kind} · ${taskName(task)}` });
-    },
-    screen,
-    answer: (option) => void choose('answer', String(option), [...Array<'Down'>(Math.max(0, option)).fill('Down'), 'Enter'], 'question'),
-    onTerminal,
-  };
+  // the rows read these through context: one stable value per change of what they show (not per tick of the view)
+  const latest = useRef({ choose, onTerminal, laneOf });
+  latest.current = { choose, onTerminal, laneOf };
+  const ctx = useMemo<Ctx>(
+    () => ({
+      cardId: card.id,
+      expand: true,
+      taskOf: (id) => tasks?.find((x) => x.toolEventId === id) ?? latest.current.laneOf(id),
+      openTask: (task) => {
+        setTasksOpen(false);
+        known.current = task;
+        docs.open({ kind: 'task', cardId: card.id, taskId: task.id, title: `${t.taskKind[task.kind] ?? task.kind} · ${taskName(task)}` });
+      },
+      screen,
+      answer: (option) => void latest.current.choose('answer', String(option), [...Array<'Down'>(Math.max(0, option)).fill('Down'), 'Enter'], 'question'),
+      onTerminal: () => latest.current.onTerminal(),
+      partials: feed.partials,
+      fresh: (id) => freshIds.current.has(id),
+    }),
+    // events: a Codex agent's row finds its unit in the command's own output
+    [card.id, tasks, screen, feed.partials, events],
+  );
   // what the permission prompt is about: the newest tool call still waiting for its result
   const asking = (() => {
     if (screen !== 'permission' && screen !== 'menu' && screen !== 'planApproval') return null;
@@ -1503,6 +1374,10 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
 
   const name = card.work || card.summary || card.title;
   const waitingSent = pending.some((p) => p.state === 'sent') && !writing;
+  // the running turn's last block is the session's text (being written or just written): no "Pensando" under it
+  const lastBlock = blocks[blocks.length - 1];
+  const textLast = !ahead && working && blocks.length - 1 > runFrom && lastBlock?.t === 'one' && lastBlock.ev.k === 'text';
+  const workRow = <WorkRow key="work" status={line} since={card.since} />;
   return (
     <AgentsContext.Provider value={agents}>
     <ChatCtx.Provider value={ctx}>
@@ -1535,10 +1410,14 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
           <div className="ccol">
             {(first > 0 || feed.hasOlder) && <div className="cmore">{feed.loadingOlder || first > 0 ? m.loading : t.olderOnScroll}</div>}
             {!events.length && !pending.length && <p className="cnone">{t.empty}</p>}
+            {working && !ahead && runFrom < first && workRow}
             {shown.map((b, i) => (
-              <div key={b.key} className={cx('cbk', `k-${b.t === 'one' ? b.ev.k : b.t}`)} data-u={b.t === 'one' && b.u && UNREAD_STOPS.has(b.ev.k) ? '1' : undefined} data-id={firstId(b) ?? undefined}>
-                <BlockView b={b} open={open} toggle={toggle} pendingQ={pendingQ} live={first + i === liveBlock} onTerminal={onTerminal} />
-              </div>
+              <Fragment key={b.key}>
+                <div className={cx('cbk', `k-${b.t === 'one' ? b.ev.k : b.t}`, first + i > runFrom && 'run')} data-u={b.t === 'one' && b.u && UNREAD_STOPS.has(b.ev.k) ? '1' : undefined} data-id={firstId(b) ?? undefined}>
+                  <BlockView b={b} open={open} toggle={toggle} pendingQ={pendingQ} live={first + i === liveBlock} onTerminal={onTerminal} running={first + i > runFrom} />
+                </div>
+                {working && !ahead && first + i === runFrom && workRow}
+              </Fragment>
             ))}
             {pending.map((p) => (
               <div key={p.key} className="cbk k-user pend" data-state={p.state}>
@@ -1556,14 +1435,11 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
                 </div>
               </div>
             ))}
+            {working && ahead && workRow}
             {writing && (
-              <div className="cbk">
+              <div className="cbk k-live">
                 <div className="cw" aria-live="polite">
-                  <div className="cwk">{t.writing}</div>
-                  <div className="cwt">
-                    {writing}
-                    <i className="caret" />
-                  </div>
+                  <StreamText text={writing} streaming animate className="md ctext cwt" />
                 </div>
               </div>
             )}
@@ -1578,14 +1454,9 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
                 />
               </div>
             )}
-            {(working || waitingSent) && !writing && (
+            {(working || waitingSent) && !writing && (thinkingNow || !partialIds.length) && !textLast && (
               <div className="cthink" role="status">
-                <span className="dots">
-                  <i />
-                  <i />
-                  <i />
-                </span>
-                {working && line?.working?.verb ? `${line.working.verb.replace(/[.…]+$/, '')}…` : t.thinking}
+                <span className="shim">{t.thinkingShort}</span>
               </div>
             )}
           </div>
@@ -1596,12 +1467,13 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
             <ArrowUp size={14} aria-hidden="true" />
           </button>
         )}
+        {(nav.end || nav.news) && (
+          <button className="cjump" onClick={toEnd}>
+            <ArrowDown size={14} aria-hidden="true" />
+            {t.jumpEnd}
+          </button>
+        )}
         <div className="cnav">
-          {nav.end && (
-            <button className="cnb round" aria-label={t.toEnd} title={t.toEnd} onClick={toEnd}>
-              <ArrowDown size={16} />
-            </button>
-          )}
           <span className="sp" />
           {feed.reconnecting && <span className="cnb pill">{m.reconnecting}</span>}
           {nav.next && (
@@ -1623,6 +1495,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         </p>
       )}
       <Composer
+        key={composerKey}
         cardId={card.id}
         name={name}
         files={files}
@@ -1630,8 +1503,11 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         disabled={!canWrite || !!switching}
         blocked={dialog ? (screen === 'question' || screen === 'permission' ? t.blockedQuestion : t.blockedMenu) : null}
         onTerminal={onTerminal}
-        queue={working}
-        working={working ? <WorkingLine status={line} elapsed={elapsed} onStop={() => void control('interrupt')} /> : undefined}
+        working={working}
+        onStop={() => void control('interrupt')}
+        waiting={waiting}
+        onSendNow={sendNow}
+        onTakeBack={takeBack}
         controls={
           <ComposerControls
             status={line}
@@ -1643,6 +1519,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
             onControl={(op, value) => void control(op, value)}
             busy={working}
             claude={claude}
+            protocol={protocol}
             agentLabel={agentLabel(card.agent, agents)}
             harness={card.harness}
             onSwitch={(target) => askSwitch(card, target, document.querySelector<HTMLElement>(`.chatv [data-slot="model"]`))}
@@ -1650,31 +1527,34 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
             onMenu={setStripMenu}
           />
         }
+        over={tasksOpen && tasks ? <TasksPanel cardId={card.id} tasks={tasks} nextPage={tasksNext} onOpen={ctx.openTask} onClose={() => setTasksOpen(false)} /> : null}
         above={
-          <>
-            {tasksOpen && tasks && <TasksPanel cardId={card.id} tasks={tasks} nextPage={tasksNext} onOpen={ctx.openTask} onClose={() => setTasksOpen(false)} />}
-            {bottom}
-            {termDraft !== null && (
-              <div className="cdraft" role="alert">
-                <p>{t.termDraft(termDraft.length > 80 ? `${termDraft.slice(0, 80)}…` : termDraft)}</p>
-                <div className="btns">
-                  <button className="b p" data-act="replace-draft" onClick={() => sendRef.current?.({ replaceDraft: true })}>
-                    {t.termDraftReplace}
-                  </button>
-                  <button className="b quiet" onClick={onTerminal}>
-                    {t.termDraftLook}
-                  </button>
-                  <span className="sp" />
-                  <button className="ib" aria-label={m.close} title={m.close} onClick={() => setTermDraft(null)}>
-                    <X size={14} />
-                  </button>
+          bottom || termDraft !== null ? (
+            <>
+              {bottom}
+              {termDraft !== null && (
+                <div className="cdraft" role="alert">
+                  <p>{t.termDraft(termDraft.length > 80 ? `${termDraft.slice(0, 80)}…` : termDraft)}</p>
+                  <div className="btns">
+                    <button className="b p" data-act="replace-draft" onClick={() => sendRef.current?.({ replaceDraft: true })}>
+                      {t.termDraftReplace}
+                    </button>
+                    <button className="b quiet" onClick={onTerminal}>
+                      {t.termDraftLook}
+                    </button>
+                    <span className="sp" />
+                    <button className="ib" aria-label={m.close} title={m.close} onClick={() => setTermDraft(null)}>
+                      <X size={14} />
+                    </button>
+                  </div>
                 </div>
-              </div>
-            )}
-          </>
+              )}
+            </>
+          ) : null
         }
         placeholder={placeholder}
-        slashes={claude}
+        slashes={claude && !protocol}
+        attach={!protocol}
         onSend={send}
         sendRef={sendRef}
         onPicker={() => setStripMenu('model')}
@@ -1683,7 +1563,9 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         touch={touch}
         uploading={uploading}
         onCancelUpload={cancelUploads}
+        plus={[{ label: t.saveNote, act: 'note', run: (text: string) => void note.save(text) }]}
       />
+      {note.dialog}
       {drawer &&
         slot &&
         createPortal(

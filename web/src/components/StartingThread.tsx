@@ -6,7 +6,7 @@ import { cardName } from '../format';
 import { m } from '../messages';
 import { href } from '../store';
 import type { Card } from '../types';
-import { Composer, type Attachment } from '../chat/ChatView';
+import { Composer, type Attachment } from '../chat/Composer';
 import { Glyph } from './Glyph';
 import { queueOnStarting, startingOf, useStarting } from './newSession';
 
@@ -61,7 +61,7 @@ export function StartingThread({ card: c, phone, touch }: { card: Card; phone: b
                 disabled={false}
                 blocked={null}
                 onTerminal={() => undefined}
-                queue
+                working
                 slashes={false}
                 onSend={(text) => queueOnStarting(c.id, text)}
                 onPicker={() => undefined}

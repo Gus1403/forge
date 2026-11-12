@@ -7,6 +7,7 @@ import { Inbox, List, Plus, UserRound } from 'lucide-react';
 import { api } from './api';
 import { cx } from './format';
 import { m } from './messages';
+import { ThreadsContext } from './chat/mention';
 import { docs, go, href, paraTiCount, openCardOf, parseRoute, useDoc, useForja, useMedia, useNeedNotifications, useRoute, useToast, useVisibleHeight } from './store';
 import type { AccountsView } from './types';
 import { Sidebar, visibleIds } from './components/Sidebar';
@@ -40,6 +41,8 @@ export function App() {
   const opening = startingCards().filter((c) => !forja.cards.some((x) => x.id === c.id));
   const cards = useMemo(() => (opening.length ? [...forja.cards, ...opening] : forja.cards), [forja.cards, opening.map((c) => c.id).join()]);
   const route = useRoute();
+  // "@" in a composer lists these threads
+  const threads = useMemo(() => ({ cards, boards: state?.boards ?? [] }), [cards, state?.boards]);
   const phone = useMedia('(max-width: 819px)');
   const touch = useMedia('(pointer: coarse)') || phone;
   useVisibleHeight();
@@ -233,7 +236,7 @@ export function App() {
           {m.offline}
         </div>
       )}
-      {body}
+      <ThreadsContext.Provider value={threads}>{body}</ThreadsContext.Provider>
       <WorkingConfirm toast={show} />
       <SwitchConfirm toast={show} upsert={forja.upsert} />
       <div className={cx('toast', toast && 'show')} role="status" aria-live="polite">

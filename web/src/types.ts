@@ -72,6 +72,8 @@ export interface ThreadEntry {
 }
 
 export interface Card {
+  /** Protocol sessions (docs/ref-api.md): absent means `terminal`. */
+  transport?: 'terminal' | 'protocol';
   id: string;
   pinned: boolean;
   name: string | null;
@@ -171,7 +173,7 @@ export interface Card {
 export interface AccountWindow { kind: string; usedPercent: number | null; resetsAt: string | null }
 export interface AccountView { id: string; label: string; email: string | null; active: boolean; usable: boolean; error: string | null; limitObserved: boolean; limitResetsAt: string | null; windows: AccountWindow[]; loginExpiresAt: string | null }
 export interface AccountsView { observedAt: string | null; providers: { id: 'claude' | 'codex'; activeAccountId: string | null; accounts: AccountView[] }[]; autoResumes: number }
-export interface HealthView { state: { checkedAt: string | null; mismatches24h: number }; terminal: { opens7d: number } }
+export interface HealthView { state: { checkedAt: string | null; mismatches24h: number }; terminal: { opens7d: number }; /** Dictation (docs/ref-api.md): the microphone shows only while it is configured. */ dictation?: { configured: boolean; requests7d: number; seconds7d: number } }
 
 /** Iteration 11: approved work a card still owes (a note given to it): who gave it (`by`) and when. */
 export interface PendingWork {
@@ -298,6 +300,8 @@ export interface AgentOption {
 export interface Options {
   agents: AgentOption[];
   boards: { id: string; name: string }[];
+  /** The transports POST /api/sessions accepts (docs/ref-api.md "Protocol sessions"); absent on an older server. */
+  transports?: ('terminal' | 'protocol')[];
 }
 
 export type KeyName = 'Escape' | 'Up' | 'Down' | 'Left' | 'Right' | 'Enter' | 'Tab' | 'C-c' | 'BSpace';

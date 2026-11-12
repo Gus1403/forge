@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, conversationEvents } from '../api';
 import { useAwake } from '../store';
 import type { ChatEvent, ConversationPage, ConversationStatus, Task, TaskChunk } from './types';
+import { Partials } from './stream';
 
 /** Human turns in the first page: a huge session opens on its newest part at once. */
 export const FIRST_TURNS = 20;
@@ -36,6 +37,8 @@ export interface Feed {
   loadingOlder: boolean;
   loadOlder: () => Promise<void>;
   retry: () => void;
+  /** Protocol sessions: the text each event is writing now (only its own block re-renders as it grows). */
+  partials: Partials;
 }
 
 // Routes of the parity contract a server answered 404 to: asked once per page load, then left alone.
@@ -100,6 +103,7 @@ export function useConversationFeed(cardId: string): Feed {
   const [tasks, setTasks] = useState<Task[] | null>(null);
   const [tasksNext, setTasksNext] = useState<number | null>(null);
   const taskListener = useRef<((chunk: TaskChunk) => void) | null>(null);
+  const partials = useRef(new Partials()).current;
   const [reconnecting, setReconnecting] = useState(false);
   const [before, setBefore] = useState<string | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -174,6 +178,8 @@ export function useConversationFeed(cardId: string): Feed {
         };
         await conversationEvents(cardId, mine.signal, {
           open: () => {
+            // a reconnection's first delta carries the whole partial text so far
+            partials.clear();
             readNewest(false);
             // the status line and the background tasks, when this server has them
             if (supported('status'))
@@ -194,12 +200,16 @@ export function useConversationFeed(cardId: string): Feed {
             if (fresher) for (const ev of frame.events) fresher.set(ev.id, ev);
             commit(upsert(list.current, frame.events));
             setLive(frame.live);
+            // the final event replaces its partial in the same block
+            partials.finish(frame.events.map((e) => e.id));
           },
+          delta: (d) => !closed && stream === mine && partials.apply(d),
           // the session moved to another transcript (/clear, /resume) or the cursor fell out of the server's window:
           // what is shown no longer matches; drop it (older pages and their cursor too) and read the newest page again
           reset: () => {
             if (closed || stream !== mine) return;
             commit([]);
+            partials.clear();
             cursor.current = null;
             setBefore(null);
             setLive(null);
@@ -247,7 +257,7 @@ export function useConversationFeed(cardId: string): Feed {
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('online', onOnline);
     };
-  }, [cardId, attempt, watched, commit, awake]);
+  }, [cardId, attempt, watched, commit, awake, partials]);
 
   const loadOlder = useCallback(async () => {
     const from = cursor.current;
@@ -284,5 +294,5 @@ export function useConversationFeed(cardId: string): Feed {
 
   const watchTask = useCallback((taskId: string | null) => setWatched(taskId), []);
 
-  return { events, live, phase, status, tasks, tasksNext, onTask, watchTask, reconnecting, hasOlder: !!before, loadingOlder, loadOlder, retry };
+  return { events, live, phase, status, tasks, tasksNext, onTask, watchTask, reconnecting, hasOlder: !!before, loadingOlder, loadOlder, retry, partials };
 }
