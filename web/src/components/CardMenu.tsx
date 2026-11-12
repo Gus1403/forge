@@ -1,48 +1,58 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUpToLine, ChevronLeft, ChevronRight, MoreHorizontal } from 'lucide-react';
-import { cx, dropRefusal, groupOfCard } from '../format';
+import { Archive, Copy, MoreHorizontal, Pencil, Pin, PinOff, RotateCcw, SquareTerminal, Sunrise, Trash2 } from 'lucide-react';
+import { agentLine, cardName, cx, isArchived } from '../format';
 import { m } from '../messages';
-import type { Board, Card, Group } from '../types';
-import { askWorking, deleteCard, endCard, moveCard, reopenCard, useWorkingAsk } from './actions';
+import { go, href, rename } from '../store';
+import { writeClipboard } from '../clipboard';
+import { api } from '../api';
+import { setConvTab } from '../chat/Conversation';
+import type { AgentOption, Board, Card } from '../types';
+import { askWorking, deleteCard, endCard, patchCard, reopenCard, useWorkingAsk, wakeCard } from './actions';
 
 /** The menu keeps this far from the screen's edges, and this far from its button. */
 const EDGE = 8;
 const GAP = 4;
 
+/** What a thread's owner can do to it; the same rules for the row's buttons and every menu. */
+export function lifecycle(c: Card, board: Board | undefined) {
+  const archived = isArchived(c, board);
+  const program = c.kind === 'session' && !!board && !board.customers && !board.routines;
+  return {
+    archived,
+    canEnd: !archived && program,
+    canDelete: program,
+    canReopen: archived && c.kind === 'session',
+    canWake: !!c.canWake && !c.session,
+    hasTerminal: !!c.session || !!c.canWake,
+  };
+}
+
 interface Props {
   card: Card;
   board: Board | undefined;
-  /** The first card of its column (for "Al principio"). */
-  first: string | null;
   toast: (text: string) => void;
   upsert: (card: Card) => void;
-  /** After Cerrar or Borrar went through (the open card goes on to the next one). */
+  /** After Archivar or Borrar went through. */
   onDone?: (what: 'end' | 'delete') => void;
+  /** The thread's header menu also lists the technical facts (agent, model, account, context, what it touches). */
+  facts?: { agents: AgentOption[]; cards: Card[] };
   className?: string;
 }
 
 /**
- * Iteration 10: the card's ⋯ menu. Cerrar (asks first only while it works), Borrar (always asks, and says it stops a
- * session that works), Reabrir an archived card, and Mover a… (the keyboard's way to do what dragging does).
+ * Forge: a thread's ⋯ menu (its row and its header). Fijar, Renombrar, Archivar or Reabrir, Despertar, Ver terminal,
+ * Copiar nombre técnico and Borrar (always asks; says it stops a session that works).
  */
-export function CardMenu({ card: c, board, first, toast, upsert, onDone, className }: Props) {
+export function CardMenu({ card: c, board, toast, upsert, onDone, facts, className }: Props) {
   const [open, setOpen] = useState(false);
-  const [sub, setSub] = useState(false);
-  const [confirm, setConfirm] = useState<'end' | 'delete' | null>(null);
+  const [confirm, setConfirm] = useState<'delete' | null>(null);
   const [at, setAt] = useState<{ top: number; right: number; maxHeight: number } | null>(null);
   const btn = useRef<HTMLButtonElement>(null);
   const pop = useRef<HTMLDivElement>(null);
-  // the name on the tile
-  const name = c.customer?.name || c.title;
-  const group = groupOfCard(c, board);
-  const archived = group === 'archived' || !!c.closedAt;
-  const groups = board?.groups ?? [];
-  const canEnd = !archived && c.kind === 'session' && !!board && !board.customers && !board.routines && groups.includes('archived');
-  const canDelete = c.kind === 'session' && !!board && !board.customers && !board.routines && groups.includes('archived');
-  const canReopen = archived && c.kind === 'session';
-  const targets = board ? board.columns.map((label, i) => ({ label, group: groups[i] })).filter((t) => t.group && t.group !== group) : [];
+  const name = cardName(c);
+  const life = lifecycle(c, board);
 
-  // The menu sits on top of everything (a column scrolls and would cut it): fixed, under its button, or above it when
+  // The menu sits on top of everything (the list scrolls and would cut it): fixed, under its button, or above it when
   // there is more room there; always inside the screen with 8 px to spare, and scrolling when taller than the screen.
   const placeMenu = () => {
     const r = btn.current?.getBoundingClientRect();
@@ -51,7 +61,6 @@ export function CardMenu({ card: c, board, first, toast, upsert, onDone, classNa
     const vh = window.innerHeight;
     const el = pop.current;
     const maxHeight = vh - 2 * EDGE;
-    // its whole height (content and border), even while a smaller max-height cuts it
     const h = Math.min(maxHeight, el ? el.scrollHeight + el.offsetHeight - el.clientHeight : 0);
     const w = el?.offsetWidth ?? 0;
     const below = vh - EDGE - (r.bottom + GAP);
@@ -63,19 +72,17 @@ export function CardMenu({ card: c, board, first, toast, upsert, onDone, classNa
   useLayoutEffect(() => {
     if (!open) return setAt(null);
     placeMenu();
-  }, [open, sub]);
+  }, [open]);
   // the first item takes the focus once the menu is in place (a hidden element cannot)
   useEffect(() => {
     if (open && at) pop.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
-    // only when the menu opens or changes page, not when it follows a scroll
-  }, [open, sub, !!at]);
+  }, [open, !!at]);
   useEffect(() => {
     if (!open) return;
     const close = (e: Event) => {
       if (e.type === 'pointerdown' && (pop.current?.contains(e.target as Node) || btn.current?.contains(e.target as Node))) return;
       setOpen(false);
     };
-    // the page or a column scrolled: the menu follows its button, and closes once the button is out of sight
     const follow = () => {
       if (!placeMenu()) setOpen(false);
     };
@@ -91,6 +98,7 @@ export function CardMenu({ card: c, board, first, toast, upsert, onDone, classNa
       const items = [...(pop.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
       const i = items.indexOf(document.activeElement as HTMLElement);
       e.preventDefault();
+      e.stopPropagation();
       items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
     };
     document.addEventListener('pointerdown', close);
@@ -105,130 +113,132 @@ export function CardMenu({ card: c, board, first, toast, upsert, onDone, classNa
     };
   }, [open]);
 
-  const shut = () => {
+  const run = (fn: () => void) => () => {
     setOpen(false);
-    setSub(false);
+    fn();
   };
-  const end = async (force: boolean) => {
-    if (await endCard(c, board, toast, force, () => onDone?.('end'))) onDone?.('end');
+  const archive = () => {
+    if (c.workActive) askWorking({ card: c, action: 'end', done: () => onDone?.('end'), back: btn.current });
+    else void endCard(c, toast, false, () => onDone?.('end')).then((ok) => ok && onDone?.('end'));
   };
-  // Borrar stops a working session only after its own question (like Cerrar); one that started working meanwhile asks then
+  // Borrar stops a working session only after its own question; one that started working meanwhile asks then
   const askDeleteWorking = () => askWorking({ card: c, action: 'delete', done: () => onDone?.('delete'), back: btn.current });
   const doDelete = async () => {
     const out = await deleteCard(c, toast, false);
     if (out === 'working') askDeleteWorking();
     else if (out) onDone?.('delete');
   };
-  const moveTo = (to: Group, before: string | null) => {
-    shut();
-    if (!board) return;
-    // Archivadas is Cerrar: a working session asks first, like the menu's own Cerrar
-    if (to === 'archived' && c.kind === 'session' && c.workActive && !dropRefusal(c, board, to)) return setConfirm('end');
-    void moveCard(c, board, to, before, toast, false, () => onDone?.('end')).then((ok) => ok && to === 'archived' && onDone?.('end'));
+  const terminal = () => {
+    go(href.card(c.id));
+    if (c.conversation) setConvTab(c.id, 'term');
+    else void api.terminalOpen(c.id).catch(() => undefined);
   };
+  const requester = facts && c.requestedBy ? facts.cards.find((x) => x.id === c.requestedBy) : undefined;
+  const touches = c.touches.filter((t) => t && !/^(none|ninguno|-)$/i.test(t.trim()));
+  const pct = typeof c.contextPct === 'number' ? Math.max(0, Math.min(100, Math.round(c.contextPct))) : null;
+  const line = facts ? agentLine(c, facts.agents) : '';
 
   return (
     <>
       <button
         ref={btn}
         type="button"
-        className={cx('cmenu', open && 'on', className)}
+        className={cx('ib cmenu', open && 'on', className)}
         aria-haspopup="menu"
         aria-expanded={open}
-        title={m.cardMenu(name)}
-        aria-label={m.cardMenu(name)}
+        title={m.forge.more}
+        aria-label={m.forge.moreOf(name)}
         onClick={(e) => {
           e.preventDefault();
           e.stopPropagation();
-          setSub(false);
           setOpen((o) => !o);
         }}
+        onDoubleClick={(e) => e.stopPropagation()}
       >
         <MoreHorizontal size={16} />
       </button>
       {open && (
-        <div ref={pop} className="cmpop" role="menu" aria-label={m.cardMenu(name)} style={at ? { top: at.top, right: at.right, maxHeight: at.maxHeight } : { visibility: 'hidden' }}>
-          {sub ? (
+        <div ref={pop} className="cmpop" role="menu" aria-label={m.forge.moreOf(name)} style={at ? { top: at.top, right: at.right, maxHeight: at.maxHeight } : { visibility: 'hidden' }} onClick={(e) => e.stopPropagation()}>
+          <button role="menuitem" data-act="pin" onClick={run(() => void patchCard(c, { pinned: !c.pinned }, toast, upsert, c.pinned ? m.forge.unpinned : m.forge.pinned1))}>
+            {c.pinned ? <PinOff size={14} aria-hidden="true" /> : <Pin size={14} aria-hidden="true" />}
+            {c.pinned ? m.forge.unpin : m.forge.pin}
+          </button>
+          <button role="menuitem" data-act="rename" onClick={run(() => rename.start(c.id))}>
+            <Pencil size={14} aria-hidden="true" />
+            {m.forge.rename}
+          </button>
+          {life.canEnd && (
+            <button role="menuitem" data-act="archive" onClick={run(archive)}>
+              <Archive size={14} aria-hidden="true" />
+              {m.forge.archive}
+            </button>
+          )}
+          {life.canReopen && (
+            <button role="menuitem" data-act="reopen" onClick={run(() => void reopenCard(c, toast, upsert))}>
+              <RotateCcw size={14} aria-hidden="true" />
+              {m.forge.reopen}
+            </button>
+          )}
+          {life.canWake && !life.archived && (
+            <button role="menuitem" data-act="wake" onClick={run(() => void wakeCard(c, toast, upsert))}>
+              <Sunrise size={14} aria-hidden="true" />
+              {m.forge.wake}
+            </button>
+          )}
+          <hr />
+          {life.hasTerminal && (
+            <button role="menuitem" data-act="terminal" onClick={run(terminal)}>
+              <SquareTerminal size={14} aria-hidden="true" />
+              {m.forge.viewTerminal}
+            </button>
+          )}
+          <button role="menuitem" data-act="copy" onClick={run(() => void writeClipboard(c.title).then((ok) => toast(ok ? m.forge.copiedId(c.title) : m.actionFailed)))}>
+            <Copy size={14} aria-hidden="true" />
+            {m.forge.copyId}
+            <span className="r">{c.title}</span>
+          </button>
+          {life.canDelete && (
             <>
-              <button role="menuitem" className="mback" onClick={() => setSub(false)}>
-                <ChevronLeft size={15} aria-hidden="true" />
-                {m.moveTo}
+              <hr />
+              <button
+                role="menuitem"
+                data-act="delete"
+                className="danger"
+                onClick={run(() => {
+                  if (c.workActive) askDeleteWorking();
+                  else setConfirm('delete');
+                })}
+              >
+                <Trash2 size={14} aria-hidden="true" />
+                {m.forge.remove}
               </button>
-              {first && first !== c.id && (
-                <button role="menuitem" onClick={() => group && moveTo(group, first)}>
-                  <ArrowUpToLine size={15} aria-hidden="true" />
-                  {m.moveTop}
-                </button>
-              )}
-              {targets.map((t) => (
-                <button key={t.group} role="menuitem" data-group={t.group} aria-disabled={board && dropRefusal(c, board, t.group) ? 'true' : undefined} onClick={() => moveTo(t.group, null)}>
-                  <span className="mi" aria-hidden="true" />
-                  {t.label}
-                </button>
-              ))}
             </>
-          ) : (
-            <>
-              {targets.length > 0 && (
-                <button role="menuitem" onClick={() => setSub(true)}>
-                  {m.moveTo}
-                  <ChevronRight size={15} className="mr" aria-hidden="true" />
-                </button>
-              )}
-              {canReopen && (
-                <button
-                  role="menuitem"
-                  onClick={() => {
-                    shut();
-                    void reopenCard(c, toast, upsert);
-                  }}
-                >
-                  {m.reopen}
-                </button>
-              )}
-              {canEnd && (
-                <button
-                  role="menuitem"
-                  onClick={() => {
-                    shut();
-                    if (c.workActive) setConfirm('end');
-                    else void end(false);
-                  }}
-                >
-                  {m.endCard}
-                </button>
-              )}
-              {canDelete && (
-                <button
-                  role="menuitem"
-                  className="danger"
-                  onClick={() => {
-                    shut();
-                    if (c.kind === 'session' && c.workActive) askDeleteWorking();
-                    else setConfirm('delete');
-                  }}
-                >
-                  {m.deleteCard}
-                </button>
-              )}
-            </>
+          )}
+          {facts && (
+            <div className="mfacts" aria-label={m.forge.technical}>
+              <div className="mh">{m.forge.technical}</div>
+              {line && <p>{line}</p>}
+              {pct !== null && <p>{`${m.context}: ${m.contextUsed(pct)}`}</p>}
+              {touches.length > 0 && <p>{`${m.touches}: ${touches.join(', ')}`}</p>}
+              {c.crosses.length > 0 && <p>{`${m.crosses}: ${c.crosses.join(', ')}`}</p>}
+              {c.requestedBy && <p>{`${m.requestedBy}: ${requester ? cardName(requester) : c.requestedBy}`}</p>}
+            </div>
           )}
         </div>
       )}
       {confirm && (
         <Confirm
-          title={confirm === 'delete' ? m.confirmDelete(name) : m.confirmEnd(name)}
-          body={confirm === 'delete' ? m.confirmDeleteBody : m.confirmEndBody}
-          action={confirm === 'delete' ? m.deleteCard : m.endCard}
-          danger={confirm === 'delete'}
+          title={m.confirmDelete(name)}
+          body={m.confirmDeleteBody}
+          action={m.deleteCard}
+          danger
           onCancel={() => {
             setConfirm(null);
             btn.current?.focus();
           }}
           onConfirm={() => {
             setConfirm(null);
-            if (confirm === 'delete') void doDelete();
-            else void end(true);
+            void doDelete();
           }}
         />
       )}
@@ -240,18 +250,14 @@ export function CardMenu({ card: c, board, first, toast, upsert, onDone, classNa
 export function WorkingConfirm({ toast }: { toast: (text: string) => void }) {
   const ask = useWorkingAsk();
   if (!ask) return null;
-  const name = ask.card.customer?.name || ask.card.title;
+  const name = cardName(ask.card);
   const del = ask.action === 'delete';
-  const confirmed = () => {
-    if (del) return deleteCard(ask.card, toast, true);
-    if (ask.board && ask.before !== undefined) return moveCard(ask.card, ask.board, 'archived', ask.before, toast, true);
-    return endCard(ask.card, ask.board, toast, true);
-  };
+  const confirmed = () => (del ? deleteCard(ask.card, toast, true) : endCard(ask.card, toast, true));
   return (
     <Confirm
-      title={del ? m.confirmDelete(name) : m.confirmEnd(name)}
+      title={del ? m.confirmDelete(name) : m.confirmArchive(name)}
       body={del ? m.confirmDeleteWorkingBody : m.confirmEndBody}
-      action={del ? m.deleteCard : m.endCard}
+      action={del ? m.deleteCard : m.forge.archive}
       danger={del}
       onCancel={() => {
         askWorking(null);

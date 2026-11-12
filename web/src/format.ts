@@ -25,15 +25,6 @@ export function agentLabel(agent: string | null, agents: AgentOption[]): string 
   return agents.find((a) => a.id === agent)?.label ?? cap(agent);
 }
 
-/** Card tag: the model ("Opus 5.5"), or the agent name when the model is unknown. */
-export function modelTag(card: Card, agents: AgentOption[]): string {
-  return modelName(card.model) || agentLabel(card.agent, agents);
-}
-
-/** Header and side panel: full agent label, model, account. */
-export function agentLine(card: Card, agents: AgentOption[]): string {
-  return [agentLabel(card.agent, agents), modelName(card.model), card.account].filter(Boolean).join(' · ');
-}
 
 export function cx(...parts: (string | false | null | undefined)[]): string {
   return parts.filter(Boolean).join(' ');
@@ -95,8 +86,6 @@ export function absolute(iso: string | null | undefined): string {
 }
 
 // ---------- card state, order, search ----------
-export const hasLiveSession = (c: Card) => !!c.session && c.agentState !== 'gone';
-
 /** What a column holds (iteration 7 `groups`); null for a server that does not say. */
 export const groupOf = (board: Board | undefined, column: number): Group | null => board?.groups?.[column] ?? null;
 /** Archived: the server placed it in the archived column, or the owner archived it. */
@@ -109,8 +98,22 @@ export const isArchived = (c: Card, board: Board | undefined) => groupOf(board, 
  */
 export const humanTitle = (c: Card) => (c.kind === 'session' ? c.work || c.summary || '' : '');
 
-/** How the owner names a card: the customer, the routine or note title, what a session works on, else its session name. */
-export const cardName = (c: Card) => c.customer?.name || humanTitle(c) || c.title;
+/** A technical name made readable: no `prog-`/`customer-`/`routine-` prefix, dashes as spaces, first letter capital. */
+export function readableId(id: string): string {
+  const t = id.replace(/^(prog|customer-a|cust|routine)-/, '').replace(/-s-whatsapp-net$/, '').replace(/[-_]+/g, ' ').trim();
+  return t ? t.charAt(0).toUpperCase() + t.slice(1) : id;
+}
+
+/**
+ * Forge: the name a thread shows. The owner's own name for it (`card.name`), else the customer, else a title a person
+ * wrote (a routine's "Tratos al día"), else the technical name made readable ("prog-tablero" -> "Tablero").
+ */
+export function cardName(c: Pick<Card, 'name' | 'customer' | 'title' | 'id'>): string {
+  if (c.name) return c.name;
+  if (c.customer?.name) return c.customer.name;
+  if (c.title && c.title !== c.id && !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(c.title)) return c.title;
+  return readableId(c.title || c.id);
+}
 
 /**
  * The card's readable address: its name label (the customer, else the title shown on the tile, e.g.
@@ -120,15 +123,65 @@ export const cardName = (c: Card) => c.customer?.name || humanTitle(c) || c.titl
 export const cardSlug = (c: Card) =>
   (c.customer?.name || c.title || '')
     .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
+    .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .slice(0, 60)
     .replace(/^-+|-+$/g, '');
 
-/** The signal on a card: a spinner while the session works, the blue dot while it is the owner's turn, nothing at rest. */
-export type Signal = 'working' | 'dot' | null;
-export const signalOf = (c: Pick<Card, 'turn' | 'dot'>): Signal => (c.dot ? 'dot' : c.turn === 'working' ? 'working' : null);
+/**
+ * Forge: the one glyph a thread row carries. `ask` an open question (the blue ? ring), `work` the spinner, `done` the
+ * blue dot (finished, or a customer waiting, and not seen), `sleep` the moon, `rest` only the time.
+ */
+export type ThreadStatus = 'work' | 'ask' | 'done' | 'sleep' | 'rest';
+/** Every open question the owner has not just answered (old ones too: they still wait for him). */
+export const openQuestions = (c: Pick<Card, 'questions'>, hidden: (id: string) => boolean = () => false) => (c.questions ?? []).filter((q) => !hidden(q.id) && !q.answerPending);
+export function statusOf(c: Card, hidden?: (id: string) => boolean): ThreadStatus {
+  if (!c.closedAt && openQuestions(c, hidden).length) return 'ask';
+  if (c.turn === 'working' && !c.closedAt) return 'work';
+  if (c.dot) return 'done';
+  if (c.asleep) return 'sleep';
+  return 'rest';
+}
+/** The order inside a folder: what works, then what finished unread, then what needs the owner, then the rest. */
+export const STATUS_RANK: Record<ThreadStatus, number> = { work: 0, done: 1, ask: 2, sleep: 3, rest: 3 };
+const ms = (iso: string | null | undefined) => (iso ? Date.parse(iso) || 0 : 0);
+/** When the card's current turn started: what orders the resting ones (it moves only when its state changes). */
+export const turnAt = (c: Card) => ms(c.since ?? c.customer?.lastAt ?? c.activityAt);
+export function compareThreads(a: Card, b: Card, sa: ThreadStatus, sb: ThreadStatus): number {
+  const r = STATUS_RANK[sa] - STATUS_RANK[sb];
+  if (r) return r;
+  if (sa === 'work') return ms(a.workingSince ?? a.since) - ms(b.workingSince ?? b.since) || a.id.localeCompare(b.id);
+  return turnAt(b) - turnAt(a) || a.id.localeCompare(b.id);
+}
+
+/** "3 min", "2 h", "4 d": the short time a resting row shows. */
+export function shortAgo(iso: string | null | undefined, now: number): string {
+  const t = ms(iso);
+  if (!t) return '';
+  const min = Math.max(0, (now - t) / 60000);
+  if (min < 1) return m.ago.now;
+  if (min < 60) return `${Math.round(min)} min`;
+  if (min < 1440) return `${Math.round(min / 60)} h`;
+  return `${Math.round(min / 1440)} d`;
+}
+
+/** The thread's status in plain words: the header's sentence and the hover preview's. */
+export function statusSentence(c: Card, status: ThreadStatus, running: { count: number; first: string | null }, now: number): string {
+  const s = m.forge.status;
+  const bg = running.count;
+  if (status === 'ask') return bg ? s.askWhile(bg) : s.ask;
+  if (status === 'work') {
+    if (c.agentState !== 'busy' && bg) return bg === 1 && running.first ? s.waitingOn(running.first) : s.waitingMany(bg);
+    return bg ? s.workingWith(bg) : s.working;
+  }
+  if (status === 'done') return c.why === 'customer' ? s.customer(relative(c.since, now)) : s.done;
+  if (status === 'sleep') return c.canWake || c.canMessage ? s.asleep : s.asleepOnly;
+  const ago = relative(c.closedAt ?? c.since ?? c.activityAt, now);
+  if (c.closedAt) return s.archived(ago);
+  if (c.kind === 'routine' && c.runningSince) return s.working;
+  return ago ? s.rest(ago) : s.restNow;
+}
 
 /**
  * The line under the title, from `why` and `line` (docs/ref-api.md, "Iteration 7"). `quote` is a
@@ -165,60 +218,16 @@ export function whyText(why: Why | null | undefined, line: string | undefined, s
   }
 }
 
-/**
- * Iteration 10: the one line a tile says. What the card needs from the owner ("Te pregunta: …", "Terminó: …", a
- * customer waiting), else what it works on. Nothing else: the name and the age are the tile's other two things.
- */
-export function tileLine(c: Card): string {
-  const said = (c.line ?? '').replace(/\s+/g, ' ').trim();
-  const join = (prefix: string) => (said ? `${prefix}: ${said}` : prefix);
-  const yours = c.turn === 'you' && !c.closedAt;
-  if (yours && c.why === 'question') return join(m.why.question);
-  if (yours && (c.why === 'finished' || c.why === 'done')) return join(m.why.finished);
-  if (yours && c.why === 'customer') return join(m.why.customer);
-  if (yours && c.why === 'replied') return join(m.why.replied);
-  if (c.kind === 'routine') return c.why === 'missed' ? m.why.missed : said;
-  return humanTitle(c);
-}
-
-/** The time a tile shows: when its turn started; none while it works (the spinner says it). */
-export function tileAge(c: Card): string | null {
-  if (c.turn === 'working' && !c.closedAt) return null;
-  return c.since ?? c.customer?.lastAt ?? c.activityAt;
-}
-
-/** The column a card shows in: the archived one as soon as the owner closed it, even before the server moved it. */
-export const groupOfCard = (c: Card, board: Board | undefined): Group | null => (c.closedAt && board?.groups?.includes('archived') ? 'archived' : groupOf(board, c.column));
-
-/**
- * Iteration 10: why a card cannot be dropped in a column (docs/ref-api.md, "move"); null when it can. The same column
- * reorders; Para ti and Trabajando are the session's to decide; En reposo takes what the owner has seen.
- */
-export type DropNo = 'working' | 'questions' | 'you' | 'customer' | 'waiting' | 'other';
-export function dropRefusal(c: Card, board: Board, to: Group | null): DropNo | null {
-  const from = groupOfCard(c, board);
-  if (!to || !from) return 'other';
-  if (to === from) return null;
-  if (to === 'you') return 'you';
-  if (to === 'working') return 'working';
-  if (to === 'archived') {
-    if (c.kind !== 'session' || board.routines) return 'other';
-    return board.customers ? 'customer' : null;
-  }
-  if (to === 'rest' && from === 'you') {
-    if ((c.questions?.length ?? 0) > 0 || (c.questionsOpen ?? 0) > 0) return 'questions';
-    return c.why === 'customer' ? 'waiting' : null;
-  }
-  return 'other';
-}
+/** The technical facts the ⋯ menu lists: agent, model and account. */
+export const agentLine = (card: Card, agents: AgentOption[]) => [agentLabel(card.agent, agents), modelName(card.model), card.account].filter(Boolean).join(' · ');
 
 const fold = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
-/** Every word of the query appears in the title, work, summary or touches (accents and case ignored). */
+/** Every word of the query appears in the name, title, work, summary or touches (accents and case ignored). */
 export function matchCard(c: Card, query: string): boolean {
   const words = fold(query).split(/\s+/).filter(Boolean);
   if (!words.length) return true;
-  const hay = fold([c.title, c.work, c.summary ?? '', ...c.touches].join(' '));
+  const hay = fold([cardName(c), c.title, c.id, c.work, c.summary ?? '', ...c.touches].join(' '));
   return words.every((w) => hay.includes(w));
 }
 

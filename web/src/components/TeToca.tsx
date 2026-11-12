@@ -1,16 +1,15 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowUp, Check, ChevronDown, ExternalLink, FileText, FileX2, LoaderCircle, Maximize2, Minimize2, Square, X } from 'lucide-react';
-import { api, ApiError, linkHref, UPLOAD_MAX, type PageRouted, type PageUpload } from '../api';
-import { linkAttrs } from '../links';
+import { api, ApiError, UPLOAD_MAX, type PageRouted, type PageUpload } from '../api';
 import { writeClipboard } from '../clipboard';
-import { cx, framable, pageName, relative, since, whyText } from '../format';
+import { cx, framable, pageName, since } from '../format';
 import { m } from '../messages';
-import { hide, href, isHiddenQuestion, useHiddenVersion, useNow } from '../store';
+import { hide, href, isHiddenQuestion, useNow } from '../store';
 import type { Card, GiveOption, InboxItem, Question, QuestionPage, ThreadEntry, Turn, Why } from '../types';
 
 /**
- * What the owner must do about one session, the same in Para ti and in the open card
- * (docs/ref-api.md, "Iteration 8"): its questions, its last state, the conversation with it.
+ * What the owner must do about one session, the same in Para ti and in its thread (docs/ref-api.md, "Iteration 8"):
+ * its questions, its last state, the conversation with it.
  */
 export interface Subject {
   /** The card; null for an outside question whose session has no card. */
@@ -34,8 +33,6 @@ export interface Subject {
   canMessage?: boolean;
   old?: boolean;
 }
-
-const fresh = (qs: Question[]) => qs.filter((q) => !q.old);
 
 export function subjectFromItem(item: InboxItem, card: Card | undefined, name: string): Subject {
   const questions = item.questions.filter((q) => !isHiddenQuestion(q.id));
@@ -250,179 +247,6 @@ export function makeActs(toast: (t: string) => void, upsert: (c: Card) => void):
   };
 }
 
-// ---------- the block ----------
-interface TeTocaProps {
-  subject: Subject;
-  acts: Acts;
-  touch: boolean;
-  phone: boolean;
-  /** The open card already shows the last screen with its own Despertar, and opening it is Visto. */
-  inCard?: boolean;
-  /** The open card's delivery actions (Archivar). */
-  extra?: React.ReactNode;
-  /** Iteration 9: the card shows its Conversación, whose composer is the one text box (no "Escribirle a…" here). */
-  noSay?: boolean;
-  /** Iteration 10, the open card: Visto goes on to the next card of Para ti. */
-  onVisto?: () => void;
-  /** The open card: what the cards it asked for ask the owner, one group per asking card, answered as that card's. */
-  waiting?: { subject: Subject; questions: Question[] }[];
-  /** Iteration 13: the question chosen in Decisiones, shown in view and marked. */
-  focus?: string | null;
-}
-
-const NOTICE_WHY = new Set<Why>(['replied', 'finished', 'stopped', 'closed', 'done', 'failed', 'missed', 'customer']);
-
-/** "Te toca" with what to do, "Trabajando" or "Nada pendiente"; then the questions or the last state, then the conversation. */
-export function TeToca({ subject: s, acts, touch, phone, inCard, extra, noSay, onVisto, waiting = [], focus }: TeTocaProps) {
-  useHiddenVersion();
-  const now = useNow();
-  const questions = s.questions.filter((q) => !isHiddenQuestion(q.id));
-  const open = fresh(questions);
-  const old = questions.filter((q) => q.old);
-  const [oldOpen, setOldOpen] = useState(open.length === 0);
-  // a chosen question among the old ones opens them
-  const focusOld = !!focus && old.some((q) => q.id === focus);
-  useEffect(() => {
-    if (focusOld) setOldOpen(true);
-  }, [focusOld]);
-  const asked = waiting.map((w) => ({ ...w, questions: w.questions.filter((q) => !isHiddenQuestion(q.id)) })).filter((w) => w.questions.length);
-  const askedCount = asked.reduce((n, w) => n + w.questions.length, 0);
-  const yours = open.length > 0 || askedCount > 0 || s.dot || (s.kind === 'outside' && questions.length > 0);
-  const state = yours ? 'you' : s.turn === 'working' || s.awaitingReply ? 'working' : 'rest';
-  const said = whyText(s.why, s.line, s.since, now);
-  const notice = !open.length && s.why && NOTICE_WHY.has(s.why) && s.why !== 'question' ? said : null;
-  const canTalk = !!s.cardId && s.kind !== 'note';
-  const open_ = s.url && s.cardId ? linkHref(s.cardId, s.url) : null;
-  const result = open_ && (
-    <a className="btn sm p" {...linkAttrs(open_)}>
-      {s.kind === 'routine' ? m.viewResult : m.openDelivery}
-      <ExternalLink size={13} />
-    </a>
-  );
-  const showVisto = (!inCard || !!onVisto) && s.dot && !open.length && s.why !== 'customer' && s.kind !== 'note';
-
-  const list = (qs: Question[], from: number, subject = s) => (
-    <ol className="tq">
-      {qs.map((q, i) => (
-        <QuestionCard key={q.id} n={from + i + 1} q={q} subject={subject} acts={acts} touch={touch} phone={phone} focused={q.id === focus} />
-      ))}
-    </ol>
-  );
-
-  return (
-    <div className={cx('tt', `t-${state}`)}>
-      {/* old questions are still open: their own heading (Antiguas) says so, never "Nada pendiente" above them */}
-      {!(state === 'rest' && old.length > 0) && (
-        <div className="ttl">
-          {state === 'working' && <span className="sig spin1" aria-hidden="true" />}
-          <span>{state === 'you' ? m.teToca : state === 'working' ? m.working : m.nothing}</span>
-        </div>
-      )}
-      {state === 'working' && !open.length && !notice && !s.thread.length && <p className="ttw">{m.workingLong}</p>}
-      {/* a result stays in view while the session also asks something */}
-      {!notice && result && <div className="ttr">{result}</div>}
-      {open.length > 0 && list(open, 0)}
-      {/* the questions of the cards this one asked for stay theirs: answered as the asking card's */}
-      {asked.map((w, i) => (
-        <div key={w.subject.cardId} className="tqw">
-          <p className="tqh">{m.waitingFrom(w.subject.name)}</p>
-          {list(w.questions, open.length + asked.slice(0, i).reduce((n, x) => n + x.questions.length, 0), w.subject)}
-        </div>
-      ))}
-      {notice && (
-        <div className="ttn">
-          <p className="w">
-            <b>{s.why ? m.why[s.why] : ''}</b>
-            {s.since && <span className="at"> · {relative(s.since, now)}</span>}
-          </p>
-          {/* a reply already reads in the conversation below */}
-          {(notice.quote || s.line) && s.why !== 'missed' && !(s.why === 'replied' && s.thread.some((e) => e.from === 'session' && e.text === s.line)) && <p className="said">{notice.quote || s.line}</p>}
-          {(showVisto || result || (!inCard && s.why === 'closed' && s.canWake) || extra) && (
-            <div className="acts">
-              {result}
-              {!inCard && s.why === 'closed' && s.canWake && s.cardId && (
-                <a className="btn sm" href={href.card(s.cardId)}>
-                  {m.wake}
-                </a>
-              )}
-              {showVisto && (
-                <button className="btn sm" onClick={() => void acts.seen(s).then((ok) => ok && onVisto?.())}>
-                  {m.seenBtn}
-                </button>
-              )}
-              {extra}
-            </div>
-          )}
-        </div>
-      )}
-      {old.length > 0 && (
-        <div className="tqold">
-          <button className="tg" aria-expanded={oldOpen} onClick={() => setOldOpen((o) => !o)}>
-            <ChevronDown size={15} className={cx('chev', !oldOpen && 'shut')} aria-hidden="true" />
-            {m.oldQuestions(old.length)}
-          </button>
-          {oldOpen && list(old, open.length + askedCount)}
-        </div>
-      )}
-      {canTalk && <Conversation subject={s} acts={acts} touch={touch} noSay={noSay || !s.canMessage} />}
-    </div>
-  );
-}
-
-/** One question, in full: what it asks, the recommendation, the context, its page, and the answers. */
-function QuestionCard({ n, q, subject, acts, touch, phone, focused }: { n: number; q: Question; subject: Subject; acts: Acts; touch: boolean; phone: boolean; focused?: boolean }) {
-  const [box, setBox] = useState(false);
-  const page = q.page;
-  // a page question is answered on its page (or with words), not with a bare Sí / No
-  const onPage = !!page;
-  return (
-    <li className={cx('qc', q.old && 'old', focused && 'focus')} data-q={q.id}>
-      <div className="qch">
-        <span className="qn" aria-hidden="true">
-          {n}
-        </span>
-        <div className="qht">
-          {q.label && q.label !== q.text && <p className="ql">{q.label}</p>}
-          <p className={cx('qq', q.text.length > 140 && 'long', q.label && q.label !== q.text && 'sub')}>{q.text}</p>
-        </div>
-      </div>
-      {q.waits && <WaitsLine q={q} />}
-      {q.recommendation && (
-        <p className="qr">
-          <b>{m.recommends}</b> {q.recommendation}
-        </p>
-      )}
-      {q.context && <Context text={q.context} />}
-      {page && <PagePreview q={q} page={page} subject={subject} acts={acts} phone={phone} />}
-      {q.answerPending ? (
-        <p className="small muted">{m.answerSending}</p>
-      ) : (
-      <div className="qca">
-        {!onPage && answerable(subject, q) && (
-          <>
-            <button className="btn sm yn" onClick={() => void acts.answer(subject, q, m.yes, true)}>
-              {m.yes}
-            </button>
-            <button className="btn sm yn" onClick={() => void acts.answer(subject, q, m.no)}>
-              {m.no}
-            </button>
-          </>
-        )}
-        {answerable(subject, q) && (
-          <button className={cx('btn sm', box && 'on')} aria-expanded={box} onClick={() => setBox(!box)}>
-            {m.answer}
-          </button>
-        )}
-        <button className="btn sm quiet end" onClick={() => void acts.dismiss(subject, q)}>
-          {m.notApplicable}
-        </button>
-      </div>
-      )}
-      {box && <InlineBox touch={touch} placeholder={m.answerPlaceholder} onCancel={() => setBox(false)} onSend={(text) => acts.answer(subject, q, text)} />}
-    </li>
-  );
-}
-
 /**
  * Iteration 13: who waits for the answer and since when ("Espera tu respuesta desde hace 3 h"); `who` puts the asking
  * card's name first where the row does not already say it.
@@ -463,13 +287,15 @@ interface PageProps {
   subject: Subject;
   acts: Acts;
   phone: boolean;
+  /** Forge's document panel: the page fills the panel (its own close is the panel's), no sizes and no sheet. */
+  embedded?: boolean;
 }
 
 /**
  * A decision page: framed when it comes from the board itself (normal, large, open in a tab);
  * expired with the way to ask for it again; a page from elsewhere opens in its own tab.
  */
-export function PagePreview({ q, page, subject, acts, phone }: PageProps) {
+export function PagePreview({ q, page, subject, acts, phone, embedded }: PageProps) {
   const [size, setSize] = useState<'normal' | 'large'>('normal');
   const [sheet, setSheet] = useState(false);
   const [asked, setAsked] = useState(false);
@@ -542,9 +368,9 @@ export function PagePreview({ q, page, subject, acts, phone }: PageProps) {
   const bar = (
     <div className="pgbar">
       <FileText size={15} aria-hidden="true" />
-      <span className="n">{m.pageFor}</span>
+      <span className="n">{embedded ? name : m.pageFor}</span>
       <span className="sp" />
-      {!phone && (
+      {!phone && !embedded && (
         <>
           <button className={cx('pgb', size === 'normal' && 'on')} aria-pressed={size === 'normal'} title={m.pageNormal} aria-label={m.pageNormal} onClick={() => setSize('normal')}>
             <Square size={14} />
@@ -584,6 +410,14 @@ export function PagePreview({ q, page, subject, acts, phone }: PageProps) {
       {page.drafts && <SendSaved q={q} acts={acts} busy={sending} onStatus={(st) => setSending(st === 'sending')} />}
     </>
   );
+  if (embedded) {
+    return (
+      <div className="pg embedded" data-size="panel">
+        {bar}
+        {frame}
+      </div>
+    );
+  }
   if (phone) {
     return (
       <>
@@ -922,19 +756,8 @@ export function Thinking() {
   );
 }
 
-function Conversation({ subject: s, acts, touch, noSay }: { subject: Subject; acts: Acts; touch: boolean; noSay?: boolean }) {
-  if (noSay && !s.thread.length && !s.awaitingReply) return null;
-  return (
-    <div className="ttc">
-      <Thread entries={s.thread} />
-      {s.awaitingReply && <Thinking />}
-      {!noSay && <SayBox name={s.name} touch={touch} onSend={(text) => acts.message(s, text)} />}
-    </div>
-  );
-}
-
 /** "Escribirle a <sesión>…": a message to the session that closes nothing. Enter sends on a desktop. */
-export function SayBox({ name, touch, onSend, autoFocus }: { name: string; touch: boolean; onSend: (text: string) => Promise<boolean>; autoFocus?: boolean }) {
+export function SayBox({ name, touch, onSend, autoFocus, placeholder }: { name: string; touch: boolean; onSend: (text: string) => Promise<boolean>; autoFocus?: boolean; placeholder?: string }) {
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -956,7 +779,7 @@ export function SayBox({ name, touch, onSend, autoFocus }: { name: string; touch
     if (ok) setText('');
   };
   // a long name ("Buscador: arreglo enviado…") does not fit in the box; then it is just "la sesión"
-  const label = m.writeTo(name.length <= 20 ? name : m.theSession);
+  const label = placeholder ?? m.writeTo(name.length <= 20 ? name : m.theSession);
   return (
     <form
       className="say"

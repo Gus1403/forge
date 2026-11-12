@@ -20,19 +20,9 @@
   --hk: #ff7b72; --hs: #a5d6ff; --hn: #79c0ff; --hc: #8b949e; --ht: #d2a8ff; --hb: #ffa657; --hv: #7ee787;
 }
 
-/* ---------- where it sits: the terminal's place in the open card ---------- */
-.om.live:has(> .chatwrap) { overflow: hidden !important; padding-bottom: 0 !important; }
-.om.live:has(> .chatwrap.on-chat) > .dock { display: none; }
+/* ---------- where it sits: the thread's body ---------- */
 .chatwrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .chatwrap > .termbox { flex: 1; }
-.app:not(.phone) .chatwrap > .termbox { margin-bottom: 14px; }
-.phone .chatwrap { flex: none; height: calc(var(--full-h, 100vh) - 52px - var(--sat)); }
-.phone .chatwrap:not(.on-chat) { height: auto; min-height: calc(var(--full-h, 100vh) - 150px - var(--sat) - var(--sab)); }
-.ctabs { flex: none; display: flex; gap: 4px; padding: 6px 16px 0; border-bottom: 1px solid var(--bd); }
-.ctabs button { height: 36px; padding: 0 10px; border: 0; background: transparent; color: var(--tx2); font-weight: 500; font-size: 13.5px; border-bottom: 2px solid transparent; margin-bottom: -1px; }
-.ctabs button:hover { color: var(--tx); }
-.ctabs button.on { color: var(--tx); border-bottom-color: var(--tx); }
-.phone .ctabs button { height: 40px; flex: 1; }
 
 .chatv { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; background: var(--bg); }
 .chatv.empty { align-items: center; justify-content: center; gap: 12px; color: var(--tx2); padding: 32px 20px; text-align: center; }
@@ -222,7 +212,7 @@
 .phone .cnb.round { width: 40px; border-radius: 20px; }
 
 /* ---------- composer ---------- */
-.cc { flex: none; padding: 8px 20px calc(16px + var(--sab)); background: var(--bg); }
+.cc { flex: none; padding: 8px 20px calc(16px + var(--sab)); background: var(--bg); position: relative; }
 .ccb { max-width: 780px; margin: 0 auto; border: 1px solid var(--bd2); border-radius: 16px; background: var(--sf); box-shadow: 0 2px 10px var(--shadow); transition: border-color .12s, box-shadow .12s; }
 .ccb:focus-within { border-color: var(--pri); box-shadow: 0 0 0 3px var(--pri-l); }
 .ccb textarea { display: block; width: 100%; min-height: 52px; max-height: 200px; border: 0; outline: 0; resize: none; background: transparent; padding: 14px 16px 6px; font-size: 15px; line-height: 1.5; }
@@ -271,12 +261,14 @@
 .cch { font-size: 12px; color: var(--txq); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .phone .cch { display: none; }
 
-/* ---------- the status strip above the composer ---------- */
-.cstrip { flex: none; max-width: 780px; width: calc(100% - 40px); margin: 0 auto; display: flex; align-items: center; gap: 8px; padding: 6px 0 0; position: relative; z-index: 3; }
-.csl { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+/* ---------- the composer bar's controls (model, mode, context warning, tasks) ---------- */
+.csl { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; }
 /* a phone scrolls the chips sideways; their menus then hang from the strip (not clipped by the scroller) */
 .phone .csl { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
 .phone .csl::-webkit-scrollbar { display: none; }
+.ccf .csr { margin-left: 6px; }
+.phone .ccf.busy .csl { display: none; }
+.phone .ccf .csr { margin-left: 0; }
 .cchip-w { position: relative; flex: none; display: inline-flex; }
 .cchip { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px; border: 1px solid var(--bd); border-radius: 8px; background: var(--sf); color: var(--tx2); font-size: 12.5px; font-weight: 500; white-space: nowrap; font-variant-numeric: tabular-nums; }
 button.cchip:hover { background: var(--bg2); color: var(--tx); }
@@ -300,7 +292,6 @@ button.cchip:hover { background: var(--bg2); color: var(--tx); }
 .cwork .n { color: var(--txq); }
 .cstop { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 1px solid var(--bd2); border-radius: 8px; background: var(--sf); color: var(--tx); font-size: 12.5px; font-weight: 500; }
 .cstop:hover { background: var(--bg2); }
-.phone .cstrip { width: calc(100% - 20px); }
 .phone .cwork .n { display: none; }
 .phone .cchip, .phone .cstop { height: 32px; }
 

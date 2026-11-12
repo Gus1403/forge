@@ -213,26 +213,35 @@ export const inboxKey = (item: InboxItem) => `${item.id}@${item.since}`;
 export const inboxCount = (inbox: InboxItem[]) => inbox.filter((i) => !i.old).length;
 
 // ---------- routing (hash) ----------
-export type Route = { name: 'inbox'; item: string | null } | { name: 'board'; board: string } | { name: 'card'; id: string } | { name: 'new' } | { name: 'page'; id: string };
+/** Forge: `home` is the list on the phone and Para ti on a desk; `#/b/<board>` (an old board link) lands there too. */
+export type Route =
+  | { name: 'home' }
+  | { name: 'inbox'; item: string | null }
+  | { name: 'card'; id: string }
+  | { name: 'new' }
+  | { name: 'page'; id: string }
+  | { name: 'config'; section: string | null };
 
 export function parseRoute(hash: string): Route {
   const [, a, b] = hash.replace(/^#/, '').split('/');
   if (a === 'card' && b) return { name: 'card', id: decodeURIComponent(b) };
   if (a === 'new') return { name: 'new' };
-  if (a === 'b' && b) return { name: 'board', board: decodeURIComponent(b) };
   if (a === 'pagina' && b) return { name: 'page', id: decodeURIComponent(b) };
-  // "/" and "#/inbox" land on Para ti; "#/inbox/<item id>" selects one of its sessions
-  return { name: 'inbox', item: a === 'inbox' && b ? decodeURIComponent(b) : null };
+  if (a === 'config') return { name: 'config', section: b ? decodeURIComponent(b) : null };
+  // "#/inbox" is Para ti; "#/inbox/<item id>" opens it on that item's first decision
+  if (a === 'inbox') return { name: 'inbox', item: b ? decodeURIComponent(b) : null };
+  return { name: 'home' };
 }
 
 export const href = {
+  home: '#/',
   inbox: '#/inbox',
   item: (id: string) => `#/inbox/${encodeURIComponent(id)}`,
-  board: (id: string | null) => (id ? `#/b/${encodeURIComponent(id)}` : '#/inbox'),
   /** By the card's readable key (cardKeys); `#/card/<id>` links already sent keep opening (openCardOf). */
   card: (id: string) => `#/card/${encodeURIComponent(keys.get(id) ?? id)}`,
   create: () => '#/new',
-  /** A question's stored page on the whole screen, answerable through the board (its own tab). */
+  config: (section?: string) => (section ? `#/config/${encodeURIComponent(section)}` : '#/config'),
+  /** A question's stored page on the whole screen, answerable through Forge (its own tab). */
   page: (questionId: string) => `/#/pagina/${encodeURIComponent(questionId)}`,
 };
 
@@ -309,6 +318,80 @@ export function onAwakeChange(fn: () => void): () => void {
 }
 export function useAwake(): boolean {
   return useSyncExternalStore(onAwakeChange, isAwake);
+}
+
+// ---------- the document panel (Forge) ----------
+// The right panel opens only for a document: a stored page, the card's links, the approved work it owes, the notes
+// other sessions left, a routine's history, or one background task's steps. One at a time; Esc or its close closes it.
+export type Doc =
+  | { kind: 'task'; cardId: string; taskId: string; title: string }
+  | { kind: 'page'; cardId: string | null; questionId: string; title: string }
+  | { kind: 'links' | 'pending' | 'notes' | 'history'; cardId: string; title: string };
+let doc: Doc | null = null;
+/** Where a task's own drawer is drawn (the panel's body), registered by the panel while a task is open. */
+let docSlot: HTMLElement | null = null;
+/** What had the focus when the panel opened: it gets it back when the panel closes. */
+let docOpener: HTMLElement | null = null;
+const docListeners = new Set<() => void>();
+const docChanged = () => {
+  for (const fn of docListeners) fn();
+};
+export const docs = {
+  open: (next: Doc) => {
+    if (!doc) docOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    doc = next;
+    docChanged();
+  },
+  close: () => {
+    if (!doc) return;
+    doc = null;
+    docSlot = null;
+    docChanged();
+    const back = docOpener;
+    docOpener = null;
+    if (back?.isConnected) requestAnimationFrame(() => back.focus({ preventScroll: true }));
+  },
+  get: () => doc,
+  setSlot: (el: HTMLElement | null) => {
+    if (docSlot === el) return;
+    docSlot = el;
+    docChanged();
+  },
+  slot: () => docSlot,
+};
+const subscribeDoc = (fn: () => void) => {
+  docListeners.add(fn);
+  return () => docListeners.delete(fn);
+};
+export function useDoc(): Doc | null {
+  return useSyncExternalStore(subscribeDoc, () => doc);
+}
+export function useDocSlot(): HTMLElement | null {
+  return useSyncExternalStore(subscribeDoc, () => docSlot);
+}
+
+// ---------- renaming (Forge) ----------
+// Renombrar from a menu edits the name where it shows: the open thread's title, else the row in the list.
+let renaming: string | null = null;
+const renameListeners = new Set<() => void>();
+export const rename = {
+  start: (cardId: string) => {
+    renaming = cardId;
+    for (const fn of renameListeners) fn();
+  },
+  stop: () => {
+    renaming = null;
+    for (const fn of renameListeners) fn();
+  },
+};
+export function useRenaming(): string | null {
+  return useSyncExternalStore(
+    (fn) => {
+      renameListeners.add(fn);
+      return () => renameListeners.delete(fn);
+    },
+    () => renaming,
+  );
 }
 
 // ---------- small hooks ----------

@@ -264,6 +264,8 @@ export interface State {
   features?: { conversation?: boolean };
   /** Iteration 11: how many cards are atoradas now (approved work pending, nothing moving); absent on an older server. */
   stuck?: number;
+  /** Iteration 12: the sessions the last sleeper pass would put to sleep (a counter). */
+  sleepy?: number;
 }
 
 export interface AgentOption {

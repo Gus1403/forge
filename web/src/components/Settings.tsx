@@ -1,0 +1,340 @@
+// Forge: Configuración. Cuentas (Subswitch's accounts, read only), Dormir sesiones, Rutinas, Notificaciones,
+// Apariencia and Salud de Forge. Every number is the server's; a section with no route of its own shows only the real
+// values it can read and has no switches that do nothing.
+import { useEffect, useState } from 'react';
+import { api } from '../api';
+import { cardName, cx, dueLocal, relative } from '../format';
+import { m } from '../messages';
+import { href, notifications, push, stored, useNow, usePushState } from '../store';
+import type { AccountsView, AccountView, Card, HealthView, State } from '../types';
+import { RoutineLine } from './RoutineLine';
+
+const c = m.forge.config;
+export const SECTIONS = ['cuentas', 'dormir', 'rutinas', 'avisos', 'apariencia', 'salud'] as const;
+type Section = (typeof SECTIONS)[number];
+
+interface Props {
+  section: string | null;
+  state: State;
+  cards: Card[];
+  accounts: AccountsView | null;
+}
+
+export function Settings({ section, state, cards, accounts }: Props) {
+  const sec: Section = (SECTIONS as readonly string[]).includes(section ?? '') ? (section as Section) : 'cuentas';
+  return (
+    <div className="cfgv">
+      <div className="oh">
+        <div className="tt">
+          <h1>{c.title}</h1>
+        </div>
+      </div>
+      <div className="cfg">
+        <nav className="cfgn" aria-label={c.title}>
+          {SECTIONS.map((s) => (
+            <a key={s} className={cx('navrow', s === sec && 'on')} href={href.config(s)} aria-current={s === sec ? 'page' : undefined} data-cfg={s}>
+              {c.sections[s]}
+            </a>
+          ))}
+        </nav>
+        <div className="cfgb" data-section={sec}>
+          <h2>{c.sections[sec]}</h2>
+          {sec === 'cuentas' && <Accounts data={accounts} cards={cards} />}
+          {sec === 'dormir' && <Sleep state={state} cards={cards} />}
+          {sec === 'rutinas' && <Routines cards={cards} />}
+          {sec === 'avisos' && <Notices />}
+          {sec === 'apariencia' && <Appearance />}
+          {sec === 'salud' && <Health stuck={state.stuck ?? 0} />}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------- Cuentas ----------
+const full = (a: AccountView) => a.limitObserved || a.windows.some((w) => (w.usedPercent ?? 0) >= 100);
+type Pill = 'active' | 'standby' | 'full' | 'nologin';
+export function pillOf(a: AccountView): Pill {
+  if (a.active) return 'active';
+  if (a.usable) return 'standby';
+  if (!a.error && full(a)) return 'full';
+  return 'nologin';
+}
+const day = (iso: string | null) => {
+  const t = iso ? Date.parse(iso) : NaN;
+  return Number.isNaN(t) ? '' : new Date(t).toLocaleDateString('es-MX', { weekday: 'short', day: 'numeric', month: 'short' }).replace(/\./g, '');
+};
+
+function Accounts({ data, cards }: { data: AccountsView | null; cards: Card[] }) {
+  const now = useNow();
+  if (!data) return <p className="muted">{m.loading}</p>;
+  return (
+    <>
+      <p className="sub">
+        {c.accountsSub}
+        {data.autoResumes > 0 && ` (${c.autoResumes(data.autoResumes)}).`}
+      </p>
+      {data.observedAt && <p className="obs">{c.observed(relative(data.observedAt, now))}</p>}
+      {!data.providers.length && <p className="muted">{c.noAccounts}</p>}
+      {data.providers.map((p) => {
+        const ok = p.accounts.filter((a) => a.usable).length;
+        const sessions = cards.filter((x) => x.session && !x.closedAt && (x.agent ?? '') === p.id).length;
+        return (
+          <section key={p.id} className="prov" data-provider={p.id}>
+            <h3>
+              {c.provider[p.id] ?? p.id}
+              <span className={cx('pill', ok ? 'ok' : 'bad')}>{c.usableOf(ok, p.accounts.length)}</span>
+            </h3>
+            <div className="accs">
+              {p.accounts.map((a) => (
+                <AccountCard key={a.id} provider={c.provider[p.id] ?? p.id} account={a} sessions={a.active ? sessions : null} />
+              ))}
+            </div>
+          </section>
+        );
+      })}
+    </>
+  );
+}
+
+function AccountCard({ provider, account: a, sessions }: { provider: string; account: AccountView; sessions: number | null }) {
+  const pill = pillOf(a);
+  const bars = a.windows.filter((w) => typeof w.usedPercent === 'number');
+  return (
+    <div className={cx('acc', a.active && 'act')} data-account={a.id} data-pill={pill}>
+      <div className="top">
+        <b>
+          {provider} · {a.label}
+        </b>
+        <span className="sp" />
+        <span className={cx('pill', pill === 'active' && 'ok', pill === 'full' && 'warn', pill === 'nologin' && 'bad')}>{c.pill[pill]}</span>
+      </div>
+      <div className="em">{a.email || c.noIdentity}</div>
+      {pill === 'nologin' && !bars.length ? (
+        <div className="ln">{c.noCredentials}</div>
+      ) : (
+        <>
+          {bars.map((w, i) => {
+            const pct = Math.max(0, Math.min(100, Math.round(w.usedPercent ?? 0)));
+            const same = bars.slice(0, i).filter((x) => x.kind === w.kind).length;
+            return (
+              <div key={`${w.kind}-${i}`} className="use">
+                <div className="l">
+                  <span>{c.window(w.kind, same)}</span>
+                  <span>
+                    {pct}%{w.resetsAt ? ` · ${c.resets(day(w.resetsAt))}` : ''}
+                  </span>
+                </div>
+                <div className="tr" role="meter" aria-label={c.window(w.kind, same)} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
+                  <i className={cx(pct >= 100 ? 'full' : pct >= 80 && 'hot')} style={{ width: `${pct}%` }} />
+                </div>
+              </div>
+            );
+          })}
+          <div className="ln">
+            <span>{a.limitObserved && a.limitResetsAt ? c.limitUntil(day(a.limitResetsAt)) : a.loginExpiresAt ? c.loginUntil(day(a.loginExpiresAt)) : c.loginOk}</span>
+            {sessions !== null && sessions > 0 && <span>{c.sessions(sessions)}</span>}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+// ---------- the others ----------
+function Row({ title, hint, value }: { title: string; hint?: string; value: React.ReactNode }) {
+  return (
+    <div className="setr">
+      <div>
+        {title}
+        {hint && <small>{hint}</small>}
+      </div>
+      <span className="v">{value}</span>
+    </div>
+  );
+}
+
+function Sleep({ state, cards }: { state: State; cards: Card[] }) {
+  return (
+    <>
+      <p className="sub">{c.sleepSub}</p>
+      <Row title={c.asleepNow} hint={c.asleepNowHint} value={cards.filter((x) => x.asleep && !x.closedAt).length} />
+      {typeof state.sleepy === 'number' && <Row title={c.sleepyNow} hint={c.sleepyHint} value={state.sleepy} />}
+    </>
+  );
+}
+
+function Routines({ cards }: { cards: Card[] }) {
+  const now = useNow();
+  const list = cards.filter((x) => x.kind === 'routine');
+  return (
+    <>
+      <p className="sub">{c.routinesSub}</p>
+      {!list.length && <p className="muted">{c.noRoutines}</p>}
+      {list.map((r) => {
+        const due = dueLocal(r.dueAt, now);
+        return (
+          <a key={r.id} className="setr link" href={href.card(r.id)} data-id={r.id}>
+            <div>
+              {cardName(r)}
+              <small>{[r.cadence, due && `${m.expectedAt.toLowerCase()} ${due}`].filter(Boolean).join(' · ')}</small>
+              <RoutineLine card={r} />
+            </div>
+          </a>
+        );
+      })}
+    </>
+  );
+}
+
+/** What the bell offered: avisos on this device (push where the browser has it), a test, and how to undo a block. */
+function Notices() {
+  const [perm, setPerm] = useState(notifications.permission);
+  const [busy, setBusy] = useState(false);
+  const [tested, setTested] = useState<'sent' | 'failed' | null>(null);
+  const pushState = usePushState();
+  const install = notifications.needsHomeScreen();
+  const canPush = push.supported();
+  const on = !install && perm === 'granted' && (!canPush || pushState === 'on');
+  const offer = !install && !on && (perm === 'default' || perm === 'granted');
+  const enabling = busy || pushState === 'pending';
+  return (
+    <>
+      <p className="sub">{c.noticesSub}</p>
+      <div className="setr col">
+        <div>
+          {m.bellEnable}
+          <small>{install ? m.bellHomeScreen : on ? m.bellOn : perm === 'denied' ? (notifications.installedIOS() ? m.bellBlockedInstalled : m.bellBlocked) : perm === 'unsupported' ? m.bellUnsupported : pushState === 'failed' ? m.bellFailed : m.bellEnableHint}</small>
+        </div>
+        <div className="btns">
+          {offer && (
+            <button
+              className="b p"
+              disabled={enabling}
+              onClick={async () => {
+                setBusy(true);
+                setPerm(await push.enable());
+                setBusy(false);
+              }}
+            >
+              {enabling ? m.bellEnabling : m.bellEnable}
+            </button>
+          )}
+          {on && canPush && (
+            <>
+              <button className="b" onClick={() => push.test().then(() => setTested('sent'), () => setTested('failed'))}>
+                {m.bellTest}
+              </button>
+              <button className="b quiet" onClick={() => void push.disable().then(() => setPerm(notifications.permission()))}>
+                {m.bellDisable}
+              </button>
+            </>
+          )}
+        </div>
+        {tested && <p role="status">{tested === 'sent' ? m.bellTestSent : m.bellTestFailed}</p>}
+      </div>
+    </>
+  );
+}
+
+// ---------- Apariencia: the theme and the list's density, kept in this browser ----------
+const THEME = 'forge.theme';
+const DENSITY = 'forge.density';
+export function applyLook() {
+  const root = document.documentElement;
+  const theme = stored.get(THEME);
+  if (theme === 'light' || theme === 'dark') root.dataset.theme = theme;
+  else delete root.dataset.theme;
+  if (stored.get(DENSITY) === 'compact') root.dataset.density = 'compact';
+  else delete root.dataset.density;
+}
+
+function Segmented({ value, options, onChange, label }: { value: string; options: Record<string, string>; onChange: (v: string) => void; label: string }) {
+  return (
+    <div className="seg" role="radiogroup" aria-label={label}>
+      {Object.entries(options).map(([k, v]) => (
+        <button key={k} role="radio" aria-checked={value === k} className={cx(value === k && 'on')} onClick={() => onChange(k)}>
+          {v}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Appearance() {
+  const [theme, setTheme] = useState(() => stored.get(THEME) ?? 'system');
+  const [density, setDensity] = useState(() => stored.get(DENSITY) ?? 'comfy');
+  return (
+    <>
+      <div className="setr">
+        <div>
+          {c.theme}
+          <small>{c.themeHint}</small>
+        </div>
+        <Segmented
+          label={c.theme}
+          value={theme}
+          options={c.themes}
+          onChange={(v) => {
+            setTheme(v);
+            stored.set(THEME, v === 'system' ? null : v);
+            applyLook();
+          }}
+        />
+      </div>
+      <div className="setr">
+        <div>
+          {c.density}
+          <small>{c.densityHint}</small>
+        </div>
+        <Segmented
+          label={c.density}
+          value={density}
+          options={c.densities}
+          onChange={(v) => {
+            setDensity(v);
+            stored.set(DENSITY, v === 'comfy' ? null : v);
+            applyLook();
+          }}
+        />
+      </div>
+    </>
+  );
+}
+
+function Health({ stuck }: { stuck: number }) {
+  const now = useNow();
+  const [h, setH] = useState<HealthView | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let off = false;
+    const read = () =>
+      api.health().then(
+        (v) => {
+          if (off) return;
+          setH(v);
+          setFailed(false);
+        },
+        () => !off && setFailed(true),
+      );
+    void read();
+    const t = window.setInterval(read, 60000);
+    return () => {
+      off = true;
+      window.clearInterval(t);
+    };
+  }, []);
+  return (
+    <>
+      <p className="sub">{c.healthSub}</p>
+      {failed && !h && <p className="muted">{c.loadFailed}</p>}
+      {h && (
+        <>
+          <Row title={c.mismatches} hint={`${c.mismatchesHint} ${h.state.checkedAt ? c.checked(relative(h.state.checkedAt, now)) : c.notChecked}`} value={<b data-metric="mismatches">{h.state.mismatches24h}</b>} />
+          <Row title={c.terminalOpens} hint={c.terminalOpensHint} value={<b data-metric="terminal">{h.terminal.opens7d}</b>} />
+          <Row title={c.stuckNow} hint={c.stuckHint} value={<b data-metric="stuck">{stuck}</b>} />
+        </>
+      )}
+    </>
+  );
+}

@@ -1,33 +1,45 @@
+// Forge (iteración 15): the list of threads on the left, the open thread (or Para ti, Configuración, a new session) in
+// the middle, and the document panel on the right only while a document is open. On a phone the list is the home
+// screen, a thread takes the whole screen with a back arrow, and a bar at the bottom reaches Sesiones, Para ti, Nueva
+// and Cuenta.
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Inbox, List, Plus, UserRound } from 'lucide-react';
+import { api } from './api';
 import { cx } from './format';
 import { m } from './messages';
-import { go, href, inboxCount, openCardOf, parseRoute, useForja, useMedia, useNeedNotifications, useRoute, useToast, useVisibleHeight } from './store';
-import { BoardView, InstallHint } from './components/Board';
-import { DetailPage, ParaTi } from './components/Inbox';
-import { OpenCard } from './components/OpenCard';
+import { docs, go, href, inboxCount, openCardOf, parseRoute, useDoc, useForja, useMedia, useNeedNotifications, useRoute, useToast, useVisibleHeight } from './store';
+import type { AccountsView } from './types';
+import { Sidebar, visibleIds } from './components/Sidebar';
+import { Thread } from './components/Thread';
+import { ParaTi } from './components/ParaTi';
+import { Settings } from './components/Settings';
+import { DocPanel } from './components/DocPanel';
+import { Palette, closePalette, openPalette, usePaletteOpen } from './components/Palette';
 import { NewSession } from './components/NewSession';
+import { InstallHint } from './components/InstallHint';
 import { makeActs, PageScreen } from './components/TeToca';
 import { WorkingConfirm } from './components/CardMenu';
 
 const MAQUETA = import.meta.env.MODE === 'maqueta';
+const ownsKeys = (el: EventTarget | null) => el instanceof Element && !!el.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), .xterm, iframe, [role="dialog"], [role="menu"], [role="listbox"]');
+
+/** "owner@…" -> "owner": how the owner's button names him. */
+const ownerName = (email: string) => {
+  const first = email.split('@')[0]?.split(/[._+-]/)[0] ?? '';
+  return first ? first.charAt(0).toUpperCase() + first.slice(1) : m.forge.owner;
+};
 
 export function App() {
   const { toast, show } = useToast();
   const forja = useForja();
   const { state, cards, inbox, phase, offline, options } = forja;
   const route = useRoute();
-  const phone = useMedia('(max-width: 699px)');
+  const phone = useMedia('(max-width: 819px)');
   const touch = useMedia('(pointer: coarse)') || phone;
-  // Under this width a terminal and the 250 px side panel do not both fit comfortably.
-  const compact = useMedia('(max-width: 1099px)');
-  // Para ti shows its list and the selected session side by side from this width on.
-  const wide = !phone && !compact;
   useVisibleHeight();
+  const doc = useDoc();
+  const palette = usePaletteOpen();
 
-  const boards = state?.boards ?? [];
-  const [lastBoard, setLastBoard] = useState<string | null>(null);
-  // Where "back" goes from a card: the list it was opened from (Para ti until a board is visited).
-  const [fromInbox, setFromInbox] = useState(true);
   // The card this route showed last and the address it left in the bar, so a card renamed while open stays open.
   const shown = useRef<{ key: string; id: string; hash: string } | null>(null);
   const openCard = route.name === 'card' ? openCardOf(cards, route.id, shown.current?.key === route.id ? shown.current.id : null) : undefined;
@@ -42,38 +54,68 @@ export function App() {
     if (here !== want) window.history.replaceState(window.history.state, '', want);
     shown.current = { key: route.id, id: openCard.id, hash: want };
   }, [route, openCard, cards]);
+
+  // a document belongs to the thread (or Para ti) that opened it: going elsewhere closes it
+  const openId = openCard?.id ?? null;
   useEffect(() => {
-    if (route.name === 'board') {
-      setLastBoard(route.board);
-      setFromInbox(false);
-    } else if (route.name === 'inbox') setFromInbox(true);
-    else if (openCard) setLastBoard(openCard.board);
-  }, [route, openCard]);
-  const boardId = (route.name === 'board' && route.board) || lastBoard;
-  const board = boards.find((b) => b.id === boardId) ?? boards[0];
-  const listHref = fromInbox ? href.inbox : href.board(board?.id ?? null);
+    if (!doc) return;
+    if (doc.kind === 'page' ? route.name !== 'inbox' && route.name !== 'home' && doc.cardId !== openId : doc.cardId !== openId) docs.close();
+  }, [route, openId, doc]);
 
   const waiting = useMemo(() => inboxCount(inbox), [inbox]);
-  const toolName = state?.tool.name ?? '';
+  const toolName = state?.tool.name || m.forge.brand;
   useEffect(() => {
-    if (toolName) document.title = waiting ? `(${waiting}) ${toolName}` : toolName;
+    document.title = waiting ? `(${waiting}) ${toolName}` : toolName;
   }, [waiting, toolName]);
   useNeedNotifications(cards, phase === 'ready');
 
+  // the owner's button: his name, and a mark when an account of a provider has none left to use
+  const [me, setMe] = useState('');
+  const [accounts, setAccounts] = useState<AccountsView | null>(null);
+  const onConfig = route.name === 'config';
+  useEffect(() => {
+    if (phase !== 'ready') return;
+    let off = false;
+    api.me().then((r) => !off && setMe(r.email), () => undefined);
+    const read = () => api.accounts().then((a) => !off && setAccounts(a), () => undefined);
+    void read();
+    const t = window.setInterval(read, onConfig ? 30000 : 300000);
+    return () => {
+      off = true;
+      window.clearInterval(t);
+    };
+  }, [phase, onConfig]);
+  const owner = { name: ownerName(me), warn: !!accounts?.providers.some((p) => p.accounts.length > 0 && !p.accounts.some((a) => a.usable)) };
+
   const pageActs = useMemo(() => makeActs(show, forja.upsert), [show, forja.upsert]);
-  const inboxPage = route.name === 'inbox' && !!route.item && !wide;
-  const onList = route.name === 'board' || (route.name === 'inbox' && !inboxPage);
+
+  // ⌘K anywhere; ↑/↓ outside text fields walk the list as it shows
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || onList || e.defaultPrevented) return;
-      if ((e.target as HTMLElement | null)?.closest?.('.xterm')) return;
-      go(listHref);
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (palette) closePalette();
+        else openPalette();
+        return;
+      }
+      if (phone || e.defaultPrevented || palette || e.metaKey || e.ctrlKey || e.altKey) return;
+      if ((e.key !== 'ArrowDown' && e.key !== 'ArrowUp') || ownsKeys(e.target) || document.querySelector('.cdlg, .cmpop')) return;
+      // a page that scrolls (the conversation) keeps its own arrows once it has the focus
+      if ((e.target as HTMLElement | null)?.closest?.('.cscroll, .db, .cfgb, .ptb')) return;
+      const ids = visibleIds;
+      if (!ids.length) return;
+      const at = openId ? ids.indexOf(openId) : -1;
+      const next = ids[Math.max(0, Math.min(ids.length - 1, at < 0 ? 0 : at + (e.key === 'ArrowDown' ? 1 : -1)))];
+      if (!next) return;
+      e.preventDefault();
+      go(href.card(next));
+      requestAnimationFrame(() => document.querySelector(`.side .row[data-id="${CSS.escape(next)}"]`)?.scrollIntoView({ block: 'nearest' }));
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onList, listHref]);
+  }, [palette, phone, openId]);
 
-  let body;
+  let body: React.ReactNode;
   if (phase === 'unauthorized') {
     body = (
       <div className="full">
@@ -95,54 +137,59 @@ export function App() {
         </div>
       </div>
     );
-  } else if (!state || !board) {
+  } else if (!state) {
     body = <Skeleton phone={phone} />;
+  } else if (route.name === 'page') {
+    body = <PageScreen key={route.id} id={route.id} cards={cards} inbox={inbox} acts={pageActs} />;
   } else {
+    const home = route.name === 'home';
+    const listScreen = phone && home;
+    let main: React.ReactNode = null;
+    if (route.name === 'card')
+      main = openCard ? (
+        <Thread key={openCard.id} card={openCard} cards={cards} agents={options?.agents ?? []} boards={state.boards} phone={phone} touch={touch} toast={show} upsert={forja.upsert} onGone={() => go(href.home)} />
+      ) : (
+        <div className="empty">
+          <p>{m.cardMissing}</p>
+          <a className="b" href={href.home}>
+            {m.forge.back}
+          </a>
+        </div>
+      );
+    else if (route.name === 'new')
+      main = <NewSession options={options} reloadOptions={forja.reloadOptions} boards={state.boards} defaultBoard={state.boards.find((b) => !b.routines && !b.customers)?.id ?? state.boards[0]?.id ?? ''} backHref={href.home} toast={show} upsert={forja.upsert} />;
+    else if (route.name === 'config') main = <Settings section={route.section} state={state} cards={cards} accounts={accounts} />;
+    else if (!listScreen) main = <ParaTi inbox={inbox} cards={cards} boards={state.boards} stuck={state.stuck ?? 0} touch={touch} item={route.name === 'inbox' ? route.item : null} toast={show} upsert={forja.upsert} />;
+    const tabbar = phone && (home || route.name === 'inbox' || route.name === 'config');
     body = (
-      <>
-        <BoardView
-          hidden={!onList}
-          state={state}
-          cards={cards}
-          waiting={waiting}
-          board={board}
-          inbox={route.name === 'inbox' || (route.name !== 'board' && fromInbox)}
-          phone={phone}
-          toast={show}
-          upsert={forja.upsert}
-        >
-          <ParaTi inbox={inbox} cards={cards} stuck={state.stuck ?? 0} touch={touch} phone={phone} wide={wide} selected={route.name === 'inbox' ? route.item : null} toast={show} upsert={forja.upsert} />
-        </BoardView>
-        {inboxPage && route.name === 'inbox' && route.item && <DetailPage id={route.item} inbox={inbox} cards={cards} touch={touch} phone={phone} toast={show} upsert={forja.upsert} />}
-        {route.name === 'card' && (
-          <OpenCard
-            key={route.id}
-            card={openCard}
-            cards={cards}
-            agents={options?.agents ?? []}
-            phone={phone}
-            compact={compact}
-            touch={touch}
-            backHref={listHref}
-            toast={show}
-            upsert={forja.upsert}
-            inbox={inbox}
-            boards={boards}
-          />
+      <div className={cx('shell', listScreen && 'listing', !!doc && 'doc', tabbar && 'withbar')}>
+        <Sidebar state={state} cards={cards} waiting={waiting} selected={openId} current={route.name === 'inbox' || (home && !phone) ? 'inbox' : route.name === 'config' ? 'config' : null} phone={phone} touch={touch} owner={owner} toast={show} upsert={forja.upsert} />
+        {main && <main className="main">{main}</main>}
+        <DocPanel cards={cards} inbox={inbox} acts={pageActs} phone={phone} />
+        {tabbar && (
+          <nav className="tabbar" aria-label={m.forge.sidebar}>
+            <a className={cx(home && 'on')} href={href.home} aria-current={home ? 'page' : undefined}>
+              <List size={19} aria-hidden="true" />
+              {m.forge.sessions}
+            </a>
+            <a className={cx(route.name === 'inbox' && 'on')} href={href.inbox} aria-current={route.name === 'inbox' ? 'page' : undefined}>
+              <Inbox size={19} aria-hidden="true" />
+              {m.forge.paraTi}
+              {waiting > 0 && <span className="cnt">{waiting}</span>}
+            </a>
+            <a href={href.create()}>
+              <Plus size={19} aria-hidden="true" />
+              {m.forge.newShort}
+            </a>
+            <a className={cx(route.name === 'config' && 'on')} href={href.config()} aria-current={route.name === 'config' ? 'page' : undefined}>
+              <UserRound size={19} aria-hidden="true" />
+              {m.forge.account}
+            </a>
+          </nav>
         )}
-        {route.name === 'page' && <PageScreen key={route.id} id={route.id} cards={cards} inbox={inbox} acts={pageActs} />}
-        {route.name === 'new' && (
-          <NewSession
-            options={options}
-            reloadOptions={forja.reloadOptions}
-            boards={boards}
-            defaultBoard={board.id}
-            backHref={listHref}
-            toast={show}
-            upsert={forja.upsert}
-          />
-        )}
-      </>
+        {listScreen && <InstallHint name={toolName} />}
+        <Palette cards={cards} boards={state.boards} />
+      </div>
     );
   }
 
@@ -159,7 +206,6 @@ export function App() {
         </div>
       )}
       {body}
-      {onList && phase === 'ready' && state && board && <InstallHint name={state.tool.name} />}
       <WorkingConfirm toast={show} />
       <div className={cx('toast', toast && 'show')} role="status" aria-live="polite">
         {toast?.text}
@@ -170,27 +216,21 @@ export function App() {
 
 function Skeleton({ phone }: { phone: boolean }) {
   return (
-    <div className="boardview" aria-busy="true" aria-label={m.loading}>
-      <div className="tb">
-        <span className="sk" style={{ width: 24, height: 24 }} />
-        <span className="sk" style={{ width: 110, height: 18 }} />
-        <span className="sk" style={{ width: 90, height: 18 }} />
-      </div>
-      <div className="scroll">
-        <div className={phone ? 'plist' : 'cols'}>
-          {Array.from({ length: phone ? 4 : 4 }, (_, i) => (
-            <div key={i} className={phone ? undefined : 'col'}>
-              {Array.from({ length: phone ? 1 : 3 - (i % 2) }, (_, j) => (
-                <div key={j} className="card skc">
-                  <span className="sk" style={{ width: '55%', height: 14 }} />
-                  <span className="sk" style={{ width: '90%', height: 12, marginTop: 8 }} />
-                  <span className="sk" style={{ width: '40%', height: 16, marginTop: 10 }} />
-                </div>
-              ))}
+    <div className="shell" aria-busy="true" aria-label={m.loading}>
+      <aside className="side">
+        <div className="brand">
+          <span className="sk" style={{ width: 22, height: 22 }} />
+          <span className="sk" style={{ width: 70, height: 16 }} />
+        </div>
+        <div className="list">
+          {Array.from({ length: 9 }, (_, i) => (
+            <div key={i} className="row">
+              <span className="sk" style={{ width: `${45 + ((i * 17) % 40)}%`, height: 12 }} />
             </div>
           ))}
         </div>
-      </div>
+      </aside>
+      {!phone && <main className="main" />}
     </div>
   );
 }

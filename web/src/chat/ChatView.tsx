@@ -2,6 +2,7 @@
 // chat a0a7bbf, with nothing simulated). Built from the server's normalized events (./types.ts) through
 // ./feed.ts; what the owner writes is typed into the session's pane exactly like the terminal does.
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Activity as ActivityIcon, ArrowDown, ArrowUp, Bell, Bot, Brain, Check, ChevronDown, ChevronRight, CircleAlert, Clock, Copy, FileText, Globe, LoaderCircle, Moon, Paperclip, Pencil, Search, SquareTerminal, Upload, Wrench, X } from 'lucide-react';
 import { api, ApiError } from '../api';
 import { cx, modelName } from '../format';
@@ -10,7 +11,9 @@ import type { Card } from '../types';
 import { pastedName } from '../paste';
 import { UploadBar, type UploadProgress } from '../components/UploadBar';
 import { supported, unsupported, type Feed } from './feed';
-import { CLAUDE_MODELS, EFFORTS, PromptCard, SlashMenu, StatusStrip, TaskDrawer, TasksPanel, useExpand, WorkingLine } from './Controls';
+import { CLAUDE_MODELS, ComposerControls, EFFORTS, PromptCard, SlashMenu, TaskDrawer, TasksPanel, taskName, useExpand, WorkingLine } from './Controls';
+import { docs, useDoc, useDocSlot } from '../store';
+import { taskStore } from '../components/tasks';
 import { ChildDrawer } from './Child';
 import { matchSlash, pickerArg, slashOf, type Slash } from './slash';
 import type { AskQuestion, ChatEvent, ControlOp, Hunk, ScreenKind, Task } from './types';
@@ -27,7 +30,8 @@ type Ev<K extends ChatEvent['k']> = Extract<ChatEvent, { k: K }>;
 type ActEv = Ev<'tool'> | Ev<'thinking'> | Ev<'notice'>;
 type Block =
   | { t: 'act'; key: string; evs: ActEv[]; u: boolean }
-  | { t: 'meta'; key: string; ms: number; copy: string }
+  | { t: 'meta'; key: string; ms: number; copy: string; bare?: boolean }
+  | { t: 'steps'; key: string; blocks: Block[]; ms: number; n: number; errors: number }
   | { t: 'divider'; key: string }
   | { t: 'one'; key: string; ev: Exclude<ChatEvent, ActEv | Ev<'turn'>>; u: boolean };
 
@@ -68,7 +72,55 @@ function buildBlocks(events: ChatEvent[], unreadId: string | null): { blocks: Bl
   }
   return { blocks: out, at };
 }
-const firstId = (b: Block | undefined) => (!b ? null : b.t === 'act' ? b.evs[0].id : b.t === 'one' ? b.ev.id : null);
+const firstId = (b: Block | undefined): string | null => (!b ? null : b.t === 'act' ? b.evs[0].id : b.t === 'one' ? b.ev.id : b.t === 'steps' ? firstId(b.blocks[0]) : null);
+
+const evsOf = (b: Block): ChatEvent[] => (b.t === 'act' ? b.evs : b.t === 'one' ? [b.ev] : b.t === 'steps' ? b.blocks.flatMap(evsOf) : []);
+/**
+ * Forge: a finished turn reads as the owner's message, one line "Trabajó 6 min · 14 pasos" that opens to every step
+ * (drawn exactly as before), and the session's last words. The turn still running, a turn with the unread divider and
+ * a turn with nothing between the message and the answer stay as they are.
+ */
+function groupTurns(blocks: Block[], working: boolean): Block[] {
+  const out: Block[] = [];
+  let i = 0;
+  const isUser = (b: Block) => b.t === 'one' && b.ev.k === 'user';
+  while (i < blocks.length) {
+    if (!isUser(blocks[i])) {
+      out.push(blocks[i++]);
+      continue;
+    }
+    let end = i + 1;
+    while (end < blocks.length && !isUser(blocks[end])) end++;
+    const turn = blocks.slice(i + 1, end);
+    const last = end === blocks.length;
+    // the final answer: the turn's last text (a meta row after it carries its copy button)
+    let answer = turn.length - 1;
+    while (answer >= 0 && turn[answer].t === 'meta') answer--;
+    const finished = !last || (!working && turn.some((b) => b.t === 'meta'));
+    const hasDivider = turn.some((b) => b.t === 'divider');
+    const answered = answer >= 0 && turn[answer].t === 'one' && (turn[answer] as Extract<Block, { t: 'one' }>).ev.k === 'text';
+    const middle = answered ? turn.slice(0, answer) : turn.filter((b) => b.t !== 'meta');
+    const steps = middle.filter((b) => b.t === 'act' || (b.t === 'one' && b.ev.k !== 'question'));
+    if (!finished || hasDivider || steps.length < 1 || steps.length !== middle.length) {
+      out.push(blocks[i], ...turn);
+      i = end;
+      continue;
+    }
+    const evs = middle.flatMap(evsOf);
+    const n = evs.filter((e) => e.k !== 'thinking' && e.k !== 'turn').length;
+    const errors = evs.filter((e) => e.k === 'error' || (e.k === 'tool' && (e.error || e.status === 'failed'))).length;
+    const meta = turn.find((b) => b.t === 'meta') as Extract<Block, { t: 'meta' }> | undefined;
+    const user = blocks[i] as Extract<Block, { t: 'one' }>;
+    const startAt = Date.parse(user.ev.at ?? '');
+    const lastEv = evs[evs.length - 1];
+    const endAt = Date.parse(lastEv?.at ?? '') + ((lastEv as { ms?: number } | undefined)?.ms ?? 0);
+    const ms = meta?.ms ?? (Number.isFinite(startAt) && Number.isFinite(endAt) && endAt > startAt ? endAt - startAt : 0);
+    out.push(blocks[i], { t: 'steps', key: `s:${middle[0].key}`, blocks: middle, ms, n: Math.max(n, 1), errors });
+    for (const b of turn.slice(middle.length)) out.push(b.t === 'meta' ? { ...b, bare: true } : b);
+    i = end;
+  }
+  return out;
+}
 /** Older pages start at a human turn, so a block's key stays the same when they are put before it. */
 const keyOf = (b: Block | undefined) => b?.key ?? null;
 /** The first block whose bottom is below `top` (the scroller's top edge): binary search, the blocks are in order. */
@@ -444,7 +496,8 @@ const BlockView = memo(function BlockView({ b, open, toggle, pendingQ, live, onT
         <span>{t.readHere}</span>
       </div>
     );
-  if (b.t === 'meta') return <Meta ms={b.ms} copy={b.copy} />;
+  if (b.t === 'meta') return <Meta ms={b.ms} copy={b.copy} bare={b.bare} />;
+  if (b.t === 'steps') return <TurnSteps b={b} open={open} toggle={toggle} pendingQ={pendingQ} onTerminal={onTerminal} />;
   if (b.t === 'act') return <Activity b={b} open={open} toggle={toggle} live={live} />;
   const ev = b.ev;
   switch (ev.k) {
@@ -482,11 +535,36 @@ const BlockView = memo(function BlockView({ b, open, toggle, pendingQ, live, onT
   }
 });
 
-function Meta({ ms, copy }: { ms: number; copy: string }) {
+/** A finished turn's steps in one line ("Trabajó 6 min · 14 pasos"); opened, each step as the conversation draws it. */
+function TurnSteps({ b, open, toggle, pendingQ, onTerminal }: { b: Extract<Block, { t: 'steps' }>; open: Set<string>; toggle: (k: string) => void; pendingQ: string | null; onTerminal: () => void }) {
+  const isOpen = open.has(b.key);
+  const d = dur(b.ms);
+  return (
+    <div className={cx('csteps', isOpen && 'open')}>
+      <button className="cstb" aria-expanded={isOpen} onClick={() => toggle(b.key)}>
+        <ChevronRight size={14} className="chev" aria-hidden="true" />
+        <span>{[d ? t.worked(d) : t.worked(''), t.steps(b.n)].join(' · ')}</span>
+        {b.errors > 0 && <span className="caerr">{t.withError(b.errors)}</span>}
+      </button>
+      {isOpen && (
+        <div className="cstl">
+          {b.blocks.map((x) => (
+            <div key={x.key} className={cx('cbk', `k-${x.t === 'one' ? x.ev.k : x.t}`)} data-id={firstId(x) ?? undefined}>
+              <BlockView b={x} open={open} toggle={toggle} pendingQ={pendingQ} live={false} onTerminal={onTerminal} />
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Meta({ ms, copy, bare }: { ms: number; copy: string; bare?: boolean }) {
   const [done, setDone] = useState(false);
+  if (bare && !copy) return null;
   return (
     <div className="cmeta">
-      <span>{t.worked(dur(ms))}</span>
+      {!bare && <span>{t.worked(dur(ms))}</span>}
       {copy && (
         <button
           className="cmc"
@@ -561,7 +639,7 @@ function typesText(e: KeyboardEvent): boolean {
   return [...e.key].length === 1 || e.key === 'Dead';
 }
 
-function Composer({ cardId, name, files, setFiles, disabled, blocked, onTerminal, queue, working, onSend, onPicker, restore, active, touch, uploading, onCancelUpload }: { cardId: string; active: boolean; touch: boolean; uploading: UploadProgress | null; onCancelUpload: () => void; name: string; files: Attachment[]; setFiles: (fn: (f: Attachment[]) => Attachment[]) => void; disabled: boolean; blocked: string | null; onTerminal: () => void; queue: boolean; working?: React.ReactNode; onSend: (text: string) => boolean; onPicker: () => void; restore: { text: string; seq: number } | null }) {
+function Composer({ cardId, name, files, setFiles, disabled, blocked, onTerminal, queue, working, controls, above, placeholder, onSend, onPicker, restore, active, touch, uploading, onCancelUpload }: { cardId: string; active: boolean; touch: boolean; uploading: UploadProgress | null; onCancelUpload: () => void; name: string; files: Attachment[]; setFiles: (fn: (f: Attachment[]) => Attachment[]) => void; disabled: boolean; blocked: string | null; onTerminal: () => void; queue: boolean; working?: React.ReactNode; controls?: React.ReactNode; above?: React.ReactNode; placeholder?: string; onSend: (text: string) => boolean; onPicker: () => void; restore: { text: string; seq: number } | null }) {
   const [text, setText] = useState(() => draft.get(cardId));
   useEffect(() => draft.set(cardId, text), [cardId, text]);
   // a send that failed gives its text back (ahead of anything typed since)
@@ -644,6 +722,7 @@ function Composer({ cardId, name, files, setFiles, disabled, blocked, onTerminal
   };
   return (
     <div className="cc">
+      {above}
       {uploading && <UploadBar progress={uploading} onCancel={onCancelUpload} />}
       {blocked && (
         <div className="cblock" role="note">
@@ -680,7 +759,7 @@ function Composer({ cardId, name, files, setFiles, disabled, blocked, onTerminal
           rows={1}
           value={text}
           disabled={!!blocked || disabled}
-          placeholder={queue ? t.placeholderQueue : t.placeholder(name)}
+          placeholder={queue ? t.placeholderQueue : placeholder ?? t.placeholder(name)}
           aria-label={t.placeholder(name)}
           enterKeyHint="send"
           onChange={(e) => {
@@ -724,8 +803,9 @@ function Composer({ cardId, name, files, setFiles, disabled, blocked, onTerminal
             }
           }}
         />
-        <div className="ccf">
-          {working ?? <span className="cch">{t.composerHint}</span>}
+        <div className={cx('ccf', !!working && 'busy')}>
+          {controls ?? <span className="cch">{t.composerHint}</span>}
+          {working}
           <span className="sp" />
           <input
             ref={picker}
@@ -783,10 +863,21 @@ function useElapsed(base: { ms: number; at: string } | null, since: string | nul
   return Number.isFinite(at) ? Math.max(0, now - at) : null;
 }
 
-export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerminal, toast }: { card: Card; feed: Feed; models: string[]; active: boolean; touch: boolean; seenAtOpen: string | null; onTerminal: () => void; toast: (text: string) => void }) {
+export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerminal, toast, bottom, answerWith }: { card: Card; feed: Feed; models: string[]; active: boolean; touch: boolean; seenAtOpen: string | null; onTerminal: () => void; toast: (text: string) => void; bottom?: React.ReactNode; answerWith?: ((text: string) => Promise<boolean>) | null }) {
   const { events, live, phase: status, status: line, tasks, tasksNext } = feed;
   const [tasksOpen, setTasksOpen] = useState(false);
-  const [drawer, setDrawer] = useState<Task | null>(null);
+  // Forge: a task's steps open in the document panel; this view draws them there (it holds the stream they come by)
+  const doc = useDoc();
+  const slot = useDocSlot();
+  const known = useRef<Task | null>(null);
+  const drawerId = doc?.kind === 'task' && doc.cardId === card.id ? doc.taskId : null;
+  const found = drawerId ? (tasks?.find((x) => x.id === drawerId) ?? taskStore.get(card.id)?.find((x) => x.id === drawerId) ?? (known.current?.id === drawerId ? known.current : null)) : null;
+  if (found) known.current = found;
+  const drawer = drawerId ? found : null;
+  // the list's rows read this card's tasks from the same store
+  useEffect(() => {
+    if (tasks) taskStore.set(card.id, tasks);
+  }, [card.id, tasks]);
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   const [anchor, setAnchor] = useState<string | null>(null);
   const [unreadId, setUnreadId] = useState<string | null>(null);
@@ -829,7 +920,10 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
   };
   const unreadDecided = useRef(false);
 
-  const { blocks } = useMemo(() => buildBlocks(events, unreadId), [events, unreadId]);
+  const { blocks } = useMemo(() => {
+    const built = buildBlocks(events, unreadId);
+    return { blocks: groupTurns(built.blocks, working) };
+  }, [events, unreadId, working]);
   // the window opens on the newest blocks (and the unread divider) and grows upwards while scrolling up; once placed,
   // an anchor (the first event shown) keeps it where it is while new blocks arrive at the end
   const dividerAt = blocks.findIndex((b) => b.t === 'divider');
@@ -1023,6 +1117,13 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
       else setStripMenu('model');
       return true;
     }
+    // Forge: with a question pinned above, words without files answer it (the server delivers the answer)
+    if (answerWith && !files.length && text && !slashOf(text)) {
+      void answerWith(text).then((ok) => {
+        if (!ok) setRestore({ text, seq: Date.now() });
+      });
+      return true;
+    }
     const sending = files;
     const key = `p${++attachSeq}`;
     setFiles([]);
@@ -1191,7 +1292,8 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
     taskOf: (id) => tasks?.find((x) => x.toolEventId === id) ?? laneOf(id),
     openTask: (task) => {
       setTasksOpen(false);
-      setDrawer(task);
+      known.current = task;
+      docs.open({ kind: 'task', cardId: card.id, taskId: task.id, title: `${t.taskKind[task.kind] ?? task.kind} · ${taskName(task)}` });
     },
     screen,
     answer: (option) => void choose('answer', String(option), [...Array<'Down'>(Math.max(0, option)).fill('Down'), 'Enter'], 'question'),
@@ -1341,18 +1443,6 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
           )}
         </div>
       </div>
-      <StatusStrip
-        status={line}
-        fallback={{ model: card.model, contextPct: typeof card.contextPct === 'number' ? card.contextPct : null }}
-        models={modelChoices}
-        tasks={tasks}
-        tasksOpen={tasksOpen}
-        onTasks={() => setTasksOpen((o) => !o)}
-        panel={tasksOpen && tasks ? <TasksPanel cardId={card.id} tasks={tasks} nextPage={tasksNext} onOpen={ctx.openTask} onClose={() => setTasksOpen(false)} /> : undefined}
-        onControl={(op, value) => void control(op, value)}
-        menu={stripMenu}
-        onMenu={setStripMenu}
-      />
       {/* read out when the pane starts waiting in a dialog (the card itself shows above) */}
       <div className="csr-only" role="status" aria-live="assertive">
         {screen === 'permission' ? t.permTitle : screen === 'planApproval' ? t.planTitle : screen === 'question' ? t.blockedQuestion : screen === 'menu' ? t.menuTitle : ''}
@@ -1363,14 +1453,55 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
           {waking ? m.waking : !canWrite ? t.endedLine : card.closedAt ? t.archivedLine : t.asleepLine}
         </p>
       )}
-      <Composer cardId={card.id} name={name} files={files} setFiles={setFiles} disabled={!canWrite} blocked={dialog ? (screen === 'question' || screen === 'permission' ? t.blockedQuestion : t.blockedMenu) : null} onTerminal={onTerminal} queue={working} working={working ? <WorkingLine status={line} elapsed={elapsed} onStop={() => void control('interrupt')} /> : undefined} onSend={send} onPicker={() => setStripMenu('model')} restore={restore} active={active} touch={touch} uploading={uploading} onCancelUpload={cancelUploads} />
+      <Composer
+        cardId={card.id}
+        name={name}
+        files={files}
+        setFiles={setFiles}
+        disabled={!canWrite}
+        blocked={dialog ? (screen === 'question' || screen === 'permission' ? t.blockedQuestion : t.blockedMenu) : null}
+        onTerminal={onTerminal}
+        queue={working}
+        working={working ? <WorkingLine status={line} elapsed={elapsed} onStop={() => void control('interrupt')} /> : undefined}
+        controls={
+          <ComposerControls
+            status={line}
+            fallback={{ model: card.model, contextPct: typeof card.contextPct === 'number' ? card.contextPct : null }}
+            models={modelChoices}
+            tasks={tasks}
+            tasksOpen={tasksOpen}
+            onTasks={() => setTasksOpen((o) => !o)}
+            onControl={(op, value) => void control(op, value)}
+            busy={working}
+            menu={stripMenu}
+            onMenu={setStripMenu}
+          />
+        }
+        above={
+          <>
+            {tasksOpen && tasks && <TasksPanel cardId={card.id} tasks={tasks} nextPage={tasksNext} onOpen={ctx.openTask} onClose={() => setTasksOpen(false)} />}
+            {bottom}
+          </>
+        }
+        placeholder={answerWith ? m.forge.answerPlaceholder : undefined}
+        onSend={send}
+        onPicker={() => setStripMenu('model')}
+        restore={restore}
+        active={active}
+        touch={touch}
+        uploading={uploading}
+        onCancelUpload={cancelUploads}
+      />
       {drawer &&
-        (() => {
-          const task = tasks?.find((x) => x.id === drawer.id) ?? drawer;
-          if (task.kind !== 'agent' && task.kind !== 'lane') return <TaskDrawer key={task.id} cardId={card.id} task={task} onClose={() => setDrawer(null)} onTerminal={onTerminal} subscribe={feed.onTask} watch={feed.watchTask} />;
-          const started = task.toolEventId ? events.find((e) => e.id === task.toolEventId) : undefined;
-          return <ChildDrawer key={task.id} cardId={card.id} task={task} prompt={started?.k === 'agent' ? started.prompt : null} onClose={() => setDrawer(null)} onTerminal={onTerminal} subscribe={feed.onTask} watch={feed.watchTask} renderSteps={(evs, running) => <Steps events={evs} running={running} ctx={ctx} />} />;
-        })()}
+        slot &&
+        createPortal(
+          drawer.kind !== 'agent' && drawer.kind !== 'lane' ? (
+            <TaskDrawer key={drawer.id} cardId={card.id} task={drawer} onClose={docs.close} onTerminal={onTerminal} subscribe={feed.onTask} watch={feed.watchTask} />
+          ) : (
+            <ChildDrawer key={drawer.id} cardId={card.id} task={drawer} prompt={(() => { const started = drawer.toolEventId ? events.find((e) => e.id === drawer.toolEventId) : undefined; return started?.k === 'agent' ? started.prompt : null; })()} onClose={docs.close} onTerminal={onTerminal} subscribe={feed.onTask} watch={feed.watchTask} renderSteps={(evs, running) => <Steps events={evs} running={running} ctx={ctx} />} />
+          ),
+          slot,
+        )}
       {dropping && (
         <div className="cdrop" aria-hidden="true">
           <Upload size={22} />

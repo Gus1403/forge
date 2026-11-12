@@ -72,9 +72,8 @@ export function NewSession({ options, reloadOptions, boards, defaultBoard, backH
   const ac = account === 'auto' || ag?.accounts.some((a) => a.id === account) ? account : 'auto';
   const bo = choices.some((b) => b.id === board) ? board : (choices[0]?.id ?? board);
   const target = boards.find((b) => b.id === bo);
-  // a new session starts working: its card appears in the board's working column
-  const working = target?.groups?.indexOf('working') ?? -1;
-  const startColumn = target?.columns[working >= 0 ? working : 0] ?? '';
+  // a new session starts working, at the top of its folder
+  const folder = target ? (target.customers ? m.forge.customersFolder : target.name) : '';
   const accountLabel = ac === 'auto' ? m.accountAuto : (ag?.accounts.find((a) => a.id === ac)?.label ?? '');
   const shown = named ? name : proposeName(task, bo === choices[0]?.id ? PREFIX_DEFAULT : PREFIX_OTHER);
   const finalName = shown.replace(/-+$/, '');
@@ -267,7 +266,7 @@ export function NewSession({ options, reloadOptions, boards, defaultBoard, backH
             )}
             <div className="prev">
               <b>{m.previewLead}</b>
-              {m.preview(finalName || m.noName, agentText, ac === 'auto' ? m.accountAutoInline : accountLabel, startColumn)}
+              {m.preview(finalName || m.noName, agentText, ac === 'auto' ? m.accountAutoInline : accountLabel, folder)}
             </div>
             <button type="submit" className="btn p wide" disabled={!!busy} aria-busy={busy === 'session'}>
               {busy === 'session' ? (

@@ -1,7 +1,7 @@
 // The maqueta's API: the same exports as ../api.ts, answered in the browser by the shared mock engine
 // (mock/engine.mjs) over data generated at build time (maqueta-seed.json). Nothing leaves the page.
 import { createEngine, type Engine, type Result } from '../../mock/engine.mjs';
-import type { Card, GiveOption, KeyName, Options, State } from '../types';
+import type { AccountsView, Card, GiveOption, HealthView, KeyName, Options, State } from '../types';
 import type { ConversationHandlers, PageRouted, PageUpload } from '../api';
 import { boardRoute, type Link } from '../links';
 import type { ControlOp, ControlResult, ConversationPage, ConversationStatus, Expanded, TaskChunk, TasksPayload } from '../chat/types';
@@ -53,7 +53,7 @@ function shift<T>(value: T, by: number): T {
 }
 
 const listeners = new Set<() => void>();
-let extra: { others: State['others']; tool: State['tool'] } = { others: [], tool: { name: 'Forja' } };
+let extra: { others: State['others']; tool: State['tool'] } = { others: [], tool: { name: 'Forge' } };
 let booted: Promise<Engine> | null = null;
 function boot(): Promise<Engine> {
   booted ??= fetch(`${import.meta.env.BASE_URL}maqueta-seed.json`, { cache: 'no-store' })
@@ -106,7 +106,11 @@ export const api = {
     ],
     boards: (await boot()).state().boards.filter((b: State['boards'][number]) => !b.routines).map((b: State['boards'][number]) => ({ id: b.id, name: b.name })),
   }),
-  patchCard: async (id: string, patch: Partial<Pick<Card, 'work' | 'touches' | 'title'>>) => {
+  me: async () => ({ email: 'maqueta@example.test' }),
+  accounts: async (): Promise<AccountsView> => ({ observedAt: null, providers: [], autoResumes: 0 }),
+  health: async (): Promise<HealthView> => ({ state: { checkedAt: null, mismatches24h: 0 }, terminal: { opens7d: 0 } }),
+  terminalOpen: async (_cardId: string) => ({ ok: true as const }),
+  patchCard: async (id: string, patch: { work?: string; touches?: string[]; title?: string; pinned?: boolean; name?: string | null }) => {
     const { e, c } = await card(id);
     Object.assign(c, patch);
     e.touch(c);
@@ -148,13 +152,6 @@ export const api = {
   remove: async (id: string) => {
     const r = (await boot()).remove(id);
     if (r.status !== 204) throw new ApiError(r.status, r.error);
-  },
-  move: async (id: string, to: 'rest' | 'archived', before: string | null) => ok((await boot()).move(id, to, before)),
-  order: async (id: string, before: string | null) => ok((await boot()).order(id, before)),
-  next: async (after: string) => {
-    const r = (await boot()).next(after);
-    if (r.status !== 200) throw new ApiError(r.status, r.error);
-    return { cardId: r.cardId ?? null };
   },
   wake: async (id: string) => {
     const { e, c } = await card(id);

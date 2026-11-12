@@ -1,4 +1,4 @@
-import type { Card, ClosedQuestion, GiveOption, KeyName, Options, State } from './types';
+import type { AccountsView, Card, ClosedQuestion, GiveOption, HealthView, KeyName, Options, State } from './types';
 import type { ControlOp, ControlResult, ConversationFrame, ConversationPage, ConversationStatus, Expanded, TaskChunk, TasksPayload } from './chat/types';
 import { boardRoute, setPublicUrl, type Link } from './links';
 
@@ -222,8 +222,15 @@ export function linkHref(cardId: string, url: string): Link | null {
 export const api = {
   state: async () => { const state = await request<State>('GET', '/api/state'); rememberSessions(state); return state; },
   options: () => request<Options>('GET', '/api/options'),
-  // Iteration 7: board and column are derived (the server answers 400 "derived board").
-  patchCard: (id: string, patch: Partial<Pick<Card, 'work' | 'touches' | 'title'>>) =>
+  me: () => request<{ email: string }>('GET', '/api/me'),
+  /** Iteración 15: Subswitch's accounts (read only, emails masked) and Forge's own health counters. */
+  accounts: () => request<AccountsView>('GET', '/api/accounts'),
+  health: () => request<HealthView>('GET', '/api/health'),
+  /** Iteración 15: the owner opened a Terminal (counted, never gates anything). */
+  terminalOpen: (cardId: string) => request<{ ok: true }>('POST', '/api/metrics/terminal-open', { cardId }),
+  // Iteration 7: board and column are derived (the server answers 400 "derived board"). Iteración 15: `pinned` and
+  // `name` are the owner's (an empty or null name clears it).
+  patchCard: (id: string, patch: { work?: string; touches?: string[]; title?: string; pinned?: boolean; name?: string | null }) =>
     request<Card>('PATCH', card(id), patch),
   createNote: (body: { title: string; work?: string; board?: string }) => request<Card>('POST', '/api/cards', body),
   deleteNote: (id: string) => request<void>('DELETE', card(id)),
@@ -235,15 +242,6 @@ export const api = {
   end: (c: Card, force = false) => request<Card>('POST', `${card(c.id)}/end`, { sessionId: c.sessionId, sessionCreated: c.sessionCreated, force }),
   /** Iteration 10: Borrar removes the card for good (the transcript stays on disk). */
   remove: (c: Card, force = false) => request<void>('DELETE', card(c.id), c.kind === 'session' ? { sessionId: c.sessionId, sessionCreated: c.sessionCreated, force } : {}),
-  /** Iteration 10: dropping a card in another column does that column's action; `before` places it (null = last). */
-  move: (c: Card, to: 'rest' | 'archived', before: string | null) => request<Card>('POST', `${card(c.id)}/move`, { to, before, ...(to === 'archived' && c.kind === 'session' ? { sessionId: c.sessionId, sessionCreated: c.sessionCreated } : {}) }),
-  /** Iteration 10: places the card before another card of its column (null = last). */
-  order: (id: string, before: string | null) => request<Card>('POST', `${card(id)}/order`, { before }),
-  /** Iteration 10: the next card in Para ti order after `after` (null at the end). */
-  next: async (after: string) => {
-    const out = await request<{ cardId?: string | null } | null>('GET', `/api/next?after=${encodeURIComponent(after)}`);
-    return { cardId: typeof out?.cardId === 'string' ? out.cardId : null };
-  },
   /** Iteration 7: the owner opened the card (clears its dot unless a question or a customer waits). */
   seen: (id: string) => request<{ ok: true }>('POST', `${card(id)}/seen`, {}),
   /** Starts the card's session again; 409 when it is running, 404 when it cannot be woken. */

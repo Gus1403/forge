@@ -1,6 +1,6 @@
-// A session as both places show it, the open card and the Para ti detail (one source of truth): its Conversación with
-// the Terminal one tap away when the card has a conversation (live or asleep: a sleeping session shows its saved
-// conversation, and writing to it wakes it), else its live terminal, else its last screen and Despertar.
+// A session as its thread shows it: its Conversación with the Terminal one tap away when the card has a conversation
+// (live or asleep: a sleeping session shows its saved conversation, and writing to it wakes it), else its live
+// terminal, else its last screen and Despertar.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { LoaderCircle } from 'lucide-react';
 import { api, ApiError } from '../api';
@@ -10,7 +10,7 @@ import { useNow } from '../store';
 import type { Card } from '../types';
 // Iteration 9: in the same bundle on purpose. A separate chunk imports the entry chunk by name, so a tab that outlived
 // a deploy (or a renamed entry) would load the app twice or fail to load the chunk and go blank.
-import Conversation, { type ConvTab } from '../chat/Conversation';
+import Conversation from '../chat/Conversation';
 
 /** The card has something for SessionView to show: a running session, a conversation (live or saved), or a way to wake it. */
 export const hasSessionView = (c: Card) => !!c.session || !!c.conversation || !!c.canWake;
@@ -24,12 +24,13 @@ interface Props {
   touch: boolean;
   toast: (text: string) => void;
   upsert: (card: Card) => void;
-  onModel?: (model: string | null) => void;
-  /** Conversación / Terminal chosen by the caller's own tab row (Para ti), else the view's own row (the card). */
-  view?: { tab: ConvTab; setTab: (tab: ConvTab) => void };
+  /** The card's open question, pinned above the composer (Conversación). */
+  bottom?: React.ReactNode;
+  /** While a question is pinned, the composer's words answer it. */
+  answerWith?: ((text: string) => Promise<boolean>) | null;
 }
 
-export function SessionView({ card: c, terminal, seenAtOpen, models, touch, toast, upsert, onModel, view }: Props) {
+export function SessionView({ card: c, terminal, seenAtOpen, models, touch, toast, upsert, bottom, answerWith }: Props) {
   const live = !!c.session;
   // Despertar was pressed: the card keeps saying so until the state stream brings its session.
   const [waking, setWaking] = useState(false);
@@ -54,8 +55,8 @@ export function SessionView({ card: c, terminal, seenAtOpen, models, touch, toas
         seenAtOpen={seenAtOpen}
         models={models}
         toast={toast}
-        onModel={onModel}
-        view={view}
+        bottom={bottom}
+        answerWith={answerWith}
       />
     );
   if (live) return terminal(false);

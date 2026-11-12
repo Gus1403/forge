@@ -67,9 +67,9 @@ export interface StripProps {
   tasks: Task[] | null;
   tasksOpen: boolean;
   onTasks: () => void;
-  /** The tasks panel, hung above the strip. */
-  panel?: React.ReactNode;
   onControl: (op: 'model' | 'effort' | 'permissionMode' | 'interrupt', value?: string) => void;
+  /** The session works: model, effort and mode change only when it does not (the CLI opens them over the turn). */
+  busy?: boolean;
   /** The open picker, when the view controls it (the "/" menu's /model and /effort open the model picker). */
   menu?: 'model' | 'mode' | null;
   onMenu?: (menu: 'model' | 'mode' | null) => void;
@@ -81,8 +81,15 @@ export function nextModel(status: ConversationStatus | null, fallback: string | 
   return status?.model?.configured || status?.model?.actual || fallback;
 }
 
-/** The terminal's status line, as chips: each one that the CLI lets change opens its picker. */
-export function StatusStrip({ status, fallback, models, tasks, tasksOpen, onTasks, onControl, panel, menu: shown, onMenu }: StripProps) {
+/** Context shows only as a warning from this much used on. */
+export const CONTEXT_WARN = 80;
+
+/**
+ * Forge: the composer bar's controls, from the terminal's status line: the model and effort picker and the permission
+ * mode (each that the CLI lets change opens its picker), the context only as a warning, what waits in the queue and the
+ * background tasks.
+ */
+export function ComposerControls({ status, fallback, models, tasks, tasksOpen, onTasks, onControl, busy, menu: shown, onMenu }: StripProps) {
   const [own, setOwn] = useState<'model' | 'mode' | null>(null);
   const menu = onMenu ? (shown ?? null) : own;
   const setMenu = onMenu ?? setOwn;
@@ -90,8 +97,6 @@ export function StatusStrip({ status, fallback, models, tasks, tasksOpen, onTask
   const model = nextModel(status, fallback.model);
   const actual = status?.model?.actual;
   const ctx = pctOf(status?.context?.usedPercent ?? fallback.contextPct);
-  const five = pctOf(status?.usage?.fiveHourPercent);
-  const seven = pctOf(status?.usage?.sevenDayPercent);
   const mode = status?.permissionMode ?? null;
   const queued = status?.queuedCount ?? 0;
   const running = tasks?.filter((x) => x.status === 'running').length ?? 0;
@@ -102,9 +107,8 @@ export function StatusStrip({ status, fallback, models, tasks, tasksOpen, onTask
   if (model && !choices.some((id) => same(id, model))) choices.push(model);
   const lastUsed = actual && model && !same(actual, model) ? t.modelLastUsed(modelName(actual)) : null;
   return (
-    <div className="cstrip" role="group" aria-label={t.stripLabel}>
-      {panel}
-      <div className="csl">
+    <span className="csl" role="group" aria-label={t.stripLabel}>
+        {!busy && (
         <span className="cchip-w">
           <button className="cchip" aria-haspopup="menu" aria-expanded={menu === 'model'} data-slot="model" onClick={() => setMenu(menu === 'model' ? null : 'model')} title={lastUsed ? `${t.changeModel}. ${lastUsed}` : t.changeModel}>
             <span className="v">{modelName(model) || t.unknown}</span>
@@ -132,20 +136,14 @@ export function StatusStrip({ status, fallback, models, tasks, tasksOpen, onTask
             </Popover>
           )}
         </span>
-        {ctx !== null && (
-          <span className={cx('cchip static', ctx >= 80 && 'hi')} data-slot="context" title={status?.context?.usedTokens && status.context.sizeTokens ? t.contextTokens(kTokens(status.context.usedTokens), kTokens(status.context.sizeTokens)) : m.contextUsed(ctx)}>
-            <span className="bar" role="meter" aria-label={m.context} aria-valuemin={0} aria-valuemax={100} aria-valuenow={ctx}>
-              <i style={{ width: `${ctx}%` }} />
-            </span>
-            {t.contextShort(ctx)}
+        )}
+        {ctx !== null && ctx >= CONTEXT_WARN && (
+          <span className="cchip static hi" data-slot="context" title={status?.context?.usedTokens && status.context.sizeTokens ? t.contextTokens(kTokens(status.context.usedTokens), kTokens(status.context.sizeTokens)) : m.contextUsed(ctx)}>
+            <CircleAlert size={13} aria-hidden="true" />
+            {m.forge.contextWarn(ctx)}
           </span>
         )}
-        {(five !== null || seven !== null) && (
-          <span className="cchip static" data-slot="usage" title={t.usageTitle}>
-            {[five !== null && t.five(five), seven !== null && t.seven(seven)].filter(Boolean).join(' · ')}
-          </span>
-        )}
-        {(mode || status) && (
+        {!busy && (mode || status) && (
           <span className="cchip-w">
             <button className={cx('cchip', mode === 'plan' && 'plan', mode === 'bypassPermissions' && 'warn')} aria-haspopup="menu" aria-expanded={menu === 'mode'} data-slot="permission-mode" onClick={() => setMenu(menu === 'mode' ? null : 'mode')} title={t.changeMode}>
               <span className="v">{modeName(mode) || t.modeUnknown}</span>
@@ -179,8 +177,7 @@ export function StatusStrip({ status, fallback, models, tasks, tasksOpen, onTask
             <span className="v">{running > 0 ? t.tasksRunning(running) : t.tasksAll(tasks.length)}</span>
           </button>
         )}
-      </div>
-    </div>
+    </span>
   );
 }
 
