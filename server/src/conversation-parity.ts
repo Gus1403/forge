@@ -1082,7 +1082,9 @@ export function routineDraftWait() {
 }
 /** `waitMs` 0 (anything the owner did by hand) refuses at once with 'draft in composer' or 'screen blocked'; only an
  * automatic line (a routine run, a delivery notice) waits (routineDraftWait). */
-export async function automaticSend(config: Config, pane: string, text: string, source?: { home: string; pid?: number } | null, waitMs = 0) {
+/** `replace` (the owner's own answer or board message): text another hand left in the box is emptied first, as the
+ * conversation's composer does; automatic lines never replace. */
+export async function automaticSend(config: Config, pane: string, text: string, source?: { home: string; pid?: number } | null, waitMs = 0, replace = false) {
   const deadline = Date.now() + waitMs;
   const check = async () => {
     const screen = await readScreen(config, pane, source);
@@ -1109,9 +1111,13 @@ export async function automaticSend(config: Config, pane: string, text: string, 
     await guardedEnter(config, pane, { before: async () => { const reason = await check(); if (reason !== 'own text') throw new Error(reason || 'screen blocked'); }, submitted });
     return;
   }
-  if (blocked) throw new Error(blocked);
+  if (blocked && !(replace && blocked === 'draft in composer')) throw new Error(blocked);
   await guardedSend(config, pane, text, {
-    before: async () => { const reason = await check(); if (reason) throw new Error(reason === 'own text' ? 'draft in composer' : reason); },
+    before: async () => {
+      let reason = await check();
+      if (replace && reason === 'draft in composer') { await clearBox(config, pane, source, await readScreen(config, pane, source)); reason = await check(); }
+      if (reason) throw new Error(reason === 'own text' ? 'draft in composer' : reason);
+    },
     beforeEnter: () => confirmTyped(config, pane, source, text, '', SENDABLE, true),
     submitted,
   });
