@@ -1692,6 +1692,12 @@ export class BoardService {
     if (route === 'routine') { await this.startRoutineSession(id.slice('routine-'.length), line); return; }
     throw new Error('session not running');
   }
+  async sendThreadMessage(id: string, line: string, wake = false) {
+    const card = this.card(id); if (!card || !['session', 'routine'].includes(card.kind)) throw new Error('card not found');
+    if ((!this.pane(id) || card.agentState === 'gone') && !wake) throw new Error('session asleep; use --wake');
+    await this.messageToSession(id, line, routineDraftWait());
+    return this.card(id)!;
+  }
   /** Wakes a gone program or routine and waits until it is ready; lines for the same card share one wake. */
   async wakeReady(id: string, reason = 'mensaje') {
     let running = this.waking.get(id);

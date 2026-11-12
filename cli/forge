@@ -1,0 +1,221 @@
+#!/usr/bin/env node
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { readFileSync } from 'node:fs';
+
+function fail(message, code = 1) { console.error(String(message).replace(/\s+/g, ' ').trim()); process.exitCode = code; }
+const commands = {
+  thread: ['list', 'find', 'show', 'read', 'send', 'new', 'rename', 'pin', 'move', 'archive', 'reopen', 'delete', 'switch', 'wake', 'note', 'done'],
+  automation: ['list', 'show', 'create', 'edit', 'pause', 'resume', 'run', 'runs', 'delete', 'start', 'done', 'dir'],
+  ask: ['<question>', '--mine', '--close <id>'], questions: ['(list)', '--close-stale <id>'], answer: ['<text>', '--relay <words>'],
+  page: ['publish', 'answers', 'close'], account: ['list'],
+};
+function help(noun) {
+  if (noun && commands[noun]) console.log(`forge ${noun} ${['ask', 'questions', 'answer'].includes(noun) ? '[options]' : '<verb>'}\n${['ask', 'questions', 'answer'].includes(noun) ? 'Forms' : 'Verbs'}: ${commands[noun].join(', ')}\nRead verbs accept --json.`);
+  else console.log(`forge <noun> <verb>\nNouns: ${Object.keys(commands).join(', ')}\nAlso: whoami, board\nUse forge <noun> --help for verbs.`);
+}
+const argv = process.argv.slice(2);
+if (argv.includes('--help') || argv[0] === 'help') { help(argv[0] === 'help' ? argv[1] : argv[0]); process.exit(0); }
+const flags = {};
+const positionals = [];
+for (let i = 0; i < argv.length; i++) {
+  if (argv[i].startsWith('--')) {
+    const name = argv[i].slice(2);
+    if (name === 'mine' || name === 'json' || name === 'start' || name === 'keep' || name === 'off' || name === 'yes' || name === 'full' || name === 'wake' || name === 'top' || name === 'bottom') { flags[name] = true; continue; }
+    if (!name || i + 1 >= argv.length || argv[i + 1].startsWith('--')) { fail(`missing value for --${name}`); process.exit(); }
+    flags[name] = argv[++i];
+  } else positionals.push(argv[i]);
+}
+const [head, action, value] = positionals;
+let cmd, args = { ...flags };
+if (args['question-id'] !== undefined) { args.questionId = args['question-id']; delete args['question-id']; }
+if (args['notify-id'] !== undefined) { args.notifyId = args['notify-id']; delete args['notify-id']; }
+if (args['replaced-by'] !== undefined) { args.replacedBy = args['replaced-by']; delete args['replaced-by']; }
+if (head === 'thread') {
+  if (!commands.thread.includes(action)) { fail('unknown thread verb'); process.exit(); }
+  cmd = 'forge-thread'; args.action = action;
+  const values = positionals.slice(2);
+  if (action === 'list') { if (values.length) { fail('thread list takes no reference'); process.exit(); } }
+  else if (action === 'find') { if (values.length !== 1) { fail('thread find needs text'); process.exit(); } args.ref = values[0]; }
+  else if (action === 'new') { if (values.length !== 1) { fail('thread new needs a first message'); process.exit(); } args.text = values[0]; }
+  else if (action === 'send') {
+    if (flags['from-file'] !== undefined) {
+      try { args.text = readFileSync(flags['from-file'], 'utf8'); } catch (error) { fail(error.message); process.exit(); }
+      if (values.length > 1) { fail('thread send accepts one reference with --from-file'); process.exit(); }
+      args.ref = values[0];
+    } else {
+      if (!values.length || values.length > 2) { fail('thread send needs text and optionally a reference'); process.exit(); }
+      args.ref = values.length === 2 ? values[0] : undefined; args.text = values.at(-1);
+    }
+    delete args['from-file'];
+  }
+  else if (action === 'rename') {
+    if (!values.length || values.length > 2) { fail('thread rename needs a name and optionally a reference'); process.exit(); }
+    args.ref = values.length === 2 ? values[0] : undefined; args.name = values.at(-1);
+  }
+  else if (action === 'switch') {
+    if (!values.length || values.length > 2) { fail('thread switch needs an agent and optionally a reference'); process.exit(); }
+    args.ref = values.length === 2 ? values[0] : undefined; args.agent = values.at(-1);
+  }
+  else { if (values.length > 1) { fail(`thread ${action} takes at most one reference`); process.exit(); } args.ref = values[0]; }
+  if (action === 'delete' && !flags.yes) { fail('thread delete needs --yes'); process.exit(); }
+  if (action === 'done' && !flags.reason) { fail('thread done needs --reason'); process.exit(); }
+  if (action === 'note' && !flags.work && !flags.touches) { fail('thread note needs --work or --touches'); process.exit(); }
+  if (action === 'move' && ['before', 'after', 'top', 'bottom'].filter(key => flags[key] !== undefined).length !== 1) { fail('thread move needs one position'); process.exit(); }
+  if (action === 'read' && args['max-bytes'] !== undefined) { args.maxBytes = args['max-bytes']; delete args['max-bytes']; }
+}
+else if (head === 'account' && action === 'list') { cmd = 'forge-account'; }
+else if (head === 'card' && action === 'line') {
+  if (!flags.to || positionals.length < 3) { fail('card line needs --to <card or session> and the text'); process.exit(); }
+  cmd = 'card-line'; args.text = positionals.slice(2).join(' ');
+} else if (head === 'card' && ['pin', 'rename', 'archive', 'reopen', 'delete'].includes(action)) {
+  if (action === 'delete' && flags.yes !== true) { fail('card delete needs --yes'); process.exit(); }
+  if (action === 'rename' && positionals.length !== 3) { fail('card rename needs a name'); process.exit(); }
+  if (action !== 'rename' && positionals.length !== 2) { fail(`card ${action} takes no positional value`); process.exit(); }
+  if (flags.off && action !== 'pin' || flags.yes && action !== 'delete') { fail(`invalid flag for card ${action}`); process.exit(); }
+  cmd = `card-${action}`;
+  if (action === 'rename') args.name = value;
+} else if (head === 'card' && action === 'harness') {
+  if (!value || positionals.length !== 3 || Object.keys(flags).some(key => !['card', 'model'].includes(key))) { fail('card harness needs <agent> [--model m] [--card <id or session>]'); process.exit(); }
+  cmd = 'card-harness'; args.agent = value;
+} else if (head === 'card' && ['note', 'done', 'clear', 'link'].includes(action)) {
+  cmd = action;
+  if (action === 'note' && !['work', 'touches', 'requested-by'].some(key => Object.hasOwn(flags, key))) { fail('card note needs an update'); process.exit(); }
+  if (action === 'done' && !flags.reason) { fail('card done needs --reason'); process.exit(); }
+  if (action === 'link' && (!flags.title || !flags.url)) { fail('card link needs --title and --url'); process.exit(); }
+  if (args['requested-by'] !== undefined) { args.requestedBy = args['requested-by']; delete args['requested-by']; }
+} else if (head === 'ask') { cmd = flags.mine ? 'ask-mine' : flags.close ? 'ask-close' : 'ask'; if (flags.mine) { delete args.mine; delete args.json; } else if (flags.close) { args.questionId = flags.close; delete args.close; } else args.text = positionals.slice(1).join(' '); }
+else if (head === 'page' && action === 'publish') {
+  if (!flags.file || !flags.title) { fail('page publish needs --file and --title'); process.exit(); }
+  cmd = 'page-publish';
+} else if (head === 'page' && action === 'answers') {
+  if (!value) { fail('page answers needs a question id or URL'); process.exit(); }
+  cmd = 'page-answers'; args.ref = value; delete args.json;
+} else if (head === 'page' && action === 'close') {
+  if (!value || !flags.reason) { fail('page close needs a question id or URL and --reason'); process.exit(); }
+  cmd = 'page-close'; args.ref = value;
+}
+else if (head === 'answer') { cmd = 'answer'; if (flags.relay === undefined) args.text = positionals.slice(1).join(' '); else if (positionals.length > 1) { fail('answer --relay takes the words in --relay only'); process.exit(); } }
+else if (head === 'questions') {
+  if (flags['close-stale'] !== undefined) {
+    if (!flags.reason) { fail('questions --close-stale needs --reason'); process.exit(); }
+    cmd = 'close-stale'; args.questionId = flags['close-stale']; delete args['close-stale'];
+  } else { cmd = 'questions'; delete args.json; }
+}
+else if (head === 'board') cmd = 'board';
+else if (head === 'whoami') cmd = 'whoami';
+else if (head === 'wake') {
+  if (!action || positionals.length !== 2) { fail('wake needs a session name'); process.exit(); }
+  cmd = 'wake'; args.target = action;
+}
+else if (head === 'routine' && ['start', 'done', 'run'].includes(action)) { cmd = 'routine'; args.action = action; args.id = value; }
+else if (head === 'automation' && ['list', 'show', 'create', 'edit', 'pause', 'resume', 'run', 'runs', 'delete', 'start', 'done', 'dir'].includes(action)) {
+  cmd = 'automation'; args.action = action; args.id = value;
+  if (action === 'delete' && flags.yes !== true) { fail('automation delete needs --yes'); process.exit(); }
+  if (['create', 'edit'].includes(action)) {
+    const input = {};
+    if (flags.name !== undefined) input.name = flags.name;
+    if (flags.schedule !== undefined) {
+      if (flags.schedule === 'manual') input.schedule = { kind: 'manual' };
+      else if (flags.schedule.startsWith('once:')) input.schedule = { kind: 'once', at: flags.schedule.slice(5) };
+      else input.schedule = { kind: 'cron', cron: flags.schedule, timezone: flags.timezone || 'UTC' };
+    }
+    if (flags.agent !== undefined) input.agent = flags.agent;
+    if (flags.model !== undefined) input.model = flags.model;
+    if (flags.thread !== undefined) input.threadMode = flags.thread;
+    if (flags['max-run-minutes'] !== undefined) input.maxRunMinutes = Number(flags['max-run-minutes']);
+    if (flags['instructions-file'] !== undefined && flags.instructions !== undefined) { fail('use --instructions-file or --instructions'); process.exit(); }
+    if (flags['instructions-file'] !== undefined) {
+      try { input.instructions = readFileSync(flags['instructions-file'], 'utf8'); } catch (error) { fail(error.message); process.exit(); }
+    } else if (flags.instructions !== undefined) input.instructions = flags.instructions;
+    if (action === 'create' && (!input.name || !input.schedule || input.instructions === undefined)) { fail('automation create needs --name, --schedule and instructions'); process.exit(); }
+    args.input = input;
+  }
+}
+else if (head === 'note' && action === 'add') { cmd = 'note-add'; }
+else if (head === 'note' && action === 'start') {
+  if (!value || positionals.length !== 3) { fail('note start needs a note id'); process.exit(); }
+  cmd = 'note-start'; args.noteId = value;
+}
+else if (head === 'note' && action === 'close') {
+  if (!value || positionals.length !== 3 || !flags.reason) { fail('note close needs a note id and --reason'); process.exit(); }
+  cmd = 'note-close'; args.noteId = value; args.givenTo = args.to; delete args.to;
+}
+else { fail('usage: forja card…, automation list|show|create|edit|pause|resume|run|runs|delete|start|done|dir, routine start|run|done, note add|start'); process.exit(); }
+
+const socketPath = process.env.FORJA_AGENT_SOCKET || path.join(os.homedir(), '.local/state/forja/agent.sock');
+const socket = net.createConnection(socketPath);
+let finished = false;
+socket.on('connect', () => socket.write(JSON.stringify({ cmd, args, session: process.env.TMUX || '', pane: process.env.TMUX_PANE || '' }) + '\n'));
+let output = '';
+socket.on('data', chunk => output += chunk);
+socket.on('end', () => {
+  if (finished) return;
+  finished = true;
+  try {
+    const response = JSON.parse(output.trim());
+    if (!response.ok) {
+      if (response.code === 3 || response.code === 4) {
+        if (flags.json) console.log(JSON.stringify({ error: response.error, candidates: response.candidates || [] }));
+        else { console.error(response.error); for (const item of response.candidates || []) console.error(`${item.id}\t${item.name}\t${item.why}`); }
+        process.exitCode = response.code; return;
+      }
+      fail(response.error || 'server error', ['routine not found', 'routine has no session', 'automation not found'].includes(response.error) ? 2 : ['routine already running', 'automation already running'].includes(response.error) ? 3 : 1); return;
+    }
+    // the hint first on stderr, the id last on stdout: a caller reading stdout, or the last line of both, gets the id
+    if (cmd === 'forge-thread') {
+      const data = response.data;
+      if (flags.json) console.log(JSON.stringify(data));
+      else if (action === 'list') for (const item of data) console.log([item.name, item.id, item.folder, item.state, [item.agent, item.model].filter(Boolean).join('·'), item.lastActivity || '-', item.work].join('\t'));
+      else if (action === 'find') for (const item of data) console.log([item.id, item.name, item.why].join('\t'));
+      else if (action === 'read') { if (data.text) console.log(data.text); if (data.notice) console.error(data.notice); }
+      else if (action === 'show') console.log([`${data.name} (${data.id})`, `${data.state} · ${data.folder} · ${[data.agent, data.model].filter(Boolean).join('·')}`, data.work, data.lastSaid, ...(data.questions || []).map(q => `Question: ${q.text}`), ...(data.links || []).map(link => `Link: ${link.title} ${link.url}`)].filter(Boolean).join('\n'));
+      else if (action === 'send') console.log(`delivered to ${data.id}`);
+      else if (action === 'rename') console.log(JSON.stringify(response.card));
+      else if (action === 'delete') console.log(`deleted ${data.deletedId}`);
+      else console.log(`${data.name} (${data.id}): ${data.state}`);
+    }
+    else if (cmd === 'forge-account') {
+      if (flags.json) console.log(JSON.stringify(response.data));
+      else for (const provider of response.data.providers) for (const account of provider.accounts) console.log([provider.id, account.label, account.email || '-', account.active ? 'active' : '-', account.usable ? 'usable' : 'unavailable'].join('\t'));
+    }
+    else if (cmd === 'automation') {
+      if (action === 'dir') console.log(flags.json ? JSON.stringify(response.data) : response.data);
+      else if (action === 'list' && !flags.json) for (const item of response.data.automations) console.log([item.id, item.name, item.enabled ? 'activa' : 'pausada', item.nextRunAt || '-', item.lastRun?.status || '-'].join('\t'));
+      else if (action === 'runs' && !flags.json) for (const run of response.data.runs) console.log([run.n, run.startedAt, run.status, run.summary].join('\t'));
+      else console.log(JSON.stringify(response.data));
+    }
+    else if (cmd === 'ask') { if (response.hint) console.error(response.hint); console.log(response.questionId); }
+    else if (cmd === 'questions') {
+      if (flags.json) console.log(JSON.stringify(response.questions));
+      else for (const q of response.questions) console.log([q.id, `${q.ageDays}d`, q.asker, q.workedSinceAsked ? 'trabajó' : 'quieta', q.saysShipped ? 'dice-en-prod' : '-', String(q.label || q.text).replace(/[\t\r\n\u2028\u2029]+/g, ' ')].join('\t'));
+    }
+    else if (cmd === 'card-line') console.log(`${response.card.id}\t${response.card.lines.at(-1).at}`);
+    else if (cmd === 'close-stale') console.log(`${response.action}\t${args.questionId}`);
+    else if (cmd === 'page-publish') console.log(JSON.stringify({ questionId: response.questionId, url: response.url, updated: response.updated }));
+    else if (cmd === 'page-answers') console.log(JSON.stringify({ questionId: response.questionId, state: response.state, answer: response.answer, saved: response.saved, answeredAt: response.answeredAt, ...(response.routed ? { routed: response.routed } : {}) }));
+    else if (cmd === 'ask-mine') {
+      if (flags.json) console.log(JSON.stringify(response.questions));
+      else for (const question of response.questions) console.log([question.id, question.askedAt, question.text.replace(/[\t\r\n\u2028\u2029]+/g, ' ')].join('\t'));
+    }
+    else if (cmd === 'whoami') console.log(flags.json ? JSON.stringify({ id: response.cardId }) : response.cardId);
+    else if (cmd?.startsWith('card-') && ['card-pin', 'card-rename', 'card-archive', 'card-reopen', 'card-harness'].includes(cmd)) console.log(JSON.stringify(response.card));
+    else if (cmd === 'card-delete') console.log(`deleted ${response.deletedId}`);
+    else if (cmd === 'note-start' || cmd === 'note-add' && !flags.keep) console.log(JSON.stringify(response.card));
+    else if (cmd === 'note-add') console.log(`${response.card.id}\t${response.card.title}: ${response.card.need || response.card.column}`);
+    else if (cmd === 'note-close' || cmd === 'wake') console.log(JSON.stringify(response.card));
+    else if (cmd === 'board') {
+      for (const card of response.state.cards) {
+        const board = response.state.boards.find(item => item.id === card.board);
+        const work = String(card.work || '').replace(/\s+/g, ' ').slice(0, 60);
+        console.log([board?.name || card.board, board?.columns[card.column] || '', card.title, card.need || '', work, (card.touches || []).join(', ')].join('\t'));
+      }
+    } else if (response.card) console.log(`${response.card.title}: ${response.card.need || response.card.column}`);
+  } catch { fail('invalid server response'); }
+});
+socket.on('error', error => {
+  finished = true;
+  if (error.code === 'ENOENT' && process.env.FORJA_STRICT !== '1' && cmd !== 'automation' && !(cmd === 'routine' && action === 'run') && !['wake', 'questions', 'close-stale'].includes(cmd) && !cmd?.startsWith('card-')) return;
+  fail(error.message);
+});

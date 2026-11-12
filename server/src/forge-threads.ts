@@ -1,0 +1,113 @@
+import type { BoardService } from './cards.js';
+import type { Card } from './types.js';
+import { conversationRead } from './conversation.js';
+import { createSession } from './sessions.js';
+import { normalizeSessionName } from './config.js';
+import { AccountsReader } from './accounts.js';
+
+const fold = (value: unknown) => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const label = (card: Card) => card.name || card.customer?.name || card.title || card.id;
+const threads = (board: BoardService) => board.state.cards.filter(card => card.kind === 'session' || card.kind === 'routine');
+const candidate = (card: Card, ref: string) => {
+  const query = fold(ref);
+  const fields: [string, string, number][] = [['id', card.id, 1000], ['session', card.session || '', 950], ['name', label(card), 900], ['customer', card.customer?.name || '', 850], ['work note', card.work || '', 500], ['last words', card.lastSaid || '', 450]];
+  let best = { score: 0, why: '' };
+  for (const [why, value, exact] of fields) {
+    const text = fold(value);
+    if (!text || !query) continue;
+    const score = text === query ? exact : text.includes(query) ? exact - 200 : query.length >= 4 && query.split(' ').every(word => text.includes(word)) ? exact - 300 : 0;
+    if (score > best.score) best = { score, why };
+  }
+  return best.score ? { id: card.id, name: label(card), ...best } : null;
+};
+export function findThreads(board: BoardService, ref: string) {
+  return threads(board).flatMap(card => candidate(card, ref) || []).sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+}
+export class ThreadReferenceError extends Error {
+  constructor(public code: 3 | 4, public candidates: ReturnType<typeof findThreads>) { super(code === 3 ? 'ambiguous thread' : 'thread not found'); }
+}
+export function resolveThread(board: BoardService, ref: unknown, own?: string): Card {
+  const target = typeof ref === 'string' && ref.trim() ? ref : own;
+  if (!target) throw new Error('thread reference required outside tmux');
+  const matches = findThreads(board, target);
+  if (!matches.length) throw new ThreadReferenceError(4, []);
+  if (matches.length > 1 && matches[0].score - matches[1].score < 100) throw new ThreadReferenceError(3, matches.slice(0, 10));
+  return board.card(matches[0].id)!;
+}
+export function threadState(board: BoardService, card: Card) {
+  const group = board.state.boards.find(item => item.id === card.board)?.groups[card.column];
+  if (group === 'archived' || card.closedAt) return 'archived';
+  if (card.asleep) return 'asleep';
+  if (card.questionsOpen || card.need === 'ask') return 'needs';
+  if (card.awaitingReply || card.dot) return 'unread';
+  if (card.turn === 'working' || group === 'working') return 'working';
+  return 'resting';
+}
+export function threadList(board: BoardService, folder?: unknown, state?: unknown) {
+  if (state !== undefined && !['working', 'needs', 'unread', 'resting', 'asleep', 'archived'].includes(String(state))) throw new Error('invalid state');
+  if (folder !== undefined && typeof folder !== 'string') throw new Error('invalid folder');
+  return threads(board).filter(card => (folder === undefined || fold(board.state.boards.find(item => item.id === card.board)?.name) === fold(folder) || fold(card.board) === fold(folder)) && (state === undefined || threadState(board, card) === state)).map(card => ({ id: card.id, name: label(card), folder: board.state.boards.find(item => item.id === card.board)?.name || card.board, state: threadState(board, card), agent: card.agent, model: card.model, lastActivity: [card.activityAt, card.updatedAt].filter(Boolean).sort().at(-1) || null, work: (card.work || card.line || card.summary || '').replace(/\s+/g, ' ').slice(0, 160) }));
+}
+export function threadShow(board: BoardService, card: Card) {
+  return { id: card.id, name: label(card), state: threadState(board, card), folder: board.state.boards.find(item => item.id === card.board)?.name || card.board, agent: card.agent, model: card.model, work: card.work, questions: card.questions.filter(q => !q.old), lastSaid: card.lastSaid, links: card.links, delivery: card.delivery, segments: card.segments || [], automation: Object.values(board.store.automations).find(item => item.session === card.session)?.id || null, asleep: card.asleep, canWake: card.canWake, pinned: card.pinned };
+}
+export async function forgeThreadRequest(board: BoardService, action: string, args: Record<string, unknown>, own?: string, sender?: Card) {
+  if (action === 'list') return { ok: true, data: threadList(board, args.folder, args.state) };
+  if (action === 'find') { const matches = findThreads(board, String(args.ref || '')); if (!matches.length) throw new ThreadReferenceError(4, []); if (matches.length > 1 && matches[0].score - matches[1].score < 100) throw new ThreadReferenceError(3, matches.slice(0, 10)); return { ok: true, data: matches.slice(0, 10) }; }
+  if (action === 'new') {
+    const message = args.text;
+    if (typeof message !== 'string' || !message.trim()) throw new Error('first message required');
+    const preferred = typeof args.name === 'string' && args.name.trim() ? args.name : message.slice(0, 40);
+    const base = `prog-${normalizeSessionName(preferred).slice(0, 38) || 'thread'}`;
+    let id = base; for (let n = 2; board.card(id) || board.state.others.some(item => item.session === id); n++) id = `${base}-${n}`;
+    const agent = typeof args.agent === 'string' ? args.agent : board.config.agents.claude ? 'claude' : Object.keys(board.config.agents)[0];
+    const model = typeof args.model === 'string' ? args.model : board.config.agents[agent]?.models[0];
+    const expectedFolder = board.config.boards.find(item => item.match?.some(pattern => new RegExp(pattern).test(id))) || board.config.boards.find(item => item.default) || board.config.boards[0];
+    if (args.folder !== undefined && ![fold(expectedFolder.id), fold(expectedFolder.name)].includes(fold(args.folder))) throw new Error('folder cannot be selected for this session name');
+    let card = await createSession(board, { name: id, task: message, agent, model, account: 'auto' }, undefined, sender?.id);
+    if (typeof args.name === 'string' && args.name.trim()) card = await board.patch(card.id, { name: args.name });
+    return { ok: true, data: threadShow(board, card) };
+  }
+  const card = resolveThread(board, args.ref, own);
+  const expected = card.kind === 'session' && card.sessionId && card.sessionCreated ? { sessionId: card.sessionId, sessionCreated: card.sessionCreated } : undefined;
+  if (action === 'show') return { ok: true, data: threadShow(board, card) };
+  if (action === 'read') {
+    const last = args.full === true ? undefined : args.last === undefined ? 20 : Number(args.last);
+    const maxBytes = args.maxBytes === undefined ? args.full === true ? 2 * 1024 * 1024 : 60 * 1024 : Number(args.maxBytes);
+    let since: string | undefined;
+    if (args.since !== undefined) {
+      if (typeof args.since !== 'string') throw new Error('invalid since');
+      const relative = /^(\d+)(h|d)$/.exec(args.since);
+      since = relative ? new Date(board.now().getTime() - Number(relative[1]) * (relative[2] === 'h' ? 3600000 : 86400000)).toISOString() : args.since;
+    }
+    const read = await conversationRead(board, card.id, maxBytes, { last, since });
+    return { ok: true, data: { id: card.id, ...read, ...(read.truncated ? { notice: 'Truncated. Raise --max-bytes to include older turns.' } : {}) } };
+  }
+  if (action === 'send') {
+    if (typeof args.text !== 'string' || !args.text.trim()) throw new Error('message required');
+    const from = sender ? `${label(sender)} (${sender.id})` : 'outside Forge';
+    await board.sendThreadMessage(card.id, `[de ${from}] ${args.text}`, args.wake === true);
+    return { ok: true, data: { id: card.id, delivered: true } };
+  }
+  if (action === 'move') {
+    const siblings = board.state.cards.filter(item => item.board === card.board && item.column === card.column && item.id !== card.id);
+    let before: string | null = null;
+    if (args.top === true) before = siblings[0]?.id || null;
+    else if (args.bottom === true) before = null;
+    else if (args.before !== undefined) before = resolveThread(board, args.before).id;
+    else if (args.after !== undefined) { const index = siblings.findIndex(item => item.id === resolveThread(board, args.after).id); if (index < 0) throw new Error('different column'); before = siblings[index + 1]?.id || null; }
+    else throw new Error('move needs --before, --after, --top or --bottom');
+    return { ok: true, data: threadShow(board, await board.order(card.id, before)) };
+  }
+  if (action === 'rename') { const renamed = await board.patch(card.id, { name: args.name }); return { ok: true, data: threadShow(board, renamed), card: renamed }; }
+  if (action === 'pin') return { ok: true, data: threadShow(board, await board.patch(card.id, { pinned: args.off !== true })) };
+  if (action === 'archive') return { ok: true, data: threadShow(board, await board.move(card.id, 'archived', null, expected)) };
+  if (action === 'reopen') return { ok: true, data: threadShow(board, await board.reopenCard(card.id)) };
+  if (action === 'delete') { if (args.yes !== true) throw new Error('delete needs --yes'); await board.deleteCard(card.id, false, expected); return { ok: true, data: { deletedId: card.id } }; }
+  if (action === 'switch') return { ok: true, data: threadShow(board, await board.switchHarness(card.id, args.agent, args.model)) };
+  if (action === 'wake') { if (!board.pane(card.id) || card.agentState === 'gone') await board.wakeReady(card.id, 'forge thread wake'); return { ok: true, data: threadShow(board, board.card(card.id)!) }; }
+  if (action === 'note') return { ok: true, data: threadShow(board, await board.patch(card.id, { ...(args.work !== undefined ? { work: args.work } : {}), ...(args.touches !== undefined ? { touches: String(args.touches).split(',').map(x => x.trim()).filter(Boolean) } : {}) })) };
+  if (action === 'done') return { ok: true, data: threadShow(board, await board.deliver(card.id, args.reason, args.result)) };
+  throw new Error('unknown thread action');
+}
+export async function forgeAccountRequest(board: BoardService) { return { ok: true, data: await new AccountsReader(board.config).read() }; }

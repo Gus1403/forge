@@ -456,8 +456,11 @@ export class ConversationService {
 }
 
 /** On-demand handoff text for either native transcript. Whole newest human turns fit within `byteBudget`. */
-export async function conversationText(board: BoardService, id: string, byteBudget: number): Promise<string> {
+export async function conversationRead(board: BoardService, id: string, byteBudget: number, options: { last?: number; since?: string } = {}): Promise<{ text: string; turns: number; truncated: boolean }> {
   if (!Number.isSafeInteger(byteBudget) || byteBudget < 1) throw new Error('invalid byte budget');
+  if (options.last !== undefined && (!Number.isSafeInteger(options.last) || options.last < 1)) throw new Error('invalid last');
+  const since = options.since === undefined ? null : Date.parse(options.since);
+  if (since !== null && !Number.isFinite(since)) throw new Error('invalid since');
   const service = new ConversationService(board, false);
   try {
     const turns: string[] = [];
@@ -470,7 +473,9 @@ export async function conversationText(board: BoardService, id: string, byteBudg
         if (event.k === 'user' || !grouped.length) grouped.push([]);
         grouped.at(-1)!.push(event);
       }
-      for (const group of grouped.reverse()) {
+      for (const [index, group] of grouped.reverse().entries()) {
+        const at = group.find(event => event.k === 'user')?.at || group[0]?.at;
+        if (since !== null && at && Date.parse(at) < since) return { text: turns.reverse().join('\n\n'), turns: turns.length, truncated: false };
         const lines = group.flatMap(event => {
           if (event.k === 'user') return [`user: ${event.text || ''}`];
           if (event.k === 'text') return [`assistant: ${event.md || ''}`];
@@ -479,12 +484,16 @@ export async function conversationText(board: BoardService, id: string, byteBudg
         });
         const turn = lines.join('\n');
         const size = Buffer.byteLength(turn + '\n\n');
-        if (bytes + size > byteBudget) return turns.reverse().join('\n\n');
+        if (bytes + size > byteBudget) return { text: turns.reverse().join('\n\n'), turns: turns.length, truncated: true };
         if (turn) { turns.push(turn); bytes += size; }
+        if (options.last !== undefined && turns.length >= options.last) return { text: turns.reverse().join('\n\n'), turns: turns.length, truncated: !!page.before || index < grouped.length - 1 };
       }
       if (!page.before || page.before === before) break;
       before = page.before;
     }
-    return turns.reverse().join('\n\n');
+    return { text: turns.reverse().join('\n\n'), turns: turns.length, truncated: false };
   } finally { service.close(); }
+}
+export async function conversationText(board: BoardService, id: string, byteBudget: number): Promise<string> {
+  return (await conversationRead(board, id, byteBudget)).text;
 }
