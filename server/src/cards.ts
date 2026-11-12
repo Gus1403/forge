@@ -196,7 +196,7 @@ export class BoardService {
     return note;
   }
   /** Every supported session card has one native conversation source. */
-  hasConversation(card: Pick<Card, 'kind' | 'agent' | 'segments'>) { return !!this.config.conversation?.enabled && (card.kind === 'session' || card.kind === 'routine' && !!card.segments?.length) && (card.agent === 'claude' || card.agent === 'codex'); }
+  hasConversation(card: Pick<Card, 'kind' | 'agent' | 'segments'>) { return !!this.config.conversation?.enabled && (card.kind === 'session' || card.kind === 'routine') && (card.agent === 'claude' || card.agent === 'codex'); }
   conversationSource(id: string) {
     const agent = this.conversationAgents.get(id);
     const saved = this.store.cards[id];
