@@ -268,7 +268,6 @@
 .ccth .th button:hover { background: var(--hov); color: var(--tx); }
 /* the message that waits for the turn to end */
 .cqd { display: flex; align-items: center; gap: 8px; margin: 0 10px 0 14px; padding: 10px 0 0; font-size: 12.5px; color: var(--tx3); }
-.cqd + .cqd { padding-top: 4px; }
 .cqd > svg { flex: none; }
 .cqd b { flex: 0 1 auto; min-width: 4em; color: var(--tx2); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cqd .wt { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -410,7 +409,6 @@ button.cchip:hover { background: var(--hov); color: var(--tx); }
 .cnone { color: var(--txq); text-align: center; margin: 40px 0; font-size: 14px; }
 .cbk.pend .cub { opacity: .78; }
 .cus { font-size: 11.5px; color: var(--txq); margin: 4px 4px 0 0; }
-.cbk.pend[data-state="queued"] .cus { color: var(--pri-h); }
 .cdrop { position: absolute; inset: 8px; z-index: 6; border-radius: 14px; border: 2px dashed var(--pri); background: color-mix(in srgb, var(--bg) 88%, transparent); color: var(--pri-h); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; font-size: 15px; font-weight: 600; pointer-events: none; }
 .cnb.pill { pointer-events: none; color: var(--tx2); font-weight: 500; }
 .bgk { flex: none; font-size: 11px; color: var(--txq); border: 1px solid var(--bd); border-radius: 5px; padding: 0 5px; }

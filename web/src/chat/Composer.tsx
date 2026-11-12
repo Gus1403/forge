@@ -1,6 +1,6 @@
 // The composer (owner's GO 2026-11-12, the approved prototype): one rounded box for every place he writes to a session
 // (a thread's Conversación, a new session, a thread that is still opening). Inside it: the attachments and long pastes
-// as chips, the message that waits for the turn to end, the text (it grows to about ten lines, "@" mentions a thread,
+// as chips, what he sent while it works (already in the session's queue), the text (it grows to about ten lines, "@" mentions a thread,
 // "/" offers the CLI's commands), and a bar with "+", the pills its owner gives it, the microphone and one round button
 // that sends, or stops the turn while the box is empty and the session works. Enter sends (Shift+Enter is a new line);
 // on a touch screen Enter is a new line and the button sends. What is written and not sent stays per thread.
@@ -89,12 +89,6 @@ function typesText(e: KeyboardEvent): boolean {
   return [...e.key].length === 1 || e.key === 'Dead';
 }
 
-/** A message written while the session works: it waits in the box until the turn ends. */
-export interface Waiting {
-  key: string;
-  text: string;
-}
-
 export interface ComposerProps {
   cardId: string;
   name: string;
@@ -109,10 +103,10 @@ export interface ComposerProps {
   /** The session works: the box says what it writes waits, and an empty box's button stops the turn (`onStop`). */
   working: boolean;
   onStop?: () => void;
-  /** Messages waiting for the turn to end: "Enviar ya" stops the turn and sends it, × gives it back to the box. */
-  waiting?: Waiting[];
-  onSendNow?: (key: string) => void;
-  onTakeBack?: (key: string) => void;
+  /** What he sent while the session works, already delivered (the CLI or the worker queues it): one row until the
+   * transcript has it. "Enviar ya" interrupts the turn so it is read now (nothing is sent again). */
+  queued?: string[];
+  onSendNow?: () => void;
   /** The pills (model, permissions, context, tasks), or a new session's folder and model. */
   controls?: React.ReactNode;
   /** Attached to the box's top as one piece: the pinned question, the usage wall, the terminal's draft. */
@@ -356,19 +350,24 @@ export function Composer(p: ComposerProps) {
               ))}
             </div>
           )}
-          {p.waiting?.map((w) => (
-            <div key={w.key} className="cqd" data-key={w.key} role="status">
+          {!!p.queued?.length && (
+            <div className="cqd" role="status" data-count={p.queued.length}>
               <Clock size={14} aria-hidden="true" />
-              <b title={w.text}>«{w.text.replace(/\s+/g, ' ')}»</b>
-              <span className="wt">{t.waitsTurn}</span>
-              <button className="lnk" data-act="send-now" onClick={() => p.onSendNow?.(w.key)}>
-                {t.sendNow}
-              </button>
-              <button className="cqx" aria-label={t.unqueue} title={t.unqueue} onClick={() => p.onTakeBack?.(w.key)}>
-                <X size={14} />
-              </button>
+              {p.queued.length === 1 ? (
+                <>
+                  <b title={p.queued[0]}>«{p.queued[0].replace(/\s+/g, ' ')}»</b>
+                  <span className="wt">{t.inQueue}</span>
+                </>
+              ) : (
+                <span className="wt n">{t.inQueueN(p.queued.length)}</span>
+              )}
+              {working && (
+                <button className="lnk" data-act="send-now" onClick={() => p.onSendNow?.()}>
+                  {t.sendNow}
+                </button>
+              )}
             </div>
-          ))}
+          )}
           {(dict.phase === 'transcribing' || dict.error) && (
             <div className={cx('cdst', dict.error && 'err')} role={dict.error ? 'alert' : 'status'}>
               {dict.error ? (

@@ -53,6 +53,8 @@ export interface StripProps {
   /** The open picker, when the view controls it (the "/" menu's /model and /effort open the model picker). */
   menu?: 'model' | 'mode' | null;
   onMenu?: (menu: 'model' | 'mode' | null) => void;
+  /** The box already lists what he queued: the CLI's own count shows only when it holds what the box does not list. */
+  ownQueued?: number;
 }
 
 /** The model the next turn uses: the status line's configured one; the last response's, then the card's, when it says none.
@@ -181,7 +183,7 @@ function Ring({ pct }: { pct: number }) {
  * effort slider and the switch to the other agent), the permissions shield, the context ring only from 80 %, what waits
  * in the CLI's queue and the background tasks.
  */
-export function ComposerControls({ status, fallback, models, tasks, tasksOpen, onTasks, onControl, busy, claude = true, protocol = false, agentLabel, harness, onSwitch, menu: shown, onMenu }: StripProps) {
+export function ComposerControls({ status, fallback, models, tasks, tasksOpen, onTasks, onControl, busy, claude = true, protocol = false, agentLabel, harness, onSwitch, menu: shown, onMenu, ownQueued = 0 }: StripProps) {
   const [own, setOwn] = useState<'model' | 'mode' | null>(null);
   const menu = onMenu ? (shown ?? null) : own;
   const setMenu = onMenu ?? setOwn;
@@ -274,7 +276,7 @@ export function ComposerControls({ status, fallback, models, tasks, tasksOpen, o
           {ctx}%
         </span>
       )}
-      {queued > 0 && (
+      {queued > 0 && !ownQueued && (
         <span className="cchip pill static q" data-slot="queued">
           {t.queued(queued)}
         </span>

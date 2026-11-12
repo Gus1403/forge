@@ -3,7 +3,7 @@
 // ./feed.ts; what the owner writes is typed into the session's pane exactly like the terminal does.
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { attach, Composer, draft, nextKey, type Attachment, type SendOpts, type Waiting } from './Composer';
+import { attach, Composer, draft, nextKey, type Attachment, type SendOpts } from './Composer';
 import { useThreads } from './mention';
 import { useSaveNote } from '../components/saveNote';
 import { Activity as ActivityIcon, ArrowDown, ArrowUp, Bell, Bot, Brain, Check, ChevronDown, ChevronRight, CircleAlert, Clock, Copy, FileText, Globe, LoaderCircle, Moon, Pencil, Search, SquareTerminal, Upload, Wrench, X } from 'lucide-react';
@@ -666,8 +666,9 @@ interface Pending {
   key: string;
   text: string;
   files: { name: string; url?: string }[];
-  /** queued: typed while the session works; the CLI holds it until its turn ends. */
-  state: 'sending' | 'sent' | 'queued';
+  state: 'sending' | 'sent';
+  /** Sent while the session worked: it shows in the box's queue row, not as a bubble, until the transcript has it. */
+  queued: boolean;
   /** User events on screen when it was sent: the first new one is this message in the transcript. */
   users: number;
 }
@@ -729,7 +730,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   // round 4: a session he just started shows his first message until its transcript has it
   const [pending, setPending] = useState<Pending[]>(() => {
     const first = takeFirstBubble(card.id);
-    return first ? [{ key: 'first', text: first, files: [], state: 'sent', users: 0 }] : [];
+    return first ? [{ key: 'first', text: first, files: [], state: 'sent', users: 0, queued: false }] : [];
   });
   const [dropping, setDropping] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
@@ -774,7 +775,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   const partialIds = usePartialIds(feed.partials);
   const thinkingNow = usePartialThinking(feed.partials);
   // his message is on its way (not in the transcript yet): the turn that runs is that one, after his bubble
-  const ahead = pending.some((p) => p.state === 'sending' || p.state === 'sent');
+  const ahead = pending.some((p) => !p.queued && (p.state === 'sending' || p.state === 'sent'));
   const { blocks } = useMemo(() => {
     const have = new Set(events.map((e) => e.id));
     const extra = partialIds.filter((id) => !have.has(id)).map((id): ChatEvent => ({ id, k: 'text', md: '' }));
@@ -1067,33 +1068,8 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   useEffect(() => {
     if (asked && takeMenuAsk()) setStripMenu('model');
   }, [asked, takeMenuAsk]);
-  // the owner's GO 2026-11-12: what he sends while the session works waits in the box ("se envía cuando termine") and
-  // goes when the turn ends; "Enviar ya" stops the turn and sends it, × gives it back. Kept in this browser session so a
-  // reload gives its text back to the box.
-  const waitKey = `forja.waiting.${card.id}`;
-  const [waiting, setWaitingState] = useState<(Waiting & { files: Attachment[] })[]>([]);
-  const setWaiting = (fn: (w: (Waiting & { files: Attachment[] })[]) => (Waiting & { files: Attachment[] })[]) =>
-    setWaitingState((w) => {
-      const next = fn(w);
-      try {
-        if (next.length) sessionStorage.setItem(waitKey, JSON.stringify(next.map((x) => x.text)));
-        else sessionStorage.removeItem(waitKey);
-      } catch {
-        /* kept in memory only */
-      }
-      return next;
-    });
-  useEffect(() => {
-    try {
-      const left = JSON.parse(sessionStorage.getItem(waitKey) ?? 'null') as string[] | null;
-      sessionStorage.removeItem(waitKey);
-      if (left?.length) setRestore({ text: left.join('\n\n'), seq: Date.now() });
-    } catch {
-      /* nothing kept */
-    }
-  }, [waitKey]);
-  /** What the composer sends: through the control route, as the pinned question's answer, held for the turn's end, or
-   * delivered now. */
+  /** What the composer sends: through the control route, as the pinned question's answer, or delivered now (while the
+   * session works too: the CLI or the worker queues it and reads it at its next step). */
   const send = (text: string, opts?: SendOpts): boolean => {
     if (!canWrite || dialog) return false;
     // `/model <x>` and `/effort <x>` would save x as the default of every new session of this Claude home: they go
@@ -1114,34 +1090,8 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     }
     const sending = files;
     setFiles([]);
-    if (working && !asleep && !opts?.replaceDraft) {
-      setWaiting((w) => [...w, { key: nextKey('w'), text, files: sending }]);
-      return true;
-    }
     deliver(text, sending, opts);
     return true;
-  };
-  // the turn ended (the box takes text again): what waited goes as one message
-  const deliverRef = useRef<typeof deliver | null>(null);
-  useEffect(() => {
-    if (working || dialog || !waiting.length || !canWrite) return;
-    const all = waiting;
-    setWaiting(() => []);
-    deliverRef.current?.(all.map((x) => x.text).filter(Boolean).join('\n\n'), all.flatMap((x) => x.files));
-  }, [working, dialog, waiting.length, canWrite]);
-  const sendNow = (key: string) => {
-    const w = waiting.find((x) => x.key === key);
-    if (!w) return;
-    setWaiting((list) => list.filter((x) => x.key !== key));
-    // the turn stops first; the CLI (or the worker) takes the message right after
-    void control('interrupt').then(() => deliverRef.current?.(w.text, w.files));
-  };
-  const takeBack = (key: string) => {
-    const w = waiting.find((x) => x.key === key);
-    if (!w) return;
-    setWaiting((list) => list.filter((x) => x.key !== key));
-    setFiles((f) => [...w.files, ...f]);
-    setRestore({ text: w.text, seq: Date.now() });
   };
   /** Files first (each saved next to the session), then their paths, the text and Enter in one guarded send; a protocol
    * session takes the text through its worker. */
@@ -1151,7 +1101,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     atBottom.current = true;
     const queued = working;
     const command = claude && !protocol ? slashOf(text) : null;
-    setPending((p) => [...p, { key, text, files: sending.map((a) => ({ name: a.file.name, url: a.url })), state: 'sending', users: userCount }]);
+    setPending((p) => [...p, { key, text, files: sending.map((a) => ({ name: a.file.name, url: a.url })), state: 'sending', users: userCount, queued }]);
     // the files go with a bar over the composer; cancelling gives the text and the files back, like a refused send
     const stop = new AbortController();
     uploadStops.current.add(stop);
@@ -1195,7 +1145,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
           onTerminal();
           return;
         }
-        setPending((p) => p.map((x) => (x.key === key ? { ...x, state: queued ? 'queued' : 'sent' } : x)));
+        setPending((p) => p.map((x) => (x.key === key ? { ...x, state: 'sent' } : x)));
       } catch (err) {
         const status = err instanceof ApiError ? err.status : 0;
         setPending((p) => p.filter((x) => x.key !== key));
@@ -1211,7 +1161,6 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       }
     })();
   };
-  deliverRef.current = deliver;
 
   /** One change through the guarded control route (it refuses on a changed screen); the report's plain keys and
    * slash commands on a server without it. `accepted` only means typed: the status line confirms. */
@@ -1383,7 +1332,9 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     );
 
   const name = card.work || card.summary || card.title;
-  const waitingSent = pending.some((p) => p.state === 'sent') && !writing;
+  const waitingSent = pending.some((p) => !p.queued && p.state === 'sent') && !writing;
+  // what he sent while it works: one row in the box until the transcript has each message as his bubble
+  const inQueue = pending.filter((p) => p.queued);
   // the running turn's last block is the session's text (being written or just written): no "Pensando" under it
   const lastBlock = blocks[blocks.length - 1];
   const textLast = !ahead && working && blocks.length - 1 > runFrom && lastBlock?.t === 'one' && lastBlock.ev.k === 'text';
@@ -1429,7 +1380,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
                 {working && !ahead && first + i === runFrom && workRow}
               </Fragment>
             ))}
-            {pending.map((p) => (
+            {pending.filter((p) => !p.queued).map((p) => (
               <div key={p.key} className="cbk k-user pend" data-state={p.state}>
                 <div className="cu">
                   <div className="cub">
@@ -1441,7 +1392,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
                     {p.text && <div className="cut">{p.text}</div>}
                     {p.files.some((f) => !f.url) && <div className="cuimg">{p.files.filter((f) => !f.url).map((f) => f.name).join(' · ')}</div>}
                   </div>
-                  <div className="cus">{p.state === 'sending' ? t.sending : p.state === 'queued' ? t.queuedMsg : t.sentToSession}</div>
+                  <div className="cus">{p.state === 'sending' ? t.sending : t.sentToSession}</div>
                 </div>
               </div>
             ))}
@@ -1515,9 +1466,8 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         onTerminal={onTerminal}
         working={working}
         onStop={() => void control('interrupt')}
-        waiting={waiting}
-        onSendNow={sendNow}
-        onTakeBack={takeBack}
+        queued={inQueue.map((p) => p.text)}
+        onSendNow={() => void control('interrupt')}
         controls={
           <ComposerControls
             status={line}
@@ -1535,6 +1485,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
             onSwitch={(target) => askSwitch(card, target, document.querySelector<HTMLElement>(`.chatv [data-slot="model"]`))}
             menu={stripMenu}
             onMenu={setStripMenu}
+            ownQueued={inQueue.length}
           />
         }
         over={tasksOpen && tasks ? <TasksPanel cardId={card.id} tasks={tasks} nextPage={tasksNext} onOpen={ctx.openTask} onClose={() => setTasksOpen(false)} /> : null}
