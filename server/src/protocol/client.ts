@@ -1,0 +1,118 @@
+import { spawn } from 'node:child_process';
+import { createConnection, type Socket } from 'node:net';
+import { randomBytes } from 'node:crypto';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { Store } from '../store.js';
+import type { Launch } from './wire.js';
+
+export type ProtocolStatus = { seq: number; nativeId?: string; nativePath?: string; state: 'busy' | 'waiting' | 'idle' | 'gone'; model: string; effort?: string; lastSaid: string; partials: Record<string, string>; partialKinds?: Record<string, 'text' | 'thinking'>; pending?: { requestId: string; type: 'permission' | 'question'; params: unknown }; uncertain?: boolean; stopped?: boolean; pid?: number; background?: number; limit?: unknown };
+export type ProtocolEvent = { seq: number; type: string; [key: string]: unknown };
+const workerFile = fileURLToPath(new URL('./worker.ts', import.meta.url));
+const socketOf = (store: Store, card: string) => join(dirname(store.path), 'protocol', card, 'control.sock');
+export const protocolDir = (store: Store, card: string) => dirname(socketOf(store, card));
+const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+export async function waitProtocolStopped(store: Store, card: string) {
+  const status = await protocolStatus(store, card);
+  if (!status?.pid) return;
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    try { process.kill(status.pid, 0); } catch { return; }
+    await wait(50);
+  }
+  throw new Error('worker did not stop');
+}
+
+export async function protocolRequest(store: Store, card: string, command: Record<string, unknown>, timeout = 10000): Promise<any> {
+  const path = socketOf(store, card);
+  return new Promise((resolve, reject) => {
+    const socket = createConnection(path); let input = '';
+    const timer = setTimeout(() => { socket.destroy(); reject(new Error('worker timeout')); }, timeout);
+    socket.on('error', error => { clearTimeout(timer); reject(error); });
+    socket.on('data', chunk => {
+      input += chunk.toString('utf8');
+      for (;;) {
+        const at = input.indexOf('\n'); if (at < 0) break;
+        const line = input.slice(0, at); input = input.slice(at + 1);
+        try { const value = JSON.parse(line); if (value.id !== 1) continue; clearTimeout(timer); socket.end(); value.error ? reject(new Error(value.error)) : resolve(value.result); return; }
+        catch (error) { clearTimeout(timer); socket.destroy(); reject(error); return; }
+      }
+    });
+    socket.on('connect', () => socket.write(JSON.stringify({ id: 1, ...command }) + '\n'));
+  });
+}
+
+export async function protocolStatus(store: Store, card: string): Promise<ProtocolStatus | null> {
+  try { return await protocolRequest(store, card, { cmd: 'status' }, 1200); }
+  catch { try { return JSON.parse(await readFile(join(protocolDir(store, card), 'state.json'), 'utf8')); } catch { return null; } }
+}
+
+export async function startProtocol(store: Store, card: string, launch: Omit<Launch, 'card' | 'token'> & { token?: string }) {
+  if (!/^[A-Za-z0-9_-]{1,100}$/.test(card)) throw new Error('invalid card');
+  const dir = protocolDir(store, card);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const existing = await protocolStatus(store, card);
+  if (existing && !existing.stopped) {
+    try { await protocolRequest(store, card, { cmd: 'status' }, 500); return existing; } catch { /* stale socket */ }
+  }
+  if (existing?.stopped) await waitProtocolStopped(store, card);
+  const token = launch.token || randomBytes(32).toString('hex');
+  const config: Launch = { ...launch, card, token };
+  await writeFile(join(dir, 'launch.json'), JSON.stringify(config), { mode: 0o600 });
+  const argv = [process.execPath, '--import', fileURLToPath(import.meta.resolve('tsx')), workerFile, dir];
+  let started = false;
+  if (process.env.FORJA_PROTOCOL_NO_SYSTEMD !== '1') {
+    const unit = `forja-protocol-${card.replace(/[^A-Za-z0-9_-]/g, '-')}`;
+    started = await new Promise<boolean>(done => {
+      const child = spawn('systemd-run', ['--user', '--quiet', `--unit=${unit}`, '--property=Restart=no', '--working-directory', resolve(dir), ...argv], { stdio: 'ignore' });
+      child.on('error', () => done(false)); child.on('exit', code => done(code === 0));
+    });
+  }
+  if (!started) { const child = spawn(argv[0], argv.slice(1), { cwd: resolve(dir), detached: true, stdio: 'ignore' }); child.unref(); }
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) { await wait(100); try { const status = await protocolRequest(store, card, { cmd: 'status' }, 500); if (status.nativeId && status.state === 'idle') return status; } catch { /* startup */ } }
+  throw new Error('worker did not start');
+}
+
+export async function wakeProtocol(store: Store, card: string) {
+  const launch = JSON.parse(await readFile(join(protocolDir(store, card), 'launch.json'), 'utf8')) as Launch;
+  return startProtocol(store, card, launch);
+}
+
+export async function subscribeProtocol(store: Store, card: string, from: number, onEvent: (event: ProtocolEvent) => void): Promise<() => void> {
+  const socket = createConnection(socketOf(store, card)); let input = '';
+  await new Promise<void>((resolve, reject) => {
+    socket.on('error', reject);
+    socket.on('data', chunk => {
+      input += chunk.toString('utf8');
+      while (input.includes('\n')) {
+        const at = input.indexOf('\n'); const line = input.slice(0, at); input = input.slice(at + 1);
+        try {
+          const value = JSON.parse(line);
+          if (value.id === 1) { if (value.error) reject(new Error(value.error)); else resolve(); }
+          else if (typeof value.seq === 'number') onEvent(value);
+        } catch { /* ignored malformed journal line */ }
+      }
+    });
+    socket.on('connect', () => socket.write(JSON.stringify({ id: 1, cmd: 'subscribe', from }) + '\n'));
+  });
+  return () => socket.destroy();
+}
+
+export async function protocolLog(store: Store, card: string): Promise<string> {
+  const dir = protocolDir(store, card);
+  const lines: string[] = [];
+  for (const file of ['events.jsonl.1', 'events.jsonl']) {
+    const raw = await readFile(join(dir, file), 'utf8').catch(() => '');
+    for (const line of raw.split('\n')) if (line) {
+      try {
+        const event = JSON.parse(line);
+        if (event.type === 'user') lines.push(`> ${event.text}`);
+        if (event.type === 'final') lines.push(String(event.md || ''));
+        if (event.type === 'item' && event.phase === 'start') lines.push(`[tool] ${event.item?.name || event.item?.type || 'tool'}`);
+      } catch { /* ignore */ }
+    }
+  }
+  return lines.join('\r\n').slice(-1024 * 1024) + '\r\n';
+}

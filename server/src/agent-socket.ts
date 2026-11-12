@@ -1,12 +1,14 @@
 import { createServer, createConnection, type Server as NetServer } from 'node:net';
-import { chmod, mkdir, unlink } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { chmod, mkdir, unlink, readFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { timingSafeEqual } from 'node:crypto';
 import type { BoardService } from './cards.js';
 import { normalizeSessionName, socketPath } from './config.js';
 import { send, tmux } from './tmux.js';
 import { automaticSend, routineDraftWait } from './conversation-parity.js';
 import { createSession } from './sessions.js';
 import { askFormat, askHint } from './ask-format.js';
+import { forgeThreadRequest, forgeAccountRequest, ThreadReferenceError } from './forge-threads.js';
 
 // $TMUX is "<socket>,<server pid>,<session number>" (the number has no "$"); $TMUX_PANE ("%N") is the most exact target.
 export function tmuxTarget(raw: string, pane?: unknown): string | null {
@@ -77,10 +79,16 @@ async function startNote(board: BoardService, request: { session?: string; pane?
     name = base;
     for (let suffix = 2; taken(name); suffix++) name = `${base}-${suffix}`;
   }
-  return { ok: true, card: await createSession(board, { name, agent: agentEntry[0], model, account: 'auto', fromNote: note.id }, undefined, starter) };
+  return { ok: true, card: await createSession(board, { name, agent: agentEntry[0], model, account: 'auto', fromNote: note.id, transport: args.transport }, undefined, starter) };
 }
 export async function handleAgentRequest(board: BoardService, request: { cmd?: string; args?: Record<string, unknown>; session?: string; pane?: string }): Promise<{ ok: boolean; data?: unknown; card?: import('./types.js').Card; state?: import('./types.js').State | 'open' | 'answered' | 'closed'; cardId?: string; deletedId?: string; questionId?: string; questions?: unknown[]; action?: string; hint?: string; url?: string; updated?: boolean; answer?: string | null; saved?: unknown; answeredAt?: string | null; }> {
   const args = request.args || {};
+  if (request.cmd === 'forge-thread') {
+    const session = request.session ? await sessionName(board, request.session, request.pane) : undefined;
+    const own = session ? board.cardForSession(session) : undefined;
+    return forgeThreadRequest(board, String(args.action || ''), args, own, own ? board.card(own) : undefined);
+  }
+  if (request.cmd === 'forge-account') return forgeAccountRequest(board);
   const threadCommands = new Set(['card-pin', 'card-rename', 'card-archive', 'card-reopen', 'card-delete', 'card-harness', 'card-move']);
   if (request.session && (args.card !== undefined || args.session !== undefined) && !threadCommands.has(request.cmd || '') && !(request.cmd === 'done' && typeof args.card === 'string' && board.card(args.card)?.kind === 'note')) throw new Error('explicit card or session only outside tmux');
   if (threadCommands.has(request.cmd || '')) {
@@ -94,7 +102,7 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
     if (request.cmd === 'card-rename') return { ok: true, card: await board.patch(card.id, { name: args.name }) };
     if (request.cmd === 'card-archive') return { ok: true, card: await board.move(card.id, 'archived', null, expected) };
     if (request.cmd === 'card-reopen') return { ok: true, card: await board.reopenCard(card.id) };
-    if (request.cmd === 'card-harness') return { ok: true, card: await board.switchHarness(card.id, args.agent, args.model) };
+    if (request.cmd === 'card-harness') return { ok: true, card: await board.switchHarness(card.id, args.agent, args.model, args.transport) };
     // Iteración 16: the same place in the list the owner gives by dragging; an anchor is a card id or a session name
     if (request.cmd === 'card-move') {
       const anchorOf = (value: unknown) => typeof value !== 'string' ? value : (board.card(value) || board.card(board.cardForSession(value)) || board.state.cards.find(other => other.session === value))?.id ?? value;
@@ -250,7 +258,16 @@ export async function startAgentSocket(board: BoardService): Promise<NetServer> 
       const end = buffer.indexOf('\n');
       if (end < 0) return;
       const line = buffer.slice(0, end); buffer = ''; answering = true;
-      Promise.resolve().then(() => handleAgentRequest(board, JSON.parse(line))).then(result => socket.end(JSON.stringify(result) + '\n'), error => socket.end(JSON.stringify({ ok: false, error: String(error.message || error) }) + '\n'));
+      Promise.resolve().then(async () => {
+        const request = JSON.parse(line);
+        const card = typeof request.session === 'string' ? board.store.cards[request.session] : null;
+        if (card?.transport === 'protocol') {
+          const saved = JSON.parse(await readFile(join(dirname(board.store.path), 'protocol', request.session, 'launch.json'), 'utf8'));
+          const expected = Buffer.from(String(saved.token || '')), supplied = Buffer.from(String(request.token || ''));
+          if (!expected.length || expected.length !== supplied.length || !timingSafeEqual(expected, supplied)) throw new Error('invalid protocol identity');
+        }
+        return handleAgentRequest(board, request);
+      }).then(result => socket.end(JSON.stringify(result) + '\n'), error => socket.end(JSON.stringify({ ok: false, error: String(error.message || error), ...(error instanceof ThreadReferenceError ? { code: error.code, candidates: error.candidates } : {}) }) + '\n'));
     });
   });
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(path, () => { server.off('error', reject); resolve(); }); });

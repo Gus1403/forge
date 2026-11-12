@@ -7,6 +7,8 @@ import { noteBrief } from './cards.js';
 import { accountLabel, pickHome } from './agents.js';
 import { expand, homes, normalizeSessionName } from './config.js';
 import { exactSessionTarget, paneText, send, tmux } from './tmux.js';
+import { socketPath } from './config.js';
+import { startProtocol, protocolRequest, waitProtocolStopped } from './protocol/client.js';
 const execFileAsync = promisify(execFile);
 const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
 
@@ -53,6 +55,29 @@ export async function createSession(board: BoardService, input: Record<string, u
   } else { const available = await homes(agent.homesGlob); home = available.find(path => basename(path) === account); if (!home) throw new Error('invalid account'); }
   if (!home) throw new Error('no account home');
   const cwd = expand(typeof input.dir === 'string' ? input.dir : board.config.sessionCwd || homedir());
+  if (input.transport !== undefined && input.transport !== 'terminal' && input.transport !== 'protocol') throw new Error('invalid transport');
+  if (input.transport === 'protocol') {
+    if (routineCardId || !['claude', 'codex'].includes(kind)) throw new Error('invalid protocol session');
+    const boardId = board.config.boards.find(item => item.default)?.id || board.config.boards[0].id;
+    board.store.cards[name] = { id: name, kind: 'session', transport: 'protocol', session: name, board: boardId, title: name, agent: kind, model, account: basename(home), resumeHome: home, resumeCwd: cwd, updatedAt: board.now().toISOString(), createdAt: board.now().toISOString() };
+    await board.store.save();
+    try {
+      const status = await startProtocol(board.store, name, { kind: kind as 'claude' | 'codex', cwd, home, homeEnv: agent.homeEnv, model, command: agent.process, agentSocket: socketPath(board.config) });
+      board.store.cards[name].resumeId = status.nativeId;
+      await board.store.save();
+      await protocolRequest(board.store, name, { cmd: 'send', text: task });
+      await board.refresh();
+      let card = board.card(name)!;
+      if (sourceNote) card = await board.patch(name, { work: sourceNote.work, touches: sourceNote.touches, requestedBy: sourceNote.createdBy || sourceNote.requestedBy });
+      if (startedBy) card = await board.recordStartedBy(name, startedBy);
+      if (sourceNote) { await board.addPending(name, sourceNote, startedBy || sourceNote.createdBy || 'owner'); await board.archiveNote(sourceNote.id, name); }
+      return card;
+    } catch (error) {
+      await protocolRequest(board.store, name, { cmd: 'stop' }).catch(() => {});
+      await waitProtocolStopped(board.store, name).catch(() => {});
+      delete board.store.cards[name]; await board.store.save(); await board.refresh(); throw error;
+    }
+  }
   const launch = agent.launch.replaceAll('{model}', quote(model));
   const shell = `exec env ${agent.homeEnv}=${quote(home)} ${launch}`;
   try { await tmux(board.config, ['new-session', '-d', '-s', name, '-c', cwd, shell]); }
