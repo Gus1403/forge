@@ -16,6 +16,7 @@ import { ConversationParity, automaticSend, sendGuard, waitSendable } from './co
 import { Uploads } from './uploads.js';
 import type { State } from './types.js';
 import { AccountsReader } from './accounts.js';
+import { Dictation } from './dictation.js';
 import { protocolRequest, protocolStatus, subscribeProtocol, wakeProtocol, protocolLog, type ProtocolEvent, type ProtocolStatus } from './protocol/client.js';
 
 const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' };
@@ -47,7 +48,7 @@ function originAllowed(req: IncomingMessage, websocket = false, publicOrigin?: s
 const csp = "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const pageCsp = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads; default-src 'self' 'unsafe-inline' data: blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; frame-ancestors 'self'";
 function securityHeaders(res: ServerResponse) { res.setHeader('Content-Security-Policy', csp); res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('Referrer-Policy', 'no-referrer'); res.setHeader('X-Content-Type-Options', 'nosniff'); }
-function validType(req: IncomingMessage, path: string) { const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase(); return req.method === 'PUT' && /^\/api\/(?:cards|pages)\/[^/]+\/uploads\/[^/]+$/.test(path) ? type === 'application/octet-stream' : type === 'application/json'; }
+function validType(req: IncomingMessage, path: string) { const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase(); return req.method === 'POST' && path === '/api/dictation' ? true : req.method === 'PUT' && /^\/api\/(?:cards|pages)\/[^/]+\/uploads\/[^/]+$/.test(path) ? type === 'application/octet-stream' : type === 'application/json'; }
 function sessionMatches(board: BoardService, id: string, given: unknown) { const current = board.card(id); const pane = board.pane(id); if (current?.session && typeof given === 'string' && (given !== current.sessionId || (pane && given !== pane.sessionId))) throw new Error('stale session'); }
 function destructiveMatches(board: BoardService, id: string, input: Record<string, unknown>) {
   const card = board.card(id);
@@ -89,6 +90,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
   const uploadsRoot = () => join(dirname(board.store.path), 'uploads');
   const uploads = new Uploads(uploadsRoot, () => board.now());
   const accounts = new AccountsReader(board.config);
+  const dictation = new Dictation(board.config.dictation, board.store.path, () => board.now());
   const terminalOpens = join(dirname(board.store.path), 'terminal-opens.jsonl');
   const terminalCount = async () => {
     try { const cutoff = board.now().getTime() - 7 * 86400000; return (await readFile(terminalOpens, 'utf8')).split('\n').filter(line => { try { return Date.parse(JSON.parse(line).at) >= cutoff; } catch { return false; } }).length; }
@@ -98,8 +100,13 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
   const pendingPageUploads = new Map<string, { questionId: string; path: string; at: number }>();
   const server = createServer(async (req, res) => {
     const start = Date.now(); let path = '/'; let emailHash = '-';
+    const dictationMeasured = { bytes: 0, seconds: 0 };
     securityHeaders(res);
-    res.on('finish', () => console.log(`${req.method} ${path} ${res.statusCode} ${Date.now() - start}ms ${emailHash}`));
+    res.on('finish', () => {
+      const ms = Date.now() - start;
+      console.log(`${req.method} ${path} ${res.statusCode} ${ms}ms ${emailHash}`);
+      if (req.method === 'POST' && path === '/api/dictation') dictation.record({ at: board.now().toISOString(), seconds: dictationMeasured.seconds, bytes: dictationMeasured.bytes, ms, ok: res.statusCode === 200, status: res.statusCode });
+    });
     try {
       path = new URL(req.url || '/', 'http://localhost').pathname;
       const unsafe = req.method !== 'GET' && req.method !== 'HEAD';
@@ -113,7 +120,12 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       if (req.method === 'GET' && path === '/api/next') { json(res, 200, board.next(new URL(req.url || '/', 'http://localhost').searchParams.get('after'))); return; }
       if (req.method === 'GET' && path === '/api/audit') { json(res, 200, board.auditSummary()); return; }
       if (req.method === 'GET' && path === '/api/accounts') { json(res, 200, await accounts.read()); return; }
-      if (req.method === 'GET' && path === '/api/health') { const audit = board.auditSummary(); json(res, 200, { state: { checkedAt: audit.checkedAt, mismatches24h: audit.counted24h }, terminal: { opens7d: await terminalCount() } }); return; }
+      if (req.method === 'GET' && path === '/api/health') { const audit = board.auditSummary(); json(res, 200, { state: { checkedAt: audit.checkedAt, mismatches24h: audit.counted24h }, terminal: { opens7d: await terminalCount() }, dictation: await dictation.health() }); return; }
+      if (req.method === 'POST' && path === '/api/dictation') {
+        if (identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; }
+        const result = await dictation.transcribe(req, dictationMeasured);
+        json(res, result.status, result.body); return;
+      }
       if (req.method === 'POST' && path === '/api/metrics/terminal-open') {
         const input = JSON.parse((await body(req)).toString());
         if (typeof input?.cardId !== 'string') throw new Error('cardId required');
