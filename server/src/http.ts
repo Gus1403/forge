@@ -46,7 +46,7 @@ function originAllowed(req: IncomingMessage, websocket = false, publicOrigin?: s
     return true;
   } catch { return false; }
 }
-const csp = "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+const csp = "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const pageCsp = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads; default-src 'self' 'unsafe-inline' data: blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; frame-ancestors 'self'";
 function securityHeaders(res: ServerResponse) { res.setHeader('Content-Security-Policy', csp); res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('Referrer-Policy', 'no-referrer'); res.setHeader('X-Content-Type-Options', 'nosniff'); }
 function validType(req: IncomingMessage, path: string) { const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase(); return req.method === 'POST' && path === '/api/dictation' ? true : req.method === 'PUT' && /^\/api\/(?:cards|pages)\/[^/]+\/uploads\/[^/]+$/.test(path) ? type === 'application/octet-stream' : type === 'application/json'; }

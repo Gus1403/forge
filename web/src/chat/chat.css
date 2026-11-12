@@ -209,7 +209,12 @@
 .cbk.run.k-edit .ce .cah > svg { color: var(--tx3); opacity: .8; }
 .cbk.run.k-edit { margin-bottom: 4px; }
 .cbk.run.k-act { margin-bottom: 4px; }
-.cthink { display: flex; align-items: center; margin: 2px 0 10px; font-size: 13.5px; }
+.cthink { display: flex; align-items: center; font-size: 13.5px; }
+/* the live turn's foot: one line of fixed height that changes its words in place (never removed while it runs) */
+.cbk.k-foot { margin: 0 0 10px; }
+.cturnf { height: 28px; display: flex; align-items: center; min-width: 0; overflow: hidden; color: var(--tx3); font-size: 13.5px; }
+.cturnf .lbl { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cturnf .cmeta { height: 28px; }
 .shim { background: linear-gradient(90deg, var(--tx3) 0%, var(--tx3) 35%, var(--tx) 50%, var(--tx3) 65%, var(--tx3) 100%); background-size: 220% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: cshim 1.6s linear infinite; }
 @keyframes cshim { from { background-position: 120% 0; } to { background-position: -100% 0; } }
 /* text being written: finished blocks formatted, the open one plain, each new word fading in, a soft caret */
@@ -252,7 +257,7 @@
 .ccb.off { opacity: .55; }
 .cct { position: relative; }
 .ccb textarea { position: relative; z-index: 1; display: block; width: 100%; min-height: 50px; max-height: 246px; border: 0; outline: 0; resize: none; background: transparent; color: var(--tx); padding: 14px 18px 6px; font-size: 15px; line-height: 1.5; overflow-y: auto; scrollbar-width: thin; }
-.ccb textarea::placeholder { color: var(--tx3); }
+.ccb textarea::placeholder { color: var(--tx3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ccb textarea:disabled { cursor: not-allowed; }
 /* "@name" chips: the box's text drawn behind it, each mention on a soft pill */
 .ccmirror { position: absolute; inset: 0; z-index: 0; overflow: hidden; padding: 14px 18px 6px; font-size: 15px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: break-word; color: transparent; pointer-events: none; }
@@ -261,7 +266,7 @@
 .ccth { display: flex; gap: 8px; flex-wrap: wrap; padding: 12px 14px 0; }
 .ccth .th { display: inline-flex; align-items: center; gap: 7px; height: 34px; max-width: 260px; padding: 0 4px 0 6px; border-radius: 10px; background: var(--bg3); font-size: 12.5px; color: var(--tx2); }
 .ccth .th.doc { padding-left: 9px; }
-.ccth .th img { flex: none; width: 24px; height: 24px; object-fit: cover; border-radius: 6px; display: block; }
+.ccth .th img { flex: none; width: 28px; height: 28px; object-fit: cover; border-radius: 6px; display: block; background: var(--bd); }
 .ccth .th > svg { flex: none; color: var(--tx3); }
 .ccth .th .dn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ccth .th button { flex: none; width: 24px; height: 24px; border: 0; border-radius: 12px; background: transparent; color: var(--tx3); display: grid; place-items: center; padding: 0; }
@@ -408,6 +413,9 @@ button.cchip:hover { background: var(--hov); color: var(--tx); }
 .chatv.empty .cpa { justify-content: center; }
 .cnone { color: var(--txq); text-align: center; margin: 40px 0; font-size: 14px; }
 .cbk.pend .cub { opacity: .78; }
+/* his message on its way: its state sits beside the bubble, so the bubble the transcript brings takes the same height */
+.cbk.pend .cu { flex-direction: row-reverse; align-items: flex-end; justify-content: flex-start; gap: 8px; }
+.cbk.pend .cus { flex: none; margin: 0 0 4px; }
 .cus { font-size: 11.5px; color: var(--txq); margin: 4px 4px 0 0; }
 .cdrop { position: absolute; inset: 8px; z-index: 6; border-radius: 14px; border: 2px dashed var(--pri); background: color-mix(in srgb, var(--bg) 88%, transparent); color: var(--pri-h); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; font-size: 15px; font-weight: 600; pointer-events: none; }
 .cnb.pill { pointer-events: none; color: var(--tx2); font-weight: 500; }
@@ -443,7 +451,9 @@ button.cchip:hover { background: var(--hov); color: var(--tx); }
 .cdf { flex: none; display: flex; justify-content: flex-end; padding: 6px 10px calc(8px + var(--sab)); border-top: 1px solid var(--bd); }
 .phone .ctasks { left: 0; right: 0; width: auto; }
 .phone .cdraw { width: 100%; border-left: 0; }
-.cgx:has(.cprog) { padding: 0 12px 10px 50px; margin-top: -4px; }
+.cgx:has(.cprog), .cgx.reserve { padding: 0 12px 10px 50px; margin-top: -4px; }
+/* a subagent in a live turn keeps the room of its "Ver progreso" from the start (it appears when its task is known) */
+.cgx.reserve { min-height: 40px; }
 /* a subagent's or Codex agent's own conversation in the drawer */
 .cdraw.child { width: min(640px, 100%); }
 .phone .cdraw.child { width: 100%; }
