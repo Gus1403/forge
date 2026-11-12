@@ -7,6 +7,7 @@ import { api, ApiError, linkHref } from '../api';
 import { linkAttrs } from '../links';
 import { cardName, cx, since, whyText } from '../format';
 import { m } from '../messages';
+import { automationOf, useAutomations } from '../automations';
 import { docs, hide, href, inboxKey, useNow } from '../store';
 import type { Board, Card, ClosedQuestion, InboxItem, Question } from '../types';
 import { answerable, InlineBox, makeActs, resultOf, subjectFromItem, WaitsLine, type Acts } from './TeToca';
@@ -298,6 +299,7 @@ function Decision({ row, card, folder, index, total, acts, touch, yesNo, onSkip 
 /** A delivery, a waiting customer or a routine's result in today's inbox: what it says, and what to do with it. */
 function Notice({ item, card, acts }: { item: InboxItem; card: Card | undefined; acts: Acts }) {
   const now = useNow();
+  useAutomations();
   const name = itemName(item, card);
   const s = subjectFromItem(item, card, name);
   const said = whyText(item.why, item.line, item.since, now);
@@ -321,7 +323,8 @@ function Notice({ item, card, acts }: { item: InboxItem; card: Card | undefined;
             </a>
           )}
           {card && (
-            <a className="b sm" href={href.card(card.id)}>
+            // an automation's result or need opens its page (Historial, Instrucciones); any other card its thread
+            <a className="b sm" href={automationOf(card) ? href.automation(automationOf(card)!.id) : href.card(card.id)}>
               {m.open}
             </a>
           )}

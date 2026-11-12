@@ -1,17 +1,18 @@
-// Forge: Configuración. Cuentas (Subswitch's accounts, read only), Dormir sesiones, Rutinas, Notificaciones,
+// Forge: Configuración. Cuentas (Subswitch's accounts, read only), Dormir sesiones, Automatizaciones, Notificaciones,
 // Apariencia and Salud de Forge. Every number is the server's; a section with no route of its own shows only the real
 // values it can read and has no switches that do nothing.
 import { useEffect, useState } from 'react';
 import { api } from '../api';
-import { cardName, cx, dueLocal, relative } from '../format';
+import { cx, relative } from '../format';
 import { m } from '../messages';
 import { href, notifications, push, stored, useNow, usePushState } from '../store';
 import type { AccountsView, AccountView, Card, HealthView, ListMode, State } from '../types';
 import { setFolderMode } from './listOrder';
-import { RoutineLine } from './RoutineLine';
+import { ChevronRight } from 'lucide-react';
+import { refreshAutomations, useAutomations } from '../automations';
 
 const c = m.forge.config;
-export const SECTIONS = ['cuentas', 'dormir', 'rutinas', 'avisos', 'apariencia', 'salud'] as const;
+export const SECTIONS = ['cuentas', 'dormir', 'automatizaciones', 'avisos', 'apariencia', 'salud'] as const;
 type Section = (typeof SECTIONS)[number];
 
 interface Props {
@@ -43,7 +44,7 @@ export function Settings({ section, state, cards, accounts, toast }: Props) {
           <h2>{c.sections[sec]}</h2>
           {sec === 'cuentas' && <Accounts data={accounts} cards={cards} />}
           {sec === 'dormir' && <Sleep state={state} cards={cards} />}
-          {sec === 'rutinas' && <Routines cards={cards} />}
+          {sec === 'automatizaciones' && <AutomationsLine />}
           {sec === 'avisos' && <Notices />}
           {sec === 'apariencia' && <Appearance state={state} toast={toast} />}
           {sec === 'salud' && <Health stuck={state.stuck ?? 0} others={state.others.map((o) => o.session)} />}
@@ -170,26 +171,18 @@ function Sleep({ state, cards }: { state: State; cards: Card[] }) {
   );
 }
 
-function Routines({ cards }: { cards: Card[] }) {
-  const now = useNow();
-  const list = cards.filter((x) => x.kind === 'routine');
+/** Automatizaciones live in the list; here, one line that leads to them. */
+function AutomationsLine() {
+  const { list, loaded } = useAutomations();
+  useEffect(() => void refreshAutomations(), []);
   return (
-    <>
-      <p className="sub">{c.routinesSub}</p>
-      {!list.length && <p className="muted">{c.noRoutines}</p>}
-      {list.map((r) => {
-        const due = dueLocal(r.dueAt, now);
-        return (
-          <a key={r.id} className="setr link" href={href.card(r.id)} data-id={r.id}>
-            <div>
-              {cardName(r)}
-              <small>{[r.cadence, due && `${m.expectedAt.toLowerCase()} ${due}`].filter(Boolean).join(' · ')}</small>
-              <RoutineLine card={r} />
-            </div>
-          </a>
-        );
-      })}
-    </>
+    <a className="setr link" href={href.automations} data-cfg-link="automatizaciones">
+      <div>
+        {m.auto.configLine}
+        {loaded && <small>{m.auto.configCount(list.length)}</small>}
+      </div>
+      <ChevronRight size={16} className="muted" aria-hidden="true" />
+    </a>
   );
 }
 

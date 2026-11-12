@@ -185,7 +185,7 @@ function FolderChip({ boards, value, name, onPick, inline }: { boards: Board[]; 
 
 /** The agent and model, the same pill and menu a thread has; the account at its foot ("Cuenta: automática ▸") and, when
  * the server offers it, Texto en vivo (beta): the session is created on the protocol transport. */
-function ModelChip({ options, agent, model, account, live, onLive, onPick, onAccount }: { options: Options; agent: string; model: string; account: string; live: boolean | null; onLive: (on: boolean) => void; onPick: (agent: string, model: string) => void; onAccount: (account: string) => void }) {
+export function ModelChip({ options, agent, model, account, live, onLive, onPick, onAccount }: { options: Options; agent: string; model: string; account: string; live?: boolean | null; onLive?: (on: boolean) => void; onPick: (agent: string, model: string) => void; onAccount?: (account: string) => void }) {
   const [open, setOpen] = useState(false);
   const [accounts, setAccounts] = useState(false);
   const wrap = useRef<HTMLSpanElement>(null);
@@ -207,12 +207,12 @@ function ModelChip({ options, agent, model, account, live, onLive, onPick, onAcc
               ))}
             </div>
           ))}
-          <div className="csep" role="separator" />
-          <button role="menuitem" data-act="account" aria-expanded={accounts} onClick={() => setAccounts((v) => !v)}>
+          {onAccount && <div className="csep" role="separator" />}
+          {onAccount && <button role="menuitem" data-act="account" aria-expanded={accounts} onClick={() => setAccounts((v) => !v)}>
             <span className="muted">{m.forge.start.accountIs(accountLabel)}</span>
             <ChevronRight size={14} aria-hidden="true" />
-          </button>
-          {accounts && ag && (
+          </button>}
+          {onAccount && accounts && ag && (
             <div className="csw" role="group" aria-label={m.account}>
               {[{ id: 'auto', label: m.forge.start.accountAuto }, ...ag.accounts].map((a) => (
                 <button key={a.id} role="menuitemradio" aria-checked={a.id === account} onClick={() => (setOpen(false), onAccount(a.id))}>
@@ -222,7 +222,7 @@ function ModelChip({ options, agent, model, account, live, onLive, onPick, onAcc
               ))}
             </div>
           )}
-          {live !== null && (
+          {live != null && onLive && (
             <button role="menuitemcheckbox" className="two clive" aria-checked={live} data-act="live-text" onClick={() => onLive(!live)}>
               <span className="tl">
                 <b>{m.chat.liveText}</b>

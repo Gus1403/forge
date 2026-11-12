@@ -12,6 +12,7 @@ import { docs, useDoc, useNow } from '../store';
 import type { Card, InboxItem, Question } from '../types';
 import { Ago } from './Ago';
 import { RoutineLine } from './RoutineLine';
+import { RunDoc } from './Automations';
 import { PagePreview, subjectFromCard, subjectFromItem, type Acts, type Subject } from './TeToca';
 
 interface Props {
@@ -48,6 +49,7 @@ export function DocPanel({ cards, inbox, acts, phone }: Props) {
   const card = doc.cardId ? cards.find((c) => c.id === doc.cardId) : undefined;
   let body: React.ReactNode = null;
   if (doc.kind === 'page') body = <PageDoc questionId={doc.questionId} cards={cards} inbox={inbox} acts={acts} />;
+  else if (doc.kind === 'run') body = <RunDoc doc={doc} cards={cards} />;
   else if (!card) body = <p className="muted small">{m.cardMissing}</p>;
   else if (doc.kind === 'links') body = <LinksBox card={card} />;
   else if (doc.kind === 'pending') body = <PendingBox card={card} />;

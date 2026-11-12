@@ -106,7 +106,7 @@ export class Automations {
     await this.store.save(); this.sync(); await this.board.refresh();
   }
   async list() { return { automations: await Promise.all(Object.values(this.store.automations).map(async a => ({ ...a, instructionsLength: (await readFile(join(a.dir, 'instructions.md'), 'utf8')).length }))), presets: automationPresets }; }
-  async detail(id: string) { const item = this.get(id); return { ...item, instructions: await readFile(join(item.dir, 'instructions.md'), 'utf8'), runs: this.runs(id) }; }
+  async detail(id: string) { const item = this.get(id); return { ...item, instructions: await readFile(join(item.dir, 'instructions.md'), 'utf8'), notes: await readFile(join(item.dir, 'notes.md'), 'utf8').catch(() => ''), runs: this.runs(id) }; }
   runs(id: string, before?: number) { this.get(id); return (this.store.automationRuns[id] || []).filter(run => before === undefined || run.n < before).slice(-20).reverse(); }
   private append(item: Automation, run: AutomationRun) { const list = this.store.automationRuns[item.id] ||= []; list.push(run); while (list.length > 100) { const at = list.findIndex(row => row.status !== 'running'); if (at < 0) break; list.splice(at, 1); } item.lastRun = run; }
   private running(item: Automation) { return [...(this.store.automationRuns[item.id] || [])].reverse().find(run => run.status === 'running') || null; }

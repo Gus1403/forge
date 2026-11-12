@@ -229,7 +229,9 @@ export type Route =
   | { name: 'card'; id: string }
   | { name: 'new'; board: string | null }
   | { name: 'page'; id: string }
-  | { name: 'config'; section: string | null };
+  | { name: 'config'; section: string | null }
+  | { name: 'automations' }
+  | { name: 'automation'; id: string | null };
 
 export function parseRoute(hash: string): Route {
   const [, a, b] = hash.replace(/^#/, '').split('/');
@@ -237,6 +239,9 @@ export function parseRoute(hash: string): Route {
   if (a === 'new') return { name: 'new', board: b ? decodeURIComponent(b) : null };
   if (a === 'pagina' && b) return { name: 'page', id: decodeURIComponent(b) };
   if (a === 'config') return { name: 'config', section: b ? decodeURIComponent(b) : null };
+  // Automatizaciones: the list, a new one (a draft), and one automation's page
+  if (a === 'automatizaciones') return b === 'nueva' ? { name: 'automation', id: null } : { name: 'automations' };
+  if (a === 'automatizacion' && b) return { name: 'automation', id: decodeURIComponent(b) };
   // "#/inbox" is Para ti; "#/inbox/<item id>" opens it on that item's first decision
   if (a === 'inbox') return { name: 'inbox', item: b ? decodeURIComponent(b) : null };
   return { name: 'home' };
@@ -253,6 +258,9 @@ export const href = {
   config: (section?: string) => (section ? `#/config/${encodeURIComponent(section)}` : '#/config'),
   /** A question's stored page on the whole screen, answerable through Forge (its own tab). */
   page: (questionId: string) => `/#/pagina/${encodeURIComponent(questionId)}`,
+  automations: '#/automatizaciones',
+  newAutomation: '#/automatizaciones/nueva',
+  automation: (id: string) => `#/automatizacion/${encodeURIComponent(id)}`,
 };
 
 /**
@@ -336,7 +344,8 @@ export function useAwake(): boolean {
 export type Doc =
   | { kind: 'task'; cardId: string; taskId: string; title: string }
   | { kind: 'page'; cardId: string | null; questionId: string; title: string }
-  | { kind: 'links' | 'pending' | 'history'; cardId: string; title: string };
+  | { kind: 'links' | 'pending' | 'history'; cardId: string; title: string }
+  | { kind: 'run'; cardId: null; automationId: string; n: number; title: string };
 let doc: Doc | null = null;
 /** Where a task's own drawer is drawn (the panel's body), registered by the panel while a task is open. */
 let docSlot: HTMLElement | null = null;
