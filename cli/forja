@@ -31,7 +31,7 @@ if (head === 'card' && action === 'line') {
   cmd = `card-${action}`;
   if (action === 'rename') args.name = value;
 } else if (head === 'card' && action === 'harness') {
-  if (!value || positionals.length !== 3 || Object.keys(flags).some(key => !['card', 'model'].includes(key))) { fail('card harness needs <agent> [--model m] [--card <id or session>]'); process.exit(); }
+  if (!value || positionals.length !== 3 || Object.keys(flags).some(key => !['card', 'model', 'transport'].includes(key))) { fail('card harness needs <agent> [--model m] [--transport terminal|protocol] [--card <id or session>]'); process.exit(); }
   cmd = 'card-harness'; args.agent = value;
 } else if (head === 'card' && ['note', 'done', 'clear', 'link'].includes(action)) {
   cmd = action;
@@ -78,7 +78,7 @@ else { fail('usage: forja card pin|rename|archive|reopen|delete --yes|harness <a
 const socketPath = process.env.FORJA_AGENT_SOCKET || path.join(os.homedir(), '.local/state/forja/agent.sock');
 const socket = net.createConnection(socketPath);
 let finished = false;
-socket.on('connect', () => socket.write(JSON.stringify({ cmd, args, session: process.env.TMUX || '', pane: process.env.TMUX_PANE || '' }) + '\n'));
+socket.on('connect', () => socket.write(JSON.stringify({ cmd, args, session: process.env.FORJA_SESSION || process.env.TMUX || '', pane: process.env.TMUX_PANE || '', token: process.env.FORJA_SESSION_TOKEN || '' }) + '\n'));
 let output = '';
 socket.on('data', chunk => output += chunk);
 socket.on('end', () => {
