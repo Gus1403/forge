@@ -176,7 +176,7 @@ export function ParaTi({ inbox, cards, boards, stuck, touch, item, toast, upsert
               </ul>
             </section>
           )}
-          {mode === 'all' && old.length > 0 && <OldItems items={old} byId={byId} toast={toast} />}
+          {mode === 'all' && old.length > 0 && <OldItems items={old} byId={byId} acts={acts} toast={toast} />}
           {mode === 'all' && <ClosedWithoutYou open={fresh} toast={toast} />}
         </div>
       </div>
@@ -201,6 +201,9 @@ function Decision({ row, card, folder, index, total, acts, touch, yesNo, onSkip 
   const s = subjectFromItem(row.item, card, name);
   const q = row.q;
   const labelled = !!q?.label && q.label !== q.text;
+  // what the card finished with stays in view beside its question (a routine's result, a session's delivery)
+  const result = card ? resultOf(card) : undefined;
+  const resultLink = result && card ? linkHref(card.id, result) : null;
   return (
     <div className="dec" data-id={row.item.id} data-q={q?.id}>
       <div className="prog">
@@ -254,6 +257,12 @@ function Decision({ row, card, folder, index, total, acts, touch, yesNo, onSkip 
               <FileText size={14} aria-hidden="true" />
               {m.viewPage}
             </button>
+          )}
+          {resultLink && (
+            <a className="b" data-result="" {...linkAttrs(resultLink)}>
+              {card?.kind === 'routine' ? m.viewResult : m.openDelivery}
+              <ExternalLink size={13} aria-hidden="true" />
+            </a>
           )}
           {card ? (
             <a className="b" href={href.card(card.id)}>
@@ -326,8 +335,8 @@ function Notice({ item, card, acts }: { item: InboxItem; card: Card | undefined;
   );
 }
 
-/** Antiguas: questions asked more than 7 days ago, folded; the outside ones can be dismissed together. */
-function OldItems({ items, byId, toast }: { items: InboxItem[]; byId: Map<string, Card>; toast: (t: string) => void }) {
+/** Antiguas: questions asked more than 7 days ago, folded; each can be dropped, the outside ones all together. */
+function OldItems({ items, byId, acts, toast }: { items: InboxItem[]; byId: Map<string, Card>; acts: Acts; toast: (t: string) => void }) {
   const [open, setOpen] = useState(false);
   const outside = items.filter((i) => !i.cardId);
   return (
@@ -358,15 +367,22 @@ function OldItems({ items, byId, toast }: { items: InboxItem[]; byId: Map<string
         <ul className="ptl">
           {items.map((i) => {
             const c = i.cardId ? byId.get(i.cardId) : undefined;
+            const s = subjectFromItem(i, c, itemName(i, c));
+            const q = s.questions[0];
             return (
-              <li key={inboxKey(i)}>
-                <a className="it" data-id={i.id} href={c ? href.card(c.id) : href.inbox}>
+              <li key={inboxKey(i)} className="old" data-id={i.id}>
+                <div className="it">
                   <span className="itb">
-                    <small>{itemName(i, c)}</small>
-                    <span>{i.questions[0]?.text ?? i.line}</span>
+                    <small>{c ? <a href={href.card(c.id)}>{itemName(i, c)}</a> : itemName(i, c)}</small>
+                    <span>{q?.text ?? i.line}</span>
                   </span>
                   <ItemAgo at={i.since} />
-                </a>
+                  {q && (
+                    <button className="b sm quiet" onClick={() => void acts.dismiss(s, q)}>
+                      {m.notApplicable}
+                    </button>
+                  )}
+                </div>
               </li>
             );
           })}

@@ -120,7 +120,7 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
   const status = statusOf(c, isHiddenQuestion);
   const sentence = statusSentence(c, status, { count: running.length, first: running[0] ? taskName(running[0]).toLowerCase() : null }, now);
   const board = boards.find((b) => b.id === c.board);
-  const renaming = useRenaming() === c.id;
+  const renaming = useRenaming(c.id, 'head');
   const name = cardName(c);
   const result = resultOf(c);
   const resultLink = result ? linkHref(c.id, result) : null;
@@ -146,7 +146,7 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
           {renaming ? (
             <RenameBox card={c} toast={toast} upsert={upsert} className="h1" />
           ) : (
-            <h1 title={name} onDoubleClick={() => rename.start(c.id)}>
+            <h1 title={name} onDoubleClick={() => rename.start(c.id, 'head')}>
               {name}
             </h1>
           )}
@@ -191,7 +191,7 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
             {fit ? <Monitor size={16} /> : <Maximize2 size={16} />}
           </button>
         )}
-        <CardMenu card={c} board={board} toast={toast} upsert={upsert} onDone={onGone} facts={{ agents, cards }} />
+        <CardMenu card={c} board={board} toast={toast} upsert={upsert} onDone={onGone} facts={{ agents, cards }} where="head" />
       </div>
       <div className="tbody">
         {view ? (

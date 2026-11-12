@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { api, events, setUnauthorizedHandler } from './api';
 import type { Card, InboxItem, Options, State } from './types';
-import { cardSlug } from './format';
+import { cardName, cardSlug } from './format';
 
 export type Phase = 'loading' | 'ready' | 'unauthorized' | 'error';
 
@@ -344,12 +344,13 @@ export const docs = {
   },
   close: () => {
     if (!doc) return;
+    // the focus goes back first, while what opened the panel is certainly on screen
+    const back = docOpener;
+    docOpener = null;
+    if (back?.isConnected) back.focus({ preventScroll: true });
     doc = null;
     docSlot = null;
     docChanged();
-    const back = docOpener;
-    docOpener = null;
-    if (back?.isConnected) requestAnimationFrame(() => back.focus({ preventScroll: true }));
   },
   get: () => doc,
   setSlot: (el: HTMLElement | null) => {
@@ -371,12 +372,13 @@ export function useDocSlot(): HTMLElement | null {
 }
 
 // ---------- renaming (Forge) ----------
-// Renombrar from a menu edits the name where it shows: the open thread's title, else the row in the list.
-let renaming: string | null = null;
+// Renombrar edits the name where it was asked for: the row (a double click, its ⋯) or the thread's title (a double
+// click there, the thread's ⋯).
+let renaming: { id: string; where: 'row' | 'head' } | null = null;
 const renameListeners = new Set<() => void>();
 export const rename = {
-  start: (cardId: string) => {
-    renaming = cardId;
+  start: (cardId: string, where: 'row' | 'head') => {
+    renaming = { id: cardId, where };
     for (const fn of renameListeners) fn();
   },
   stop: () => {
@@ -384,13 +386,14 @@ export const rename = {
     for (const fn of renameListeners) fn();
   },
 };
-export function useRenaming(): string | null {
+/** True while this card's name is being edited at that place. */
+export function useRenaming(cardId: string, where: 'row' | 'head'): boolean {
   return useSyncExternalStore(
     (fn) => {
       renameListeners.add(fn);
       return () => renameListeners.delete(fn);
     },
-    () => renaming,
+    () => renaming?.id === cardId && renaming.where === where,
   );
 }
 
@@ -524,14 +527,14 @@ export const notifications = {
     const reg = worker ? await worker : null;
     if (reg) {
       try {
-        await reg.showNotification(card.title, { body, tag: card.id, data: { cardId: card.id } });
+        await reg.showNotification(cardName(card), { body, tag: card.id, data: { cardId: card.id } });
         return;
       } catch {
         /* fall through to the in-page notification */
       }
     }
     try {
-      const n = new Notification(card.title, { body, tag: card.id });
+      const n = new Notification(cardName(card), { body, tag: card.id });
       n.onclick = () => {
         window.focus();
         go(href.card(card.id));

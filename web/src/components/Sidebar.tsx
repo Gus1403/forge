@@ -61,12 +61,12 @@ function buildFolders(cards: Card[], boards: Board[], selected: string | null, m
     const archived = isArchived(card, boardOf(card)) || isArchiving(card.id);
     return { card, archived, status: archived ? ('rest' as ThreadStatus) : statusOf(card, isHiddenQuestion) };
   });
-  const order = (list: typeof all) => {
-    const sorted = list.slice().sort((a, b) => compareThreads(a.card, b.card, a.status, b.status));
-    if (!frozen) return sorted;
-    // while the pointer is over the list nothing moves: rows keep their last place, new ones go after them
-    const at = (x: (typeof all)[number]) => frozen.get(x.card.id) ?? Number.MAX_SAFE_INTEGER;
-    return sorted.map((x, i) => ({ x, i })).sort((a, b) => at(a.x) - at(b.x) || a.i - b.i).map((y) => y.x);
+  const order = (list: typeof all) => list.slice().sort((a, b) => compareThreads(a.card, b.card, a.status, b.status));
+  // while the pointer is over the list nothing moves: rows keep their last place, new ones go after them
+  const hold = <T extends { card: Card }>(rows: T[]) => {
+    if (!frozen) return rows;
+    const at = (x: T) => frozen.get(x.card.id) ?? Number.MAX_SAFE_INTEGER;
+    return rows.map((x, i) => ({ x, i })).sort((a, b) => at(a.x) - at(b.x) || a.i - b.i).map((y) => y.x);
   };
   const folders: { id: string; label: string; items: typeof all }[] = [
     { id: 'pin', label: m.forge.pinned, items: all.filter((x) => x.card.pinned && !x.archived) },
@@ -86,7 +86,7 @@ function buildFolders(cards: Card[], boards: Board[], selected: string | null, m
       return {
         id: f.id,
         label: f.label,
-        rows: [...active, ...shown, ...(sel ? [sel] : [])].map(({ card, status }) => ({ card, status })),
+        rows: hold([...active, ...shown, ...(sel ? [sel] : [])]).map(({ card, status }) => ({ card, status })),
         restHidden: rest.length - shown.length - (sel ? 1 : 0),
         archived: archived.map(({ card, status }) => ({ card, status })),
         working: live.filter((x) => x.status === 'work').length,
@@ -105,7 +105,11 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
   const [hovering, setHovering] = useState(false);
   const frozen = useRef<Map<string, number>>(new Map());
   const list = useRef<HTMLDivElement>(null);
-  const folders = buildFolders(cards, state.boards, selected, more, hovering && !touch ? frozen.current : null);
+  // the same board objects while the boards do not change, so a state frame re-renders only the rows that changed
+  const boardsKey = JSON.stringify(state.boards);
+  const boards = useMemo(() => state.boards, [boardsKey]);
+  const boardById = useMemo(() => new Map(boards.map((b) => [b.id, b])), [boards]);
+  const folders = buildFolders(cards, boards, selected, more, hovering && !touch ? frozen.current : null);
   const shown = folders.flatMap((f) => (closed.has(f.id) ? [] : [...f.rows, ...(archOpen.has(f.id) ? f.archived : [])]));
   visibleIds = shown.map((r) => r.card.id);
   if (!hovering) frozen.current = new Map(visibleIds.map((id, i) => [id, i]));
@@ -181,6 +185,7 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
       <div
         className="list"
         ref={list}
+        data-hold={hovering ? '1' : undefined}
         onPointerEnter={(e) => e.pointerType === 'mouse' && setHovering(true)}
         onPointerLeave={() => {
           setHovering(false);
@@ -212,7 +217,7 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
               {!isClosed && (
                 <>
                   {f.rows.map(({ card, status }) => (
-                    <ThreadRow key={card.id} card={card} status={status} board={state.boards.find((b) => b.id === card.board)} selected={card.id === selected} kidsOpen={kids.has(card.id)} onKids={toggleKids} touch={touch} toast={toast} upsert={upsert} />
+                    <ThreadRow key={card.id} card={card} status={status} board={boardById.get(card.board)} selected={card.id === selected} kidsOpen={kids.has(card.id)} onKids={toggleKids} touch={touch} toast={toast} upsert={upsert} />
                   ))}
                   {f.restHidden > 0 && (
                     <button className="more" onClick={() => setMore((s) => flip(s, f.id))}>
@@ -231,7 +236,7 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
                   )}
                   {archOpen.has(f.id) &&
                     f.archived.map(({ card, status }) => (
-                      <ThreadRow key={card.id} card={card} status={status} board={state.boards.find((b) => b.id === card.board)} selected={card.id === selected} kidsOpen={false} onKids={toggleKids} touch={touch} toast={toast} upsert={upsert} archived />
+                      <ThreadRow key={card.id} card={card} status={status} board={boardById.get(card.board)} selected={card.id === selected} kidsOpen={false} onKids={toggleKids} touch={touch} toast={toast} upsert={upsert} archived />
                     ))}
                 </>
               )}
@@ -277,7 +282,7 @@ const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, ki
   if (perf) perf.tiles++;
   const tasks = useCardTasks(c.id);
   const kids = useMemo(() => (c.conversation ? shownTasks(tasks) : []), [tasks, c.conversation]);
-  const renaming = useRenaming() === c.id && !document.querySelector(`.thead[data-id="${CSS.escape(c.id)}"]`);
+  const renaming = useRenaming(c.id, 'row');
   const name = cardName(c);
   const life = lifecycle(c, board);
   const running = kids.filter((t) => t.status === 'running').length;
@@ -291,7 +296,7 @@ const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, ki
         onDoubleClick={(e) => {
           if ((e.target as HTMLElement).closest('button, input')) return;
           e.preventDefault();
-          rename.start(c.id);
+          rename.start(c.id, 'row');
         }}
       >
         {kids.length > 0 ? (
@@ -318,7 +323,7 @@ const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, ki
                 <Archive size={13} />
               </button>
             )}
-            <CardMenu card={c} board={board} toast={toast} upsert={upsert} />
+            <CardMenu card={c} board={board} toast={toast} upsert={upsert} where="row" />
           </span>
         )}
         {!renaming && (status === 'rest' ? <RowAgo card={c} /> : <span className="g">{<Glyph status={status} />}</span>)}

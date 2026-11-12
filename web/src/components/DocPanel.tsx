@@ -38,17 +38,26 @@ export function DocPanel({ cards, inbox, acts, phone }: Props) {
     return () => window.removeEventListener('keydown', onKey);
   }, [!!doc]);
   if (!doc) return null;
+  // a task's own drawer brings its header (kind, name, state, close): the panel only gives it the place
+  if (doc.kind === 'task')
+    return (
+      <aside className="dp d-task" aria-label={doc.title} data-doc="task">
+        <div className="dslot" ref={docs.setSlot} />
+      </aside>
+    );
   const card = doc.cardId ? cards.find((c) => c.id === doc.cardId) : undefined;
   let body: React.ReactNode = null;
-  if (doc.kind === 'task') body = <div className="dslot" ref={docs.setSlot} />;
-  else if (doc.kind === 'page') body = <PageDoc questionId={doc.questionId} cards={cards} inbox={inbox} acts={acts} phone={phone} />;
+  if (doc.kind === 'page') body = <PageDoc questionId={doc.questionId} cards={cards} inbox={inbox} acts={acts} />;
   else if (!card) body = <p className="muted small">{m.cardMissing}</p>;
   else if (doc.kind === 'links') body = <LinksBox card={card} />;
   else if (doc.kind === 'pending') body = <PendingBox card={card} />;
   else if (doc.kind === 'notes') body = <LinesBox card={card} />;
   else body = <HistoryBox card={card} />;
+  // on the phone the panel is the whole screen: Tab and Shift+Tab stay inside it (leaving either end lands on the other)
+  const inside = (el: HTMLElement | null) => [...(el?.closest('.dp')?.querySelectorAll<HTMLElement>('button, a[href], iframe, textarea, input') ?? [])];
   return (
-    <aside className={cx('dp', `d-${doc.kind}`)} aria-label={doc.title} data-doc={doc.kind}>
+    <aside className={cx('dp', `d-${doc.kind}`)} aria-label={doc.title} data-doc={doc.kind} role={phone ? 'dialog' : undefined} aria-modal={phone ? true : undefined}>
+      {phone && <span className="trap" tabIndex={0} onFocus={(e) => inside(e.currentTarget).at(-1)?.focus()} />}
       <div className="dh">
         {phone && (
           <button ref={closer} className="ib" onClick={docs.close} title={m.back} aria-label={m.back}>
@@ -56,7 +65,7 @@ export function DocPanel({ cards, inbox, acts, phone }: Props) {
           </button>
         )}
         <b>{doc.title}</b>
-        {card && doc.kind !== 'task' && <span className="dn">{cardName(card)}</span>}
+        {card && <span className="dn">{cardName(card)}</span>}
         <span className="sp" />
         {!phone && (
           <button ref={closer} className="ib" onClick={docs.close} title={m.forge.closePanel} aria-label={m.forge.closePanel}>
@@ -65,12 +74,13 @@ export function DocPanel({ cards, inbox, acts, phone }: Props) {
         )}
       </div>
       <div className={cx('db', doc.kind === 'page' && 'pagebody')}>{body}</div>
+      {phone && <span className="trap" tabIndex={0} onFocus={(e) => inside(e.currentTarget)[0]?.focus()} />}
     </aside>
   );
 }
 
 /** A question's stored page, answerable in place (the same sandboxed frame and relay as everywhere). */
-function PageDoc({ questionId, cards, inbox, acts, phone }: { questionId: string; cards: Card[]; inbox: InboxItem[]; acts: Acts; phone: boolean }) {
+function PageDoc({ questionId, cards, inbox, acts }: { questionId: string; cards: Card[]; inbox: InboxItem[]; acts: Acts }) {
   // the question as its card shows it, else as Para ti lists it (an outside question has no card)
   let q: Question | undefined;
   let subject: Subject | undefined;
@@ -97,7 +107,7 @@ function PageDoc({ questionId, cards, inbox, acts, phone }: { questionId: string
   if (q && subject) kept.current = { q, subject };
   const shown = kept.current;
   if (!shown?.q.page) return <p className="muted small">{m.pageGone}</p>;
-  return <PagePreview q={shown.q} page={shown.q.page} subject={shown.subject} acts={acts} phone={phone} embedded />;
+  return <PagePreview q={shown.q} page={shown.q.page} subject={shown.subject} acts={acts} />;
 }
 
 function linkIcon(url: string) {

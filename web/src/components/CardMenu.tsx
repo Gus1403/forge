@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Archive, Copy, MoreHorizontal, Pencil, Pin, PinOff, RotateCcw, SquareTerminal, Sunrise, Trash2 } from 'lucide-react';
 import { agentLine, cardName, cx, isArchived } from '../format';
 import { m } from '../messages';
@@ -36,6 +37,8 @@ interface Props {
   onDone?: (what: 'end' | 'delete') => void;
   /** The thread's header menu also lists the technical facts (agent, model, account, context, what it touches). */
   facts?: { agents: AgentOption[]; cards: Card[] };
+  /** Where Renombrar edits the name: the row the menu hangs from, or the thread's title. */
+  where: 'row' | 'head';
   className?: string;
 }
 
@@ -43,7 +46,7 @@ interface Props {
  * Forge: a thread's ⋯ menu (its row and its header). Fijar, Renombrar, Archivar or Reabrir, Despertar, Ver terminal,
  * Copiar nombre técnico and Borrar (always asks; says it stops a session that works).
  */
-export function CardMenu({ card: c, board, toast, upsert, onDone, facts, className }: Props) {
+export function CardMenu({ card: c, board, toast, upsert, onDone, facts, where, className }: Props) {
   const [open, setOpen] = useState(false);
   const [confirm, setConfirm] = useState<'delete' | null>(null);
   const [at, setAt] = useState<{ top: number; right: number; maxHeight: number } | null>(null);
@@ -157,13 +160,14 @@ export function CardMenu({ card: c, board, toast, upsert, onDone, facts, classNa
       >
         <MoreHorizontal size={16} />
       </button>
-      {open && (
+      {open &&
+        createPortal(
         <div ref={pop} className="cmpop" role="menu" aria-label={m.forge.moreOf(name)} style={at ? { top: at.top, right: at.right, maxHeight: at.maxHeight } : { visibility: 'hidden' }} onClick={(e) => e.stopPropagation()}>
           <button role="menuitem" data-act="pin" onClick={run(() => void patchCard(c, { pinned: !c.pinned }, toast, upsert, c.pinned ? m.forge.unpinned : m.forge.pinned1))}>
             {c.pinned ? <PinOff size={14} aria-hidden="true" /> : <Pin size={14} aria-hidden="true" />}
             {c.pinned ? m.forge.unpin : m.forge.pin}
           </button>
-          <button role="menuitem" data-act="rename" onClick={run(() => rename.start(c.id))}>
+          <button role="menuitem" data-act="rename" onClick={run(() => rename.start(c.id, where))}>
             <Pencil size={14} aria-hidden="true" />
             {m.forge.rename}
           </button>
@@ -220,12 +224,43 @@ export function CardMenu({ card: c, board, toast, upsert, onDone, facts, classNa
               {line && <p>{line}</p>}
               {pct !== null && <p>{`${m.context}: ${m.contextUsed(pct)}`}</p>}
               {touches.length > 0 && <p>{`${m.touches}: ${touches.join(', ')}`}</p>}
-              {c.crosses.length > 0 && <p>{`${m.crosses}: ${c.crosses.join(', ')}`}</p>}
-              {c.requestedBy && <p>{`${m.requestedBy}: ${requester ? cardName(requester) : c.requestedBy}`}</p>}
+              {c.crosses.length > 0 && (
+                <p>
+                  {`${m.crosses}: `}
+                  {c.crosses.map((t, i) => {
+                    const other = facts.cards.find((x) => x.title === t);
+                    return (
+                      <span key={t}>
+                        {i > 0 && ', '}
+                        {other ? (
+                          <a href={href.card(other.id)} onClick={() => setOpen(false)}>
+                            {t}
+                          </a>
+                        ) : (
+                          t
+                        )}
+                      </span>
+                    );
+                  })}
+                </p>
+              )}
+              {c.requestedBy && (
+                <p>
+                  {`${m.requestedBy}: `}
+                  {requester ? (
+                    <a href={href.card(requester.id)} onClick={() => setOpen(false)}>
+                      {cardName(requester)}
+                    </a>
+                  ) : (
+                    c.requestedBy
+                  )}
+                </p>
+              )}
             </div>
           )}
-        </div>
-      )}
+        </div>,
+          document.body,
+        )}
       {confirm && (
         <Confirm
           title={m.confirmDelete(name)}
@@ -285,7 +320,7 @@ export function Confirm({ title, body, action, danger, onCancel, onConfirm }: { 
     window.addEventListener('keydown', key, true);
     return () => window.removeEventListener('keydown', key, true);
   }, [onCancel]);
-  return (
+  return createPortal(
     <div
       className="cdlgbg"
       onPointerDown={(e) => {
@@ -305,6 +340,7 @@ export function Confirm({ title, body, action, danger, onCancel, onConfirm }: { 
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

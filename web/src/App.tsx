@@ -55,12 +55,14 @@ export function App() {
     shown.current = { key: route.id, id: openCard.id, hash: want };
   }, [route, openCard, cards]);
 
-  // a document belongs to the thread (or Para ti) that opened it: going elsewhere closes it
+  // a document belongs to the thread (or Para ti) that opened it: going elsewhere closes it (only a move does: a child
+  // row opens its thread and its document together)
   const openId = openCard?.id ?? null;
   useEffect(() => {
-    if (!doc) return;
-    if (doc.kind === 'page' ? route.name !== 'inbox' && route.name !== 'home' && doc.cardId !== openId : doc.cardId !== openId) docs.close();
-  }, [route, openId, doc]);
+    const d = docs.get();
+    if (!d) return;
+    if (d.kind === 'page' ? route.name !== 'inbox' && route.name !== 'home' && d.cardId !== openId : d.cardId !== openId) docs.close();
+  }, [route, openId]);
 
   const waiting = useMemo(() => inboxCount(inbox), [inbox]);
   const toolName = state?.tool.name || m.forge.brand;
@@ -88,6 +90,10 @@ export function App() {
   const owner = { name: ownerName(me), warn: !!accounts?.providers.some((p) => p.accounts.length > 0 && !p.accounts.some((a) => a.usable)) };
 
   const pageActs = useMemo(() => makeActs(show, forja.upsert), [show, forja.upsert]);
+  // after Archivar or Borrar went through, the thread gives way to home, unless the owner already went elsewhere
+  const leave = (id: string) => {
+    if (window.location.hash === href.card(id)) go(href.home);
+  };
 
   // ⌘K anywhere; ↑/↓ outside text fields walk the list as it shows
   useEffect(() => {
@@ -99,9 +105,13 @@ export function App() {
         return;
       }
       if (phone || e.defaultPrevented || palette || e.metaKey || e.ctrlKey || e.altKey) return;
-      if ((e.key !== 'ArrowDown' && e.key !== 'ArrowUp') || ownsKeys(e.target) || document.querySelector('.cdlg, .cmpop')) return;
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      // the composer takes the focus when a thread opens: while it is empty the arrows still walk the list
+      const t = e.target as HTMLElement | null;
+      const emptyComposer = t instanceof HTMLTextAreaElement && !!t.closest('.ccb') && !t.value;
+      if ((!emptyComposer && ownsKeys(t)) || document.querySelector('.cdlg, .cmpop')) return;
       // a page that scrolls (the conversation) keeps its own arrows once it has the focus
-      if ((e.target as HTMLElement | null)?.closest?.('.cscroll, .db, .cfgb, .ptb')) return;
+      if (t?.closest?.('.cscroll, .db, .cfgb, .ptb')) return;
       const ids = visibleIds;
       if (!ids.length) return;
       const at = openId ? ids.indexOf(openId) : -1;
@@ -147,7 +157,7 @@ export function App() {
     let main: React.ReactNode = null;
     if (route.name === 'card')
       main = openCard ? (
-        <Thread key={openCard.id} card={openCard} cards={cards} agents={options?.agents ?? []} boards={state.boards} phone={phone} touch={touch} toast={show} upsert={forja.upsert} onGone={() => go(href.home)} />
+        <Thread key={openCard.id} card={openCard} cards={cards} agents={options?.agents ?? []} boards={state.boards} phone={phone} touch={touch} toast={show} upsert={forja.upsert} onGone={() => leave(openCard.id)} />
       ) : (
         <div className="empty">
           <p>{m.cardMissing}</p>

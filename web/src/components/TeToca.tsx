@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowUp, Check, ChevronDown, ExternalLink, FileText, FileX2, LoaderCircle, Maximize2, Minimize2, Square, X } from 'lucide-react';
+import { ArrowLeft, ArrowUp, Check, ChevronDown, ExternalLink, FileText, FileX2, LoaderCircle } from 'lucide-react';
 import { api, ApiError, UPLOAD_MAX, type PageRouted, type PageUpload } from '../api';
 import { writeClipboard } from '../clipboard';
 import { cx, framable, pageName, since } from '../format';
@@ -280,52 +280,22 @@ export function Context({ text }: { text: string }) {
   );
 }
 
-// ---------- pages inside the board ----------
+// ---------- pages inside Forge ----------
 interface PageProps {
   q: Question;
   page: QuestionPage;
   subject: Subject;
   acts: Acts;
-  phone: boolean;
-  /** Forge's document panel: the page fills the panel (its own close is the panel's), no sizes and no sheet. */
-  embedded?: boolean;
 }
 
 /**
- * A decision page: framed when it comes from the board itself (normal, large, open in a tab);
+ * A decision page in the document panel: framed when it comes from Forge itself (with "Abrir en otra pestaña");
  * expired with the way to ask for it again; a page from elsewhere opens in its own tab.
  */
-export function PagePreview({ q, page, subject, acts, phone, embedded }: PageProps) {
-  const [size, setSize] = useState<'normal' | 'large'>('normal');
-  const [sheet, setSheet] = useState(false);
+export function PagePreview({ q, page, subject, acts }: PageProps) {
   const [asked, setAsked] = useState(false);
   const [sending, setSending] = useState(false);
   const name = pageName(q);
-  const big = size === 'large' || sheet;
-  const trigger = useRef<HTMLButtonElement>(null);
-  const closer = useRef<HTMLButtonElement>(null);
-  const sheetBox = useRef<HTMLDivElement>(null);
-  // the phone sheet is modal: focus goes to its close button and comes back to "Ver página" when it closes
-  useEffect(() => {
-    if (!sheet) return;
-    closer.current?.focus();
-    const back = trigger.current;
-    return () => back?.focus();
-  }, [sheet]);
-  const inSheet = () => [...(sheetBox.current?.querySelectorAll<HTMLElement>('button, a[href], iframe') ?? [])];
-  useEffect(() => {
-    if (!big) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      setSize('normal');
-      setSheet(false);
-    };
-    // capture: it runs before the app's own Escape (back to the list), which then sees defaultPrevented
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [big]);
-
   if (page.state === 'expired') {
     return (
       <div className="pgx">
@@ -365,88 +335,18 @@ export function PagePreview({ q, page, subject, acts, phone, embedded }: PagePro
       </div>
     );
   }
-  const bar = (
-    <div className="pgbar">
-      <FileText size={15} aria-hidden="true" />
-      <span className="n">{embedded ? name : m.pageFor}</span>
-      <span className="sp" />
-      {!phone && !embedded && (
-        <>
-          <button className={cx('pgb', size === 'normal' && 'on')} aria-pressed={size === 'normal'} title={m.pageNormal} aria-label={m.pageNormal} onClick={() => setSize('normal')}>
-            <Square size={14} />
-          </button>
-          <button className={cx('pgb', size === 'large' && 'on')} aria-pressed={size === 'large'} title={m.pageLarge} aria-label={m.pageLarge} onClick={() => setSize('large')}>
-            <Maximize2 size={15} />
-          </button>
-        </>
-      )}
-      {phone && sheet && (
-        <button className="pgb" title={size === 'large' ? m.pageNormal : m.pageLarge} aria-label={size === 'large' ? m.pageNormal : m.pageLarge} onClick={() => setSize((x) => (x === 'large' ? 'normal' : 'large'))}>
-          {size === 'large' ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
-        </button>
-      )}
-      <a className="pgb" href={href.page(q.id)} target="_blank" rel="noreferrer" title={m.pageTab} aria-label={m.pageTab}>
-        <ExternalLink size={15} />
-      </a>
-      {(phone ? sheet : size === 'large') && (
-        <button
-          ref={closer}
-          className="pgb"
-          title={m.pageClose}
-          aria-label={m.pageClose}
-          onClick={() => {
-            setSize('normal');
-            setSheet(false);
-          }}
-        >
-          <X size={16} />
-        </button>
-      )}
-    </div>
-  );
-  const frame = (
-    <>
+  return (
+    <div className="pg embedded">
+      <div className="pgbar">
+        <FileText size={15} aria-hidden="true" />
+        <span className="n">{name}</span>
+        <span className="sp" />
+        <a className="pgb" href={href.page(q.id)} target="_blank" rel="noreferrer" title={m.pageTab} aria-label={m.pageTab}>
+          <ExternalLink size={15} />
+        </a>
+      </div>
       <PageFrame q={q} url={page.url} title={`${m.pageFor}: ${name}`} acts={acts} />
       {page.drafts && <SendSaved q={q} acts={acts} busy={sending} onStatus={(st) => setSending(st === 'sending')} />}
-    </>
-  );
-  if (embedded) {
-    return (
-      <div className="pg embedded" data-size="panel">
-        {bar}
-        {frame}
-      </div>
-    );
-  }
-  if (phone) {
-    return (
-      <>
-        <button ref={trigger} className="pgcard" onClick={() => setSheet(true)}>
-          <FileText size={18} aria-hidden="true" />
-          <span className="t">
-            <b>{m.pageFor}</b>
-            <span>{name}</span>
-          </span>
-          <span className="go">{m.viewPage}</span>
-        </button>
-        {sheet && (
-          <div className="sheetwrap" role="dialog" aria-modal="true" aria-label={m.pageFor} onClick={(e) => e.target === e.currentTarget && setSheet(false)}>
-            {/* Tab and Shift+Tab stay inside: leaving either end (even from inside the page) lands on the other end */}
-            <span className="trap" tabIndex={0} onFocus={() => inSheet().at(-1)?.focus()} />
-            <div ref={sheetBox} className={cx('pg', 'sheet', size === 'large' && 'max')}>
-              {bar}
-              {frame}
-            </div>
-            <span className="trap" tabIndex={0} onFocus={() => inSheet()[0]?.focus()} />
-          </div>
-        )}
-      </>
-    );
-  }
-  return (
-    <div className={cx('pg', size === 'large' && 'large')} data-size={size}>
-      {bar}
-      {frame}
     </div>
   );
 }
