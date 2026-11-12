@@ -2,6 +2,8 @@ import { readdir, open, realpath, stat, type FileHandle } from 'node:fs/promises
 import { basename, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { homes, type Config } from './config.js';
 import type { Card } from './types.js';
+import { codexRollout } from './rollouts.js';
+import { normalizeCodex } from '../../shared/transcript.mjs';
 
 const fileExt = new Set(['.html', '.pdf', '.md', '.png', '.jpg']);
 const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.pdf': 'application/pdf', '.md': 'text/plain; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg' };
@@ -228,6 +230,20 @@ export async function scanTranscript(config: Config, home: string, pid: number):
 export async function transcriptFacts(config: Config, home: string, pid: number): Promise<{ id: string | null; links: { title: string; url: string }[]; lastText: string; lastMessageKey?: string }> {
   const id = await sessionId(config, home, pid).catch(() => null);
   return id ? transcriptById(config, home, id) : { id: null, links: [], lastText: '' };
+}
+/** Native Codex tail facts for the same saved-card identity and last-said fields as Claude. */
+export async function codexTranscriptFacts(home: string, pid?: number, knownId?: string) {
+  const file = await codexRollout(home, pid, knownId);
+  if (!file) return { id: null, links: [], lastText: '', lastMessageKey: undefined as string | undefined };
+  try {
+    const handle = await open(file.path, 'r');
+    let raw = '';
+    try { const size = (await handle.stat()).size; const length = Math.min(size, TRANSCRIPT_LIMIT); raw = (await readBounded(handle, length, size - length)).toString('utf8'); if (size > length) raw = raw.slice(raw.indexOf('\n') + 1); }
+    finally { await handle.close(); }
+    const rows = raw.split('\n').flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } });
+    const text = [...normalizeCodex(rows).events].reverse().find(event => event.k === 'text')?.md;
+    return { id: file.id, links: [], lastText: lastSentence(typeof text === 'string' ? text : ''), lastMessageKey: undefined as string | undefined };
+  } catch { return { id: file.id, links: [], lastText: '', lastMessageKey: undefined as string | undefined }; }
 }
 // The same read for a conversation that is no longer running (its id was saved while it ran).
 export async function transcriptById(config: Config, home: string, id: string): Promise<{ id: string | null; links: { title: string; url: string }[]; lastText: string; lastMessageKey?: string }> {

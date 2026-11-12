@@ -530,7 +530,7 @@ function codexText(content) {
 /** Codex rollout records (parsed JSONL objects, file order) → { events, model, effort }. */
 export function normalizeCodex(records) {
   const events = [];
-  const seen = new Set();
+  const seen = new Map();
   let model;
   let effort;
   let n = 0;
@@ -548,19 +548,18 @@ export function normalizeCodex(records) {
     if (r.type !== 'event_msg') continue;
     if (p.type === 'task_complete') {
       if (p.error?.message) events.push({ k: 'error', id: id('e'), at, text: short(p.error.message, 400) });
-      if (typeof p.duration_ms === 'number') events.push({ k: 'turn', id: id('r'), at, ms: p.duration_ms });
+      events.push({ k: 'turn', id: id('r'), at, ...(typeof p.duration_ms === 'number' ? { ms: p.duration_ms } : {}) });
       continue;
     }
     if (p.type === 'turn_aborted') {
       events.push({ k: 'notice', id: id('n'), at, text: 'Interrumpido' });
       continue;
     }
-    if (p.type !== 'item_completed') continue;
+    if (!['item_started', 'item_updated', 'item_completed'].includes(p.type)) continue;
     const it = p.item ?? {};
-    if (it.id) {
-      if (seen.has(it.id)) continue;
-      seen.add(it.id);
-    }
+    const previous = it.id ? seen.get(it.id) : undefined;
+    // A started/updated/completed item is one block. Keep the first id so the client replaces it in place.
+    const startIndex = events.length;
     const start = toIso(p.started_at_ms) ?? at;
     const took = typeof p.started_at_ms === 'number' && typeof p.completed_at_ms === 'number' ? p.completed_at_ms - p.started_at_ms : undefined;
     switch (it.type) {
@@ -571,7 +570,7 @@ export function normalizeCodex(records) {
           if (b?.type === 'text') text += (text ? '\n' : '') + b.text;
           else if (/image/.test(b?.type ?? '')) images++;
         }
-        text = text.trim();
+        text = humanText(text).text;
         if (text || images) events.push({ k: 'user', id: id('u'), at: start, text: redact(text.slice(0, TEXT_CHARS)), ...(images ? { images } : {}) });
         break;
       }
@@ -591,24 +590,27 @@ export function normalizeCodex(records) {
         const parsed = it.parsed_cmd?.[0]?.type;
         const kind = parsed === 'read' ? 'read' : parsed === 'search' || parsed === 'list_files' ? 'search' : 'bash';
         const dur = it.duration ? Math.round((it.duration.secs ?? 0) * 1000 + (it.duration.nanos ?? 0) / 1e6) : took;
-        events.push({ k: 'tool', id: id('c'), at: start, kind, name: 'exec', label: short(cmd.split('\n')[0], 140), cmd: clip(cmd, CMD_CHARS, 8), out: clip(it.aggregated_output ?? it.formatted_output ?? it.stdout ?? ''), error: typeof it.exit_code === 'number' && it.exit_code !== 0, ms: dur });
+        const lane = /\bsystemd-run\b[^\n]*--unit(?:=|\s+)(cx-[\w-]+)/.exec(cmd)?.[1];
+        if (lane) events.push({ k: 'agent', id: id('a'), at: start, description: short(lane, 120), subagent: 'lane', status: p.type === 'item_completed' && it.exit_code !== 0 ? 'failed' : 'running', ms: p.type === 'item_completed' ? dur : undefined });
+        else events.push({ k: 'tool', id: id('c'), at: start, kind, name: 'exec', label: short(cmd.split('\n')[0], 140), cmd: clip(cmd, CMD_CHARS, 8), out: clip(it.aggregated_output ?? it.formatted_output ?? it.stdout ?? ''), error: it.status === 'failed' || typeof it.exit_code === 'number' && it.exit_code !== 0, ms: p.type === 'item_completed' ? dur ?? 0 : undefined });
         break;
       }
       case 'FileChange':
         for (const [path, ch] of Object.entries(it.changes ?? {})) {
           const d = ch.unified_diff ? fromUnifiedDiff(ch.unified_diff) : ch.content ? fromNewFile(ch.content) : { add: 0, del: 0, hunks: [], cut: false };
-          events.push({ k: 'edit', id: id('d'), at: start, tool: ch.type === 'add' ? 'Write' : 'Edit', path: short(path, 240), file: base(path), ...(ch.type === 'add' ? { created: true } : {}), ...d, ms: took });
+          events.push({ k: 'edit', id: id('d'), at: start, tool: ch.type === 'add' ? 'Write' : 'Edit', path: short(path, 240), file: base(path), ...(ch.type === 'add' ? { created: true } : {}), ...d, error: it.status === 'failed', out: clip(it.stderr || it.stdout || ''), ms: p.type === 'item_completed' ? took ?? 0 : undefined });
         }
         break;
       case 'McpToolCall':
-        events.push({ k: 'tool', id: id('c'), at: start, kind: 'mcp', name: `${it.server ?? ''}.${it.tool ?? ''}`, label: short(`${it.server ?? ''} · ${it.tool ?? ''}`, 120), out: clip(typeof it.result === 'string' ? it.result : JSON.stringify(it.result ?? '')), error: it.status === 'failed', ms: took });
+        if (/^(?:spawn_agent|collaboration\.spawn_agent)$/.test(String(it.tool ?? ''))) events.push({ k: 'agent', id: id('a'), at: start, description: short(it.arguments?.task_name || it.name || 'Agente', 120), subagent: 'agent', status: p.type !== 'item_completed' ? 'running' : it.status === 'failed' ? 'failed' : 'done', ms: p.type === 'item_completed' ? took ?? 0 : undefined });
+        else events.push({ k: 'tool', id: id('c'), at: start, kind: 'mcp', name: `${it.server ?? ''}.${it.tool ?? ''}`, label: short(`${it.server ?? ''} · ${it.tool ?? ''}`, 120), out: clip(typeof it.result === 'string' ? it.result : JSON.stringify(it.result ?? '')), error: it.status === 'failed', ms: p.type === 'item_completed' ? took ?? 0 : undefined });
         break;
       case 'Extension':
-        if (it.kind === 'clock.sleep') events.push({ k: 'tool', id: id('c'), at: start, kind: 'wait', name: 'sleep', label: 'Esperar', ms: it.durationMs ?? took });
-        else if (it.kind === 'web.search') events.push({ k: 'tool', id: id('c'), at: start, kind: 'web', name: 'web.search', label: short(it.query ?? 'Búsqueda web', 140), ms: it.durationMs ?? took });
+        if (it.kind === 'clock.sleep') events.push({ k: 'tool', id: id('c'), at: start, kind: 'wait', name: 'sleep', label: 'Esperar', ms: p.type === 'item_completed' ? it.durationMs ?? took ?? 0 : undefined });
+        else if (it.kind === 'web.search') events.push({ k: 'tool', id: id('c'), at: start, kind: 'web', name: 'web.search', label: short(it.query ?? 'Búsqueda web', 140), ms: p.type === 'item_completed' ? it.durationMs ?? took ?? 0 : undefined });
         break;
       case 'ImageView':
-        events.push({ k: 'tool', id: id('c'), at: start, kind: 'read', name: 'image', label: base(it.path) || 'imagen', ms: took });
+        events.push({ k: 'tool', id: id('c'), at: start, kind: 'read', name: 'image', label: base(it.path) || 'imagen', ms: p.type === 'item_completed' ? took ?? 0 : undefined });
         break;
       case 'ContextCompaction':
         events.push({ k: 'compact', id: id('x'), at: start, trigger: 'auto' });
@@ -616,8 +618,47 @@ export function normalizeCodex(records) {
       default:
         break;
     }
+    if (it.id && events.length > startIndex) {
+      const fresh = events.splice(startIndex);
+      if (previous) {
+        for (let i = 0; i < fresh.length; i++) {
+          const old = previous[i];
+          if (old) { fresh[i].id = old.id; Object.assign(old, fresh[i]); }
+          else events.push(fresh[i]);
+        }
+        if (fresh.length > previous.length) previous.push(...fresh.slice(previous.length));
+      } else { events.push(...fresh); seen.set(it.id, fresh); }
+    }
   }
   return { events, model, effort };
+}
+
+/** Incremental adapter for the common tail: bounded source rows, stable ids, changed blocks and byte offsets. */
+export class CodexNormalizer {
+  constructor(window = Infinity) { this.window = window; this.rows = []; this.offsets = []; this.events = []; this.oldest = 0; this.positions = new Map(); }
+  offsetOf(event) { return this.positions.get(event.id); }
+  push(rows, offsets) {
+    const before = new Map(this.events.map(event => [event.id, JSON.stringify(event)]));
+    for (let i = 0; i < rows.length; i++) { this.rows.push({ ...rows[i], __forjaOffset: offsets?.[i] ?? this.rows.length }); this.offsets.push(offsets?.[i] ?? this.rows.length); }
+    if (this.rows.length > this.window * 3) { const drop = this.rows.length - this.window * 3; this.rows.splice(0, drop); this.offsets.splice(0, drop); this.oldest = this.offsets[0] ?? 0; }
+    const next = normalizeCodex(this.rows).events.slice(-this.window);
+    this.events = next;
+    const lastItemOffset = new Map();
+    const itemAtOffset = new Map();
+    for (let i = 0; i < this.rows.length; i++) {
+      const item = this.rows[i]?.payload?.item;
+      const offset = this.offsets[i];
+      if (!item?.id) continue;
+      lastItemOffset.set(item.id, offset);
+      itemAtOffset.set(offset, item.id);
+    }
+    this.positions = new Map(next.map(event => {
+      const src = Number(String(event.id).split(':')[1]);
+      return [event.id, { src, upd: lastItemOffset.get(itemAtOffset.get(src)) ?? src }];
+    }));
+    const ids = new Set(next.map(event => event.id));
+    return { changed: next.filter(event => before.get(event.id) !== JSON.stringify(event)), evicted: [...before.keys()].filter(id => !ids.has(id)) };
+  }
 }
 
 // ---------- turns ----------

@@ -1,4 +1,5 @@
 import { constants } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { open, lstat, realpath, readdir } from 'node:fs/promises';
 import { basename, dirname, join, extname, isAbsolute } from 'node:path';
 import { getuid } from 'node:process';
@@ -6,6 +7,8 @@ import type { BoardService } from './cards.js';
 import type { Config } from './config.js';
 import { conversationFiles, transcriptLaunchedUnits, type Launch } from './links.js';
 import { laneUnitEvidence } from './work-active.js';
+import { openCodexTurn } from './work-active.js';
+import { codexRollout } from './rollouts.js';
 import { guardedKey, guardedKeys, guardedEnter, guardedSend, paneScreen, paneStep, tmux, type PaneIo } from './tmux.js';
 import { claudeRegistry, claudeRegistryStartedAt } from './agents.js';
 import { ClaudeNormalizer, normalizeClaude, normalizeCodex, claudeTaskNotice, clip, redact } from '../../shared/transcript.mjs';
@@ -689,6 +692,17 @@ export class ConversationParity {
   }
 
   async status(id: string) {
+    const card = this.board.card(id);
+    if (card?.conversation && card.agent === 'codex') {
+      const source = this.board.conversationSource(id);
+      const file = source && await codexRollout(source.home, source.pid, source.id);
+      if (!source || !file) throw new Error('conversation unavailable');
+      const pane = this.board.pane(id);
+      const working = !!source.pid && await openCodexTurn(source.pid);
+      const kind = pane && source.pid ? working ? 'running' : 'composer' : 'unknown';
+      const nonce = createHash('sha1').update(`${file.id}:${kind}`).digest('base64url');
+      return { cardId: id, sessionId: file.id, agent: 'codex', model: { configured: card.model, actual: null }, effort: null, context: { usedTokens: null, sizeTokens: null, usedPercent: null }, usage: { fiveHourPercent: null, sevenDayPercent: null }, permissionMode: null, phase: working ? 'working' : 'idle', working: working ? { verb: null, elapsedMs: null, tokens: null } : null, branch: null, cwd: pane?.path || null, queuedCount: null, screen: { kind, nonce }, observedAt: new Date().toISOString() };
+    }
     const file = await bound(this.board, id);
     const pane = this.board.pane(id);
     const parsed = pane ? await readScreen(this.config, pane.id, file).catch(() => parseClaudeScreen('')) : parseClaudeScreen('');
@@ -700,6 +714,8 @@ export class ConversationParity {
   /** Running tasks and one page of finished ones (newest first). */
   async tasks(id: string, page = 0) {
     if (!Number.isInteger(page) || page < 0 || page > 10000) throw new Error('invalid page');
+    const card = this.board.card(id);
+    if (card?.conversation && card.agent === 'codex') return { tasks: [], finishedTotal: 0, nextPage: null, observedAt: new Date().toISOString() };
     const file = await bound(this.board, id);
     const { all } = await inventory(file, this.config);
     const running = all.filter(task => task.status === 'running').sort((a, b) => b.recency - a.recency);
@@ -807,6 +823,38 @@ export class ConversationParity {
 
   async expand(id: string, eventId: string) {
     if (!/^[a-z]+:[A-Za-z0-9_-]+:\d+$/.test(eventId)) throw new Error('event not found');
+    if (this.board.card(id)?.agent === 'codex') {
+      const card = this.board.card(id);
+      const source = this.board.conversationSource(id);
+      if (!card?.conversation || !source) throw new Error('conversation unavailable');
+      const file = await codexRollout(source.home, source.pid, source.id);
+      const start = Number(eventId.split(':')[1]);
+      if (!file || !Number.isSafeInteger(start) || start < 0) throw new Error('event not found');
+      const handle = await safeFile(file.path, await realpath(join(source.home, 'sessions')));
+      if (!handle) throw new Error('event not found');
+      let rows: Row[] = [];
+      try {
+        const size = (await handle.stat()).size;
+        if (start >= size) throw new Error('event not found');
+        const length = Math.min(size - start, MAX_ROW + TAIL);
+        const bytes = Buffer.alloc(length);
+        const { bytesRead } = await handle.read(bytes, 0, length, start);
+        const complete = bytes.subarray(0, bytesRead).toString('utf8').split('\n').slice(0, -1);
+        rows = complete.flatMap(line => { if (Buffer.byteLength(line) > MAX_ROW) return []; try { return [JSON.parse(line)]; } catch { return []; } });
+      } finally { await handle.close(); }
+      const first = rows[0];
+      if (!first?.payload?.item) throw new Error('event not found');
+      const itemId = first.payload.item.id;
+      const matching = rows.filter(row => row.payload?.item?.id === itemId && ['item_started', 'item_updated', 'item_completed'].includes(row.payload?.type));
+      const latest = matching.at(-1) || first;
+      const event = normalizeCodex([{ ...latest, __forjaOffset: start }]).events.find((value: Row) => value.id === eventId);
+      if (!event || !['tool', 'edit', 'agent'].includes(event.k)) throw new Error('event not found');
+      const item = latest.payload.item;
+      const command = item.type === 'CommandExecution' ? item.parsed_cmd?.[0]?.cmd || (Array.isArray(item.command) ? item.command.join(' ') : item.command) : null;
+      const output = item.type === 'CommandExecution' ? item.aggregated_output || item.stdout || item.stderr || '' : item.type === 'McpToolCall' ? typeof item.result === 'string' ? item.result : JSON.stringify(item.result ?? '') : item.type === 'FileChange' ? item.stderr || item.stdout || '' : '';
+      const diff = item.type === 'FileChange' ? Object.values(item.changes || {}).map((change: any) => change?.unified_diff || '').filter(Boolean).join('\n') : '';
+      return { id: eventId, kind: event.k, ...(command ? { command: clean(command) } : {}), ...(output ? { output: clean(output) } : {}), ...(diff ? { diff: clean(diff) } : {}), truncated: String(command || '').length > MAX_DETAIL || output.length > MAX_DETAIL || diff.length > MAX_DETAIL, sourceAt: event.at || null };
+    }
     const file = await bound(this.board, id);
     const index = await indexed(file.path);
     const uuid = eventId.split(':')[1];
