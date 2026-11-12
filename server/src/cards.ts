@@ -1586,17 +1586,18 @@ export class BoardService {
     }
   }
   private async runNotice(q: StoredQuestion) {
-    if (q.closedAt) return;
+    if (q.closedAt || q.notifyId) return;
     const controller = new AbortController(); this.notifyAborts.set(q.id, controller);
     try {
       q.notifyAttempts = (q.notifyAttempts || 0) + 1; q.notifyLastAttemptAt = this.clock().toISOString(); q.notifyError = 'pending';
       await this.store.save();
-      if (q.closedAt) return;
+      if (q.closedAt || q.notifyId) return;
       // the notice always names who asks: the question's label, else the card's name, else the session name
       const asker = this.card(this.questionCard(q.id) || '');
       const payload = { ...q, label: q.label || (asker ? name(asker) : '') || q.session, question: this.publicQuestion(q), boardUrl: `${this.config.auth.publicOrigin || ''}/#/card/${q.cardId || q.session}` };
       const receipt = JSON.parse(await runHook(this.config.hooks!.notifyQuestion!, [JSON.stringify(payload)], 15000, controller.signal));
       if (q.closedAt) return;
+      if (q.notifyId) { delete q.notifyError; await this.store.save(); return; }
       if (typeof receipt?.notifyId !== 'string' || !receipt.notifyId) throw new Error('missing notifyId');
       q.notifyId = receipt.notifyId; delete q.notifyError; await this.store.save();
     } catch { if (!q.closedAt) { q.notifyError = 'notify failed'; await this.store.save(); console.error('notifyQuestion hook failed'); } }
