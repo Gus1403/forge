@@ -1224,7 +1224,17 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     const done = op === 'interrupt' ? t.interrupted : op === 'model' ? t.modelSent(modelName(value ?? '')) : op === 'effort' ? t.effortSent(value ?? '') : t.modeSent(value ?? '');
     if ((claude || protocol) && supported('control')) {
       try {
-        const r = await api.control(card.id, { op, value, expectedSessionId: line?.sessionId ?? null, expectedScreenNonce: line?.screen?.nonce ?? null });
+        // a setting goes on the screen as it is now: the stream's last status can be a beat behind (a model change just
+        // closed the CLI's picker), so it is read again first; a screen that is no longer the input box takes nothing
+        let at = line;
+        if (op !== 'interrupt' && line && supported('status')) {
+          const fresh = await api.conversationStatus(card.id).catch(() => null);
+          if (fresh) {
+            if (fresh.screen?.kind !== 'composer' || fresh.sessionId !== line.sessionId) return toast(t.controlWhenIdle);
+            at = fresh;
+          }
+        }
+        const r = await api.control(card.id, { op, value, expectedSessionId: at?.sessionId ?? null, expectedScreenNonce: at?.screen?.nonce ?? null });
         toast(r.accepted ? done : t.controlRefused);
         return;
       } catch (err) {
