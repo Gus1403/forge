@@ -14,6 +14,9 @@ export async function runWorker(dir: string) {
   const config = JSON.parse(await readFile(join(dir, 'launch.json'), 'utf8')) as Launch;
   const statePath = join(dir, 'state.json'), journal = join(dir, 'events.jsonl'), socketPath = join(dir, 'control.sock');
   await mkdir(dir, { recursive: true, mode: 0o700 });
+  await chmod(dir, 0o700);
+  await chmod(join(dir, 'launch.json'), 0o600);
+  for (const file of [statePath, journal, `${journal}.1`]) await chmod(file, 0o600).catch(error => { if (error.code !== 'ENOENT') throw error; });
   let state: State;
   try { state = JSON.parse(await readFile(statePath, 'utf8')); }
   catch { state = { seq: 0, state: 'idle', model: config.model, lastSaid: '', partials: {}, partialKinds: {} }; }
@@ -119,7 +122,7 @@ export async function runWorker(dir: string) {
           const ids = (await readFile(`/proc/${agent.pid}/task/${agent.pid}/children`, 'utf8').catch(() => '')).trim().split(/\s+/).map(Number).filter(Boolean);
           for (const id of ids) if (/^(?:sh|bash|zsh|fish|dash|ksh)$/.test((await readFile(`/proc/${id}/comm`, 'utf8').catch(() => '')).trim())) background++;
         }
-        reply(socket, command.id, { ...state, background }); return;
+        reply(socket, command.id, { ...state, agentPid: agent?.pid, background }); return;
       }
       case 'subscribe': {
         const from = Number(command.from || 0);

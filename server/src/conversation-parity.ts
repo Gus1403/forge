@@ -716,6 +716,7 @@ export class ConversationParity {
     if (!Number.isInteger(page) || page < 0 || page > 10000) throw new Error('invalid page');
     const card = this.board.card(id);
     if (card?.conversation && card.agent === 'codex') return { tasks: [], finishedTotal: 0, nextPage: null, observedAt: new Date().toISOString() };
+    if (card?.conversation && card.agent === 'claude' && !this.board.conversationSource(id)) return { tasks: [], finishedTotal: 0, nextPage: null, observedAt: new Date().toISOString() };
     const file = await bound(this.board, id);
     const { all } = await inventory(file, this.config);
     const running = all.filter(task => task.status === 'running').sort((a, b) => b.recency - a.recency);
