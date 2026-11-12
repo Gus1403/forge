@@ -1,6 +1,7 @@
 import { createServer, createConnection, type Server as NetServer } from 'node:net';
-import { chmod, mkdir, unlink } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { chmod, mkdir, unlink, readFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { timingSafeEqual } from 'node:crypto';
 import type { BoardService } from './cards.js';
 import { normalizeSessionName, socketPath } from './config.js';
 import { send, tmux } from './tmux.js';
@@ -78,7 +79,7 @@ async function startNote(board: BoardService, request: { session?: string; pane?
     name = base;
     for (let suffix = 2; taken(name); suffix++) name = `${base}-${suffix}`;
   }
-  return { ok: true, card: await createSession(board, { name, agent: agentEntry[0], model, account: 'auto', fromNote: note.id }, undefined, starter) };
+  return { ok: true, card: await createSession(board, { name, agent: agentEntry[0], model, account: 'auto', fromNote: note.id, transport: args.transport }, undefined, starter) };
 }
 export async function handleAgentRequest(board: BoardService, request: { cmd?: string; args?: Record<string, unknown>; session?: string; pane?: string }): Promise<{ ok: boolean; data?: unknown; card?: import('./types.js').Card; state?: import('./types.js').State | 'open' | 'answered' | 'closed'; cardId?: string; deletedId?: string; questionId?: string; questions?: unknown[]; action?: string; hint?: string; url?: string; updated?: boolean; answer?: string | null; saved?: unknown; answeredAt?: string | null; }> {
   const args = request.args || {};
@@ -101,7 +102,7 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
     if (request.cmd === 'card-rename') return { ok: true, card: await board.patch(card.id, { name: args.name }) };
     if (request.cmd === 'card-archive') return { ok: true, card: await board.move(card.id, 'archived', null, expected) };
     if (request.cmd === 'card-reopen') return { ok: true, card: await board.reopenCard(card.id) };
-    if (request.cmd === 'card-harness') return { ok: true, card: await board.switchHarness(card.id, args.agent, args.model) };
+    if (request.cmd === 'card-harness') return { ok: true, card: await board.switchHarness(card.id, args.agent, args.model, args.transport) };
     if (request.cmd === 'card-delete') {
       if (args.yes !== true) throw new Error('card delete needs --yes');
       await board.deleteCard(card.id, false, expected);
@@ -252,7 +253,16 @@ export async function startAgentSocket(board: BoardService): Promise<NetServer> 
       const end = buffer.indexOf('\n');
       if (end < 0) return;
       const line = buffer.slice(0, end); buffer = ''; answering = true;
-      Promise.resolve().then(() => handleAgentRequest(board, JSON.parse(line))).then(result => socket.end(JSON.stringify(result) + '\n'), error => socket.end(JSON.stringify({ ok: false, error: String(error.message || error), ...(error instanceof ThreadReferenceError ? { code: error.code, candidates: error.candidates } : {}) }) + '\n'));
+      Promise.resolve().then(async () => {
+        const request = JSON.parse(line);
+        const card = typeof request.session === 'string' ? board.store.cards[request.session] : null;
+        if (card?.transport === 'protocol') {
+          const saved = JSON.parse(await readFile(join(dirname(board.store.path), 'protocol', request.session, 'launch.json'), 'utf8'));
+          const expected = Buffer.from(String(saved.token || '')), supplied = Buffer.from(String(request.token || ''));
+          if (!expected.length || expected.length !== supplied.length || !timingSafeEqual(expected, supplied)) throw new Error('invalid protocol identity');
+        }
+        return handleAgentRequest(board, request);
+      }).then(result => socket.end(JSON.stringify(result) + '\n'), error => socket.end(JSON.stringify({ ok: false, error: String(error.message || error), ...(error instanceof ThreadReferenceError ? { code: error.code, candidates: error.candidates } : {}) }) + '\n'));
     });
   });
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(path, () => { server.off('error', reject); resolve(); }); });

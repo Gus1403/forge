@@ -1,0 +1,162 @@
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { createInterface } from 'node:readline';
+
+export type AgentKind = 'claude' | 'codex';
+export type WireEvent = { type: string; [key: string]: unknown };
+export type Launch = { kind: AgentKind; cwd: string; home: string; homeEnv: string; model: string; effort?: string; nativeId?: string; nativePath?: string; command?: string; args?: string[]; agentSocket?: string; card: string; token: string };
+type Emit = (event: WireEvent) => void;
+const asObject = (value: unknown): Record<string, any> => value && typeof value === 'object' ? value as Record<string, any> : {};
+
+export class WireAgent {
+  private child: ChildProcessWithoutNullStreams | null = null;
+  private pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
+  private nextId = 0;
+  private turnId = '';
+  private messageId = '';
+  private lastTextEventId = '';
+  private finalized = new Set<string>();
+  private block = 0;
+  private blockTools = new Map<number, Record<string, unknown>>();
+  private text = '';
+  private busy = false;
+  private queue: { text: string; files?: string[] }[] = [];
+  private requests = new Map<string, Record<string, any>>();
+  nativeId: string;
+  nativePath?: string;
+  private resuming: boolean;
+  constructor(private launch: Launch, private emit: Emit) { this.resuming = !!launch.nativeId; this.nativeId = launch.nativeId || (launch.kind === 'claude' ? randomUUID() : ''); this.nativePath = launch.nativePath; }
+  get running() { return !!this.child && this.child.exitCode === null; }
+  get pid() { return this.child?.pid; }
+  get working() { return this.busy; }
+  private write(value: unknown) { if (!this.child?.stdin.writable) throw new Error('agent gone'); this.child.stdin.write(JSON.stringify(value) + '\n'); }
+  private call(method: string, params: unknown): Promise<any> {
+    const id = ++this.nextId;
+    return new Promise((resolve, reject) => { this.pending.set(id, { resolve, reject }); this.write({ id, method, params }); });
+  }
+  async start() {
+    const { kind, cwd, home, homeEnv, model, effort, command, args, agentSocket, card, token } = this.launch;
+    const executable = command || kind;
+    const argv = args || (kind === 'claude'
+      ? ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'bypassPermissions', '--permission-prompt-tool', 'stdio', '--permission-prompts', 'host', '--model', model, ...(effort ? ['--effort', effort] : []), ...(this.resuming ? ['--resume', this.nativeId] : ['--session-id', this.nativeId])]
+      : ['-c', 'check_for_update_on_startup=false', 'app-server', '--listen', 'stdio://']);
+    const env = { ...process.env, [homeEnv]: home, FORJA_AGENT_SOCKET: agentSocket || '', FORJA_SESSION: card, FORJA_SESSION_TOKEN: token, FORJA_NATIVE_ID: this.nativeId, FORJA_RESUME: this.resuming ? '1' : '0' };
+    delete env.ANTHROPIC_API_KEY; delete env.OPENAI_API_KEY;
+    const child = spawn(executable, argv, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    this.child = child;
+    child.stderr.resume(); // The worker never logs credentials or terminal content.
+    createInterface({ input: child.stdout }).on('line', line => { try { this.onLine(JSON.parse(line)); } catch { /* unknown protocol frame */ } });
+    child.on('error', () => this.emit({ type: 'agent-exit', code: -1 }));
+    child.on('exit', code => {
+      const uncertain = this.busy || !!this.turnId;
+      for (const promise of this.pending.values()) promise.reject(new Error('agent exited'));
+      this.pending.clear(); this.busy = false;
+      this.emit({ type: 'agent-exit', code: code ?? -1, uncertain });
+    });
+    if (kind === 'codex') {
+      await this.call('initialize', { clientInfo: { name: 'forge', title: 'Forge', version: '0.1.0' }, capabilities: { experimentalApi: true } });
+      this.write({ method: 'initialized' });
+      const params = { cwd, approvalPolicy: 'never', sandbox: 'danger-full-access', ephemeral: false };
+      const result = await this.call(this.resuming ? 'thread/resume' : 'thread/start', this.resuming ? { threadId: this.nativeId, path: this.nativePath, ...params } : params);
+      this.nativeId = result.thread?.id || this.nativeId;
+      this.nativePath = result.thread?.path || this.nativePath;
+    }
+    this.emit({ type: 'ready', nativeId: this.nativeId, nativePath: this.nativePath, model });
+  }
+  async send(text: string, files: string[] = []) {
+    if (!this.running) throw new Error('agent gone');
+    if (this.busy) { this.queue.push({ text, files }); this.emit({ type: 'queued', text }); return { queued: true }; }
+    this.busy = true; this.text = ''; this.messageId = ''; this.lastTextEventId = ''; this.finalized.clear(); this.block = 0; this.blockTools.clear();
+    this.emit({ type: 'status', state: 'busy' });
+    if (this.launch.kind === 'claude') {
+      const content: any[] = [{ type: 'text', text }];
+      for (const path of files) content.push({ type: 'text', text: path });
+      this.write({ type: 'user', uuid: randomUUID(), session_id: this.nativeId, parent_tool_use_id: null, message: { role: 'user', content } });
+    } else {
+      const input: any[] = [{ type: 'text', text, text_elements: [] }, ...files.map(path => ({ type: 'localImage', path }))];
+      const result = await this.call('turn/start', { threadId: this.nativeId, input, model: this.launch.model, ...(this.launch.effort ? { reasoning: { effort: this.launch.effort } } : {}) });
+      this.turnId = result.turn?.id || this.turnId;
+    }
+    this.emit({ type: 'user', text });
+    return { queued: false };
+  }
+  private final(eventId: string, md: string) { if (!this.finalized.has(eventId)) { this.finalized.add(eventId); this.emit({ type: 'final', eventId, k: 'text', md }); } }
+  private finished(status = 'completed') {
+    if (this.lastTextEventId && this.text) this.final(this.lastTextEventId, this.text);
+    this.emit({ type: 'turn-end', status });
+    this.busy = false; this.turnId = ''; this.text = '';
+    this.emit({ type: 'status', state: 'idle' });
+    const next = this.queue.shift(); if (next) void this.send(next.text, next.files).catch(() => {});
+  }
+  private onLine(frame: Record<string, any>) {
+    if (this.launch.kind === 'claude') { this.claude(frame); return; }
+    if (frame.id !== undefined && !frame.method) {
+      const promise = this.pending.get(frame.id); if (!promise) return;
+      this.pending.delete(frame.id); frame.error ? promise.reject(new Error('protocol error')) : promise.resolve(frame.result);
+      return;
+    }
+    const p = asObject(frame.params), item = asObject(p.item);
+    if (frame.id !== undefined && frame.method) {
+      const requestId = String(frame.id);
+      this.requests.set(requestId, frame);
+      this.emit({ type: frame.method.includes('requestUserInput') ? 'question' : 'permission', requestId, method: frame.method, params: p });
+      return;
+    }
+    if (frame.method === 'turn/started') { this.turnId = p.turn?.id || this.turnId; this.emit({ type: 'status', state: 'busy' }); }
+    if (frame.method === 'item/agentMessage/delta' || frame.method === 'item/reasoning/textDelta') {
+      const k = frame.method.includes('reasoning') ? 'thinking' : 'text';
+      const eventId = String(p.itemId || p.item?.id || `${this.turnId}:${k}`);
+      const append = String(p.delta || '');
+      if (k === 'text') { this.messageId = eventId; this.lastTextEventId = eventId; this.text += append; }
+      this.emit({ type: 'delta', eventId, k, append });
+    }
+    if (frame.method === 'item/started' && item.id) this.emit({ type: 'item', phase: 'start', item });
+    if (frame.method === 'item/completed' && item.id) {
+      if ((item.type === 'agentMessage' || item.type === 'AgentMessage') && typeof item.text === 'string') this.final(item.id, item.text);
+      else this.emit({ type: 'item', phase: 'end', item });
+    }
+    if (frame.method === 'turn/completed') this.finished(p.turn?.status || 'completed');
+    if (frame.method === 'account/rateLimits/updated') this.emit({ type: 'limit', value: p });
+    if (frame.method === 'turn/completed' && /(?:usage|rate)[ _-]?limit/i.test(JSON.stringify(p.turn?.error || ''))) this.emit({ type: 'limit', value: { agent: 'codex' } });
+  }
+  private claude(frame: Record<string, any>) {
+    if (frame.type === 'control_request') {
+      this.requests.set(String(frame.request_id), frame);
+      this.emit({ type: frame.request?.subtype === 'can_use_tool' ? frame.request?.tool_name === 'AskUserQuestion' ? 'question' : 'permission' : 'control', requestId: frame.request_id, method: frame.request?.subtype, params: frame.request }); return;
+    }
+    if (frame.type === 'stream_event') {
+      const event = asObject(frame.event);
+      if (event.type === 'message_start') { this.messageId = String(event.message?.id || randomUUID()); this.block = 0; }
+      if (event.type === 'content_block_start') {
+        this.block = Number(event.index || 0);
+        if (event.content_block?.type === 'tool_use') { this.blockTools.set(this.block, event.content_block); this.emit({ type: 'item', phase: 'start', item: event.content_block }); }
+      }
+      if (event.type === 'content_block_delta') {
+        const delta = asObject(event.delta); const k = delta.type === 'thinking_delta' ? 'thinking' : delta.type === 'text_delta' ? 'text' : null;
+        if (k) { const append = String(delta.text ?? delta.thinking ?? ''); const eventId = `${this.messageId}:${this.block}`; if (k === 'text') { this.text += append; this.lastTextEventId = eventId; } this.emit({ type: 'delta', eventId, k, append }); }
+      }
+      if (event.type === 'content_block_stop' && this.blockTools.has(Number(event.index))) { this.emit({ type: 'item', phase: 'end', item: this.blockTools.get(Number(event.index)) }); this.blockTools.delete(Number(event.index)); }
+    }
+    if (frame.type === 'assistant') for (const [index, block] of (frame.message?.content || []).entries()) if (block.type === 'text') this.final(`${frame.message?.id || this.messageId}:${index}`, String(block.text || ''));
+    if (frame.type === 'result') { if (frame.is_error && /(?:usage|rate)[ _-]?limit|you.ve hit your limit/i.test(String(frame.result || frame.error || ''))) this.emit({ type: 'limit', value: { agent: 'claude' } }); this.finished(frame.is_error ? 'failed' : 'completed'); }
+  }
+  async decide(requestId: string, value: 'approve' | 'deny' | 'answer', answers?: unknown) {
+    const pending = this.requests.get(requestId);
+    if (!pending) throw new Error('request not found');
+    this.requests.delete(requestId);
+    if (this.launch.kind === 'claude') {
+      const input = pending.request?.input || {};
+      const answerMap = typeof answers === 'string' ? { [input.questions?.[0]?.question || 'answer']: answers } : answers;
+      const response = value === 'approve' ? { behavior: 'allow', updatedInput: input } : value === 'deny' ? { behavior: 'deny', message: 'Denied by owner' } : { behavior: 'allow', updatedInput: { ...input, answers: answerMap } };
+      this.write({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response } });
+    } else this.write({ id: Number(requestId), result: value === 'approve' ? { decision: 'accept' } : value === 'deny' ? { decision: 'decline' } : { answers: typeof answers === 'string' ? { [pending.params?.questions?.[0]?.id || 'answer']: answers } : answers } });
+    this.emit({ type: 'resolved', requestId, decision: value, requestType: this.launch.kind === 'claude' ? pending.request?.tool_name === 'AskUserQuestion' ? 'question' : 'permission' : String(pending.method || '').includes('requestUserInput') ? 'question' : 'permission' });
+  }
+  async interrupt() {
+    if (this.launch.kind === 'claude') this.write({ type: 'control_request', request_id: randomUUID(), request: { subtype: 'interrupt', cancel_queued: true } });
+    else if (this.turnId) await this.call('turn/interrupt', { threadId: this.nativeId, turnId: this.turnId });
+  }
+  setModel(model: string) { this.launch.model = model; }
+  setEffort(effort: string) { this.launch.effort = effort; }
+  stop() { this.child?.kill('SIGTERM'); }
+}

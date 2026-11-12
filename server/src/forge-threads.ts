@@ -49,7 +49,7 @@ export function threadList(board: BoardService, folder?: unknown, state?: unknow
   return threads(board).filter(card => (folder === undefined || fold(board.state.boards.find(item => item.id === card.board)?.name) === fold(folder) || fold(card.board) === fold(folder)) && (state === undefined || threadState(board, card) === state)).map(card => ({ id: card.id, name: label(card), folder: board.state.boards.find(item => item.id === card.board)?.name || card.board, state: threadState(board, card), agent: card.agent, model: card.model, lastActivity: [card.activityAt, card.updatedAt].filter(Boolean).sort().at(-1) || null, work: (card.work || card.line || card.summary || '').replace(/\s+/g, ' ').slice(0, 160) }));
 }
 export function threadShow(board: BoardService, card: Card) {
-  return { id: card.id, name: label(card), state: threadState(board, card), folder: board.state.boards.find(item => item.id === card.board)?.name || card.board, agent: card.agent, model: card.model, work: card.work, questions: card.questions.filter(q => !q.old), lastSaid: card.lastSaid, links: card.links, delivery: card.delivery, segments: card.segments || [], automation: Object.values(board.store.automations).find(item => item.session === card.session)?.id || null, asleep: card.asleep, canWake: card.canWake, pinned: card.pinned };
+  return { id: card.id, name: label(card), state: threadState(board, card), folder: board.state.boards.find(item => item.id === card.board)?.name || card.board, agent: card.agent, model: card.model, transport: card.transport || 'terminal', work: card.work, questions: card.questions.filter(q => !q.old), lastSaid: card.lastSaid, links: card.links, delivery: card.delivery, segments: card.segments || [], automation: Object.values(board.store.automations).find(item => item.session === card.session)?.id || null, asleep: card.asleep, canWake: card.canWake, pinned: card.pinned };
 }
 export async function forgeThreadRequest(board: BoardService, action: string, args: Record<string, unknown>, own?: string, sender?: Card) {
   if (action === 'list') return { ok: true, data: threadList(board, args.folder, args.state) };
@@ -64,7 +64,7 @@ export async function forgeThreadRequest(board: BoardService, action: string, ar
     const model = typeof args.model === 'string' ? args.model : board.config.agents[agent]?.models[0];
     const expectedFolder = board.config.boards.find(item => item.match?.some(pattern => new RegExp(pattern).test(id))) || board.config.boards.find(item => item.default) || board.config.boards[0];
     if (args.folder !== undefined && ![fold(expectedFolder.id), fold(expectedFolder.name)].includes(fold(args.folder))) throw new Error('folder cannot be selected for this session name');
-    let card = await createSession(board, { name: id, task: message, agent, model, account: 'auto' }, undefined, sender?.id);
+    let card = await createSession(board, { name: id, task: message, agent, model, account: 'auto', transport: args.transport }, undefined, sender?.id);
     if (typeof args.name === 'string' && args.name.trim()) card = await board.patch(card.id, { name: args.name });
     return { ok: true, data: threadShow(board, card) };
   }
@@ -104,8 +104,8 @@ export async function forgeThreadRequest(board: BoardService, action: string, ar
   if (action === 'archive') return { ok: true, data: threadShow(board, await board.move(card.id, 'archived', null, expected)) };
   if (action === 'reopen') return { ok: true, data: threadShow(board, await board.reopenCard(card.id)) };
   if (action === 'delete') { if (args.yes !== true) throw new Error('delete needs --yes'); await board.deleteCard(card.id, false, expected); return { ok: true, data: { deletedId: card.id } }; }
-  if (action === 'switch') return { ok: true, data: threadShow(board, await board.switchHarness(card.id, args.agent, args.model)) };
-  if (action === 'wake') { if (!board.pane(card.id) || card.agentState === 'gone') await board.wakeReady(card.id, 'forge thread wake'); return { ok: true, data: threadShow(board, board.card(card.id)!) }; }
+  if (action === 'switch') return { ok: true, data: threadShow(board, await board.switchHarness(card.id, args.agent, args.model, args.transport)) };
+  if (action === 'wake') { if (card.agentState === 'gone' || card.transport !== 'protocol' && !board.pane(card.id)) await board.wakeReady(card.id, 'forge thread wake'); return { ok: true, data: threadShow(board, board.card(card.id)!) }; }
   if (action === 'note') return { ok: true, data: threadShow(board, await board.patch(card.id, { ...(args.work !== undefined ? { work: args.work } : {}), ...(args.touches !== undefined ? { touches: String(args.touches).split(',').map(x => x.trim()).filter(Boolean) } : {}) })) };
   if (action === 'done') return { ok: true, data: threadShow(board, await board.deliver(card.id, args.reason, args.result)) };
   throw new Error('unknown thread action');
