@@ -405,7 +405,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
               composed = `${paths.join('\n')}${paths.length && input.text ? '\n' : ''}${input.text}`;
             }
             // a conversation client asks for a guard: nothing is typed while the pane shows a dialog (Enter would pick)
-            const guard = sendGuard(board.config, pane.id, input, composed, board.conversationSource(id));
+            const guard = board.card(id)?.agent === 'claude' ? sendGuard(board.config, pane.id, input, composed, board.conversationSource(id)) : null;
             if (guard) await guardedSend(board.config, pane.id, composed, guard);
             else if (board.card(id)?.agent === 'claude') await automaticSend(board.config, pane.id, composed, board.conversationSource(id));
             else await send(board.config, pane.id, composed);

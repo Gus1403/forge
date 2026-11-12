@@ -108,6 +108,11 @@ export async function detectAgents(config: Config, paneRoots: { pid: number; com
       if (entry && byPid.get(root.pid)) detected = { proc: byPid.get(root.pid)!, kind: entry[0] };
     }
     if (!detected) continue;
+    // A launcher (npm's node shim, a shell) matches by its arguments, but the native CLI under it is the process that
+    // holds the transcript and the turn: identify the agent by that one.
+    const expected = config.agents[detected.kind].process;
+    const native = basename(detected.proc.comm) === expected ? null : (children.get(detected.proc.pid) || []).find(item => basename(item.comm) === expected);
+    if (native) detected = { proc: native, kind: detected.kind };
     const { proc, kind } = detected;
     const home = await agentHome(proc.pid, config.agents[kind].homeEnv, config.agents[kind].defaultHome);
     const state = kind === 'claude' && home ? await claudeRegistry(home, proc.pid, root) : null;

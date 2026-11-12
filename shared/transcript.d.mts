@@ -12,6 +12,13 @@ export class ClaudeNormalizer {
 export function normalizeClaude(records: unknown[]): { events: ConversationEvent[]; model?: string; effort?: string };
 export function claudeTaskNotice(row: unknown): { id: string | null; tool: string | null; status: string | null; summary: string | null; result: string | null } | null;
 export function normalizeCodex(records: unknown[]): { events: ConversationEvent[]; model?: string; effort?: string };
+export class CodexNormalizer {
+  constructor(window?: number);
+  readonly events: ConversationEvent[];
+  readonly oldest: number;
+  offsetOf(event: ConversationEvent): { src?: number; upd?: number } | undefined;
+  push(records: unknown[], offsets?: number[]): { changed: ConversationEvent[]; evicted: string[] };
+}
 export function lastTurns(events: ConversationEvent[], turns: number): ConversationEvent[];
 export function redact(text: string): string;
 export function clip(text: string, chars?: number, lines?: number): string;

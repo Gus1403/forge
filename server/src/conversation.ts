@@ -5,9 +5,10 @@ import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import type { BoardService } from './cards.js';
 import { conversationFiles } from './links.js';
+import { codexRollout } from './rollouts.js';
 import { paneText } from './tmux.js';
 import { liveStatusIndex } from './work-active.js';
-import { ClaudeNormalizer, normalizeClaude, lastTurns, redact, clip, type ConversationEvent } from '../../shared/transcript.mjs';
+import { ClaudeNormalizer, CodexNormalizer, normalizeClaude, normalizeCodex, lastTurns, redact, clip, type ConversationEvent } from '../../shared/transcript.mjs';
 
 const CHUNK = 64 * 1024;
 const MAX_LINE = 20 * 1024 * 1024;
@@ -18,7 +19,7 @@ const SEED_BYTES = 8 * 1024 * 1024;
 // One tick reads at most this much new data; the rest is read by the next tick.
 const TICK_BYTES = 8 * 1024 * 1024;
 type Cursor = { session: string; file: number; offset: number; dev: number; ino: number };
-type Source = { id: string; home: string; pid?: number; session?: string };
+type Source = { id: string; home: string; pid?: number; session?: string; agent: string };
 type PublicEvent = ConversationEvent;
 export type ConversationListener = (event: 'conversation' | 'conversation-reset', value: unknown) => void;
 const safe = (events: ConversationEvent[]): PublicEvent[] => events.map(event => {
@@ -29,7 +30,8 @@ const safe = (events: ConversationEvent[]): PublicEvent[] => events.map(event =>
 });
 function parse(line: Buffer): unknown | null { try { return JSON.parse(line.toString('utf8')); } catch { return null; } }
 // A human turn starts at a person's message: a user row, or a message typed while the session was busy (queued).
-function isHuman(row: any) {
+function isHuman(row: any, agent = 'claude') {
+  if (agent === 'codex') return row?.type === 'event_msg' && row.payload?.type === 'item_completed' && row.payload?.item?.type === 'UserMessage' && normalizeCodex([row]).events.some(event => event.k === 'user');
   if (row?.type === 'attachment') return row.attachment?.type === 'queued_command' && row.attachment.commandMode === 'prompt' && normalizeClaude([row]).events.some(event => event.k === 'user');
   if (row?.type !== 'user' || row.isMeta || row.isCompactSummary || Array.isArray(row.message?.content) && row.message.content.some((part: any) => part?.type === 'tool_result')) return false;
   return normalizeClaude([row]).events.some(event => event.k === 'user');
@@ -41,7 +43,7 @@ function decode(value: string): Cursor {
   if (!data || typeof data.session !== 'string' || !Number.isInteger(data.file) || !Number.isSafeInteger(data.offset) || data.offset < 0 || !Number.isInteger(data.dev) || !Number.isInteger(data.ino)) throw new Error('invalid cursor');
   return data;
 }
-async function readBack(path: string, before: number, turns: number, maxBytes = Infinity) {
+async function readBack(path: string, before: number, turns: number, maxBytes = Infinity, agent = 'claude') {
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   const rows: { row: unknown; start: number }[] = [];
   let position = before, pieces: Buffer[] = [], pieceBytes = 0, human = 0, oldest = before, unparsed = 0, skipped = 0, stopped = false, oversized = false;
@@ -66,7 +68,7 @@ async function readBack(path: string, before: number, turns: number, maxBytes = 
         pieces = []; pieceBytes = 0;
         const row = parse(line);
         if (!row) { unparsed++; continue; }
-        if (isHuman(row)) { if (human === turns) { stopped = true; break; } human++; }
+        if (isHuman(row, agent)) { if (human === turns) { stopped = true; break; } human++; }
         const offset = start + i + 1;
         oldest = offset;
         rows.push({ row, start: offset });
@@ -80,7 +82,7 @@ async function readBack(path: string, before: number, turns: number, maxBytes = 
     }
     if (!stopped && position === 0 && pieceBytes && !oversized) {
       const row = parse(Buffer.concat(pieces, pieceBytes));
-      if (row && !(isHuman(row) && human >= turns)) { rows.push({ row, start: 0 }); oldest = 0; }
+      if (row && !(isHuman(row, agent) && human >= turns)) { rows.push({ row, start: 0 }); oldest = 0; }
       else if (row) stopped = true;
       else unparsed++;
     }
@@ -153,7 +155,7 @@ class Tail {
   private ino = -1;
   private path = '';
   private session = '';
-  private normalizer = new ClaudeNormalizer(WINDOW);
+  private normalizer: ClaudeNormalizer | CodexNormalizer;
   // Oldest byte offset whose events are all still in the window.
   private from = 0;
   private previous = new Map<string, string>();
@@ -170,7 +172,7 @@ class Tail {
   skipped = 0;
   rowsNormalized = 0;
   // The first watcher's page cursor: the first seed reaches back to it (within SEED_BYTES), not only two turns.
-  constructor(private service: ConversationService, readonly source: Source, readonly shadow = false, private seedAfter: Cursor | null = null) {}
+  constructor(private service: ConversationService, readonly source: Source, readonly shadow = false, private seedAfter: Cursor | null = null) { this.normalizer = source.agent === 'codex' ? new CodexNormalizer(WINDOW) : new ClaudeNormalizer(WINDOW); }
   get live() { return this.lastLive; }
   async start() {
     await this.tick(true);
@@ -215,10 +217,10 @@ class Tail {
     trim(this.transcript, WINDOW); trim(this.emitted, WINDOW);
   }
   private async seed(path: string, size: number, reach: number | null) {
-    let back = await readBack(path, size, this.shadow ? 200 : 2, SEED_BYTES);
-    if (reach !== null && reach < back.before && size - reach < SEED_BYTES) back = await readBack(path, size, Infinity, size - reach + 1);
+    let back = await readBack(path, size, this.shadow ? 200 : 2, SEED_BYTES, this.source.agent);
+    if (reach !== null && reach < back.before && size - reach < SEED_BYTES) back = await readBack(path, size, Infinity, size - reach + 1, this.source.agent);
     const partial = await trailingPartial(path, size);
-    const normalizer = new ClaudeNormalizer(WINDOW);
+    const normalizer = this.source.agent === 'codex' ? new CodexNormalizer(WINDOW) : new ClaudeNormalizer(WINDOW);
     normalizer.push(back.records, back.offsets);
     this.rowsNormalized += back.records.length;
     this.normalizer = normalizer;
@@ -232,7 +234,7 @@ class Tail {
   private async step(initial: boolean) {
     if (this.closed) return;
     const bound = this.service.board.conversationSource(this.source.id);
-    const files = await conversationFiles(this.service.board.config, bound?.home || this.source.home, bound ? bound.pid : this.source.pid, bound?.id || this.source.session);
+    const files = await this.service.files({ ...this.source, home: bound?.home || this.source.home, pid: bound?.pid, session: bound?.id || this.source.session });
     const file = files.at(-1);
     if (!file || this.closed) return;
     const details = await stat(file.path);
@@ -312,24 +314,25 @@ export class ConversationService {
   private shadowTimer?: NodeJS.Timeout;
   private shadowSync?: NodeJS.Timeout;
   private unsubscribe: () => void;
-  constructor(readonly board: BoardService) {
+  constructor(readonly board: BoardService, enableShadow = true) {
     this.unsubscribe = board.subscribe(state => {
       for (const [id, entry] of this.tails) if (!state.cards.some(card => card.id === id && card.conversation)) { entry.tail.close(); this.tails.delete(id); }
     });
-    if (board.config.conversation?.shadow) {
+    if (enableShadow && board.config.conversation?.shadow) {
       this.shadowSync = setInterval(() => void this.syncShadow(), 5000); this.shadowSync.unref();
       this.shadowTimer = setInterval(() => void this.writeShadow(), 60000); this.shadowTimer.unref();
       void this.syncShadow();
     }
   }
-  async page(id: string, before?: string | null, limit = 60) {
+  files(source: Source) { return source.agent === 'codex' ? codexRollout(source.home, source.pid, source.session).then(file => file ? [file] : []) : conversationFiles(this.board.config, source.home, source.pid, source.session); }
+  async page(id: string, before?: string | null, limit = 60, internal = false) {
     const card = this.board.card(id);
     if (!card) throw new Error('card not found');
-    if (!card.conversation || card.agent !== 'claude') throw new Error('conversation unavailable');
+    if ((!internal && !card.conversation) || !['claude', 'codex'].includes(card.agent || '')) throw new Error('conversation unavailable');
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('invalid limit');
     const source = this.board.conversationSource(id);
     if (!source) return { events: [], before: null, after: null, live: null };
-    const files = await conversationFiles(this.board.config, source.home, source.pid, source.id);
+    const files = await this.files({ id, home: source.home, pid: source.pid, session: source.id, agent: card.agent! });
     if (!files.length) return { events: [], before: null, after: null, live: null };
     const session = files[0].id;
     const cursor = before ? decode(before) : null;
@@ -341,13 +344,14 @@ export class ConversationService {
     let after: string | null = null;
     if (!cursor) { const partial = await trailingPartial(files[index].path, offset); if (!partial.oversized) after = encode({ session, file: index, offset: offset - partial.bytes.length, dev: newest.dev, ino: newest.ino }); }
     const records: unknown[] = [];
+    const recordOffsets: number[] = [];
     let remaining = limit, next: string | null = null;
     while (index >= 0 && remaining > 0) {
       const details = await stat(files[index].path);
       if (cursor && index === cursor.file && (cursor.dev !== details.dev || cursor.ino !== details.ino || offset > details.size)) throw new Error('stale cursor');
-      const chunk = await readBack(files[index].path, offset, remaining);
-      for (let i = chunk.records.length - 1; i >= 0; i--) records.unshift(chunk.records[i]);
-      remaining -= chunk.records.filter(isHuman).length;
+      const chunk = await readBack(files[index].path, offset, remaining, Infinity, card.agent!);
+      for (let i = chunk.records.length - 1; i >= 0; i--) { records.unshift(chunk.records[i]); recordOffsets.unshift(chunk.offsets[i]); }
+      remaining -= chunk.records.filter(row => isHuman(row, card.agent!)).length;
       if (!chunk.exhausted) { next = encode({ session, file: index, offset: chunk.before, dev: details.dev, ino: details.ino }); break; }
       index--;
       if (index >= 0) {
@@ -358,7 +362,7 @@ export class ConversationService {
     }
     const pane = this.board.pane(id);
     const live = pane ? liveText(await paneText(this.board.config, pane.id).catch(() => '')) : null;
-    return { events: safe(normalizeClaude(records).events), before: next, after, live };
+    return { events: safe((card.agent === 'codex' ? normalizeCodex(records.map((row: any, i) => ({ ...row, __forjaOffset: recordOffsets[i] }))) : normalizeClaude(records)).events), before: next, after, live };
   }
   /**
    * Subscribes `listener` to a card's conversation. Before it returns, the listener receives (synchronously, in this
@@ -367,13 +371,13 @@ export class ConversationService {
   async watch(id: string, listener: ConversationListener, after?: string | null) {
     const card = this.board.card(id);
     if (!card) throw new Error('card not found');
-    if (!card.conversation || card.agent !== 'claude') throw new Error('conversation unavailable');
+    if (!card.conversation || !['claude', 'codex'].includes(card.agent || '')) throw new Error('conversation unavailable');
     const cursor = after ? decode(after) : null;
     let entry = this.tails.get(id);
     if (!entry) {
       const source = this.board.conversationSource(id);
       if (!source) throw new Error('conversation unavailable');
-      const tail = new Tail(this, { id, home: source.home, pid: source.pid, session: source.id }, false, cursor);
+      const tail = new Tail(this, { id, home: source.home, pid: source.pid, session: source.id, agent: card.agent! }, false, cursor);
       const created: Entry = { tail, listeners: new Set(), ready: tail.start(), waiting: 0 };
       created.ready.catch(() => { if (this.tails.get(id) === created) this.tails.delete(id); tail.close(); });
       entry = created; this.tails.set(id, entry);
@@ -406,7 +410,7 @@ export class ConversationService {
     const ids = new Set(live.map(item => item.id));
     for (const [id, tail] of this.shadowTails) if (!ids.has(id)) { tail.close(); this.shadowTails.delete(id); }
     for (const source of live) if (!this.shadowTails.has(source.id)) {
-      const tail = new Tail(this, source, true); this.shadowTails.set(source.id, tail);
+      const tail = new Tail(this, { ...source, agent: 'claude' }, true); this.shadowTails.set(source.id, tail);
       try { await tail.start(); } catch { tail.close(); this.shadowTails.delete(source.id); }
     }
   }
@@ -424,4 +428,38 @@ export class ConversationService {
     try { await mkdir(dirname(path), { recursive: true, mode: 0o700 }); await appendFile(path, JSON.stringify({ at: new Date().toISOString(), sessions: rows }) + '\n', { mode: 0o600 }); } catch { console.error('conversation shadow log failed'); }
   }
   close() { this.unsubscribe(); for (const entry of this.tails.values()) entry.tail.close(); for (const tail of this.shadowTails.values()) tail.close(); this.tails.clear(); this.shadowTails.clear(); if (this.shadowSync) clearInterval(this.shadowSync); if (this.shadowTimer) clearInterval(this.shadowTimer); }
+}
+
+/** On-demand handoff text for either native transcript. Whole newest human turns fit within `byteBudget`. */
+export async function conversationText(board: BoardService, id: string, byteBudget: number): Promise<string> {
+  if (!Number.isSafeInteger(byteBudget) || byteBudget < 1) throw new Error('invalid byte budget');
+  const service = new ConversationService(board, false);
+  try {
+    const turns: string[] = [];
+    let before: string | null = null;
+    let bytes = 0;
+    for (;;) {
+      const page = await service.page(id, before, 40, true);
+      const grouped: ConversationEvent[][] = [];
+      for (const event of page.events) {
+        if (event.k === 'user' || !grouped.length) grouped.push([]);
+        grouped.at(-1)!.push(event);
+      }
+      for (const group of grouped.reverse()) {
+        const lines = group.flatMap(event => {
+          if (event.k === 'user') return [`user: ${event.text || ''}`];
+          if (event.k === 'text') return [`assistant: ${event.md || ''}`];
+          if (event.k === 'tool' || event.k === 'edit' || event.k === 'agent') return [`tool: ${event.label || event.file || event.description || event.name || event.tool || event.k}`];
+          return [];
+        });
+        const turn = lines.join('\n');
+        const size = Buffer.byteLength(turn + '\n\n');
+        if (bytes + size > byteBudget) return turns.reverse().join('\n\n');
+        if (turn) { turns.push(turn); bytes += size; }
+      }
+      if (!page.before || page.before === before) break;
+      before = page.before;
+    }
+    return turns.reverse().join('\n\n');
+  } finally { service.close(); }
 }

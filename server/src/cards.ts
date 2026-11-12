@@ -12,9 +12,10 @@ import type { AskFormat } from './ask-format.js';
 import type { ExternalAsk, CustomerStatus, InboxItem, HistoryEntry } from './types.js';
 import { Store } from './store.js';
 import { runHook } from './hooks.js';
-import { addLink, lastSentence, linkTitle as defaultLinkTitle, ownerSaid, ownerTyped, transcriptActivity, transcriptById, transcriptFacts, validManualLink } from './links.js';
+import { addLink, lastSentence, linkTitle as defaultLinkTitle, ownerSaid, ownerTyped, transcriptActivity, transcriptById, transcriptFacts, codexTranscriptFacts, validManualLink } from './links.js';
 import { column, place, type Facts } from './turns.js';
 import { createSession, waitForSessionReady } from './sessions.js';
+import { codexRollout } from './rollouts.js';
 import { normalizeSessionName } from './config.js';
 import { appendFile, mkdir, open, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -183,8 +184,8 @@ export class BoardService {
     note.brief = noteBrief(note);
     return note;
   }
-  /** Every Claude session card has the conversation view while the general switch is on (docs/ref-api.md, iteration 9). */
-  hasConversation(card: Pick<Card, 'kind' | 'agent'>) { return !!this.config.conversation?.enabled && card.kind === 'session' && card.agent === 'claude'; }
+  /** Every supported session card has one native conversation source. */
+  hasConversation(card: Pick<Card, 'kind' | 'agent'>) { return !!this.config.conversation?.enabled && card.kind === 'session' && (card.agent === 'claude' || card.agent === 'codex'); }
   conversationSource(id: string) {
     const agent = this.conversationAgents.get(id);
     const saved = this.store.cards[id];
@@ -648,7 +649,9 @@ export class BoardService {
       const { lastSeenAt: _lastSeenAt, resumeId: _resumeId, resumeHome: _resumeHome, resumeCwd: _resumeCwd, sleptAt: _sleptAt, ...publicSaved } = saved || {};
       const board = boardFor(this.config, pane.session, this.customerMembers);
       const card: Card = { ...baseCard(pane.session, 'session', board, pane.session), ...publicSaved, id: pane.session, kind: 'session', board: board.id, session: pane.session, sessionId: pane.sessionId, sessionCreated: pane.sessionCreated, agent: agent?.kind || saved?.agent || null, model: agent?.model || saved?.model || null, account: agent?.account || saved?.account || null, size: { cols: pane.cols, rows: pane.rows } };
-      if (agent?.kind === 'claude' && agent.home) conversationAgents.set(card.id, { home: agent.home, pid: agent.pid });
+      const currentCodex = agent?.kind === 'codex' && agent.home ? await codexRollout(agent.home, agent.pid, saved?.resumeId) : null;
+      if (agent?.kind === 'claude' && agent.home || currentCodex && agent?.home) conversationAgents.set(card.id, { home: agent.home!, pid: agent.pid });
+      if (currentCodex && agent?.home) this.resume.set(card.id, { id: currentCodex.id, home: agent.home, cwd: pane.path });
       if (agent) liveAgents.set(card.id, agent);
       paneByCard.set(card.id, pane);
       const paneActivity = pane.activity > 0 ? new Date(pane.activity * 1000).toISOString() : null;
@@ -667,7 +670,7 @@ export class BoardService {
       const justStopped = !workActive && saved?.turn === 'working';
       if (agent?.home && (justStopped || card.awaitingReply && !workActive || this.clock().getTime() - (this.linkAt.get(card.id) || -Infinity) >= 120000)) {
         this.linkAt.set(card.id, this.clock().getTime());
-        const facts = await transcriptFacts(this.config, agent.home, agent.pid);
+        const facts = agent.kind === 'codex' ? await codexTranscriptFacts(agent.home, agent.pid) : await transcriptFacts(this.config, agent.home, agent.pid);
         for (const link of facts.links) {
           const migrated = walkLinks(link.url, this.config).find(item => !!this.store.walkPages[walkPageId(item.id)]);
           const url = migrated ? `/pages/${walkPageId(migrated.id)}` : link.url;
@@ -692,7 +695,7 @@ export class BoardService {
       // The program exited but its tmux pane stays (a shell prompt): it is closed, with its last sentence.
       const agentGone = !agent && !!card.agent;
       const goneSince = agentGone ? saved?.goneSince || this.clock().toISOString() : undefined;
-      if (agentGone && !saved?.goneSince && saved?.resumeId && saved.resumeHome) { const last = await transcriptById(this.config, saved.resumeHome, saved.resumeId); if (last.lastText) card.lastSaid = last.lastText; }
+      if (agentGone && !saved?.goneSince && saved?.resumeId && saved.resumeHome) { const last = card.agent === 'codex' ? await codexTranscriptFacts(saved.resumeHome, undefined, saved.resumeId) : await transcriptById(this.config, saved.resumeHome, saved.resumeId); if (last.lastText) card.lastSaid = last.lastText; }
       // A program that exited before the board knew its conversation prints how to resume it ("claude --resume <id>"):
       // read that once from its screen, find the conversation in the agent's homes, and keep it for Despertar.
       if (!agentGone) this.resumeLooked.delete(card.id);
@@ -815,7 +818,7 @@ export class BoardService {
         const goneSince = saved.goneSince || this.clock().toISOString();
         // The pass that notices the program is gone reads its conversation one last time: its final sentence may have
         // come after the last periodic read.
-        if (!saved.goneSince && saved.resumeId && saved.resumeHome) { const last = await transcriptById(this.config, saved.resumeHome, saved.resumeId); if (last.lastText) { card.lastSaid = last.lastText; card.replyKey = last.lastMessageKey || card.replyKey; } }
+        if (!saved.goneSince && saved.resumeId && saved.resumeHome) { const last = card.agent === 'codex' ? await codexTranscriptFacts(saved.resumeHome, undefined, saved.resumeId) : await transcriptById(this.config, saved.resumeHome, saved.resumeId); if (last.lastText) { card.lastSaid = last.lastText; card.replyKey = last.lastMessageKey || card.replyKey; } }
         // The last activity before the program went away is when it closed; goneSince is only when the board noticed.
         const goneAt = [card.workedAt || card.activityAt, goneSince].filter((value): value is string => !!value).sort()[0];
         this.deriveCustomer(card);
@@ -856,7 +859,7 @@ export class BoardService {
     this.paneByCard = paneByCard;
     this.conversationAgents = conversationAgents;
     this.liveAgents = liveAgents;
-    this.state = { ...this.state, cards: ordered.cards.map(card => { const { pendingBriefs: _private, ...publicCard } = card as StoredCard & Card; return { ...publicCard, ...(this.store.cards[card.id]?.lines ? { lines: this.store.cards[card.id].lines } : {}), stuck: this.stuckReason(card), conversation: this.hasConversation(card) && (!!card.session || !!this.conversationSource(card.id)), canMessage: !!this.messageRoute(card), ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}) }; }), inbox: this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString() };
+    this.state = { ...this.state, cards: ordered.cards.map(card => { const { pendingBriefs: _private, ...publicCard } = card as StoredCard & Card; return { ...publicCard, ...(this.store.cards[card.id]?.lines ? { lines: this.store.cards[card.id].lines } : {}), stuck: this.stuckReason(card), conversation: this.hasConversation(card) && (card.agent === 'codex' ? !!this.conversationSource(card.id) : !!card.session || !!this.conversationSource(card.id)), canMessage: !!this.messageRoute(card), ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}) }; }), inbox: this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString() };
     const inboxIds = this.state.inbox.filter(item => item.cardId && !item.old).map(item => item.cardId!);
     inboxIds.forEach((id, index) => this.followers.set(id, inboxIds.slice(index + 1)));
     this.publish();
