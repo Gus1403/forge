@@ -1,17 +1,16 @@
-// Forge: one thread in the main area. Its header (the name, one status sentence, chips only when there is something:
-// pending approved work, files and links, notes, the routine's history, a delivery or a result; Conversación /
-// Terminal; ⋯), the session's own view (SessionView), and the card's open question pinned above the composer with Sí /
-// No (what is written in the composer then answers it). Opening a thread is what "seen" means.
+// Forge: one thread in the main area. Its header is its name with its glyph (round 4): one chip only for a delivery or
+// result, else a stored page; Conversación / Terminal; on a phone its ⋯ (on a desk the row's ⋯ has every action). Then
+// the session's own view (SessionView), and the card's open question pinned above the composer with Sí / No (what is
+// written in the composer then answers it). Opening a thread is what "seen" means.
 import { useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ExternalLink, FileText, Gauge, History, ListChecks, Maximize2, Monitor, StickyNote } from 'lucide-react';
+import { ChevronLeft, ExternalLink, FileText, Gauge } from 'lucide-react';
 import { api, ApiError, linkHref } from '../api';
 import { linkAttrs } from '../links';
-import { agentLabel, backAt, cardName, cx, modelName, statusOf, statusSentence } from '../format';
+import { agentLabel, backAt, cardName, cx, openQuestions, statusOf } from '../format';
 import { m } from '../messages';
-import { docs, href, isHiddenQuestion, rename, stored, useDoc, useHiddenVersion, useNow, useRenaming } from '../store';
+import { docs, href, isHiddenQuestion, rename, useHiddenVersion, useNow, useRenaming } from '../store';
 import type { AgentOption, Board, Card, KeyName, Question } from '../types';
 import { useConvTab } from '../chat/Conversation';
-import { taskName } from '../chat/Controls';
 import { answerable, Context, makeActs, resultOf, SayBox, subjectFromCard, Thinking, Thread as Entries, type Acts, type Subject } from './TeToca';
 import { CardMenu } from './CardMenu';
 import { Glyph } from './Glyph';
@@ -20,7 +19,6 @@ import { RoutineLine } from './RoutineLine';
 import { hasSessionView, noSessionText, SessionView, WhyLine } from './SessionView';
 import { TerminalView } from './TerminalView';
 import { UploadBar, uploadError, type UploadProgress } from './UploadBar';
-import { runningOf, useCardTasks } from './tasks';
 import { askSwitch, switchReason, useSwitching } from './harness';
 
 interface Props {
@@ -36,12 +34,9 @@ interface Props {
   onGone: () => void;
 }
 
-const FIT = 'forja.term.fit';
-const FIT_HINT = 'forja.term.fit.hint';
 
 export function Thread({ card: c, cards, agents, boards, phone, touch, toast, upsert, onGone }: Props) {
   useHiddenVersion();
-  const now = useNow();
   const acts = useRef<Acts>(makeActs(toast, upsert)).current;
   // Iteration 7: opening a thread is what "seen" means (its dot goes, unless a question or a customer waits); something
   // new while the owner looks at it is seen too.
@@ -65,13 +60,6 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
   const live = !!c.session;
   const view = hasSessionView(c);
   const termShown = live && (!conv || tab === 'term');
-  // Fit the remote window to this screen: the default on every device, remembered per device once changed.
-  const [fit, setFit] = useState(() => stored.get(FIT) !== '0');
-  const [hintOff, setHintOff] = useState(() => !!stored.get(FIT_HINT));
-  const hint = fit && live && !hintOff;
-  useEffect(() => {
-    if (hint) stored.set(FIT_HINT, '1');
-  }, [hint]);
   const claimRef = useRef<(() => void) | null>(null);
   const [uploading, setUploading] = useState<UploadProgress | null>(null);
   const uploadStop = useRef(new AbortController());
@@ -103,7 +91,7 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
     uploadStop.current = new AbortController();
   };
   const terminal = (hidden = false) => (
-    <TerminalView key={`${c.sessionId ?? ''}:${fit ? 1 : 0}`} hidden={hidden} cardId={c.id} title={c.title} touch={touch} fitHeight={!phone} fit={fit} fontSize={phone ? 13 : 14} claimRef={claimRef} hint={hint} onHintOk={() => setHintOff(true)} onFiles={upload} overlay={uploading && <UploadBar progress={uploading} onCancel={cancelUpload} />} toast={toast} />
+    <TerminalView key={c.sessionId ?? ''} hidden={hidden} cardId={c.id} title={c.title} touch={touch} fontSize={phone ? 13 : 14} claimRef={claimRef} onFiles={upload} overlay={uploading && <UploadBar progress={uploading} onCancel={cancelUpload} />} toast={toast} />
   );
   const sendKey = async (key: KeyName) => {
     try {
@@ -128,27 +116,16 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
   const placeholder = !canAnswer ? undefined : free ? m.writeTo(name) : m.forge.answerPlaceholder;
   const pinned = cur ? <Pinned item={cur} index={Math.min(pinAt, queue.length - 1)} total={queue.length} acts={acts} composer={!!canAnswer && (conv || !!c.canMessage)} free={free} onFree={setFree} onNext={() => setPinAt((i) => (i + 1) % queue.length)} /> : null;
 
-  const tasks = useCardTasks(c.id);
-  const running = runningOf(tasks);
-  // Increment 5: while it switches agents the thread says so; its header names the agent and model it runs on now
+  // Increment 5: while it switches agents the thread says so (the only words beside its name)
   const switching = useSwitching(c.id);
   const status = switching ? 'work' : statusOf(c, isHiddenQuestion);
-  const sentence = switching ? m.forge.harness.switching(switching.label) : statusSentence(c, status, { count: running.length, first: running[0] ? taskName(running[0]).toLowerCase() : null }, now);
-  const runsOn = c.kind !== 'note' && c.agent ? [agentLabel(c.agent, agents), modelName(c.model)].filter(Boolean).join(' · ') : '';
   const wall = <LimitWall card={c} agents={agents} />;
   const board = boards.find((b) => b.id === c.board);
   const renaming = useRenaming(c.id, 'head');
   const result = resultOf(c);
   const resultLink = result ? linkHref(c.id, result) : null;
-  const links = (c.links ?? []).filter((l) => linkHref(c.id, l.url));
-  const doc = useDoc();
-  const openDoc = (kind: 'links' | 'pending' | 'notes' | 'history', title: string) => (doc?.kind === kind && doc.cardId === c.id ? docs.close() : docs.open({ kind, cardId: c.id, title }));
-  const chip = (kind: 'links' | 'pending' | 'notes' | 'history', icon: React.ReactNode, text: string, title: string) => (
-    <button className={cx('chipb', doc?.kind === kind && doc.cardId === c.id && 'on')} data-chip={kind} aria-expanded={doc?.kind === kind && doc.cardId === c.id} onClick={() => openDoc(kind, title)}>
-      {icon}
-      {text}
-    </button>
-  );
+  // Forge round 4: the header is the name; one chip only for a delivery or result, else for a stored page
+  const pageQ = !resultLink ? openQuestions(c, isHiddenQuestion).find((q) => q.page) : undefined;
 
   return (
     <div className={cx('thread', termShown && 'on-term')} data-card={c.id}>
@@ -158,6 +135,9 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
             <ChevronLeft size={20} />
           </a>
         )}
+        <span className="hg">
+          <Glyph status={status} />
+        </span>
         <div className="tt">
           {renaming ? (
             <RenameBox card={c} toast={toast} upsert={upsert} className="h1" />
@@ -166,24 +146,25 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
               {name}
             </h1>
           )}
-          <div className="st" role="status">
-            <Glyph status={status} />
-            <span className="sen">{sentence}</span>
-            {runsOn && <span className="ag">{runsOn}</span>}
-          </div>
         </div>
-        <div className="hchips">
-          {!!c.pending?.length && chip('pending', <ListChecks size={14} aria-hidden="true" />, m.forge.pending(c.pending.length), m.forge.pendingTitle(c.pending.length))}
-          {links.length > 0 && chip('links', <FileText size={14} aria-hidden="true" />, String(links.length), m.forge.linksTitle)}
-          {!!c.lines?.length && chip('notes', <StickyNote size={14} aria-hidden="true" />, m.forge.notes(c.lines.length), m.forge.notesTitle)}
-          {c.kind === 'routine' && chip('history', <History size={14} aria-hidden="true" />, m.forge.history, m.forge.historyTitle)}
-          {resultLink && (
-            <a className="chipb p" data-chip="result" {...linkAttrs(resultLink)}>
-              {c.kind === 'routine' ? m.viewResult : m.openDelivery}
-              <ExternalLink size={13} aria-hidden="true" />
-            </a>
-          )}
-        </div>
+        {switching && (
+          <span className="sw" role="status">
+            {m.forge.harness.switching(switching.label)}
+          </span>
+        )}
+        {resultLink ? (
+          <a className="chipb p" data-chip="result" {...linkAttrs(resultLink)}>
+            {m.forge.resultChip}
+            <ExternalLink size={13} aria-hidden="true" />
+          </a>
+        ) : (
+          pageQ && (
+            <button className="chipb" data-chip="page" onClick={() => docs.open({ kind: 'page', cardId: c.id, questionId: pageQ.id, title: m.pageFor })}>
+              <FileText size={14} aria-hidden="true" />
+              {m.forge.pageChip}
+            </button>
+          )
+        )}
         {conv && view && (
           <div className="tabs" role="tablist" aria-label={m.chat.views}>
             <button role="tab" aria-selected={tab === 'chat'} className={cx(tab === 'chat' && 'on')} onClick={() => setTab('chat')}>
@@ -194,21 +175,8 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
             </button>
           </div>
         )}
-        {termShown && (
-          <button
-            className="ib fitb"
-            title={fit ? m.fitOff : m.fitOn}
-            aria-label={fit ? m.fitOff : m.fitOn}
-            onClick={() => {
-              stored.set(FIT, fit ? '0' : '1');
-              setFit(!fit);
-              if (fit) setHintOff(true);
-            }}
-          >
-            {fit ? <Monitor size={16} /> : <Maximize2 size={16} />}
-          </button>
-        )}
-        <CardMenu card={c} board={board} toast={toast} upsert={upsert} onDone={onGone} facts={{ agents, cards }} where="head" />
+        {/* the row's ⋯ in the list has every action; on a phone the list is not beside the thread */}
+        {phone && <CardMenu card={c} board={board} toast={toast} upsert={upsert} onDone={onGone} facts={{ agents, cards }} where="head" />}
       </div>
       <div className="tbody">
         {view ? (

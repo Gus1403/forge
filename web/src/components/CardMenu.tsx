@@ -1,15 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Archive, ArrowRightLeft, Copy, MoreHorizontal, Pencil, Pin, PinOff, RotateCcw, SquareTerminal, Sunrise, Trash2 } from 'lucide-react';
+import { Archive, ArrowDown, ArrowRightLeft, ArrowUp, ArrowUpToLine, Copy, FileText, History, ListChecks, MoreHorizontal, Pencil, Pin, PinOff, RotateCcw, SquareTerminal, Sunrise, Trash2 } from 'lucide-react';
 import { agentLine, cardName, cx, isArchived } from '../format';
 import { m } from '../messages';
-import { go, href, rename } from '../store';
+import { docs, go, href, rename, type ToastAction } from '../store';
 import { writeClipboard } from '../clipboard';
-import { api } from '../api';
+import { api, linkHref } from '../api';
 import { setConvTab } from '../chat/Conversation';
 import type { AgentOption, Board, Card } from '../types';
 import { askWorking, deleteCard, endCard, patchCard, reopenCard, useWorkingAsk, wakeCard } from './actions';
 import { cancelSwitch, confirmSwitch, openModelMenu, switchReason, targetName, useSwitchAsk } from './harness';
+import { moveThread, rowPlaces } from './listOrder';
+
 
 /** The menu keeps this far from the screen's edges, and this far from its button. */
 const EDGE = 8;
@@ -32,7 +34,7 @@ export function lifecycle(c: Card, board: Board | undefined) {
 interface Props {
   card: Card;
   board: Board | undefined;
-  toast: (text: string) => void;
+  toast: (text: string, action?: ToastAction) => void;
   upsert: (card: Card) => void;
   /** After Archivar or Borrar went through. */
   onDone?: (what: 'end' | 'delete') => void;
@@ -138,6 +140,13 @@ export function CardMenu({ card: c, board, toast, upsert, onDone, facts, where, 
     else void api.terminalOpen(c.id).catch(() => undefined);
   };
   const requester = facts && c.requestedBy ? facts.cards.find((x) => x.id === c.requestedBy) : undefined;
+  // where the row is in its list (only threads the list shows have a place); its files and links
+  const place = !life.archived ? rowPlaces.get(c.id) : undefined;
+  const links = (c.links ?? []).filter((l) => linkHref(c.id, l.url)).length;
+  const openDoc = (kind: 'links' | 'pending' | 'history', title: string) => {
+    go(href.card(c.id));
+    docs.open({ kind, cardId: c.id, title });
+  };
   const touches = c.touches.filter((t) => t && !/^(none|ninguno|-)$/i.test(t.trim()));
   const pct = typeof c.contextPct === 'number' ? Math.max(0, Math.min(100, Math.round(c.contextPct))) : null;
   const line = facts ? agentLine(c, facts.agents) : '';
@@ -190,9 +199,48 @@ export function CardMenu({ card: c, board, toast, upsert, onDone, facts, where, 
               {m.forge.wake}
             </button>
           )}
-          {/* Increment 5: the thread's own ⋯ opens the composer's model menu at its "Cambiar a …" */}
-          {where === 'head' &&
-            c.conversation &&
+          {/* Iteración 16: one place up or down in its list, or its top (also Alt+↑ / Alt+↓ on the row) */}
+          {place && (
+            <>
+              <hr />
+              <button role="menuitem" data-act="up" disabled={!place.prev} aria-disabled={!place.prev || undefined} onClick={run(() => moveThread(c, 'up', toast, upsert))}>
+                <ArrowUp size={14} aria-hidden="true" />
+                {m.forge.order.moveUp}
+              </button>
+              <button role="menuitem" data-act="down" disabled={!place.next} aria-disabled={!place.next || undefined} onClick={run(() => moveThread(c, 'down', toast, upsert))}>
+                <ArrowDown size={14} aria-hidden="true" />
+                {m.forge.order.moveDown}
+              </button>
+              <button role="menuitem" data-act="top" disabled={place.index === 0} aria-disabled={place.index === 0 || undefined} onClick={run(() => moveThread(c, 'top', toast, upsert))}>
+                <ArrowUpToLine size={14} aria-hidden="true" />
+                {m.forge.order.moveTop}
+              </button>
+            </>
+          )}
+          {/* what the thread header no longer shows: its files and links, the approved work it owes, a routine's history */}
+          {(links > 0 || !!c.pending?.length || c.kind === 'routine') && <hr />}
+          {links > 0 && (
+            <button role="menuitem" data-act="links" onClick={run(() => openDoc('links', m.forge.linksTitle))}>
+              <FileText size={14} aria-hidden="true" />
+              {m.forge.linksMenu}
+              <span className="r">{links}</span>
+            </button>
+          )}
+          {!!c.pending?.length && (
+            <button role="menuitem" data-act="pending" onClick={run(() => openDoc('pending', m.forge.pendingTitle(c.pending!.length)))}>
+              <ListChecks size={14} aria-hidden="true" />
+              {m.forge.pendingMenu}
+              <span className="r">{c.pending.length}</span>
+            </button>
+          )}
+          {c.kind === 'routine' && (
+            <button role="menuitem" data-act="history" onClick={run(() => openDoc('history', m.forge.historyTitle))}>
+              <History size={14} aria-hidden="true" />
+              {m.forge.historyMenu}
+            </button>
+          )}
+          {/* Increment 5: "Cambiar a …" opens the thread's composer model menu (the thread opens first) */}
+          {c.conversation &&
             c.harness?.targets.map((tg) => (
               <button
                 key={tg.agent}
@@ -202,6 +250,7 @@ export function CardMenu({ card: c, board, toast, upsert, onDone, facts, where, 
                 aria-disabled={!c.harness?.canSwitch || undefined}
                 title={c.harness?.canSwitch ? undefined : switchReason(c.harness?.reason)}
                 onClick={run(() => {
+                  go(href.card(c.id));
                   setConvTab(c.id, 'chat');
                   openModelMenu(c.id);
                 })}

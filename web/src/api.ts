@@ -1,10 +1,11 @@
-import type { AccountsView, Card, ClosedQuestion, GiveOption, HealthView, KeyName, Options, State } from './types';
+import type { AccountsView, Card, ClosedQuestion, GiveOption, HealthView, KeyName, ListMode, Lists, Options, Place, State } from './types';
 import type { ControlOp, ControlResult, ConversationFrame, ConversationPage, ConversationStatus, Expanded, TaskChunk, TasksPayload } from './chat/types';
 import { boardRoute, setPublicUrl, type Link } from './links';
 
 export class ApiError extends Error {
-  /** The server's short machine reason (`{ error }`), e.g. "has open questions". */
-  constructor(public status: number, public reason = '') {
+  /** The server's short machine reason (`{ error }`), e.g. "has open questions"; `draft`: what the terminal's box
+   * already holds, with a "draft in composer" refusal (round 4). */
+  constructor(public status: number, public reason = '', public draft?: string) {
     super(`HTTP ${status}`);
   }
 }
@@ -73,8 +74,8 @@ async function request<T>(method: string, path: string, body?: unknown, raw?: { 
     throw new ApiError(401);
   }
   if (!res.ok) {
-    const reason = await res.json().then((b: { error?: unknown }) => (typeof b?.error === 'string' ? b.error : ''), () => '');
-    throw new ApiError(res.status, reason);
+    const body = await res.json().then((b: { error?: unknown; draft?: unknown }) => b, () => null);
+    throw new ApiError(res.status, typeof body?.error === 'string' ? body.error : '', typeof body?.draft === 'string' ? body.draft : undefined);
   }
   if (res.status === 204) return undefined as T;
   // some actions answer with an empty body
@@ -238,6 +239,9 @@ export const api = {
   answer: (id: string, questionId: string, text: string, affirm = false) => request<Card>('POST', `${card(id)}/answer`, { questionId, text, affirm }),
   close: (c: Card, force = false) => request<Card>('POST', `${card(c.id)}/close`, { sessionId: c.sessionId, sessionCreated: c.sessionCreated, force }),
   reopen: (id: string) => request<Card>('POST', `${card(id)}/reopen`, {}),
+  /** Iteración 16: a thread's place in the list (dropping in Fijados pins it, in its folder unpins it). */
+  place: (id: string, place: Place) => request<Card>('POST', `${card(id)}/place`, place),
+  listMode: (list: string, mode: ListMode, shown?: string[]) => request<Lists>('POST', `/api/lists/${encodeURIComponent(list)}/mode`, { mode, ...(shown ? { shown } : {}) }),
   /** Increment 5: the same thread on another agent (409/502 with a plain reason when it cannot now). */
   harness: (id: string, agent: string, model: string) => request<Card>('POST', `${card(id)}/harness`, { agent, model }),
   /** Iteration 10: Cerrar ends the session's CLI and archives the card; 409 `working` unless `force`. */
@@ -295,7 +299,8 @@ export const api = {
   send: (id: string, text: string) => request<{ ok: true }>('POST', `${card(id)}/send`, { text }),
   /** Iteration 9, the composer: the uploads' paths, the text and Enter in one step, refused (409) while the pane shows a
    * dialog (Enter would pick one of its options). */
-  compose: (id: string, text: string, uploadIds: string[]) => request<{ ok: true }>('POST', `${card(id)}/send`, { text, ...(uploadIds.length ? { uploadIds } : {}), requireComposer: true }),
+  /** `replaceDraft`: the owner chose to empty the terminal's box first (iteración 16); never sent on its own. */
+  compose: (id: string, text: string, uploadIds: string[], replaceDraft = false) => request<{ ok: true }>('POST', `${card(id)}/send`, { text, ...(uploadIds.length ? { uploadIds } : {}), requireComposer: true, ...(replaceDraft ? { replaceDraft: true } : {}) }),
   /** Iteration 9: the card's own Conversación switch (owner only; 409 while the server's general switch is off). */
   /** Iteration 9: one page of the conversation, newest first page when `before` is empty (docs/ref-api.md). */
   conversation: (id: string, before: string | null, limit: number, signal?: AbortSignal) =>

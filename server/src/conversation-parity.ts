@@ -80,14 +80,18 @@ async function confirmTyped(config: Config, pane: string, source: { home: string
   if (landed(screen)) return;
   // A human may have started typing after the empty-box check. Never clear their text or submit the paste.
   if (exact) throw new Error('draft in composer');
-  if (prior === '') {
-    for (let i = 0; i < 2 * (screen.draft || '').split('\n').length + 4 && screen.draft && kinds.includes(screen.screen.kind); i++) {
-      await tmux(config, ['send-keys', '-t', pane, 'C-u']);
-      await wait(60);
-      screen = await readScreen(config, pane, source);
-    }
-  }
+  if (prior === '') await clearBox(config, pane, source, screen, kinds);
   throw new Error('screen blocked');
+}
+
+/** Empties the input box with the CLI's own Ctrl+U (one per line, and a few more), checking the screen after each. */
+async function clearBox(config: Config, pane: string, source: { home: string; pid?: number } | null | undefined, screen: ClaudeScreen, kinds = SENDABLE) {
+  for (let i = 0; i < 2 * (screen.draft || '').split('\n').length + 4 && screen.draft && kinds.includes(screen.screen.kind); i++) {
+    await tmux(config, ['send-keys', '-t', pane, 'C-u']);
+    await wait(60);
+    screen = await readScreen(config, pane, source);
+  }
+  return screen;
 }
 
 async function startedWithBypass(path: string) {
@@ -1047,10 +1051,13 @@ export function sendGuard(config: Config, pane: string, input: Row, text: string
   if (input.requireComposer !== true && typeof input.expectedScreenNonce !== 'string') return null;
   return {
     before: async () => {
-      const screen = await readScreen(config, pane, source);
+      let screen = await readScreen(config, pane, source);
       if (typeof input.expectedScreenNonce === 'string' && screen.screen.nonce !== input.expectedScreenNonce) throw new Error('stale screen');
       if (!SENDABLE.includes(screen.screen.kind)) throw new Error('screen blocked');
-      if (screen.draft) throw new Error('draft in composer');
+      // Forge: text already in the terminal's box is the owner's too: refused with what it says, unless he asked to
+      // replace it (`replaceDraft`), then emptied with Ctrl+U before his message goes in
+      if (screen.draft && input.replaceDraft === true) screen = await clearBox(config, pane, source, screen);
+      if (screen.draft) throw Object.assign(new Error('draft in composer'), { draft: screen.draft.slice(0, 200) });
     },
     beforeEnter: () => confirmTyped(config, pane, source, text, '', SENDABLE, true),
   };

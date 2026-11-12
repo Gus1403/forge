@@ -11,6 +11,7 @@ export interface Config {
   auth: { mode: 'none' | 'cloudflare-access'; teamDomain?: string; audience?: string; allowEmails?: string[]; allowServiceTokens?: string[]; certsUrl?: string; publicOrigin?: string };
   push?: { vapidFile?: string; subject?: string };
   conversation?: { enabled?: boolean; shadow?: boolean };
+  dictation?: { keyEnv?: string; keyFile?: string; keyVar?: string; model?: string; baseUrl?: string };
   harness?: { handoffBytes?: number };
   accounts?: { stateFile?: string };
   waker?: { mode?: 'log' | 'on' };
@@ -54,6 +55,17 @@ export function validate(config: Config): Config {
   if (config.listen.host !== '127.0.0.1' && config.listen.host !== '::1') throw new Error('Forja only listens on loopback');
   if (config.auth.mode === 'none' && process.env.FORJA_ALLOW_NO_AUTH !== '1') throw new Error('Unauthenticated mode requires FORJA_ALLOW_NO_AUTH=1');
   if (config.conversation !== undefined && (typeof config.conversation !== 'object' || config.conversation === null || ['enabled', 'shadow'].some(key => (config.conversation as Record<string, unknown>)[key] !== undefined && typeof (config.conversation as Record<string, unknown>)[key] !== 'boolean'))) throw new Error('Invalid conversation config');
+  if (config.dictation !== undefined) {
+    const value = config.dictation as Record<string, unknown> | null;
+    if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !['keyEnv', 'keyFile', 'keyVar', 'model', 'baseUrl'].includes(key))) throw new Error('Invalid dictation config');
+    for (const key of ['keyEnv', 'keyFile', 'keyVar', 'model'] as const) if (value[key] !== undefined && (typeof value[key] !== 'string' || !value[key].trim())) throw new Error(`Invalid dictation.${key}`);
+    for (const key of ['keyEnv', 'keyVar'] as const) if (value[key] !== undefined && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(value[key] as string)) throw new Error(`Invalid dictation.${key}`);
+    if (value.baseUrl !== undefined) {
+      let url: URL;
+      try { url = new URL(value.baseUrl as string); } catch { throw new Error('Invalid dictation.baseUrl'); }
+      if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash || (url.protocol === 'http:' && !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))) throw new Error('Invalid dictation.baseUrl');
+    }
+  }
   if (config.harness !== undefined && (typeof config.harness !== 'object' || config.harness === null || Object.keys(config.harness).some(key => key !== 'handoffBytes') || config.harness.handoffBytes !== undefined && (!Number.isSafeInteger(config.harness.handoffBytes) || config.harness.handoffBytes < 1024 || config.harness.handoffBytes > 1024 * 1024))) throw new Error('Invalid harness config');
   if (config.accounts !== undefined && (typeof config.accounts !== 'object' || config.accounts === null || Object.keys(config.accounts).some(key => key !== 'stateFile') || config.accounts.stateFile !== undefined && (typeof config.accounts.stateFile !== 'string' || !config.accounts.stateFile.trim()))) throw new Error('Invalid accounts config');
   if (config.automations !== undefined && (typeof config.automations !== 'object' || config.automations === null || Object.keys(config.automations).some(key => !['scheduler', 'dataDir'].includes(key)) || config.automations.scheduler !== undefined && !['off', 'log', 'on'].includes(config.automations.scheduler) || config.automations.dataDir !== undefined && (typeof config.automations.dataDir !== 'string' || !config.automations.dataDir.trim()))) throw new Error('Invalid automations config');

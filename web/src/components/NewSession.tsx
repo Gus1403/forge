@@ -1,50 +1,91 @@
-import { useEffect, useRef, useState } from 'react';
-import { ChevronLeft, LoaderCircle } from 'lucide-react';
+// Round 4: a new session is an empty conversation (like starting a new chat): one quiet line, "¿Qué hacemos en
+// Programas?", and the same composer a thread has. Its bar: "+" (attach files or images, Guardar como nota), the folder,
+// the agent and model (the account, rarely needed, at the foot of that menu), and send. Enter sends; the session opens
+// at once as its thread (newSession.ts). Esc with nothing written goes back.
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, ChevronDown, ChevronRight, Folder } from 'lucide-react';
 import { api, ApiError } from '../api';
-import { modelName, normalizeName, proposeName } from '../format';
+import { cx, modelName, proposeName } from '../format';
 import { m } from '../messages';
 import { go, href } from '../store';
 import { GiveControl } from './TeToca';
+import { Composer, draft, type Attachment } from '../chat/ChatView';
+import { Logo } from './Glyph';
+import { clearRefused, lastFolder, newChoice, readableName, refusedStart, setNewChoice, startSession, useStarting } from './newSession';
 import type { Board, Card, Options } from '../types';
 
 interface Props {
   options: Options | null;
   reloadOptions: () => Promise<void>;
   boards: Board[];
-  defaultBoard: string;
-  backHref: string;
+  /** The folder the route names (a folder's own "Nueva sesión"), else the one he was looking at, else Programas. */
+  board: string | null;
+  cards: Card[];
+  touch: boolean;
   toast: (text: string) => void;
   upsert: (card: Card) => void;
 }
 
-// Proposed names follow the installation's convention: work on the default board, clients elsewhere.
-const PREFIX_DEFAULT = 'prog-';
-const PREFIX_OTHER = 'customer-';
-// The server answers once the agent took the task; these are the moments the owner is waiting through.
-const STEP_AT_MS = [1500, 4500];
+const DRAFT = '__new__';
 const NOTE_TITLE_MAX = 120;
 
-export function NewSession({ options, reloadOptions, boards, defaultBoard, backHref, toast, upsert }: Props) {
-  const [task, setTask] = useState('');
-  // Until the owner types a name, it follows the first words of the task.
-  const [name, setName] = useState('');
-  const [named, setNamed] = useState(false);
-  const [agent, setAgent] = useState('');
-  const [model, setModel] = useState('');
-  const [account, setAccount] = useState('auto');
-  const [board, setBoard] = useState(defaultBoard);
-  const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState<'session' | 'note' | null>(null);
-  const [step, setStep] = useState(0);
-  const [error, setError] = useState('');
+export function NewSession({ options, reloadOptions, boards, board: wanted, cards, touch, toast, upsert }: Props) {
+  useStarting();
+  const s = m.forge.start;
+  // the agent, model and account stay as he chose them last (also when a start was refused and he is back here)
+  const [agent, setAgentState] = useState(() => newChoice().agent);
+  const [model, setModelState] = useState(() => newChoice().model);
+  const [account, setAccountState] = useState(() => newChoice().account);
+  const setAgent = (v: string) => (setAgentState(v), setNewChoice({ agent: v }));
+  const setModel = (v: string) => (setModelState(v), setNewChoice({ model: v }));
+  const setAccount = (v: string) => (setAccountState(v), setNewChoice({ account: v }));
+  // a routine folder holds routines, never a new session
+  const choices = boards.filter((b) => !b.routines);
+  const fallback = choices.find((b) => !b.customers)?.id ?? choices[0]?.id ?? '';
+  const [board, setBoard] = useState(() => (choices.some((b) => b.id === wanted) ? wanted! : choices.some((b) => b.id === lastFolder()) ? lastFolder()! : fallback));
+  useEffect(() => {
+    if (wanted && choices.some((b) => b.id === wanted)) setBoard(wanted);
+  }, [wanted]);
+  const [files, setFiles] = useState<Attachment[]>([]);
   const [failed, setFailed] = useState(false);
-  const timers = useRef<number[]>([]);
-  const stopSteps = () => {
-    timers.current.forEach((t) => window.clearTimeout(t));
-    timers.current = [];
+  const [keyN, setKeyN] = useState(0);
+  const refused = refusedStart();
+  const restore = useMemo(() => (refused ? { text: refused.text, seq: refused.seq } : null), [refused?.seq]);
+  useEffect(() => {
+    if (!options) reloadOptions().catch(() => setFailed(true));
+  }, [options, reloadOptions]);
+  const ag = options?.agents.find((a) => a.id === agent) ?? options?.agents[0];
+  const mo = ag?.models.includes(model) ? model : (ag?.models[0] ?? '');
+  const ac = account === 'auto' || ag?.accounts.some((a) => a.id === account) ? account : 'auto';
+  const target = choices.find((b) => b.id === board) ?? choices[0];
+  const folderName = (b: Board) => (b.customers ? m.forge.customersFolder : b.name);
+
+  // Esc with nothing written goes back where he was
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('.cpop, .cdlgbg')) return;
+      const t = box.current?.querySelector<HTMLTextAreaElement>('.ccb textarea');
+      if (t && t.value.trim()) return;
+      e.preventDefault();
+      if (window.history.length > 1) window.history.back();
+      else go(href.home);
+    };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, []);
+
+  const send = (text: string) => {
+    if (!ag || !target || !text.trim()) return false;
+    clearRefused();
+    const picked = files.map((f) => f.file);
+    for (const f of files) if (f.url) URL.revokeObjectURL(f.url);
+    setFiles([]);
+    void startSession({ text: text.trim(), files: picked, agent: ag.id, model: mo, account: ac, board: target, taken: new Set(cards.map((c) => c.id)), upsert, toast });
+    return true;
   };
-  useEffect(() => stopSteps, []);
-  // Iteration 11: the note just written, while the owner says who does it; never left behind (see `dropNote`).
+
+  // Guardar como nota: today's note (it asks at once who does it)
   const [written, setWritten] = useState<Card | null>(null);
   const unstarted = useRef<string | null>(null);
   const dropNote = async () => {
@@ -53,246 +94,109 @@ export function NewSession({ options, reloadOptions, boards, defaultBoard, backH
     unstarted.current = null;
     setWritten(null);
   };
-  // leaving the page with the dialog open (the browser's back) takes the note with it
   useEffect(
     () => () => {
       if (unstarted.current) void api.deleteNote(unstarted.current).catch(() => undefined);
     },
     [],
   );
-
-  useEffect(() => {
-    if (!options) reloadOptions().catch(() => setFailed(true));
-  }, [options, reloadOptions]);
-
-  // A routine board holds routines, never a new session.
-  const choices = (options?.boards ?? []).filter((b) => !boards.find((x) => x.id === b.id)?.routines);
-  const ag = options?.agents.find((a) => a.id === agent) ?? options?.agents[0];
-  const mo = ag?.models.includes(model) ? model : (ag?.models[0] ?? '');
-  const ac = account === 'auto' || ag?.accounts.some((a) => a.id === account) ? account : 'auto';
-  const bo = choices.some((b) => b.id === board) ? board : (choices[0]?.id ?? board);
-  const target = boards.find((b) => b.id === bo);
-  // a new session starts working, at the top of its folder
-  const folder = target ? (target.customers ? m.forge.customersFolder : target.name) : '';
-  const accountLabel = ac === 'auto' ? m.accountAuto : (ag?.accounts.find((a) => a.id === ac)?.label ?? '');
-  const shown = named ? name : proposeName(task, bo === choices[0]?.id ? PREFIX_DEFAULT : PREFIX_OTHER);
-  const finalName = shown.replace(/-+$/, '');
-  const agentText = [ag?.label, modelName(mo)].filter(Boolean).join(' · ');
-
-  const needName = () => {
-    if (finalName) return false;
-    setOpen(true);
-    setError(m.nameRequired);
-    return true;
-  };
-
-  /** `fromNote`: the note just written, started in this new session (it leaves with the session's card). */
-  const create = async (fromNote?: string) => {
-    if (!ag || (busy && !fromNote) || needName()) return;
-    const text = task.trim();
-    setBusy('session');
-    setError('');
-    setStep(0);
-    stopSteps();
-    timers.current = STEP_AT_MS.slice(0, text ? 2 : 1).map((ms, i) => window.setTimeout(() => setStep(i + 1), ms));
+  const saveNote = async (text: string) => {
+    const [first, ...rest] = text.trim().split('\n');
+    if (!first) return toast(s.noteEmpty);
+    const short = first.length <= NOTE_TITLE_MAX;
     try {
-      const card = await api.createSession({ name: finalName, task: text, agent: ag.id, model: mo, account: ac, board: bo, ...(fromNote ? { fromNote } : {}) });
-      unstarted.current = null;
-      upsert(card);
-      go(href.card(card.id));
-    } catch (err) {
-      // Everything typed stays where it is; a note written for this session goes away with the dialog.
-      setBusy(null);
-      if (fromNote) await dropNote().catch(() => undefined);
-      if (err instanceof ApiError && err.status === 409) {
-        setOpen(true);
-        setError(m.nameTaken);
-      } else if (!(err instanceof ApiError && err.status === 401)) toast(m.createFailed);
-    } finally {
-      stopSteps();
-    }
-  };
-
-  // Iteration 11: "Nueva nota" writes the note and asks at once who does it; nothing waits in a column.
-  const writeNote = async () => {
-    if (busy || needName()) return;
-    setBusy('note');
-    try {
-      // the note reads as its task (the card that takes it lists it under "Pendiente aprobado"); the name only without one
-      const [first, ...rest] = task.trim().split('\n');
-      const short = first.length <= NOTE_TITLE_MAX;
-      const title = !first ? finalName : short ? first : `${first.slice(0, NOTE_TITLE_MAX - 1)}…`;
-      const note = await api.createNote({ title, work: short ? rest.join('\n').trim() : task.trim(), board: bo });
+      const note = await api.createNote({ title: short ? first : `${first.slice(0, NOTE_TITLE_MAX - 1)}…`, work: short ? rest.join('\n').trim() : text.trim(), board: target?.id });
       unstarted.current = note.id;
       setWritten(note);
     } catch (err) {
       if (!(err instanceof ApiError && err.status === 401)) toast(m.noteFailed);
-    } finally {
-      setBusy(null);
+    }
+  };
+  // the note is taken (given, or started in a new session): what he wrote leaves the empty conversation
+  const taken = () => {
+    unstarted.current = null;
+    draft.set(DRAFT, '');
+    setKeyN((n) => n + 1);
+  };
+  const startFromNote = async (note: Card) => {
+    if (!ag || !target) return;
+    const prefix = target.customers ? 'customer-' : 'prog-';
+    const ids = new Set(cards.map((c) => c.id));
+    const base = proposeName(note.title, prefix) || `${prefix}nota`;
+    let name = base;
+    for (let n = 2; ids.has(name); n++) name = `${base}-${n}`;
+    try {
+      const card = await api.createSession({ name, task: '', agent: ag.id, model: mo, account: ac, board: target.id, fromNote: note.id });
+      taken();
+      upsert(card);
+      // like any new session: its readable name is the note's first words (and its address follows)
+      const named = await api.patchCard(card.id, { name: readableName(note.title) || m.forge.start.fallbackName }).catch(() => null);
+      if (named) upsert(named);
+      go(href.card(card.id));
+    } catch (err) {
+      await dropNote().catch(() => undefined);
+      if (!(err instanceof ApiError && err.status === 401)) toast(m.createFailed);
     }
   };
 
+  const heading = target ? (
+    <h1 className="nsq">
+      {s.askIn}
+      <FolderChip boards={choices} value={target.id} name={folderName} onPick={setBoard} inline />
+      ?
+    </h1>
+  ) : (
+    <h1 className="nsq">{s.ask}</h1>
+  );
+
   return (
-    <div className="open newv">
-      <div className="oh">
-        <a className="back" href={backHref} title={m.back} aria-label={m.back}>
-          <ChevronLeft size={20} />
-        </a>
-        <span className="ti">{m.newSession}</span>
+    <div className="chatv newv" ref={box}>
+      <div className="nsempty">
+        <span className="nsg" aria-hidden="true">
+          <Logo />
+        </span>
+        {heading}
+        {!options && (failed ? <button className="linkb" onClick={() => { setFailed(false); reloadOptions().catch(() => setFailed(true)); }}>{m.optionsFailed} · {m.retry}</button> : <p className="muted small">{m.loading}</p>)}
       </div>
-      <div className="formscroll">
-        {!options ? (
-          <div className="form">
-            {failed ? (
-              <>
-                <p className="muted">{m.optionsFailed}</p>
-                <button
-                  className="btn"
-                  onClick={() => {
-                    setFailed(false);
-                    reloadOptions().catch(() => setFailed(true));
-                  }}
-                >
-                  {m.retry}
-                </button>
-              </>
-            ) : (
-              <p className="muted">{m.loading}</p>
-            )}
-          </div>
-        ) : (
-          <form
-            className="form"
-            noValidate
-            onSubmit={(e) => {
-              e.preventDefault();
-              void create();
-            }}
-          >
-            <div className="f big">
-              <label htmlFor="nTask">{m.task}</label>
-              <textarea id="nTask" value={task} placeholder={m.taskPlaceholder} autoFocus readOnly={!!busy} onChange={(e) => setTask(e.target.value)} />
-            </div>
-            <div className="setup">
-              <p id="nSummary">
-                <span className="k">{m.name}:</span> <b className={shown ? undefined : 'none'}>{shown || m.noName}</b>
-                <span className="rest">
-                  {' · '}
-                  {agentText} · {accountLabel} · {choices.find((b) => b.id === bo)?.name}
-                </span>
-              </p>
-              <button type="button" className="btn sm" aria-expanded={open} aria-controls="nSetup" disabled={!!busy} onClick={() => setOpen((o) => !o)}>
-                {open ? m.changeDone : m.change}
-              </button>
-            </div>
-            {open && (
-              <fieldset id="nSetup" className="setupf" disabled={!!busy} aria-label={m.setup}>
-                <div className="f">
-                  <label htmlFor="nName">{m.name}</label>
-                  <input
-                    id="nName"
-                    value={shown}
-                    placeholder={m.namePlaceholder}
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    autoComplete="off"
-                    aria-invalid={!!error}
-                    aria-describedby="nNameMsg"
-                    onChange={(e) => {
-                      setNamed(true);
-                      setName(normalizeName(e.target.value));
-                      setError('');
-                    }}
-                  />
-                  <div id="nNameMsg" className="ferr" role="alert">
-                    {error}
-                  </div>
-                </div>
-                <div className="two">
-                  <div className="f">
-                    <label htmlFor="nAg">{m.agent}</label>
-                    <select
-                      id="nAg"
-                      value={ag?.id ?? ''}
-                      onChange={(e) => {
-                        setAgent(e.target.value);
-                        setModel('');
-                        setAccount('auto');
-                      }}
-                    >
-                      {options.agents.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="f">
-                    <label htmlFor="nMo">{m.model}</label>
-                    <select id="nMo" value={mo} onChange={(e) => setModel(e.target.value)}>
-                      {ag?.models.map((x) => (
-                        <option key={x} value={x}>
-                          {modelName(x)}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-                <div className="two">
-                  <div className="f">
-                    <label htmlFor="nAc">{m.account}</label>
-                    <select id="nAc" value={ac} onChange={(e) => setAccount(e.target.value)}>
-                      <option value="auto">{m.accountAuto}</option>
-                      {ag?.accounts.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="f">
-                    <label htmlFor="nB">{m.board}</label>
-                    <select id="nB" value={bo} onChange={(e) => setBoard(e.target.value)}>
-                      {choices.map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-              </fieldset>
-            )}
-            <div className="prev">
-              <b>{m.previewLead}</b>
-              {m.preview(finalName || m.noName, agentText, ac === 'auto' ? m.accountAutoInline : accountLabel, folder)}
-            </div>
-            <button type="submit" className="btn p wide" disabled={!!busy} aria-busy={busy === 'session'}>
-              {busy === 'session' ? (
-                <>
-                  <LoaderCircle size={16} className="spin" />
-                  <span role="status">{m.creatingSteps[step]}</span>
-                </>
-              ) : (
-                m.create
-              )}
-            </button>
-            <button type="button" className="linkb" disabled={!!busy} aria-busy={busy === 'note'} onClick={() => void writeNote()}>
-              {m.noteOnly}
-            </button>
-          </form>
-        )}
-      </div>
+      <Composer
+        key={keyN}
+        cardId={DRAFT}
+        name=""
+        files={files}
+        setFiles={setFiles}
+        disabled={!ag}
+        blocked={null}
+        onTerminal={() => undefined}
+        queue={false}
+        controls={
+          ag && target ? (
+            <span className="csl">
+              <FolderChip boards={choices} value={target.id} name={folderName} onPick={setBoard} />
+              <ModelChip options={options!} agent={ag.id} model={mo} account={ac} onPick={(a, mm) => { setAgent(a); setModel(mm); setAccount('auto'); }} onAccount={setAccount} />
+            </span>
+          ) : undefined
+        }
+        above={refused ? <p className="nserr" role="alert">{refused.error}</p> : undefined}
+        placeholder={s.placeholder}
+        slashes={false}
+        onSend={send}
+        onPicker={() => undefined}
+        restore={restore}
+        active
+        touch={touch}
+        uploading={null}
+        onCancelUpload={() => undefined}
+        plus={[{ label: s.saveNote, act: 'note', run: (text) => void saveNote(text) }]}
+      />
       {written && (
         <GiveDialog
           note={written}
           toast={toast}
           onDone={(cardId) => {
-            unstarted.current = null;
+            taken();
             go(href.card(cardId));
           }}
-          onNewSession={() => create(written.id)}
+          onNewSession={() => startFromNote(written)}
           onCancel={dropNote}
         />
       )}
@@ -300,7 +204,100 @@ export function NewSession({ options, reloadOptions, boards, defaultBoard, backH
   );
 }
 
-/** The give dialog over the form: who does the note just written. Escape and a tap outside are Cancelar. */
+/** A small menu above a chip in the composer's bar (closes on Esc and a click outside). */
+function Pop({ label, onClose, children }: { label: string; onClose: () => void; children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const down = (e: PointerEvent) => !ref.current?.parentElement?.contains(e.target as Node) && onClose();
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && (e.preventDefault(), e.stopPropagation(), onClose());
+    document.addEventListener('pointerdown', down, true);
+    document.addEventListener('keydown', key, true);
+    (ref.current?.querySelector<HTMLElement>('[aria-checked="true"]') ?? ref.current?.querySelector<HTMLElement>('button'))?.focus();
+    return () => {
+      document.removeEventListener('pointerdown', down, true);
+      document.removeEventListener('keydown', key, true);
+    };
+  }, [onClose]);
+  return (
+    <div ref={ref} className="cpop" role="menu" aria-label={label}>
+      {children}
+    </div>
+  );
+}
+
+/** The folder the session goes to; in the heading it is the changeable word ("¿Qué hacemos en Programas?"). */
+function FolderChip({ boards, value, name, onPick, inline }: { boards: Board[]; value: string; name: (b: Board) => string; onPick: (id: string) => void; inline?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const cur = boards.find((b) => b.id === value);
+  return (
+    <span className={cx('cchip-w', inline && 'nsin')}>
+      <button className={cx(inline ? 'nsfold' : 'cchip')} data-slot={inline ? 'folder-word' : 'folder'} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        {!inline && <Folder size={13} aria-hidden="true" />}
+        <span className="v">{cur ? name(cur) : ''}</span>
+        <ChevronDown size={inline ? 16 : 13} aria-hidden="true" />
+      </button>
+      {open && (
+        <Pop label={m.forge.start.folder} onClose={() => setOpen(false)}>
+          <div className="cph2">{m.forge.start.folder}</div>
+          {boards.map((b) => (
+            <button key={b.id} role="menuitemradio" aria-checked={b.id === value} onClick={() => (setOpen(false), onPick(b.id))}>
+              <span>{name(b)}</span>
+              {b.id === value && <Check size={14} aria-hidden="true" />}
+            </button>
+          ))}
+        </Pop>
+      )}
+    </span>
+  );
+}
+
+/** The agent and model, the same choices a thread's menu offers; the account at its foot ("Cuenta: automática ▸"). */
+function ModelChip({ options, agent, model, account, onPick, onAccount }: { options: Options; agent: string; model: string; account: string; onPick: (agent: string, model: string) => void; onAccount: (account: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [accounts, setAccounts] = useState(false);
+  const ag = options.agents.find((a) => a.id === agent);
+  const accountLabel = account === 'auto' ? m.forge.start.accountAuto : (ag?.accounts.find((a) => a.id === account)?.label ?? account);
+  return (
+    <span className="cchip-w">
+      <button className="cchip" data-slot="model" aria-haspopup="menu" aria-expanded={open} onClick={() => (setOpen((o) => !o), setAccounts(false))}>
+        <span className="v">{modelName(model)}</span>
+        <ChevronDown size={13} aria-hidden="true" />
+      </button>
+      {open && (
+        <Pop label={m.chat.changeModel} onClose={() => setOpen(false)}>
+          {options.agents.map((a) => (
+            <div key={a.id} className="csw" role="group" aria-label={a.label}>
+              <div className="cph2">{a.label}</div>
+              {a.models.map((x) => (
+                <button key={x} role="menuitemradio" aria-checked={a.id === agent && x === model} data-model={`${a.id}:${x}`} onClick={() => (setOpen(false), onPick(a.id, x))}>
+                  <span>{modelName(x)}</span>
+                  {a.id === agent && x === model && <Check size={14} aria-hidden="true" />}
+                </button>
+              ))}
+            </div>
+          ))}
+          <div className="csep" role="separator" />
+          <button role="menuitem" data-act="account" aria-expanded={accounts} onClick={() => setAccounts((v) => !v)}>
+            <span className="muted">{m.forge.start.accountIs(accountLabel)}</span>
+            <ChevronRight size={14} aria-hidden="true" />
+          </button>
+          {accounts && ag && (
+            <div className="csw" role="group" aria-label={m.account}>
+              {[{ id: 'auto', label: m.forge.start.accountAuto }, ...ag.accounts].map((a) => (
+                <button key={a.id} role="menuitemradio" aria-checked={a.id === account} onClick={() => (setOpen(false), onAccount(a.id))}>
+                  <span>{a.label}</span>
+                  {a.id === account && <Check size={14} aria-hidden="true" />}
+                </button>
+              ))}
+            </div>
+          )}
+        </Pop>
+      )}
+    </span>
+  );
+}
+
+/** The give dialog over the empty conversation: who does the note just saved. Escape and a tap outside are Cancelar. */
 function GiveDialog({ note, toast, onDone, onNewSession, onCancel }: { note: Card; toast: (t: string) => void; onDone: (cardId: string) => void; onNewSession: () => Promise<unknown>; onCancel: () => Promise<unknown> }) {
   const box = useRef<HTMLDivElement>(null);
   const cancel = useRef(onCancel);

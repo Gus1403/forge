@@ -53,9 +53,11 @@ export async function claimFitClient(config: Config, pane: string, pid?: number)
   const client = pid === undefined ? (clients.length === 1 ? clients[0] : undefined) : clients.find(item => item.pid === pid);
   if (!client) return;
   const { cols, rows } = client.desired();
+  // From the client list, by tty: `display-message -c` expands client formats for the default target's client, which
+  // is another screen whenever the most recent client is attached to another session.
   const clientSize = async () => {
-    const raw = await tmux(config, ['display-message', '-p', '-c', client.tty, '#{client_width}x#{client_height}']);
-    return raw.trim();
+    const raw = await tmux(config, ['list-clients', '-F', '#{client_tty}\t#{client_width}x#{client_height}']);
+    return raw.split('\n').map(line => line.split('\t')).find(([tty]) => tty === client.tty)?.[1]?.trim() || '';
   };
   if (await clientSize() !== `${cols}x${rows}`) {
     client.resize(cols, rows);

@@ -16,6 +16,8 @@ import { Settings } from './components/Settings';
 import { DocPanel } from './components/DocPanel';
 import { Palette, closePalette, openPalette, usePaletteOpen } from './components/Palette';
 import { NewSession } from './components/NewSession';
+import { StartingThread } from './components/StartingThread';
+import { noteLastBoard, startingCards, startingOf, useStarting } from './components/newSession';
 import { InstallHint } from './components/InstallHint';
 import { makeActs, PageScreen } from './components/TeToca';
 import { SwitchConfirm, WorkingConfirm } from './components/CardMenu';
@@ -32,7 +34,11 @@ const ownerName = (email: string) => {
 export function App() {
   const { toast, show } = useToast();
   const forja = useForja();
-  const { state, cards, inbox, phase, offline, options } = forja;
+  const { state, inbox, phase, offline, options } = forja;
+  // round 4: a session he just started shows at once, as its row and its thread, while the server opens it
+  useStarting();
+  const opening = startingCards().filter((c) => !forja.cards.some((x) => x.id === c.id));
+  const cards = useMemo(() => (opening.length ? [...forja.cards, ...opening] : forja.cards), [forja.cards, opening.map((c) => c.id).join()]);
   const route = useRoute();
   const phone = useMedia('(max-width: 819px)');
   const touch = useMedia('(pointer: coarse)') || phone;
@@ -58,6 +64,8 @@ export function App() {
   // a document belongs to the thread (or Para ti) that opened it: going elsewhere closes it (only a move does: a child
   // row opens its thread and its document together)
   const openId = openCard?.id ?? null;
+  // the folder he is looking at is a new session's default
+  useEffect(() => noteLastBoard(openCard?.board ?? null), [openCard?.board]);
   useEffect(() => {
     const d = docs.get();
     if (!d) return;
@@ -100,6 +108,12 @@ export function App() {
   // ⌘K anywhere; ↑/↓ outside text fields walk the list as it shows
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // ⌘N: a new session, in the folder he is looking at
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        go(href.create());
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         if (palette) closePalette();
@@ -157,7 +171,9 @@ export function App() {
     const home = route.name === 'home';
     const listScreen = phone && home;
     let main: React.ReactNode = null;
-    if (route.name === 'card')
+    if (route.name === 'card' && openCard && startingOf(openCard.id) && !forja.cards.some((c) => c.id === openCard.id))
+      main = <StartingThread key={openCard.id} card={openCard} phone={phone} touch={touch} />;
+    else if (route.name === 'card')
       main = openCard ? (
         <Thread key={openCard.id} card={openCard} cards={cards} agents={options?.agents ?? []} boards={state.boards} phone={phone} touch={touch} toast={show} upsert={forja.upsert} onGone={() => leave(openCard.id)} />
       ) : (
@@ -169,8 +185,8 @@ export function App() {
         </div>
       );
     else if (route.name === 'new')
-      main = <NewSession options={options} reloadOptions={forja.reloadOptions} boards={state.boards} defaultBoard={state.boards.find((b) => !b.routines && !b.customers)?.id ?? state.boards[0]?.id ?? ''} backHref={href.home} toast={show} upsert={forja.upsert} />;
-    else if (route.name === 'config') main = <Settings section={route.section} state={state} cards={cards} accounts={accounts} />;
+      main = <NewSession options={options} reloadOptions={forja.reloadOptions} boards={state.boards} board={route.board} cards={cards} touch={touch} toast={show} upsert={forja.upsert} />;
+    else if (route.name === 'config') main = <Settings section={route.section} state={state} cards={cards} accounts={accounts} toast={show} />;
     else if (!listScreen) main = <ParaTi inbox={inbox} cards={cards} boards={state.boards} stuck={state.stuck ?? 0} touch={touch} item={route.name === 'inbox' ? route.item : null} toast={show} upsert={forja.upsert} />;
     const tabbar = phone && (home || route.name === 'inbox' || route.name === 'config');
     body = (
@@ -222,6 +238,11 @@ export function App() {
       <SwitchConfirm toast={show} upsert={forja.upsert} />
       <div className={cx('toast', toast && 'show')} role="status" aria-live="polite">
         {toast?.text}
+        {toast?.action && (
+          <button className="tact" onClick={() => toast.action?.run()}>
+            {toast.action.label}
+          </button>
+        )}
       </div>
     </div>
   );

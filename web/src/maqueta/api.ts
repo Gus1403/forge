@@ -1,7 +1,7 @@
 // The maqueta's API: the same exports as ../api.ts, answered in the browser by the shared mock engine
 // (mock/engine.mjs) over data generated at build time (maqueta-seed.json). Nothing leaves the page.
 import { createEngine, type Engine, type Result } from '../../mock/engine.mjs';
-import type { AccountsView, Card, GiveOption, HealthView, KeyName, Options, State } from '../types';
+import type { AccountsView, Card, GiveOption, HealthView, KeyName, ListMode, Lists, Options, Place, State } from '../types';
 import type { ConversationHandlers, PageRouted, PageUpload } from '../api';
 import { boardRoute, type Link } from '../links';
 import type { ControlOp, ControlResult, ConversationPage, ConversationStatus, Expanded, TaskChunk, TasksPayload } from '../chat/types';
@@ -112,6 +112,7 @@ export const api = {
   terminalOpen: async (_cardId: string) => ({ ok: true as const }),
   patchCard: async (id: string, patch: { work?: string; touches?: string[]; title?: string; pinned?: boolean; name?: string | null }) => {
     const { e, c } = await card(id);
+    if (typeof patch.pinned === 'boolean' && patch.pinned !== !!c.pinned) e.pinOrder(c, patch.pinned);
     Object.assign(c, patch);
     e.touch(c);
     changed();
@@ -152,6 +153,17 @@ export const api = {
   remove: async (id: string) => {
     const r = (await boot()).remove(id);
     if (r.status !== 204) throw new ApiError(r.status, r.error);
+  },
+  // Iteración 16: the same engine as the mock API
+  place: async (id: string, place: Place) => {
+    const r = (await boot()).place(id, place);
+    if (r.status !== 200) throw new ApiError(r.status, r.error);
+    return r.card as Card;
+  },
+  listMode: async (list: string, mode: ListMode, shown?: string[]) => {
+    const r = (await boot()).listMode(list, mode, shown);
+    if (r.status !== 200) throw new ApiError(r.status, r.error);
+    return r.lists as Lists;
   },
   // Increment 5: the maqueta switches in place (no pane, no handoff)
   harness: async (id: string, agent: string, model: string) => {
