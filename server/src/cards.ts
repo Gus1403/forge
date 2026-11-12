@@ -1326,14 +1326,15 @@ export class BoardService {
       const command = `exec env ${target.homeEnv}=${quote(home)} ${launch}`;
       // Reuse the sleeper's bounded /exit path, then the wake path's respawn in this pane.
       let stopped = card.agentState === 'gone' || !!pane.dead;
+      // Read the thread while its agent still runs: once the CLI exits, its process no longer points at the transcript.
+      const { conversationText } = await import('./conversation.js');
+      const text = await conversationText(this, id, this.config.harness?.handoffBytes ?? 204800);
       try {
         if (!stopped) {
           const lastCheck = await this.harnessFacts(card, true);
           if (!lastCheck.harness.canSwitch) throw new Error(lastCheck.harness.reason || 'screen blocked');
           await this.stopSession(card, true); stopped = true;
         }
-        const { conversationText } = await import('./conversation.js');
-        const text = await conversationText(this, id, this.config.harness?.handoffBytes ?? 204800);
         await mkdir(handoffs, { recursive: true, mode: 0o700 });
         const existing = (await readdir(handoffs)).flatMap(name => { const match = name.startsWith(prefix) ? /-(\d+)\.md$/.exec(name) : null; return match ? [Number(match[1])] : []; }).sort((a, b) => a - b);
         const handoff = join(handoffs, `${prefix}${(existing.at(-1) || 0) + 1}.md`);
