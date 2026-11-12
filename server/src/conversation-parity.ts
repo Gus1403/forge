@@ -983,6 +983,17 @@ export class ConversationParity {
 /** /send for a conversation client: text and Enter go only into the input box, idle or while a turn runs (the CLI
  * queues it); any other screen (a dialog, a menu, an unknown selector) is refused with 409. Checked before the paste
  * and again right before the Enter (confirmTyped). */
+/** Until the pane shows the input box (or a running turn), at most `ms`: a session that just woke is "ready" after 1.5 s
+ * of quiet, which a resume still drawing its history can pass. True when it can take a line. */
+export async function waitSendable(config: Config, pane: string, source?: { home: string; pid?: number } | null, ms = 20000) {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const screen = await readScreen(config, pane, source).catch(() => null);
+    if (screen && SENDABLE.includes(screen.screen.kind)) return true;
+    if (Date.now() >= deadline) return false;
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+}
 export function sendGuard(config: Config, pane: string, input: Row, text: string, source?: { home: string; pid?: number } | null) {
   if (input.requireComposer !== true && typeof input.expectedScreenNonce !== 'string') return null;
   return {

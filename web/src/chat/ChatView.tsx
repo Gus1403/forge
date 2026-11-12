@@ -2,7 +2,7 @@
 // chat a0a7bbf, with nothing simulated). Built from the server's normalized events (./types.ts) through
 // ./feed.ts; what the owner writes is typed into the session's pane exactly like the terminal does.
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Activity as ActivityIcon, ArrowDown, ArrowUp, Bell, Bot, Brain, Check, ChevronDown, ChevronRight, CircleAlert, Clock, Copy, FileText, Globe, LoaderCircle, Paperclip, Pencil, Search, SquareTerminal, Upload, Wrench, X } from 'lucide-react';
+import { Activity as ActivityIcon, ArrowDown, ArrowUp, Bell, Bot, Brain, Check, ChevronDown, ChevronRight, CircleAlert, Clock, Copy, FileText, Globe, LoaderCircle, Moon, Paperclip, Pencil, Search, SquareTerminal, Upload, Wrench, X } from 'lucide-react';
 import { api, ApiError } from '../api';
 import { cx, modelName } from '../format';
 import { m } from '../messages';
@@ -679,7 +679,7 @@ function Composer({ cardId, name, files, setFiles, disabled, blocked, onTerminal
           ref={box}
           rows={1}
           value={text}
-          disabled={!!blocked}
+          disabled={!!blocked || disabled}
           placeholder={queue ? t.placeholderQueue : t.placeholder(name)}
           aria-label={t.placeholder(name)}
           enterKeyHint="send"
@@ -1003,10 +1003,17 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
     for (const stop of uploadStops.current) stop.abort();
   };
   const modelChoices = card.agent === 'claude' || !card.agent ? [...CLAUDE_MODELS] : models;
+  // A sleeping session (no running pane) shows its saved conversation; what is written to it wakes it first (the same
+  // wake a board message uses, one per card however many sends ask) and then goes in exactly like to a live one.
+  // (a pane whose program exited counts too: writing resumes it there)
+  const asleep = !card.session || card.agentState === 'gone';
+  const canWrite = !asleep || !!card.canWake;
+  const [waking, setWaking] = useState(false);
+  const wakeCall = useRef<Promise<unknown> | null>(null);
   const [stripMenu, setStripMenu] = useState<'model' | 'mode' | null>(null);
   /** Files first (each saved next to the session), then their paths, the text and Enter in one guarded send. */
   const send = (text: string): boolean => {
-    if (!card.session || dialog) return false;
+    if (!canWrite || dialog) return false;
     // `/model <x>` and `/effort <x>` would save x as the default of every new session of this Claude home: they go
     // through the control route (this session only), or the picker opens when the value is not one it offers
     const asControl = pickerArg(text);
@@ -1027,8 +1034,24 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
     // the files go with a bar over the composer; cancelling gives the text and the files back, like a refused send
     const stop = new AbortController();
     uploadStops.current.add(stop);
+    const wake = asleep;
+    let wakeFailed = false;
     void (async () => {
       try {
+        if (wake) {
+          setWaking(true);
+          try {
+            wakeCall.current ??= api.wake(card.id, true).finally(() => {
+              wakeCall.current = null;
+            });
+            await wakeCall.current;
+          } catch (err) {
+            wakeFailed = true;
+            throw err;
+          } finally {
+            setWaking(false);
+          }
+        }
         // the files are saved without typing anything; their paths, the text and Enter go in one guarded step that the
         // server refuses while the pane shows a dialog
         const ids: string[] = [];
@@ -1058,6 +1081,7 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
         setFiles((f) => [...sending, ...f]);
         setRestore({ text, seq: Date.now() });
         if (status === 401 || stop.signal.aborted) return;
+        if (wakeFailed) return toast(status === 404 ? m.wakeCannot : t.wakeFailed);
         toast(status === 413 ? m.uploadTooBig : status === 507 ? m.uploadNoSpace : status === 409 ? (dialogRef.current ? t.blockedMenu : err instanceof ApiError && err.reason === 'draft in composer' ? m.draftInTerminal : t.sendRefused) : t.sendFailed);
       }
     })();
@@ -1184,7 +1208,17 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
     return null;
   })();
 
-  if (status === 'loading' && !events.length) return <div className="chatv empty">{t.loading}</div>;
+  // loading: a quiet outline of a conversation, never a word in an empty pane
+  if (status === 'loading' && !events.length)
+    return (
+      <div className="chatv empty cskel" role="status" aria-label={t.loading}>
+        <i className="u" />
+        <i />
+        <i className="s" />
+        <i className="u" />
+        <i />
+      </div>
+    );
   if ((status === 'failed' || status === 'unavailable') && !events.length)
     return (
       <div className="chatv empty">
@@ -1323,7 +1357,13 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
       <div className="csr-only" role="status" aria-live="assertive">
         {screen === 'permission' ? t.permTitle : screen === 'planApproval' ? t.planTitle : screen === 'question' ? t.blockedQuestion : screen === 'menu' ? t.menuTitle : ''}
       </div>
-      <Composer cardId={card.id} name={name} files={files} setFiles={setFiles} disabled={!card.session} blocked={dialog ? (screen === 'question' || screen === 'permission' ? t.blockedQuestion : t.blockedMenu) : null} onTerminal={onTerminal} queue={working} working={working ? <WorkingLine status={line} elapsed={elapsed} onStop={() => void control('interrupt')} /> : undefined} onSend={send} onPicker={() => setStripMenu('model')} restore={restore} active={active} touch={touch} uploading={uploading} onCancelUpload={cancelUploads} />
+      {asleep && (
+        <p className="csleep" role="status">
+          {waking ? <LoaderCircle size={13} className="spin" aria-hidden="true" /> : <Moon size={13} aria-hidden="true" />}
+          {waking ? m.waking : !canWrite ? t.endedLine : card.closedAt ? t.archivedLine : t.asleepLine}
+        </p>
+      )}
+      <Composer cardId={card.id} name={name} files={files} setFiles={setFiles} disabled={!canWrite} blocked={dialog ? (screen === 'question' || screen === 'permission' ? t.blockedQuestion : t.blockedMenu) : null} onTerminal={onTerminal} queue={working} working={working ? <WorkingLine status={line} elapsed={elapsed} onStop={() => void control('interrupt')} /> : undefined} onSend={send} onPicker={() => setStripMenu('model')} restore={restore} active={active} touch={touch} uploading={uploading} onCancelUpload={cancelUploads} />
       {drawer &&
         (() => {
           const task = tasks?.find((x) => x.id === drawer.id) ?? drawer;

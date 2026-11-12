@@ -247,7 +247,8 @@ export const api = {
   /** Iteration 7: the owner opened the card (clears its dot unless a question or a customer waits). */
   seen: (id: string) => request<{ ok: true }>('POST', `${card(id)}/seen`, {}),
   /** Starts the card's session again; 409 when it is running, 404 when it cannot be woken. */
-  wake: (id: string) => request<Card>('POST', `${card(id)}/wake`, {}),
+  /** `ready`: answers once the session takes input (the composer of a sleeping card sends right after). */
+  wake: (id: string, ready = false) => request<Card>('POST', `${card(id)}/wake`, ready ? { ready: true } : {}),
   /** The last screen the board saw for the session, kept after it closed. */
   screen: (id: string) => request<{ text: string; at: string | null }>('GET', `${card(id)}/screen`),
   /** Saves the file next to the session (in chunks, docs/ref-api.md §6) and types its path into the pane (no Enter), or

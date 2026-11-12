@@ -44,10 +44,11 @@ export default function Conversation({ card, terminal, seenAtOpen, models, toast
   useEffect(() => onModel?.(model), [model, onModel]);
   const wrap = useRef<HTMLDivElement>(null);
   // On the phone the conversation takes the whole screen under the card's header (the page scrolls to it;
-  // Te toca stays above, one swipe up), with the composer pinned at its bottom.
+  // Te toca stays above, one swipe up), with the composer pinned at its bottom. Para ti's detail page (.dpage) has
+  // nothing above but its tabs: its layout fills the page by itself.
   useLayoutEffect(() => {
     const el = wrap.current;
-    const page = el?.closest<HTMLElement>('.phone .open');
+    const page = el?.closest<HTMLElement>('.phone .open:not(.dpage)');
     if (!el || !page) return;
     if (tab !== 'chat') {
       el.style.height = '';

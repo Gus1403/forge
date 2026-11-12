@@ -8,6 +8,7 @@ import type { Card, ClosedQuestion, InboxItem, Priority, Question } from '../typ
 import { SignalMark } from './Board';
 import { answerable, Context, makeActs, SayBox, subjectFromItem, TeToca, Thinking, Thread, WaitsLine, type Acts, type Subject } from './TeToca';
 import { TerminalView } from './TerminalView';
+import { hasSessionView, noSessionText, SessionView } from './SessionView';
 
 interface Props {
   inbox: InboxItem[];
@@ -170,7 +171,7 @@ export function ParaTi({ inbox, cards, stuck, touch, phone, wide, selected, toas
       {list}
       <div className="ptd">
         {current ? (
-          <Detail key={current.id} item={current} card={current.cardId ? byId.get(current.cardId) : undefined} acts={acts} touch={touch} phone={false} toast={toast} focus={focus} />
+          <Detail key={current.id} item={current} card={current.cardId ? byId.get(current.cardId) : undefined} acts={acts} touch={touch} phone={false} toast={toast} upsert={upsert} focus={focus} />
         ) : (
           <p className="empty">{fresh.length ? m.pickOne : m.inboxEmpty}</p>
         )}
@@ -496,6 +497,7 @@ interface DetailProps {
   touch: boolean;
   phone: boolean;
   toast: (text: string) => void;
+  upsert: (card: Card) => void;
   /** On its own page: where back goes. */
   back?: string;
   /** Iteration 13: the question chosen in Decisiones. */
@@ -504,9 +506,13 @@ interface DetailProps {
 
 const FIT = 'forja.term.fit';
 
-/** The selected session: "Te toca" with every question in full and its pages, or its live terminal. */
-export function Detail({ item, card, acts, touch, phone, toast, back, focus }: DetailProps) {
+/** The selected session: "Te toca" with every question in full and its pages, or its session exactly as the open card
+ * shows it (SessionView: the Conversación with the Terminal one tap away, live or asleep). */
+export function Detail({ item, card, acts, touch, phone, toast, upsert, back, focus }: DetailProps) {
   const [tab, setTab] = useState<'q' | 'c'>('q');
+  // what the card had seen when this detail opened: the conversation's "Hasta aquí leíste"
+  const seenAtOpen = useRef<string | null | undefined>(undefined);
+  if (seenAtOpen.current === undefined && card) seenAtOpen.current = card.seenAt ?? null;
   const name = itemName(item, card);
   const s = subjectFromItem(item, card, name);
   const talk = !!card;
@@ -554,12 +560,20 @@ export function Detail({ item, card, acts, touch, phone, toast, back, focus }: D
       )}
       {tab === 'c' && card ? (
         <div className="dtb conv">
-          {card.session ? (
+          {hasSessionView(card) ? (
             <div className="om live">
-              <TerminalView key={card.sessionId ?? card.id} cardId={card.id} title={card.title} touch={touch} fitHeight={!phone} fit={stored.get(FIT) !== '0'} fontSize={phone ? 13 : 14} toast={toast} />
+              <SessionView
+                card={card}
+                terminal={(hidden) => <TerminalView key={card.sessionId ?? card.id} hidden={hidden} cardId={card.id} title={card.title} touch={touch} fitHeight={!phone} fit={stored.get(FIT) !== '0'} fontSize={phone ? 13 : 14} toast={toast} />}
+                touch={touch}
+                seenAtOpen={seenAtOpen.current ?? null}
+                models={[]}
+                toast={toast}
+                upsert={upsert}
+              />
             </div>
           ) : (
-            <p className="empty small">{m.closedTab}</p>
+            <p className="empty small">{noSessionText(card)}</p>
           )}
         </div>
       ) : (
@@ -583,7 +597,7 @@ export function DetailPage({ id, inbox, cards, touch, phone, toast, upsert }: { 
   const card = item.cardId ? cards.find((c) => c.id === item.cardId) : undefined;
   return (
     <div className="open dpage">
-      <Detail key={item.id} item={item} card={card} acts={acts} touch={touch} phone={phone} toast={toast} back={href.inbox} focus={focusQuestion.id} />
+      <Detail key={item.id} item={item} card={card} acts={acts} touch={touch} phone={phone} toast={toast} upsert={upsert} back={href.inbox} focus={focusQuestion.id} />
     </div>
   );
 }

@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink, FileCode2, FileText, Globe, Image, LoaderCircle, Maximize2, Monitor, Moon, PackageCheck, Pencil, RotateCcw } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink, FileCode2, FileText, Globe, Image, Maximize2, Monitor, Moon, PackageCheck, Pencil, RotateCcw } from 'lucide-react';
 import { api, ApiError, linkHref } from '../api';
 import { boardRoute, linkAttrs, type Link } from '../links';
-import { absolute, agentLine, cardName, cx, dayLabel, dueLocal, humanTitle, modelTag, relative, signalOf, whyText, type Signal } from '../format';
+import { absolute, agentLine, cardName, cx, dayLabel, dueLocal, humanTitle, modelTag, signalOf, whyText, type Signal } from '../format';
 import { m } from '../messages';
 import { UploadBar, uploadError, type UploadProgress } from './UploadBar';
 import { href, stored, useNow } from '../store';
@@ -14,9 +14,7 @@ import { RoutineLine } from './RoutineLine';
 import { TerminalView } from './TerminalView';
 import { CardMenu, Confirm } from './CardMenu';
 import { NextButton, useCardNav } from './CardNav';
-// Iteration 9: in the same bundle on purpose. A separate chunk imports the entry chunk by name, so a tab that outlived
-// a deploy (or a renamed entry) would load the app twice or fail to load the chunk and go blank.
-import Conversation from '../chat/Conversation';
+import { hasSessionView, noSessionText, SessionView, WhyLine } from './SessionView';
 
 interface Props {
   card: Card | undefined;
@@ -70,11 +68,8 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
   }, [cardId, dot, since]);
 
   const hasTerminal = !!c && !!c.session;
-  // Despertar was pressed: the card keeps saying so until the state stream brings its session.
-  const [waking, setWaking] = useState(false);
-  useEffect(() => {
-    if (hasTerminal) setWaking(false);
-  }, [hasTerminal]);
+  // the session's own view takes the main area: its conversation (live or asleep) or its terminal
+  const main = !!c && (hasTerminal || !!c.conversation);
   // The one-time note about fit mode: on screen from the terminal's first frame (it takes rows from
   // it), remembered as seen the moment it shows.
   const hint = fit && hasTerminal && !hintOff;
@@ -166,7 +161,7 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
   const questions = c.questions?.filter((q) => !q.old) ?? [];
   // Iteration 8: the card starts with what the owner must do ("Te toca"), the same block as in Para ti.
   // On the phone and in a narrow window it sits above the terminal; on a wide screen it heads the side panel.
-  const ttTop = phone || (compact && hasTerminal);
+  const ttTop = phone || (compact && main);
   const delivered = deliveryState(c) === 'review';
   const board = boards.find((item) => item.id === c.board);
   const canArchiveDelivery = delivered && c.kind === 'session' && !!board && !board.customers && !board.routines && !!board.groups?.includes('archived');
@@ -183,7 +178,7 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
       touch={touch}
       phone={phone}
       inCard
-      noSay={!!c.conversation && hasTerminal}
+      noSay={!!c.conversation && (hasTerminal || c.canWake)}
       extra={canArchiveDelivery ? <ArchiveButton card={c} toast={toast} upsert={upsert} /> : undefined}
       onVisto={() => void nav.next()}
     />
@@ -217,17 +212,13 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
         <NextButton phone={phone} onClick={() => void nav.next()} />
         <CardMenu card={c} board={board} first={cards.find((x) => x.board === c.board && x.column === c.column)?.id ?? null} toast={toast} upsert={upsert} onDone={() => void nav.next()} />
       </Header>
-      <div className={cx('ob', wide && 'side', !phone && compact && hasTerminal && 'stack')}>
-        <div className={cx('om', hasTerminal && 'live')}>
+      <div className={cx('ob', wide && 'side', !phone && compact && main && 'stack')}>
+        <div className={cx('om', main && 'live')}>
           {ttTop && <div className="ttop">{tt}</div>}
-          {hasTerminal ? (
+          {hasSessionView(c) ? (
             <>
-              {c.conversation ? (
-                <Conversation card={c} terminal={terminal} touch={touch} seenAtOpen={seenAtOpen.current ?? null} models={agents.find((a) => a.id === c.agent)?.models ?? []} toast={toast} onModel={setChatModel} />
-              ) : (
-                terminal()
-              )}
-              {phone && (
+              <SessionView card={c} terminal={terminal} touch={touch} seenAtOpen={seenAtOpen.current ?? null} models={agents.find((a) => a.id === c.agent)?.models ?? []} toast={toast} upsert={upsert} onModel={setChatModel} />
+              {phone && hasTerminal && (
                 <div className="dock">
                   <div className="keys" role="group" aria-label={m.terminalKeys}>
                     {m.keys.map(([label, key, name]) => (
@@ -239,8 +230,6 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
                 </div>
               )}
             </>
-          ) : c.canWake || waking ? (
-            <WakeView card={c} waking={waking} setWaking={setWaking} upsert={upsert} />
           ) : c.kind === 'routine' ? (
             <div className="note routine">
               <h2>{c.title}</h2>
@@ -268,12 +257,12 @@ export function OpenCard({ card: c, cards, agents, phone, compact, touch, backHr
             </div>
           ) : (
             <div className="note">
-              <p className="muted">{c.agentState === 'gone' || c.why === 'closed' ? m.sessionEnded : m.noSession}</p>
+              <p className="muted">{noSessionText(c)}</p>
               <WhyLine card={c} />
             </div>
           )}
         </div>
-        {wide || !hasTerminal ? (
+        {wide || !main ? (
           <aside className="oi rich">{attached(true)}</aside>
         ) : (
           <div className="odet">
@@ -309,94 +298,6 @@ function Summary({ card: c, tag }: { card: Card; tag: string }) {
         </span>
       ))}
     </>
-  );
-}
-
-// eslint-disable-next-line no-control-regex
-const ANSI = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g;
-
-/**
- * A card whose session is not running (iteration 7): the last screen the board saw, read-only, and
- * one way back, Despertar. The live terminal takes its place once the session is there again.
- */
-function WakeView({ card: c, waking, setWaking, upsert }: { card: Card; waking: boolean; setWaking: (w: boolean) => void; upsert: (c: Card) => void }) {
-  const now = useNow();
-  const [screen, setScreen] = useState<{ text: string; at: string | null } | null>(null);
-  const [error, setError] = useState('');
-  const pre = useRef<HTMLPreElement>(null);
-  useEffect(() => {
-    let off = false;
-    api.screen(c.id).then(
-      (s) => !off && setScreen({ text: (s?.text ?? '').replace(ANSI, '').replace(/\s+$/, ''), at: s?.at ?? null }),
-      () => !off && setScreen({ text: '', at: null }),
-    );
-    return () => {
-      off = true;
-    };
-  }, [c.id]);
-  useLayoutEffect(() => {
-    const el = pre.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [screen]);
-  const wake = async () => {
-    if (waking) return;
-    setWaking(true);
-    setError('');
-    try {
-      upsert(await api.wake(c.id));
-    } catch (err) {
-      const status = err instanceof ApiError ? err.status : 0;
-      if (status === 401) return;
-      setWaking(false);
-      setError(status === 409 ? m.wakeRunning : status === 404 ? m.wakeCannot : m.actionFailed);
-    }
-  };
-  const ago = screen?.at ? relative(screen.at, now) : '';
-  return (
-    <div className="wake">
-      <div className="wbox">
-        <div className="tbar wbar">
-          <p>
-            {m.lastScreen}
-            {ago && <span className="at"> · {m.lastScreenAt(ago)}</span>}
-          </p>
-        </div>
-        <pre ref={pre} className="lastscreen" tabIndex={0} aria-label={m.lastScreen} aria-busy={!screen}>
-          {screen ? screen.text || m.lastScreenEmpty : ''}
-        </pre>
-      </div>
-      <div className="wact">
-        <button className="btn p" disabled={waking} aria-busy={waking} onClick={() => void wake()}>
-          {waking ? (
-            <>
-              <LoaderCircle size={16} className="spin" aria-hidden="true" />
-              <span role="status">{m.waking}</span>
-            </>
-          ) : (
-            m.wake
-          )}
-        </button>
-        <WhyLine card={c} />
-        {error && (
-          <p className="werr" role="alert">
-            {error}
-          </p>
-        )}
-      </div>
-    </div>
-  );
-}
-
-/** Why the card is where it is, in one quiet line (the board's line under the title). */
-function WhyLine({ card: c }: { card: Card }) {
-  const now = useNow();
-  const why = whyText(c.why, c.line, c.since, now);
-  if (!why.text) return null;
-  return (
-    <p className="small whyl">
-      {why.text}
-      {why.quote && <span className="q"> «{why.quote}»</span>}
-    </p>
   );
 }
 

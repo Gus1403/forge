@@ -12,7 +12,7 @@ import { key, send, paste, guardedSend } from './tmux.js';
 import { linkedFile } from './links.js';
 import type { PushService } from './push.js';
 import { ConversationService } from './conversation.js';
-import { ConversationParity, automaticSend, sendGuard } from './conversation-parity.js';
+import { ConversationParity, automaticSend, sendGuard, waitSendable } from './conversation-parity.js';
 import { Uploads } from './uploads.js';
 import type { State } from './types.js';
 
@@ -337,7 +337,18 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           if (match[2] === 'message') { json(res, 200, await board.message(id, input.text)); return; }
           if (match[2] === 'give') { json(res, 200, await board.give(id, input.cardId)); return; }
           if (match[2] === 'seen') { await board.seen(id); json(res, 200, { ok: true }); return; }
-          if (match[2] === 'wake') { json(res, 200, await board.wake(id)); return; }
+          if (match[2] === 'wake') {
+            // `ready: true` (the Conversación's composer on a sleeping card): wake it and answer once it takes input,
+            // the same wake a board message uses (wakeReady: one wake per card, however many ask)
+            if (input.ready !== undefined && typeof input.ready !== 'boolean') throw new Error('invalid ready');
+            if (!input.ready) { json(res, 200, await board.wake(id)); return; }
+            if (!board.pane(id) || board.card(id)?.agentState === 'gone') await board.wakeReady(id, 'conversación');
+            // the composer's send is refused unless the pane shows its input box: answer when it does (this also covers
+            // a second ask that finds the agent already up while the first wake still waits)
+            const woken = board.pane(id);
+            if (woken && board.card(id)?.agent === 'claude') await waitSendable(board.config, woken.id, board.conversationSource(id));
+            json(res, 200, board.card(id)); return;
+          }
           if (match[2] === 'close') { const expected = destructiveMatches(board, id, input); json(res, 200, await board.closeCard(id, input.force === true, expected)); return; }
           if (match[2] === 'reopen') { json(res, 200, await board.reopenCard(id)); return; }
           if (match[2] === 'missing') { json(res, 200, await board.missingCard(id, input.text)); return; }

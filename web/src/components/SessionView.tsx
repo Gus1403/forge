@@ -1,0 +1,153 @@
+// A session as both places show it, the open card and the Para ti detail (one source of truth): its Conversación with
+// the Terminal one tap away when the card has a conversation (live or asleep: a sleeping session shows its saved
+// conversation, and writing to it wakes it), else its live terminal, else its last screen and Despertar.
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { LoaderCircle } from 'lucide-react';
+import { api, ApiError } from '../api';
+import { relative, whyText } from '../format';
+import { m } from '../messages';
+import { useNow } from '../store';
+import type { Card } from '../types';
+// Iteration 9: in the same bundle on purpose. A separate chunk imports the entry chunk by name, so a tab that outlived
+// a deploy (or a renamed entry) would load the app twice or fail to load the chunk and go blank.
+import Conversation from '../chat/Conversation';
+
+/** The card has something for SessionView to show: a running session, a conversation (live or saved), or a way to wake it. */
+export const hasSessionView = (c: Card) => !!c.session || !!c.conversation || !!c.canWake;
+
+interface Props {
+  card: Card;
+  /** The live terminal, as each place builds it; `hidden` while Conversación is shown. */
+  terminal: (hidden: boolean) => React.ReactNode;
+  seenAtOpen: string | null;
+  models: string[];
+  touch: boolean;
+  toast: (text: string) => void;
+  upsert: (card: Card) => void;
+  onModel?: (model: string | null) => void;
+}
+
+export function SessionView({ card: c, terminal, seenAtOpen, models, touch, toast, upsert, onModel }: Props) {
+  const live = !!c.session;
+  // Despertar was pressed: the card keeps saying so until the state stream brings its session.
+  const [waking, setWaking] = useState(false);
+  useEffect(() => {
+    if (live) setWaking(false);
+  }, [live]);
+  const wakeView = <WakeView card={c} waking={waking} setWaking={setWaking} upsert={upsert} />;
+  if (c.conversation)
+    return (
+      <Conversation
+        card={c}
+        // asleep, the Terminal tab is its last screen and Despertar (it becomes the live terminal once it runs); a
+        // session that cannot wake says so in one line
+        terminal={(hidden) =>
+          live ? terminal(hidden) : hidden ? null : c.canWake || waking ? wakeView : (
+            <div className="note">
+              <p className="muted">{noSessionText(c)}</p>
+            </div>
+          )
+        }
+        touch={touch}
+        seenAtOpen={seenAtOpen}
+        models={models}
+        toast={toast}
+        onModel={onModel}
+      />
+    );
+  if (live) return terminal(false);
+  return wakeView;
+}
+
+// eslint-disable-next-line no-control-regex
+const ANSI = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g;
+
+/**
+ * A card whose session is not running (iteration 7): the last screen the board saw, read-only, and
+ * one way back, Despertar. The live terminal takes its place once the session is there again.
+ */
+function WakeView({ card: c, waking, setWaking, upsert }: { card: Card; waking: boolean; setWaking: (w: boolean) => void; upsert: (c: Card) => void }) {
+  const now = useNow();
+  const [screen, setScreen] = useState<{ text: string; at: string | null } | null>(null);
+  const [error, setError] = useState('');
+  const pre = useRef<HTMLPreElement>(null);
+  useEffect(() => {
+    let off = false;
+    api.screen(c.id).then(
+      (s) => !off && setScreen({ text: (s?.text ?? '').replace(ANSI, '').replace(/\s+$/, ''), at: s?.at ?? null }),
+      () => !off && setScreen({ text: '', at: null }),
+    );
+    return () => {
+      off = true;
+    };
+  }, [c.id]);
+  useLayoutEffect(() => {
+    const el = pre.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [screen]);
+  const wake = async () => {
+    if (waking) return;
+    setWaking(true);
+    setError('');
+    try {
+      upsert(await api.wake(c.id));
+    } catch (err) {
+      const status = err instanceof ApiError ? err.status : 0;
+      if (status === 401) return;
+      setWaking(false);
+      setError(status === 409 ? m.wakeRunning : status === 404 ? m.wakeCannot : m.actionFailed);
+    }
+  };
+  const ago = screen?.at ? relative(screen.at, now) : '';
+  return (
+    <div className="wake">
+      <div className="wbox">
+        <div className="tbar wbar">
+          <p>
+            {m.lastScreen}
+            {ago && <span className="at"> · {m.lastScreenAt(ago)}</span>}
+          </p>
+        </div>
+        <pre ref={pre} className="lastscreen" tabIndex={0} aria-label={m.lastScreen} aria-busy={!screen}>
+          {screen ? screen.text || m.lastScreenEmpty : ''}
+        </pre>
+      </div>
+      <div className="wact">
+        <button className="btn p" disabled={waking} aria-busy={waking} onClick={() => void wake()}>
+          {waking ? (
+            <>
+              <LoaderCircle size={16} className="spin" aria-hidden="true" />
+              <span role="status">{m.waking}</span>
+            </>
+          ) : (
+            m.wake
+          )}
+        </button>
+        <WhyLine card={c} />
+        {error && (
+          <p className="werr" role="alert">
+            {error}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Why the card is where it is, in one quiet line (the board's line under the title). */
+export function WhyLine({ card: c }: { card: Card }) {
+  const now = useNow();
+  const why = whyText(c.why, c.line, c.since, now);
+  if (!why.text) return null;
+  return (
+    <p className="small whyl">
+      {why.text}
+      {why.quote && <span className="q"> «{why.quote}»</span>}
+    </p>
+  );
+}
+
+/** What a card with nothing for SessionView says, in one line (the open card and Para ti alike). */
+export function noSessionText(c: Card) {
+  return c.agentState === 'gone' || c.why === 'closed' ? m.sessionEnded : m.noSession;
+}
