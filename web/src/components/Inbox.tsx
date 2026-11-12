@@ -9,6 +9,7 @@ import { SignalMark } from './Board';
 import { answerable, Context, makeActs, SayBox, subjectFromItem, TeToca, Thinking, Thread, WaitsLine, type Acts, type Subject } from './TeToca';
 import { TerminalView } from './TerminalView';
 import { hasSessionView, noSessionText, SessionView } from './SessionView';
+import { useConvTab } from '../chat/Conversation';
 
 interface Props {
   inbox: InboxItem[];
@@ -510,6 +511,10 @@ const FIT = 'forja.term.fit';
  * shows it (SessionView: the Conversación with the Terminal one tap away, live or asleep). */
 export function Detail({ item, card, acts, touch, phone, toast, upsert, back, focus }: DetailProps) {
   const [tab, setTab] = useState<'q' | 'c'>('q');
+  // a card with a conversation: Conversación and Terminal sit in this row next to Preguntas (one row, as on the card,
+  // the last one chosen for the card remembered); any other card keeps one "Conversación" tab with its session view
+  const [convTab, setConvTab] = useConvTab(card?.id ?? item.id);
+  const conv = !!card?.conversation;
   // what the card had seen when this detail opened: the conversation's "Hasta aquí leíste"
   const seenAtOpen = useRef<string | null | undefined>(undefined);
   if (seenAtOpen.current === undefined && card) seenAtOpen.current = card.seenAt ?? null;
@@ -553,9 +558,20 @@ export function Detail({ item, card, acts, touch, phone, toast, upsert, back, fo
           <button role="tab" aria-selected={tab === 'q'} className={cx(tab === 'q' && 'on')} onClick={() => setTab('q')}>
             {n ? m.tabQuestion(n) : m.teToca}
           </button>
-          <button role="tab" aria-selected={tab === 'c'} className={cx(tab === 'c' && 'on')} onClick={() => setTab('c')}>
-            {m.tabConversation}
-          </button>
+          {conv ? (
+            <>
+              <button role="tab" aria-selected={tab === 'c' && convTab === 'chat'} className={cx(tab === 'c' && convTab === 'chat' && 'on')} onClick={() => { setConvTab('chat'); setTab('c'); }}>
+                {m.tabConversation}
+              </button>
+              <button role="tab" aria-selected={tab === 'c' && convTab === 'term'} className={cx(tab === 'c' && convTab === 'term' && 'on')} onClick={() => { setConvTab('term'); setTab('c'); }}>
+                {m.chat.tabTerminal}
+              </button>
+            </>
+          ) : (
+            <button role="tab" aria-selected={tab === 'c'} className={cx(tab === 'c' && 'on')} onClick={() => setTab('c')}>
+              {m.tabConversation}
+            </button>
+          )}
         </div>
       )}
       {tab === 'c' && card ? (
@@ -570,6 +586,7 @@ export function Detail({ item, card, acts, touch, phone, toast, upsert, back, fo
                 models={[]}
                 toast={toast}
                 upsert={upsert}
+                view={conv ? { tab: convTab, setTab: setConvTab } : undefined}
               />
             </div>
           ) : (

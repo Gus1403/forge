@@ -10,7 +10,7 @@ import { useNow } from '../store';
 import type { Card } from '../types';
 // Iteration 9: in the same bundle on purpose. A separate chunk imports the entry chunk by name, so a tab that outlived
 // a deploy (or a renamed entry) would load the app twice or fail to load the chunk and go blank.
-import Conversation from '../chat/Conversation';
+import Conversation, { type ConvTab } from '../chat/Conversation';
 
 /** The card has something for SessionView to show: a running session, a conversation (live or saved), or a way to wake it. */
 export const hasSessionView = (c: Card) => !!c.session || !!c.conversation || !!c.canWake;
@@ -25,9 +25,11 @@ interface Props {
   toast: (text: string) => void;
   upsert: (card: Card) => void;
   onModel?: (model: string | null) => void;
+  /** Conversación / Terminal chosen by the caller's own tab row (Para ti), else the view's own row (the card). */
+  view?: { tab: ConvTab; setTab: (tab: ConvTab) => void };
 }
 
-export function SessionView({ card: c, terminal, seenAtOpen, models, touch, toast, upsert, onModel }: Props) {
+export function SessionView({ card: c, terminal, seenAtOpen, models, touch, toast, upsert, onModel, view }: Props) {
   const live = !!c.session;
   // Despertar was pressed: the card keeps saying so until the state stream brings its session.
   const [waking, setWaking] = useState(false);
@@ -53,6 +55,7 @@ export function SessionView({ card: c, terminal, seenAtOpen, models, touch, toas
         models={models}
         toast={toast}
         onModel={onModel}
+        view={view}
       />
     );
   if (live) return terminal(false);
