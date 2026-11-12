@@ -1,5 +1,5 @@
 {
-  "name": "forja-server",
+  "name": "forge-server",
   "private": true,
   "type": "module",
   "scripts": {
