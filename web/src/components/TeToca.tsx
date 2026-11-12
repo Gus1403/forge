@@ -888,7 +888,7 @@ export function PageScreen({ id, cards, inbox, acts }: { id: string; cards: Card
         {closedState && (
           <span className="ok" role="status">
             <Check size={14} aria-hidden="true" />
-            {closedState === 'answered' ? m.pageReadAnswered : m.pageReadClosed}
+            {answered ? m.pageAnswered : closedState === 'answered' ? m.pageReadAnswered : m.pageReadClosed}
           </span>
         )}
       </div>
