@@ -170,7 +170,7 @@ socket.on('end', () => {
       else if (action === 'list') for (const item of data) console.log([item.name, item.id, item.folder, item.state, [item.agent, item.model].filter(Boolean).join('·'), item.lastActivity || '-', item.work].join('\t'));
       else if (action === 'find') for (const item of data) console.log([item.id, item.name, item.why].join('\t'));
       else if (action === 'read') { if (data.text) console.log(data.text); if (data.notice) console.error(data.notice); }
-      else if (action === 'show') console.log([`${data.name} (${data.id})`, `${data.state} · ${data.folder} · ${[data.agent, data.model].filter(Boolean).join('·')}`, data.work, data.lastSaid, ...(data.questions || []).map(q => `Question: ${q.text}`), ...(data.links || []).map(link => `Link: ${link.title} ${link.url}`)].filter(Boolean).join('\n'));
+      else if (action === 'show') console.log([`${data.name} (${data.id})`, `${data.state} · ${data.folder} · ${[data.agent, data.model].filter(Boolean).join('·')}`, data.work && `Work: ${data.work}`, data.lastSaid && `Last: ${data.lastSaid}`, ...(data.questions || []).map(q => `Question: ${q.text}`), ...(data.links || []).map(link => `Link: ${link.title} ${link.url}`), data.delivery && `Delivery: ${JSON.stringify(data.delivery)}`, ...(data.segments || []).map(segment => `Segment: ${segment.agent} ${segment.id}`), data.automation && `Automation: ${data.automation}`].filter(Boolean).join('\n'));
       else if (action === 'send') console.log(`delivered to ${data.id}`);
       else if (action === 'rename') console.log(JSON.stringify(response.card));
       else if (action === 'delete') console.log(`deleted ${data.deletedId}`);

@@ -81,7 +81,7 @@ export async function forgeThreadRequest(board: BoardService, action: string, ar
       since = relative ? new Date(board.now().getTime() - Number(relative[1]) * (relative[2] === 'h' ? 3600000 : 86400000)).toISOString() : args.since;
     }
     const read = await conversationRead(board, card.id, maxBytes, { last, since });
-    return { ok: true, data: { id: card.id, ...read, ...(read.truncated ? { notice: 'Truncated. Raise --max-bytes to include older turns.' } : {}) } };
+    return { ok: true, data: { id: card.id, ...read, ...(read.truncated ? { notice: 'Truncated. Use --full for older turns, raise --max-bytes, or narrow --since.' } : {}) } };
   }
   if (action === 'send') {
     if (typeof args.text !== 'string' || !args.text.trim()) throw new Error('message required');
