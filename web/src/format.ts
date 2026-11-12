@@ -137,7 +137,9 @@ export type ThreadStatus = 'work' | 'ask' | 'done' | 'sleep' | 'rest';
 /** Every open question the owner has not just answered (old ones too: they still wait for him). */
 export const openQuestions = (c: Pick<Card, 'questions'>, hidden: (id: string) => boolean = () => false) => (c.questions ?? []).filter((q) => !hidden(q.id) && !q.answerPending);
 export function statusOf(c: Card, hidden?: (id: string) => boolean): ThreadStatus {
-  if (!c.closedAt && openQuestions(c, hidden).length) return 'ask';
+  // its own open questions, or those of the cards it asked for work (pinned in its thread too)
+  const waiting = (c.waiting ?? []).some((q) => !q.answerPending && !hidden?.(q.id));
+  if (!c.closedAt && (openQuestions(c, hidden).length || waiting)) return 'ask';
   if (c.turn === 'working' && !c.closedAt) return 'work';
   if (c.dot) return 'done';
   if (c.asleep) return 'sleep';

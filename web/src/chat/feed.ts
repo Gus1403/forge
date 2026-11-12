@@ -89,6 +89,9 @@ export function prependOlder(list: ChatEvent[], older: ChatEvent[]): ChatEvent[]
   return add.length ? [...add, ...list] : list;
 }
 
+/** A status read before a pushed one can answer after it: the one observed later wins. */
+const newer = (next: ConversationStatus) => (prev: ConversationStatus | null) => (prev && Date.parse(prev.observedAt) > Date.parse(next.observedAt) ? prev : next);
+
 export function useConversationFeed(cardId: string): Feed {
   const [events, setEvents] = useState<ChatEvent[]>([]);
   const [live, setLive] = useState<string | null>(null);
@@ -175,7 +178,7 @@ export function useConversationFeed(cardId: string): Feed {
             // the status line and the background tasks, when this server has them
             if (supported('status'))
               api.conversationStatus(cardId, mine.signal).then(
-                (s) => !closed && stream === mine && setStatus(s),
+                (s) => !closed && stream === mine && setStatus(newer(s)),
                 (err) => unsupported('status', err),
               );
             if (supported('tasks'))
@@ -202,7 +205,7 @@ export function useConversationFeed(cardId: string): Feed {
             setLive(null);
             readNewest(true);
           },
-          status: (s) => !closed && stream === mine && setStatus(s),
+          status: (s) => !closed && stream === mine && setStatus(newer(s)),
           tasks: (t) => { if (!closed && stream === mine) { setTasks(t.tasks); setTasksNext(t.nextPage ?? null); } },
           task: (chunk) => taskListener.current?.(chunk),
           alive,

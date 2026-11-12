@@ -1,7 +1,7 @@
 // Forge: Para ti. One decision at a time (who asks, the question, the recommendation, the context, its page), answered
 // with S / N, skipped with →, or all of them in "Todas"; answering shows the next. Under the decisions, what today's
 // inbox also holds for the owner (a delivery to look at, a customer waiting, a routine's result) keeps its place.
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, ChevronDown, ChevronRight, ExternalLink, FileText, RotateCcw } from 'lucide-react';
 import { api, ApiError, linkHref } from '../api';
 import { linkAttrs } from '../links';
@@ -70,16 +70,16 @@ export function ParaTi({ inbox, cards, boards, stuck, touch, item, toast, upsert
   const notices = fresh.filter((i) => i.priority !== 'decision' && !i.questions.length);
   const [mode, setMode] = useState<'one' | 'all'>('one');
   const [at, setAt] = useState(0);
-  // a link to one item (a notice, a push) opens on its first decision
+  // a link to one item (a notice, a push) opens on its first decision, once it is in the list (it may arrive with the
+  // next state frame)
+  const itemAt = item ? rows.findIndex((r) => r.item.id === item) : -1;
+  const shownItem = useRef<string | null>(null);
   useEffect(() => {
-    if (!item) return;
-    const i = rows.findIndex((r) => r.item.id === item);
-    if (i >= 0) {
-      setAt(i);
-      setMode('one');
-    }
-    // only when the address names another item
-  }, [item]);
+    if (!item || itemAt < 0 || shownItem.current === item) return;
+    shownItem.current = item;
+    setAt(itemAt);
+    setMode('one');
+  }, [item, itemAt]);
   const index = rows.length ? Math.min(at, rows.length - 1) : 0;
   const row = rows[index];
   const card = row?.item.cardId ? byId.get(row.item.cardId) : undefined;

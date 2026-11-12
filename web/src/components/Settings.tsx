@@ -60,9 +60,13 @@ export function pillOf(a: AccountView): Pill {
   if (!a.error && full(a)) return 'full';
   return 'nologin';
 }
+/** "mié 18 nov": short enough to sit beside its bar on a phone. */
 const day = (iso: string | null) => {
   const t = iso ? Date.parse(iso) : NaN;
-  return Number.isNaN(t) ? '' : new Date(t).toLocaleDateString('es-MX', { weekday: 'short', day: 'numeric', month: 'short' }).replace(/\./g, '');
+  if (Number.isNaN(t)) return '';
+  const d = new Date(t);
+  const part = (o: Intl.DateTimeFormatOptions) => d.toLocaleDateString('es-MX', o).replace(/\./g, '');
+  return `${part({ weekday: 'short' })} ${d.getDate()} ${part({ month: 'short' })}`;
 };
 
 function Accounts({ data, cards }: { data: AccountsView | null; cards: Card[] }) {
@@ -78,7 +82,7 @@ function Accounts({ data, cards }: { data: AccountsView | null; cards: Card[] })
       {!data.providers.length && <p className="muted">{c.noAccounts}</p>}
       {data.providers.map((p) => {
         const ok = p.accounts.filter((a) => a.usable).length;
-        const sessions = cards.filter((x) => x.session && !x.closedAt && (x.agent ?? '') === p.id).length;
+
         return (
           <section key={p.id} className="prov" data-provider={p.id}>
             <h3>
@@ -87,7 +91,7 @@ function Accounts({ data, cards }: { data: AccountsView | null; cards: Card[] })
             </h3>
             <div className="accs">
               {p.accounts.map((a) => (
-                <AccountCard key={a.id} provider={c.provider[p.id] ?? p.id} account={a} sessions={a.active ? sessions : null} />
+                <AccountCard key={a.id} provider={c.provider[p.id] ?? p.id} account={a} sessions={cards.filter((x) => x.session && !x.closedAt && x.agent === p.id && x.account === a.label).length} />
               ))}
             </div>
           </section>
@@ -97,7 +101,7 @@ function Accounts({ data, cards }: { data: AccountsView | null; cards: Card[] })
   );
 }
 
-function AccountCard({ provider, account: a, sessions }: { provider: string; account: AccountView; sessions: number | null }) {
+function AccountCard({ provider, account: a, sessions }: { provider: string; account: AccountView; sessions: number }) {
   const pill = pillOf(a);
   const bars = a.windows.filter((w) => typeof w.usedPercent === 'number');
   return (
@@ -133,7 +137,7 @@ function AccountCard({ provider, account: a, sessions }: { provider: string; acc
           })}
           <div className="ln">
             <span>{a.limitObserved && a.limitResetsAt ? c.limitUntil(day(a.limitResetsAt)) : a.loginExpiresAt ? c.loginUntil(day(a.loginExpiresAt)) : c.loginOk}</span>
-            {sessions !== null && sessions > 0 && <span>{c.sessions(sessions)}</span>}
+            {sessions > 0 && <span>{c.sessions(sessions)}</span>}
           </div>
         </>
       )}

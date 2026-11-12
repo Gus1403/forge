@@ -61,8 +61,10 @@ export function App() {
   useEffect(() => {
     const d = docs.get();
     if (!d) return;
-    if (d.kind === 'page' ? route.name !== 'inbox' && route.name !== 'home' && d.cardId !== openId : d.cardId !== openId) docs.close();
-  }, [route, openId]);
+    // a page opened from Para ti stays while Para ti shows (the phone's home is the list, not Para ti)
+    const paraTi = route.name === 'inbox' || (route.name === 'home' && !phone);
+    if (d.kind === 'page' ? !paraTi && d.cardId !== openId : d.cardId !== openId) docs.close();
+  }, [route, openId, phone]);
 
   const waiting = useMemo(() => inboxCount(inbox), [inbox]);
   const toolName = state?.tool.name || m.forge.brand;

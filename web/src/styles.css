@@ -340,12 +340,14 @@ a { color: inherit; text-decoration: none; }
 /* the whole row opens the thread; the buttons on it stay above the link */
 .row > a.t::after { content: ""; position: absolute; inset: 0; border-radius: 8px; }
 .row > a.t:focus-visible { outline: 0; }
+.row:focus-visible { outline-offset: -2px; }
 .row:has(> a.t:focus-visible) { box-shadow: inset 0 0 0 2px var(--pri); }
 .row .g { width: 18px; height: 18px; display: grid; place-items: center; flex: none; }
 .row .acts { display: none; gap: 1px; flex: none; position: relative; z-index: 1; }
 .row:hover .acts, .row:focus-within .acts, .row .acts:has(.cmenu.on) { display: flex; }
 .row:hover .ago, .row:focus-within .ago, .row:has(.cmenu.on) .ago { display: none; }
 .row .acts .ib { width: 22px; height: 22px; border-radius: 5px; }
+.row .acts .ib::after { content: ""; position: absolute; inset: -5px -1px; }
 .row .ago { font-size: 11.5px; color: var(--tx3); flex: none; padding-right: 2px; font-variant-numeric: tabular-nums; }
 .row .rename { flex: 1; min-width: 0; height: 24px; background: var(--bg); border: 1px solid var(--pri); border-radius: 5px; padding: 1px 6px; outline: none; font-size: 13.5px; }
 .kid { margin-left: 11px; padding-left: 10px; border-left: 1px solid var(--bd); }
@@ -581,6 +583,7 @@ a { color: inherit; text-decoration: none; }
 .acc .em { color: var(--tx3); font-size: 12.5px; margin-bottom: 12px; }
 .use { margin-bottom: 9px; }
 .use .l { display: flex; justify-content: space-between; gap: 8px; font-size: 12.5px; color: var(--tx2); margin-bottom: 4px; }
+.use .l span:first-child { white-space: nowrap; }
 .use .l span:last-child { color: var(--tx3); text-align: right; }
 .use .tr { height: 5px; border-radius: 3px; background: var(--bg3); overflow: hidden; }
 .use .tr i { display: block; height: 100%; border-radius: 3px; background: var(--pri); }
