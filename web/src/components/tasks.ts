@@ -50,11 +50,13 @@ export const runningOf = (tasks: Task[] | undefined) => tasks?.filter((t) => t.s
 
 const POLL_MS = 10000;
 const PARALLEL = 3;
-/** A thread that only works (no background shell, no task known to run) is asked again this often: each ask costs the
- * server a read of its transcript, and measured live the list alone asked ~57 times a minute. */
-const QUIET_MS = 60000;
+/** Each ask costs the server a read of the thread's transcript (~300 ms measured live), and one open list asked about
+ * 70 times a minute. A thread with background work or a task known to run is asked every BUSY_MS; one that only works,
+ * every QUIET_MS. A thread never asked is asked on the next pass. */
+const BUSY_MS = 30000;
+const QUIET_MS = 120000;
 const askedAt = new Map<string, number>();
-const due = (c: Card, now: number) => (c.background ?? 0) > 0 || runningOf(byCard.get(c.id)).length > 0 || now - (askedAt.get(c.id) ?? 0) >= QUIET_MS;
+const due = (c: Card, now: number) => now - (askedAt.get(c.id) ?? 0) >= ((c.background ?? 0) > 0 || runningOf(byCard.get(c.id)).length > 0 ? BUSY_MS : QUIET_MS);
 /** The cards worth asking about: a live conversation that works, or one with background shells or running tasks. */
 const wanted = (c: Card) => !!c.conversation && !!c.session && !c.closedAt && (c.turn === 'working' || (c.background ?? 0) > 0 || runningOf(byCard.get(c.id)).length > 0);
 
