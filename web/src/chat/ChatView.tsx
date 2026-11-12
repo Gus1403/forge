@@ -641,7 +641,7 @@ function typesText(e: KeyboardEvent): boolean {
   return [...e.key].length === 1 || e.key === 'Dead';
 }
 
-function Composer({ cardId, name, files, setFiles, disabled, blocked, onTerminal, queue, working, controls, above, placeholder, onSend, onPicker, restore, active, touch, uploading, onCancelUpload }: { cardId: string; active: boolean; touch: boolean; uploading: UploadProgress | null; onCancelUpload: () => void; name: string; files: Attachment[]; setFiles: (fn: (f: Attachment[]) => Attachment[]) => void; disabled: boolean; blocked: string | null; onTerminal: () => void; queue: boolean; working?: React.ReactNode; controls?: React.ReactNode; above?: React.ReactNode; placeholder?: string; onSend: (text: string) => boolean; onPicker: () => void; restore: { text: string; seq: number } | null }) {
+function Composer({ cardId, name, files, setFiles, disabled, blocked, onTerminal, queue, working, controls, above, placeholder, slashes, onSend, onPicker, restore, active, touch, uploading, onCancelUpload }: { cardId: string; active: boolean; touch: boolean; uploading: UploadProgress | null; onCancelUpload: () => void; name: string; files: Attachment[]; setFiles: (fn: (f: Attachment[]) => Attachment[]) => void; disabled: boolean; blocked: string | null; onTerminal: () => void; queue: boolean; working?: React.ReactNode; controls?: React.ReactNode; above?: React.ReactNode; placeholder?: string; slashes: boolean; onSend: (text: string) => boolean; onPicker: () => void; restore: { text: string; seq: number } | null }) {
   const [text, setText] = useState(() => draft.get(cardId));
   useEffect(() => draft.set(cardId, text), [cardId, text]);
   // a send that failed gives its text back (ahead of anything typed since)
@@ -699,7 +699,7 @@ function Composer({ cardId, name, files, setFiles, disabled, blocked, onTerminal
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [text]);
-  const slash = slashOff ? [] : matchSlash(text);
+  const slash = slashOff || !slashes ? [] : matchSlash(text);
   const add = (list: File[]) => !blocked && list.length && setFiles((f) => [...f, ...list.map(attach)]);
   const remove = (a: Attachment) => {
     if (a.url) URL.revokeObjectURL(a.url);
@@ -865,7 +865,7 @@ function useElapsed(base: { ms: number; at: string } | null, since: string | nul
   return Number.isFinite(at) ? Math.max(0, now - at) : null;
 }
 
-export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerminal, toast, bottom, answerWith }: { card: Card; feed: Feed; models: string[]; active: boolean; touch: boolean; seenAtOpen: string | null; onTerminal: () => void; toast: (text: string) => void; bottom?: React.ReactNode; answerWith?: ((text: string) => Promise<boolean>) | null }) {
+export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerminal, toast, bottom, answerWith, placeholder }: { card: Card; feed: Feed; models: string[]; active: boolean; touch: boolean; seenAtOpen: string | null; onTerminal: () => void; toast: (text: string) => void; bottom?: React.ReactNode; answerWith?: ((text: string) => Promise<boolean>) | null; placeholder?: string }) {
   const { events, live, phase: status, status: line, tasks, tasksNext } = feed;
   const [tasksOpen, setTasksOpen] = useState(false);
   // Forge: a task's steps open in the document panel; this view draws them there (it holds the stream they come by)
@@ -1098,7 +1098,10 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
   const cancelUploads = () => {
     for (const stop of uploadStops.current) stop.abort();
   };
-  const modelChoices = card.agent === 'claude' || !card.agent ? [...CLAUDE_MODELS] : models;
+  // the model and effort picker, the permission mode, the "/" menu and the guarded controls are Claude Code's; a Codex
+  // conversation writes the same way and stops with Escape
+  const claude = card.agent === 'claude' || !card.agent;
+  const modelChoices = claude ? [...CLAUDE_MODELS] : models;
   // A sleeping session (no running pane) shows its saved conversation; what is written to it wakes it first (the same
   // wake a board message uses, one per card however many sends ask) and then goes in exactly like to a live one.
   // (a pane whose program exited counts too: writing resumes it there)
@@ -1112,7 +1115,7 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
     if (!canWrite || dialog) return false;
     // `/model <x>` and `/effort <x>` would save x as the default of every new session of this Claude home: they go
     // through the control route (this session only), or the picker opens when the value is not one it offers
-    const asControl = pickerArg(text);
+    const asControl = claude ? pickerArg(text) : null;
     if (asControl) {
       const value = asControl.op === 'effort' ? EFFORTS.find((e) => e === asControl.value.toLowerCase()) : modelChoices.find((id) => id === asControl.value || modelName(id).toLowerCase() === asControl.value.toLowerCase() || modelName(id).toLowerCase().split(' ')[0] === asControl.value.toLowerCase());
       if (value) void control(asControl.op, value);
@@ -1132,7 +1135,7 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
     setUnreadId(null);
     atBottom.current = true;
     const queued = working;
-    const command = slashOf(text);
+    const command = claude ? slashOf(text) : null;
     setPending((p) => [...p, { key, text, files: sending.map((a) => ({ name: a.file.name, url: a.url })), state: 'sending', users: userCount }]);
     // the files go with a bar over the composer; cancelling gives the text and the files back, like a refused send
     const stop = new AbortController();
@@ -1200,7 +1203,7 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
       return;
     }
     const done = op === 'interrupt' ? t.interrupted : op === 'model' ? t.modelSent(modelName(value ?? '')) : op === 'effort' ? t.effortSent(value ?? '') : t.modeSent(value ?? '');
-    if (supported('control')) {
+    if (claude && supported('control')) {
       try {
         const r = await api.control(card.id, { op, value, expectedSessionId: line?.sessionId ?? null, expectedScreenNonce: line?.screen?.nonce ?? null });
         toast(r.accepted ? done : t.controlRefused);
@@ -1220,7 +1223,7 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
       }
     }
     try {
-      // a server without the control route: only Escape is a plain key; /model <x> or /effort <x> would change the
+      // a Codex session, or a server without the control route: only Escape is a plain key; /model <x> or /effort <x> would change the
       // home's default for every new session, so model, effort and mode are changed in the terminal
       if (op === 'interrupt') await api.key(card.id, 'Escape');
       else {
@@ -1475,6 +1478,7 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
             onTasks={() => setTasksOpen((o) => !o)}
             onControl={(op, value) => void control(op, value)}
             busy={working}
+            claude={claude}
             menu={stripMenu}
             onMenu={setStripMenu}
           />
@@ -1485,7 +1489,8 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
             {bottom}
           </>
         }
-        placeholder={answerWith ? m.forge.answerPlaceholder : undefined}
+        placeholder={placeholder}
+        slashes={claude}
         onSend={send}
         onPicker={() => setStripMenu('model')}
         restore={restore}

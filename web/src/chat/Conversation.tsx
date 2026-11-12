@@ -27,6 +27,7 @@ interface Props {
   bottom?: React.ReactNode;
   /** Forge: while a question is pinned, what the composer sends answers it (files still go as a message). */
   answerWith?: ((text: string) => Promise<boolean>) | null;
+  placeholder?: string;
 }
 
 export type ConvTab = 'chat' | 'term';
@@ -57,7 +58,7 @@ export function useConvTab(cardId: string): [ConvTab, (tab: ConvTab) => void] {
   return [tab, setTab];
 }
 
-export default function Conversation({ card, terminal, seenAtOpen, models, toast, touch, bottom, answerWith }: Props) {
+export default function Conversation({ card, terminal, seenAtOpen, models, toast, touch, bottom, answerWith, placeholder }: Props) {
   const [tab, setTab] = useConvTab(card.id);
   // the terminal mounts the first time its tab is shown and stays (hidden) after that
   const [termOn, setTermOn] = useState(tab === 'term');
@@ -67,7 +68,7 @@ export default function Conversation({ card, terminal, seenAtOpen, models, toast
   return (
     <div className={cx('chatwrap', tab === 'chat' && 'on-chat')}>
       <div className="chatpane" hidden={tab !== 'chat'}>
-        <ChatView card={card} feed={feed} models={models} active={tab === 'chat'} touch={touch} seenAtOpen={seenAtOpen} onTerminal={toTerminal} toast={toast} bottom={bottom} answerWith={answerWith} />
+        <ChatView card={card} feed={feed} models={models} active={tab === 'chat'} touch={touch} seenAtOpen={seenAtOpen} onTerminal={toTerminal} toast={toast} bottom={bottom} answerWith={answerWith} placeholder={placeholder} />
       </div>
       {termOn && terminal(tab !== 'term')}
     </div>

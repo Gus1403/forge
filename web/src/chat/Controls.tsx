@@ -70,6 +70,8 @@ export interface StripProps {
   onControl: (op: 'model' | 'effort' | 'permissionMode' | 'interrupt', value?: string) => void;
   /** The session works: model, effort and mode change only when it does not (the CLI opens them over the turn). */
   busy?: boolean;
+  /** The model picker and the permission mode are Claude Code's (a Codex conversation has neither here). */
+  claude?: boolean;
   /** The open picker, when the view controls it (the "/" menu's /model and /effort open the model picker). */
   menu?: 'model' | 'mode' | null;
   onMenu?: (menu: 'model' | 'mode' | null) => void;
@@ -89,7 +91,7 @@ export const CONTEXT_WARN = 80;
  * mode (each that the CLI lets change opens its picker), the context only as a warning, what waits in the queue and the
  * background tasks.
  */
-export function ComposerControls({ status, fallback, models, tasks, tasksOpen, onTasks, onControl, busy, menu: shown, onMenu }: StripProps) {
+export function ComposerControls({ status, fallback, models, tasks, tasksOpen, onTasks, onControl, busy, claude = true, menu: shown, onMenu }: StripProps) {
   const [own, setOwn] = useState<'model' | 'mode' | null>(null);
   const menu = onMenu ? (shown ?? null) : own;
   const setMenu = onMenu ?? setOwn;
@@ -108,7 +110,7 @@ export function ComposerControls({ status, fallback, models, tasks, tasksOpen, o
   const lastUsed = actual && model && !same(actual, model) ? t.modelLastUsed(modelName(actual)) : null;
   return (
     <span className="csl" role="group" aria-label={t.stripLabel}>
-        {!busy && (
+        {!busy && claude && (
         <span className="cchip-w">
           <button className="cchip" aria-haspopup="menu" aria-expanded={menu === 'model'} data-slot="model" onClick={() => setMenu(menu === 'model' ? null : 'model')} title={lastUsed ? `${t.changeModel}. ${lastUsed}` : t.changeModel}>
             <span className="v">{modelName(model) || t.unknown}</span>
@@ -143,7 +145,7 @@ export function ComposerControls({ status, fallback, models, tasks, tasksOpen, o
             {m.forge.contextWarn(ctx)}
           </span>
         )}
-        {!busy && (mode || status) && (
+        {!busy && claude && (mode || status) && (
           <span className="cchip-w">
             <button className={cx('cchip', mode === 'plan' && 'plan', mode === 'bypassPermissions' && 'warn')} aria-haspopup="menu" aria-expanded={menu === 'mode'} data-slot="permission-mode" onClick={() => setMenu(menu === 'mode' ? null : 'mode')} title={t.changeMode}>
               <span className="v">{modeName(mode) || t.modeUnknown}</span>

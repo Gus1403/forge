@@ -28,9 +28,11 @@ interface Props {
   bottom?: React.ReactNode;
   /** While a question is pinned, the composer's words answer it. */
   answerWith?: ((text: string) => Promise<boolean>) | null;
+  /** The composer's placeholder while a question is pinned (answer or message mode). */
+  placeholder?: string;
 }
 
-export function SessionView({ card: c, terminal, seenAtOpen, models, touch, toast, upsert, bottom, answerWith }: Props) {
+export function SessionView({ card: c, terminal, seenAtOpen, models, touch, toast, upsert, bottom, answerWith, placeholder }: Props) {
   const live = !!c.session;
   // Despertar was pressed: the card keeps saying so until the state stream brings its session.
   const [waking, setWaking] = useState(false);
@@ -57,6 +59,7 @@ export function SessionView({ card: c, terminal, seenAtOpen, models, touch, toas
         toast={toast}
         bottom={bottom}
         answerWith={answerWith}
+        placeholder={placeholder}
       />
     );
   if (live) return terminal(false);

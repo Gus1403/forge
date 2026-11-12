@@ -450,6 +450,8 @@ a { color: inherit; text-decoration: none; }
 .btns { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .btns .or { font-size: 12.5px; color: var(--tx3); }
 .qp .btns .b.quiet { color: var(--tx3); }
+/* write to the session without answering (and back): a quiet text button beside the hint */
+.qp .btns .linkb.mode { display: inline-flex; align-items: center; height: 40px; margin: 0; padding: 0 2px; font-size: 12.5px; color: var(--tx2); }
 .tbot { flex: none; padding: 0 24px calc(16px + var(--sab)); }
 .tbot .cwrap { max-width: 780px; margin: 0 auto; }
 .tbot .qp { max-width: none; margin: 0 10px; }
@@ -631,10 +633,12 @@ a { color: inherit; text-decoration: none; }
 .phone .oh .back { width: 40px; height: 40px; }
 .phone .oh .cmenu, .phone .oh .fitb { width: 40px; height: 40px; }
 .phone .thead { flex-wrap: wrap; row-gap: 4px; }
-.phone .hchips { order: 10; width: 100%; overflow-x: auto; scrollbar-width: none; padding: 0 0 2px 44px; }
+.phone .hchips { order: 11; width: 100%; overflow-x: auto; scrollbar-width: none; padding: 0 0 2px 44px; }
 .phone .hchips:empty { display: none; }
 .phone .chipb { height: 40px; }
-.phone .tabs button { padding: 0 8px; height: 32px; }
+/* the status sentence keeps the whole first row: the tabs go on their own row under it, as wide as the title */
+.phone .thead > .tabs { order: 10; width: calc(100% - 44px); margin-left: 44px; }
+.phone .tabs button { flex: 1; padding: 0 8px; height: 36px; font-size: 13.5px; }
 .phone .tbot { padding: 0 10px calc(10px + var(--sab)); }
 .phone .tbody > .termbox, .phone .tbody .chatwrap > .termbox { margin: 8px 8px 8px; }
 .phone .pt { padding: 22px 16px 32px; }

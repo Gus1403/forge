@@ -112,8 +112,16 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
   const queue = pinnedQueue(c, cards);
   const [pinAt, setPinAt] = useState(0);
   const cur = queue.length ? queue[Math.min(pinAt, queue.length - 1)] : null;
-  const answerWith = cur && !cur.q.answerPending && answerable(cur.subject, cur.q) ? (text: string) => acts.answer(cur.subject, cur.q, text) : null;
-  const pinned = cur ? <Pinned item={cur} index={Math.min(pinAt, queue.length - 1)} total={queue.length} acts={acts} composer={!!answerWith && (conv || !!c.canMessage)} onNext={() => setPinAt((i) => (i + 1) % queue.length)} /> : null;
+  const canAnswer = cur && !cur.q.answerPending && answerable(cur.subject, cur.q) ? (text: string) => acts.answer(cur.subject, cur.q, text) : null;
+  // what is written answers the pinned question, unless the owner chose to write to the session without answering it
+  // (the question stays open and pinned); a new pinned question starts again in answer mode
+  const [free, setFree] = useState(false);
+  const curId = cur?.q.id ?? null;
+  useEffect(() => setFree(false), [curId, c.id]);
+  const answerWith = free ? null : canAnswer;
+  const name = cardName(c);
+  const placeholder = !canAnswer ? undefined : free ? m.writeTo(name) : m.forge.answerPlaceholder;
+  const pinned = cur ? <Pinned item={cur} index={Math.min(pinAt, queue.length - 1)} total={queue.length} acts={acts} composer={!!canAnswer && (conv || !!c.canMessage)} free={free} onFree={setFree} onNext={() => setPinAt((i) => (i + 1) % queue.length)} /> : null;
 
   const tasks = useCardTasks(c.id);
   const running = runningOf(tasks);
@@ -121,7 +129,6 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
   const sentence = statusSentence(c, status, { count: running.length, first: running[0] ? taskName(running[0]).toLowerCase() : null }, now);
   const board = boards.find((b) => b.id === c.board);
   const renaming = useRenaming(c.id, 'head');
-  const name = cardName(c);
   const result = resultOf(c);
   const resultLink = result ? linkHref(c.id, result) : null;
   const links = (c.links ?? []).filter((l) => linkHref(c.id, l.url));
@@ -206,6 +213,7 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
               upsert={upsert}
               bottom={conv ? pinned : undefined}
               answerWith={conv ? answerWith : undefined}
+              placeholder={conv ? placeholder : undefined}
             />
             {phone && termShown && (
               <div className="dock">
@@ -228,13 +236,13 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
           </div>
         )}
       </div>
-      {!conv && <Bottom card={c} pinned={pinned} acts={acts} touch={touch} answerWith={answerWith} />}
+      {!conv && <Bottom card={c} pinned={pinned} acts={acts} touch={touch} answerWith={answerWith} placeholder={placeholder} />}
     </div>
   );
 }
 
 /** A thread without a conversation: the pinned question, the last words exchanged about it, and a box to write. */
-function Bottom({ card: c, pinned, acts, touch, answerWith }: { card: Card; pinned: React.ReactNode; acts: Acts; touch: boolean; answerWith: ((text: string) => Promise<boolean>) | null }) {
+function Bottom({ card: c, pinned, acts, touch, answerWith, placeholder }: { card: Card; pinned: React.ReactNode; acts: Acts; touch: boolean; answerWith: ((text: string) => Promise<boolean>) | null; placeholder?: string }) {
   const s = subjectFromCard(c, cardName(c));
   if (!pinned && !c.canMessage && !s.thread.length && !s.awaitingReply) return null;
   return (
@@ -247,7 +255,7 @@ function Bottom({ card: c, pinned, acts, touch, answerWith }: { card: Card; pinn
             {s.awaitingReply && <Thinking />}
           </div>
         )}
-        {c.canMessage && <SayBox name={s.name} touch={touch} placeholder={answerWith ? m.forge.answerPlaceholder : undefined} onSend={(text) => (answerWith ? answerWith(text) : acts.message(s, text))} />}
+        {c.canMessage && <SayBox name={s.name} touch={touch} placeholder={placeholder} onSend={(text) => (answerWith ? answerWith(text) : acts.message(s, text))} />}
       </div>
     </div>
   );
@@ -294,7 +302,7 @@ function pinnedQueue(c: Card, cards: Card[]): PinItem[] {
 }
 
 /** The question pinned above the composer: what it asks, the recommendation, Sí / No (a page opens in the panel). */
-function Pinned({ item, index, total, acts, composer, onNext }: { item: PinItem; index: number; total: number; acts: Acts; composer: boolean; onNext: () => void }) {
+function Pinned({ item, index, total, acts, composer, free, onFree, onNext }: { item: PinItem; index: number; total: number; acts: Acts; composer: boolean; free: boolean; onFree: (free: boolean) => void; onNext: () => void }) {
   const { q, subject } = item;
   const yesNo = !q.page && !q.answerPending && answerable(subject, q);
   return (
@@ -338,7 +346,12 @@ function Pinned({ item, index, total, acts, composer, onNext }: { item: PinItem;
               {m.viewPage}
             </button>
           )}
-          {composer && answerable(subject, q) && <span className="or">{m.forge.orWrite}</span>}
+          {composer && !free && <span className="or">{m.forge.orWrite}</span>}
+          {composer && (
+            <button className="linkb mode" data-mode={free ? 'answer' : 'message'} onClick={() => onFree(!free)}>
+              {free ? m.forge.backToAnswer : m.forge.writeFree}
+            </button>
+          )}
           <span className="sp" />
           <button className="b quiet" onClick={() => void acts.dismiss(subject, q)}>
             {m.notApplicable}

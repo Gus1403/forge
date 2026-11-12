@@ -441,6 +441,8 @@ export const m = {
     needsYou: 'Necesita tu decisión',
     ofN: (i: number, n: number) => `${i} de ${n}`,
     orWrite: 'o escribe tu respuesta abajo',
+    writeFree: 'Escribirle sin contestar',
+    backToAnswer: 'Contestar la pregunta',
     answerPlaceholder: 'Responde con tus palabras…',
     oldQuestion: 'Pregunta antigua',
     askedFor: (name: string) => `Pregunta de ${name} para esta tarea`,
