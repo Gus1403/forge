@@ -7,7 +7,7 @@ import { Inbox, List, Plus, UserRound } from 'lucide-react';
 import { api } from './api';
 import { cx } from './format';
 import { m } from './messages';
-import { docs, go, href, inboxCount, openCardOf, parseRoute, useDoc, useForja, useMedia, useNeedNotifications, useRoute, useToast, useVisibleHeight } from './store';
+import { docs, go, href, paraTiCount, openCardOf, parseRoute, useDoc, useForja, useMedia, useNeedNotifications, useRoute, useToast, useVisibleHeight } from './store';
 import type { AccountsView } from './types';
 import { Sidebar, visibleIds } from './components/Sidebar';
 import { Thread } from './components/Thread';
@@ -18,7 +18,7 @@ import { Palette, closePalette, openPalette, usePaletteOpen } from './components
 import { NewSession } from './components/NewSession';
 import { InstallHint } from './components/InstallHint';
 import { makeActs, PageScreen } from './components/TeToca';
-import { WorkingConfirm } from './components/CardMenu';
+import { SwitchConfirm, WorkingConfirm } from './components/CardMenu';
 
 const MAQUETA = import.meta.env.MODE === 'maqueta';
 const ownsKeys = (el: EventTarget | null) => el instanceof Element && !!el.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), .xterm, iframe, [role="dialog"], [role="menu"], [role="listbox"]');
@@ -66,7 +66,7 @@ export function App() {
     if (d.kind === 'page' ? !paraTi && d.cardId !== openId : d.cardId !== openId) docs.close();
   }, [route, openId, phone]);
 
-  const waiting = useMemo(() => inboxCount(inbox), [inbox]);
+  const waiting = useMemo(() => paraTiCount(inbox).total, [inbox]);
   const toolName = state?.tool.name || m.forge.brand;
   useEffect(() => {
     document.title = waiting ? `(${waiting}) ${toolName}` : toolName;
@@ -175,7 +175,7 @@ export function App() {
     const tabbar = phone && (home || route.name === 'inbox' || route.name === 'config');
     body = (
       <div className={cx('shell', listScreen && 'listing', !!doc && 'doc', tabbar && 'withbar')}>
-        <Sidebar state={state} cards={cards} waiting={waiting} selected={openId} current={route.name === 'inbox' || (home && !phone) ? 'inbox' : route.name === 'config' ? 'config' : null} phone={phone} touch={touch} owner={owner} toast={show} upsert={forja.upsert} />
+        <Sidebar state={state} cards={cards} waiting={waiting} selected={openId} current={route.name === 'inbox' || (home && !phone) ? 'inbox' : route.name === 'config' ? 'config' : null} phone={phone} touch={touch} owner={owner} toast={show} upsert={forja.upsert} agents={options?.agents ?? []} />
         {main && <main className="main">{main}</main>}
         <DocPanel cards={cards} inbox={inbox} acts={pageActs} phone={phone} />
         {tabbar && (
@@ -219,6 +219,7 @@ export function App() {
       )}
       {body}
       <WorkingConfirm toast={show} />
+      <SwitchConfirm toast={show} upsert={forja.upsert} />
       <div className={cx('toast', toast && 'show')} role="status" aria-live="polite">
         {toast?.text}
       </div>

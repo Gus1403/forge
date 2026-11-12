@@ -5,10 +5,10 @@
 // list; rows are memoized, so a state frame re-renders only the rows whose card changed.
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Archive, Bot, Check, ChevronDown, ChevronRight, CircleAlert, Cpu, Inbox, Pin, PinOff, Radio, Search, Settings, SquarePen, SquareTerminal } from 'lucide-react';
-import { cardName, compareThreads, cx, isArchived, shortAgo, statusOf, statusSentence, STATUS_RANK, type ThreadStatus } from '../format';
+import { agentLabel, cardName, compareThreads, modelName, cx, isArchived, shortAgo, statusOf, statusSentence, STATUS_RANK, type ThreadStatus } from '../format';
 import { m } from '../messages';
 import { docs, go, href, isHiddenQuestion, rename, stored, useHiddenVersion, useNow, useRenaming } from '../store';
-import type { Board, Card, State } from '../types';
+import type { AgentOption, Board, Card, State } from '../types';
 import type { Task } from '../chat/types';
 import { taskName } from '../chat/Controls';
 import { CardMenu, lifecycle } from './CardMenu';
@@ -29,6 +29,8 @@ interface Props {
   owner: { name: string; warn: boolean };
   toast: (text: string) => void;
   upsert: (card: Card) => void;
+  /** The fleet's agents, for the preview's "Codex · GPT-6 Sol". */
+  agents: AgentOption[];
 }
 
 /** The order the list shows its rows in, for ↑/↓ outside text fields (App reads it). */
@@ -95,7 +97,7 @@ function buildFolders(cards: Card[], boards: Board[], selected: string | null, m
     });
 }
 
-export function Sidebar({ state, cards, waiting, selected, current, phone, touch, owner, toast, upsert }: Props) {
+export function Sidebar({ state, cards, waiting, selected, current, phone, touch, owner, toast, upsert, agents }: Props) {
   useHiddenVersion();
   useMoves();
   const [closed, setClosed] = useState(readClosed);
@@ -257,7 +259,7 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
           </a>
         </div>
       )}
-      {preview.node(cards)}
+      {preview.node(cards, agents)}
     </aside>
   );
 }
@@ -310,7 +312,8 @@ const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, ki
           <RenameBox card={c} toast={toast} upsert={upsert} />
         ) : (
           <a className="t" href={href.card(c.id)} aria-current={selected ? 'page' : undefined} draggable={false}>
-            {name}
+            {/* the name truncates in its own box: the link's ::after (the whole row's hit area) stays out of it */}
+            <span className="tn">{name}</span>
           </a>
         )}
         {!touch && !renaming && (
@@ -482,14 +485,14 @@ function useHoverPreview(list: React.RefObject<HTMLDivElement | null>, on: boole
       window.clearTimeout(timer.current);
       setShown(null);
     },
-    node: (cards: Card[]) => {
+    node: (cards: Card[], agents: AgentOption[]) => {
       const c = shown ? cards.find((x) => x.id === shown.id) : undefined;
-      return shown && c ? <HoverCard card={c} top={shown.top} left={shown.left} /> : null;
+      return shown && c ? <HoverCard card={c} agents={agents} top={shown.top} left={shown.left} /> : null;
     },
   };
 }
 
-function HoverCard({ card: c, top, left }: { card: Card; top: number; left: number }) {
+function HoverCard({ card: c, agents, top, left }: { card: Card; agents: AgentOption[]; top: number; left: number }) {
   const now = useNow();
   const tasks = useCardTasks(c.id);
   const ref = useRef<HTMLDivElement>(null);
@@ -508,6 +511,7 @@ function HoverCard({ card: c, top, left }: { card: Card; top: number; left: numb
         <Glyph status={status} />
         <span>{statusSentence(c, status, { count: run.length, first: run[0] ? taskName(run[0]).toLowerCase() : null }, now)}</span>
       </div>
+      {c.kind !== 'note' && c.agent && <div className="ag">{[agentLabel(c.agent, agents), modelName(c.model)].filter(Boolean).join(' · ')}</div>}
       <p>{said}</p>
     </div>
   );

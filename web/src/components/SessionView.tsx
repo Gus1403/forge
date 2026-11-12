@@ -7,7 +7,7 @@ import { api, ApiError } from '../api';
 import { relative, whyText } from '../format';
 import { m } from '../messages';
 import { useNow } from '../store';
-import type { Card } from '../types';
+import type { AgentOption, Card } from '../types';
 // Iteration 9: in the same bundle on purpose. A separate chunk imports the entry chunk by name, so a tab that outlived
 // a deploy (or a renamed entry) would load the app twice or fail to load the chunk and go blank.
 import Conversation from '../chat/Conversation';
@@ -30,9 +30,10 @@ interface Props {
   answerWith?: ((text: string) => Promise<boolean>) | null;
   /** The composer's placeholder while a question is pinned (answer or message mode). */
   placeholder?: string;
+  agents: AgentOption[];
 }
 
-export function SessionView({ card: c, terminal, seenAtOpen, models, touch, toast, upsert, bottom, answerWith, placeholder }: Props) {
+export function SessionView({ card: c, terminal, seenAtOpen, models, touch, toast, upsert, bottom, answerWith, placeholder, agents }: Props) {
   const live = !!c.session;
   // Despertar was pressed: the card keeps saying so until the state stream brings its session.
   const [waking, setWaking] = useState(false);
@@ -60,6 +61,7 @@ export function SessionView({ card: c, terminal, seenAtOpen, models, touch, toas
         bottom={bottom}
         answerWith={answerWith}
         placeholder={placeholder}
+        agents={agents}
       />
     );
   if (live) return terminal(false);

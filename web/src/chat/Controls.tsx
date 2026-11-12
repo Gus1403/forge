@@ -2,13 +2,15 @@
 // conversation and what can be changed from it. The status strip above the composer (model · effort · context ·
 // 5 h / 7 d · permission mode · working), its pickers, the background tasks with their live output, the "/" menu
 // and the card for a prompt the pane is showing. Every control types into the same pane through the server.
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Bot, Check, ChevronDown, CircleAlert, Cpu, Eye, Layers, LoaderCircle, Radio, ShieldQuestion, Square, SquareTerminal, X } from 'lucide-react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ArrowRightLeft, Bot, Check, ChevronDown, CircleAlert, Cpu, Eye, Layers, LoaderCircle, Radio, ShieldQuestion, Square, SquareTerminal, X } from 'lucide-react';
 import { api, ApiError } from '../api';
 import { cx, modelName } from '../format';
 import { m } from '../messages';
 import { supported, unsupported } from './feed';
 import type { Slash } from './slash';
+import { switchReason, type SwitchTarget } from '../components/harness';
+import type { Card } from '../types';
 import type { ConversationStatus, ScreenKind, Task, TaskChunk } from './types';
 
 const t = m.chat;
@@ -70,8 +72,13 @@ export interface StripProps {
   onControl: (op: 'model' | 'effort' | 'permissionMode' | 'interrupt', value?: string) => void;
   /** The session works: model, effort and mode change only when it does not (the CLI opens them over the turn). */
   busy?: boolean;
-  /** The model picker and the permission mode are Claude Code's (a Codex conversation has neither here). */
+  /** The effort levels, the permission mode and changing the model in place are Claude Code's (a Codex conversation
+   * shows its model, checked, with none of them). */
   claude?: boolean;
+  /** Increment 5: the agent this thread runs on now (the menu's first heading) and the ones it can switch to. */
+  agentLabel?: string;
+  harness?: Card['harness'];
+  onSwitch?: (target: SwitchTarget) => void;
   /** The open picker, when the view controls it (the "/" menu's /model and /effort open the model picker). */
   menu?: 'model' | 'mode' | null;
   onMenu?: (menu: 'model' | 'mode' | null) => void;
@@ -91,7 +98,7 @@ export const CONTEXT_WARN = 80;
  * mode (each that the CLI lets change opens its picker), the context only as a warning, what waits in the queue and the
  * background tasks.
  */
-export function ComposerControls({ status, fallback, models, tasks, tasksOpen, onTasks, onControl, busy, claude = true, menu: shown, onMenu }: StripProps) {
+export function ComposerControls({ status, fallback, models, tasks, tasksOpen, onTasks, onControl, busy, claude = true, agentLabel, harness, onSwitch, menu: shown, onMenu }: StripProps) {
   const [own, setOwn] = useState<'model' | 'mode' | null>(null);
   const menu = onMenu ? (shown ?? null) : own;
   const setMenu = onMenu ?? setOwn;
@@ -110,31 +117,53 @@ export function ComposerControls({ status, fallback, models, tasks, tasksOpen, o
   const lastUsed = actual && model && !same(actual, model) ? t.modelLastUsed(modelName(actual)) : null;
   return (
     <span className="csl" role="group" aria-label={t.stripLabel}>
-        {!busy && claude && (
+        {(!busy || menu === 'model') && (
         <span className="cchip-w">
           <button className="cchip" aria-haspopup="menu" aria-expanded={menu === 'model'} data-slot="model" onClick={() => setMenu(menu === 'model' ? null : 'model')} title={lastUsed ? `${t.changeModel}. ${lastUsed}` : t.changeModel}>
             <span className="v">{modelName(model) || t.unknown}</span>
-            {status?.effort && <span className="e">· {effortName(status.effort)}</span>}
+            {claude && status?.effort && <span className="e">· {effortName(status.effort)}</span>}
             <ChevronDown size={13} aria-hidden="true" />
           </button>
           {menu === 'model' && (
             <Popover label={t.changeModel} onClose={close}>
-              <div className="cph2">{t.model}</div>
+              <div className="cph2">{agentLabel || t.model}</div>
               {lastUsed && <div className="cpnote">{lastUsed}</div>}
+              {/* Claude changes its model in place; another agent's model is shown, its own choice is in its terminal */}
               {choices.map((id) => (
-                <button key={id} role="menuitemradio" aria-checked={same(id, model)} onClick={() => (close(), onControl('model', id))}>
+                <button key={id} role="menuitemradio" aria-checked={same(id, model)} disabled={!claude && !same(id, model)} title={!claude && !same(id, model) ? m.forge.harness.modelInTerminal : undefined} onClick={() => (close(), claude && !same(id, model) && onControl('model', id))}>
                   <span>{modelName(id)}</span>
                   {same(id, model) && <Check size={14} aria-hidden="true" />}
                 </button>
               ))}
-              <div className="cph2">{t.effortLabel}</div>
-              <div className="ceff">
-                {EFFORTS.map((e) => (
-                  <button key={e} role="menuitemradio" aria-checked={status?.effort === e} className={cx(status?.effort === e && 'on')} onClick={() => (close(), onControl('effort', e))}>
-                    {effortName(e)}
-                  </button>
+              {claude && (
+                <>
+                  <div className="cph2">{t.effortLabel}</div>
+                  <div className="ceff">
+                    {EFFORTS.map((e) => (
+                      <button key={e} role="menuitemradio" aria-checked={status?.effort === e} className={cx(status?.effort === e && 'on')} onClick={() => (close(), onControl('effort', e))}>
+                        {effortName(e)}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+              {/* Increment 5: the same thread on the other agent; asks once, then keeps the whole conversation */}
+              {onSwitch &&
+                harness?.targets.map((tg) => (
+                  <Fragment key={tg.agent}>
+                    <div className="csep" role="separator" />
+                    <div className="cph2">{m.forge.harness.switchTo(tg.label)}</div>
+                    {!harness.canSwitch && <div className="cpnote" data-reason={harness.reason ?? ''}>{switchReason(harness.reason)}</div>}
+                    <div className="csw" role="group" aria-label={m.forge.harness.switchTo(tg.label)}>
+                      {tg.models.map((id) => (
+                        <button key={id} role="menuitem" data-switch={`${tg.agent}:${id}`} disabled={!harness.canSwitch} onClick={() => (close(), onSwitch({ agent: tg.agent, label: tg.label, model: id }))}>
+                          <span>{modelName(id)}</span>
+                          <ArrowRightLeft size={14} aria-hidden="true" />
+                        </button>
+                      ))}
+                    </div>
+                  </Fragment>
                 ))}
-              </div>
             </Popover>
           )}
         </span>

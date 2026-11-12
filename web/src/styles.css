@@ -336,7 +336,8 @@ a { color: inherit; text-decoration: none; }
 .row .tw.has:hover { color: var(--tx); background: var(--bd); }
 .row .tw svg { transition: transform .15s; }
 .row .tw.open svg { transform: rotate(90deg); }
-.row > a.t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; outline-offset: -2px; }
+.row > a.t { flex: 1; min-width: 0; display: flex; outline-offset: -2px; }
+.row > a.t .tn { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* the whole row opens the thread; the buttons on it stay above the link */
 .row > a.t::after { content: ""; position: absolute; inset: 0; border-radius: 8px; }
 .row > a.t:focus-visible { outline: 0; }
@@ -373,6 +374,7 @@ a { color: inherit; text-decoration: none; }
 .hc { position: fixed; z-index: 45; width: 300px; background: var(--sf); border: 1px solid var(--bd2); border-radius: 12px; padding: 12px 14px; box-shadow: 0 14px 40px var(--shadow2); pointer-events: none; }
 .hc b { display: block; margin-bottom: 2px; font-weight: 600; }
 .hc .s { font-size: 12.5px; color: var(--tx3); margin-bottom: 7px; display: flex; gap: 6px; align-items: center; }
+.hc .ag { font-size: 12px; color: var(--txq); margin: -4px 0 7px; }
 .hc p { margin: 0; font-size: 13px; color: var(--tx2); line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 
 /* the ⋯ menu */
@@ -381,6 +383,10 @@ a { color: inherit; text-decoration: none; }
 .cmpop button:hover, .cmpop button:focus-visible { background: var(--bg3); color: var(--tx); outline: 0; }
 .cmpop button.danger { color: var(--red); }
 .cmpop button .r { margin-left: auto; color: var(--tx3); font-size: 12px; max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
+.cmpop button .ml { display: flex; flex-direction: column; min-width: 0; white-space: normal; }
+.cmpop button .ml small { font-size: 11.5px; color: var(--tx3); line-height: 1.35; }
+.cmpop button:disabled { color: var(--txq); cursor: default; }
+.cmpop button:disabled:hover { background: transparent; }
 .cmpop hr { border: 0; border-top: 1px solid var(--bd); margin: 4px 0; width: 100%; }
 .cmpop .mh { font-size: 11px; color: var(--tx3); padding: 6px 9px 3px; letter-spacing: .05em; text-transform: uppercase; font-weight: 600; }
 .mfacts { border-top: 1px solid var(--bd); margin-top: 4px; padding-bottom: 4px; }
@@ -412,6 +418,10 @@ a { color: inherit; text-decoration: none; }
 .oh .rename.h1 { width: 100%; max-width: 420px; height: 26px; font-size: 14.5px; font-weight: 600; background: var(--bg); border: 1px solid var(--pri); border-radius: 6px; padding: 0 6px; outline: 0; }
 .oh .st { font-size: 12.5px; color: var(--tx3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 6px; margin-top: 1px; }
 .oh .st > span { overflow: hidden; text-overflow: ellipsis; }
+/* the sentence keeps its room; the agent and model it runs on take what is left */
+.oh .st .sen { flex: 0 1 auto; }
+.oh .st .ag { flex: 0 100 auto; min-width: 0; color: var(--txq); }
+.oh .st .ag::before { content: "·"; margin-right: 6px; }
 .oh .st .fq { width: 14px; height: 14px; font-size: 9.5px; }
 .oh .back { width: 36px; height: 36px; }
 .oh .ti { font-weight: 600; font-size: 14.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
@@ -455,6 +465,15 @@ a { color: inherit; text-decoration: none; }
 .tbot { flex: none; padding: 0 24px calc(16px + var(--sab)); }
 .tbot .cwrap { max-width: 780px; margin: 0 auto; }
 .tbot .qp { max-width: none; margin: 0 10px; }
+/* Increment 5: the agent reached its usage limit; one calm line and "Continuar con …" */
+.lim { max-width: 756px; margin: 0 auto 8px; display: flex; align-items: center; gap: 10px; padding: 10px 12px 10px 14px; border: 1px solid var(--bd2); border-radius: 12px; background: var(--bg2); color: var(--tx2); }
+.lim > svg { flex: none; color: var(--tx3); }
+.lim p { flex: 1; min-width: 0; margin: 0; font-size: 13px; line-height: 1.4; }
+.lim .when { color: var(--tx3); white-space: nowrap; }
+.lim .b { flex: none; }
+.tbot .lim { max-width: none; margin: 0 10px 8px; }
+.phone .lim { flex-wrap: wrap; }
+.phone .lim .b { width: 100%; height: 40px; justify-content: center; }
 .tbot .ttc { margin: 8px 0; }
 .thread .say { border-radius: 16px; }
 .thread.on-term .tbot { padding-top: 0; }

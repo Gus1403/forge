@@ -153,6 +153,14 @@ export const api = {
     const r = (await boot()).remove(id);
     if (r.status !== 204) throw new ApiError(r.status, r.error);
   },
+  // Increment 5: the maqueta switches in place (no pane, no handoff)
+  harness: async (id: string, agent: string, model: string) => {
+    const { e, c } = await card(id);
+    Object.assign(c, { agent, model, limit: null });
+    e.touch(c);
+    changed();
+    return e.out(c) as Card;
+  },
   wake: async (id: string) => {
     const { e, c } = await card(id);
     if (!c.canWake) throw new ApiError(404);

@@ -5,9 +5,10 @@ import { createContext, Fragment, memo, useCallback, useContext, useEffect, useL
 import { createPortal } from 'react-dom';
 import { Activity as ActivityIcon, ArrowDown, ArrowUp, Bell, Bot, Brain, Check, ChevronDown, ChevronRight, CircleAlert, Clock, Copy, FileText, Globe, LoaderCircle, Moon, Paperclip, Pencil, Search, SquareTerminal, Upload, Wrench, X } from 'lucide-react';
 import { api, ApiError } from '../api';
-import { cx, modelName } from '../format';
+import { agentLabel, chatTime, cx, modelName } from '../format';
 import { m } from '../messages';
-import type { Card } from '../types';
+import type { AgentOption, Card } from '../types';
+import { askSwitch, useModelMenuAsks, useSwitching } from '../components/harness';
 import { pastedName } from '../paste';
 import { UploadBar, type UploadProgress } from '../components/UploadBar';
 import { supported, unsupported, type Feed } from './feed';
@@ -33,6 +34,8 @@ type Block =
   | { t: 'meta'; key: string; ms: number; copy: string; bare?: boolean }
   | { t: 'steps'; key: string; blocks: Block[]; ms: number; n: number; errors: number }
   | { t: 'divider'; key: string }
+  /** Increment 5: the thread switched agents here (a boundary between two native transcripts). */
+  | { t: 'switch'; key: string; ev: Ev<'notice'> }
   | { t: 'one'; key: string; ev: Exclude<ChatEvent, ActEv | Ev<'turn'>>; u: boolean };
 
 /** Events → what is drawn: runs of tools and thinking collapse into one row; `at` maps each event id to its block. */
@@ -47,6 +50,12 @@ function buildBlocks(events: ChatEvent[], unreadId: string | null): { blocks: Bl
       act = null;
       unread = true;
       out.push({ t: 'divider', key: 'divider' });
+    }
+    if (ev.k === 'notice' && ev.from && ev.to) {
+      act = null;
+      out.push({ t: 'switch', key: ev.id, ev });
+      at.set(ev.id, out.length - 1);
+      continue;
     }
     if (ev.k === 'tool' || ev.k === 'thinking' || ev.k === 'notice') {
       if (!act) {
@@ -72,9 +81,9 @@ function buildBlocks(events: ChatEvent[], unreadId: string | null): { blocks: Bl
   }
   return { blocks: out, at };
 }
-const firstId = (b: Block | undefined): string | null => (!b ? null : b.t === 'act' ? b.evs[0].id : b.t === 'one' ? b.ev.id : b.t === 'steps' ? firstId(b.blocks[0]) : null);
+const firstId = (b: Block | undefined): string | null => (!b ? null : b.t === 'act' ? b.evs[0].id : b.t === 'one' || b.t === 'switch' ? b.ev.id : b.t === 'steps' ? firstId(b.blocks[0]) : null);
 
-const evsOf = (b: Block): ChatEvent[] => (b.t === 'act' ? b.evs : b.t === 'one' ? [b.ev] : b.t === 'steps' ? b.blocks.flatMap(evsOf) : []);
+const evsOf = (b: Block): ChatEvent[] => (b.t === 'act' ? b.evs : b.t === 'one' || b.t === 'switch' ? [b.ev] : b.t === 'steps' ? b.blocks.flatMap(evsOf) : []);
 /**
  * Forge: a finished turn reads as the owner's message, one line "Trabajó 6 min · 14 pasos" that opens to every step
  * (drawn exactly as before), and the session's last words. The turn still running, a turn with the unread divider and
@@ -90,7 +99,8 @@ function groupTurns(blocks: Block[], working: boolean): Block[] {
       continue;
     }
     let end = i + 1;
-    while (end < blocks.length && !isUser(blocks[end])) end++;
+    // a switch of agents ends the turn before it (each side of it folds on its own)
+    while (end < blocks.length && !isUser(blocks[end]) && blocks[end].t !== 'switch') end++;
     const turn = blocks.slice(i + 1, end);
     const last = end === blocks.length;
     // the final answer: the turn's last text (a meta row after it carries its copy button)
@@ -499,6 +509,7 @@ const BlockView = memo(function BlockView({ b, open, toggle, pendingQ, live, onT
       </div>
     );
   if (b.t === 'meta') return <Meta ms={b.ms} copy={b.copy} bare={b.bare} />;
+  if (b.t === 'switch') return <SwitchLine ev={b.ev} />;
   if (b.t === 'steps') return <TurnSteps b={b} open={open} toggle={toggle} pendingQ={pendingQ} onTerminal={onTerminal} />;
   if (b.t === 'act') return <Activity b={b} open={open} toggle={toggle} live={live} />;
   const ev = b.ev;
@@ -536,6 +547,20 @@ const BlockView = memo(function BlockView({ b, open, toggle, pendingQ, live, onT
       return null;
   }
 });
+
+/** Increment 5: "Cambió de Claude Code a Codex · GPT-6 Sol · 14:02", from the boundary's facts (not its text). */
+function SwitchLine({ ev }: { ev: Ev<'notice'> }) {
+  const agents = useContext(AgentsContext);
+  const time = ev.at ? chatTime(ev.at, Date.now()) : '';
+  const text = [m.forge.harness.changed(agentLabel(ev.from ?? null, agents), agentLabel(ev.to ?? null, agents)), modelName(ev.model ?? null), time].filter(Boolean).join(' · ');
+  return (
+    <div className="cx cswitch" role="separator" aria-label={text}>
+      <span>{text}</span>
+    </div>
+  );
+}
+/** The fleet's agents (their labels), for what the conversation names. */
+const AgentsContext = createContext<AgentOption[]>([]);
 
 /** A finished turn's steps in one line ("Trabajó 6 min · 14 pasos"); opened, each step as the conversation draws it. */
 function TurnSteps({ b, open, toggle, pendingQ, onTerminal }: { b: Extract<Block, { t: 'steps' }>; open: Set<string>; toggle: (k: string) => void; pendingQ: string | null; onTerminal: () => void }) {
@@ -865,7 +890,7 @@ function useElapsed(base: { ms: number; at: string } | null, since: string | nul
   return Number.isFinite(at) ? Math.max(0, now - at) : null;
 }
 
-export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerminal, toast, bottom, answerWith, placeholder }: { card: Card; feed: Feed; models: string[]; active: boolean; touch: boolean; seenAtOpen: string | null; onTerminal: () => void; toast: (text: string) => void; bottom?: React.ReactNode; answerWith?: ((text: string) => Promise<boolean>) | null; placeholder?: string }) {
+export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen, onTerminal, toast, bottom, answerWith, placeholder }: { card: Card; feed: Feed; models: string[]; agents: AgentOption[]; active: boolean; touch: boolean; seenAtOpen: string | null; onTerminal: () => void; toast: (text: string) => void; bottom?: React.ReactNode; answerWith?: ((text: string) => Promise<boolean>) | null; placeholder?: string }) {
   const { events, live, phase: status, status: line, tasks, tasksNext } = feed;
   const [tasksOpen, setTasksOpen] = useState(false);
   // Forge: a task's steps open in the document panel; this view draws them there (it holds the stream they come by)
@@ -1110,6 +1135,15 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
   const [waking, setWaking] = useState(false);
   const wakeCall = useRef<Promise<unknown> | null>(null);
   const [stripMenu, setStripMenu] = useState<'model' | 'mode' | null>(null);
+  // Increment 5: the thread's ⋯ "Cambiar a …" opens this menu; while a switch runs the composer waits
+  const switching = useSwitching(card.id);
+  const menuAsks = useModelMenuAsks(card.id);
+  const menuAsksSeen = useRef(menuAsks);
+  useEffect(() => {
+    if (menuAsks === menuAsksSeen.current) return;
+    menuAsksSeen.current = menuAsks;
+    setStripMenu('model');
+  }, [menuAsks]);
   /** Files first (each saved next to the session), then their paths, the text and Enter in one guarded send. */
   const send = (text: string): boolean => {
     if (!canWrite || dialog) return false;
@@ -1347,6 +1381,7 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
   const name = card.work || card.summary || card.title;
   const waitingSent = pending.some((p) => p.state === 'sent') && !writing;
   return (
+    <AgentsContext.Provider value={agents}>
     <ChatCtx.Provider value={ctx}>
     <div
       className="chatv"
@@ -1463,7 +1498,7 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
         name={name}
         files={files}
         setFiles={setFiles}
-        disabled={!canWrite}
+        disabled={!canWrite || !!switching}
         blocked={dialog ? (screen === 'question' || screen === 'permission' ? t.blockedQuestion : t.blockedMenu) : null}
         onTerminal={onTerminal}
         queue={working}
@@ -1479,6 +1514,9 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
             onControl={(op, value) => void control(op, value)}
             busy={working}
             claude={claude}
+            agentLabel={agentLabel(card.agent, agents)}
+            harness={card.harness}
+            onSwitch={(target) => askSwitch(card, target, document.querySelector<HTMLElement>(`.chatv [data-slot="model"]`))}
             menu={stripMenu}
             onMenu={setStripMenu}
           />
@@ -1517,6 +1555,7 @@ export function ChatView({ card, feed, models, active, touch, seenAtOpen, onTerm
       )}
     </div>
     </ChatCtx.Provider>
+    </AgentsContext.Provider>
   );
 }
 

@@ -3,10 +3,10 @@
 // Terminal; ⋯), the session's own view (SessionView), and the card's open question pinned above the composer with Sí /
 // No (what is written in the composer then answers it). Opening a thread is what "seen" means.
 import { useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ExternalLink, FileText, History, ListChecks, Maximize2, Monitor, StickyNote } from 'lucide-react';
+import { ChevronLeft, ExternalLink, FileText, Gauge, History, ListChecks, Maximize2, Monitor, StickyNote } from 'lucide-react';
 import { api, ApiError, linkHref } from '../api';
 import { linkAttrs } from '../links';
-import { cardName, cx, statusOf, statusSentence } from '../format';
+import { agentLabel, backAt, cardName, cx, modelName, statusOf, statusSentence } from '../format';
 import { m } from '../messages';
 import { docs, href, isHiddenQuestion, rename, stored, useDoc, useHiddenVersion, useNow, useRenaming } from '../store';
 import type { AgentOption, Board, Card, KeyName, Question } from '../types';
@@ -21,6 +21,7 @@ import { hasSessionView, noSessionText, SessionView, WhyLine } from './SessionVi
 import { TerminalView } from './TerminalView';
 import { UploadBar, uploadError, type UploadProgress } from './UploadBar';
 import { runningOf, useCardTasks } from './tasks';
+import { askSwitch, switchReason, useSwitching } from './harness';
 
 interface Props {
   card: Card;
@@ -129,8 +130,12 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
 
   const tasks = useCardTasks(c.id);
   const running = runningOf(tasks);
-  const status = statusOf(c, isHiddenQuestion);
-  const sentence = statusSentence(c, status, { count: running.length, first: running[0] ? taskName(running[0]).toLowerCase() : null }, now);
+  // Increment 5: while it switches agents the thread says so; its header names the agent and model it runs on now
+  const switching = useSwitching(c.id);
+  const status = switching ? 'work' : statusOf(c, isHiddenQuestion);
+  const sentence = switching ? m.forge.harness.switching(switching.label) : statusSentence(c, status, { count: running.length, first: running[0] ? taskName(running[0]).toLowerCase() : null }, now);
+  const runsOn = c.kind !== 'note' && c.agent ? [agentLabel(c.agent, agents), modelName(c.model)].filter(Boolean).join(' · ') : '';
+  const wall = <LimitWall card={c} agents={agents} />;
   const board = boards.find((b) => b.id === c.board);
   const renaming = useRenaming(c.id, 'head');
   const result = resultOf(c);
@@ -163,7 +168,8 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
           )}
           <div className="st" role="status">
             <Glyph status={status} />
-            <span>{sentence}</span>
+            <span className="sen">{sentence}</span>
+            {runsOn && <span className="ag">{runsOn}</span>}
           </div>
         </div>
         <div className="hchips">
@@ -215,7 +221,15 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
               models={agents.find((a) => a.id === c.agent)?.models ?? []}
               toast={toast}
               upsert={upsert}
-              bottom={conv ? pinned : undefined}
+              bottom={
+                conv ? (
+                  <>
+                    {wall}
+                    {pinned}
+                  </>
+                ) : undefined
+              }
+              agents={agents}
               answerWith={conv ? answerWith : undefined}
               placeholder={conv ? placeholder : undefined}
             />
@@ -240,7 +254,23 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
           </div>
         )}
       </div>
-      {!conv && <Bottom card={c} pinned={pinned} acts={acts} touch={touch} answerWith={answerWith} placeholder={placeholder} />}
+      {!conv && (
+        <Bottom
+          card={c}
+          pinned={
+            c.limit || pinned ? (
+              <>
+                {wall}
+                {pinned}
+              </>
+            ) : null
+          }
+          acts={acts}
+          touch={touch}
+          answerWith={answerWith}
+          placeholder={placeholder}
+        />
+      )}
     </div>
   );
 }
@@ -261,6 +291,40 @@ function Bottom({ card: c, pinned, acts, touch, answerWith, placeholder }: { car
         )}
         {c.canMessage && <SayBox name={s.name} touch={touch} placeholder={placeholder} onSend={(text) => (answerWith ? answerWith(text) : acts.message(s, text))} />}
       </div>
+    </div>
+  );
+}
+
+/**
+ * Increment 5: the agent stopped at its usage limit (read from its screen, never stored quota state). One calm line and
+ * "Continuar con <the other agent>" (its first model), which asks once like any switch. Nothing switches by itself.
+ */
+function LimitWall({ card: c, agents }: { card: Card; agents: AgentOption[] }) {
+  const now = useNow();
+  const switching = useSwitching(c.id);
+  const lim = c.limit;
+  if (!lim) return null;
+  const target = c.harness?.targets[0];
+  const when = lim.resetsAt ? backAt(lim.resetsAt, now) : '';
+  const can = !!c.harness?.canSwitch && !switching;
+  return (
+    <div className="lim" role="status" data-limit={lim.agent}>
+      <Gauge size={16} aria-hidden="true" />
+      <p>
+        {m.forge.harness.limit(agentLabel(lim.agent, agents))}
+        {when && <span className="when"> · {m.forge.harness.back(when)}</span>}
+      </p>
+      {target && (
+        <button
+          className="b p"
+          data-continue={target.agent}
+          disabled={!can}
+          title={can ? undefined : switchReason(c.harness?.reason)}
+          onClick={(e) => askSwitch(c, { agent: target.agent, label: target.label, model: target.models[0] }, e.currentTarget)}
+        >
+          {m.forge.harness.continueWith(target.label)}
+        </button>
+      )}
     </div>
   );
 }

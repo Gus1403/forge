@@ -67,6 +67,18 @@ export function chatTime(iso: string, now: number): string {
   return shortDate(d, now);
 }
 
+/** When something comes back, for "vuelve …": "a las 14:00", "mañana a las 14:00", "el mié 18 nov a las 14:00". */
+export function backAt(iso: string, now: number): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const day = (t: number) => new Date(t).toDateString();
+  const at = `a las ${clockTime(d)}`;
+  if (day(d.getTime()) === day(now)) return at;
+  if (day(d.getTime()) === day(now + 86400000)) return `mañana ${at}`;
+  const part = (o: Intl.DateTimeFormatOptions) => d.toLocaleDateString('es-MX', o).replace('.', '');
+  return `el ${part({ weekday: 'short' })} ${d.getDate()} ${part({ month: 'short' })} ${at}`;
+}
+
 /** A routine's local day ("2026-10-15") as "Hoy", "Ayer" or "lun 13 oct". */
 export function dayLabel(date: string, now: number): string {
   const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);

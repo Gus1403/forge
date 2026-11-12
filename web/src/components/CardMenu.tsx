@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Archive, Copy, MoreHorizontal, Pencil, Pin, PinOff, RotateCcw, SquareTerminal, Sunrise, Trash2 } from 'lucide-react';
+import { Archive, ArrowRightLeft, Copy, MoreHorizontal, Pencil, Pin, PinOff, RotateCcw, SquareTerminal, Sunrise, Trash2 } from 'lucide-react';
 import { agentLine, cardName, cx, isArchived } from '../format';
 import { m } from '../messages';
 import { go, href, rename } from '../store';
@@ -9,6 +9,7 @@ import { api } from '../api';
 import { setConvTab } from '../chat/Conversation';
 import type { AgentOption, Board, Card } from '../types';
 import { askWorking, deleteCard, endCard, patchCard, reopenCard, useWorkingAsk, wakeCard } from './actions';
+import { cancelSwitch, confirmSwitch, openModelMenu, switchReason, targetName, useSwitchAsk } from './harness';
 
 /** The menu keeps this far from the screen's edges, and this far from its button. */
 const EDGE = 8;
@@ -189,6 +190,29 @@ export function CardMenu({ card: c, board, toast, upsert, onDone, facts, where, 
               {m.forge.wake}
             </button>
           )}
+          {/* Increment 5: the thread's own ⋯ opens the composer's model menu at its "Cambiar a …" */}
+          {where === 'head' &&
+            c.conversation &&
+            c.harness?.targets.map((tg) => (
+              <button
+                key={tg.agent}
+                role="menuitem"
+                data-act="switch"
+                disabled={!c.harness?.canSwitch}
+                aria-disabled={!c.harness?.canSwitch || undefined}
+                title={c.harness?.canSwitch ? undefined : switchReason(c.harness?.reason)}
+                onClick={run(() => {
+                  setConvTab(c.id, 'chat');
+                  openModelMenu(c.id);
+                })}
+              >
+                <ArrowRightLeft size={14} aria-hidden="true" />
+                <span className="ml">
+                  {m.forge.harness.switchToMenu(tg.label)}
+                  {!c.harness?.canSwitch && <small>{switchReason(c.harness?.reason)}</small>}
+                </span>
+              </button>
+            ))}
           <hr />
           {life.hasTerminal && (
             <button role="menuitem" data-act="terminal" onClick={run(terminal)}>
@@ -304,6 +328,13 @@ export function WorkingConfirm({ toast }: { toast: (text: string) => void }) {
       }}
     />
   );
+}
+
+/** Increment 5: asks once before a thread switches agents ("Cambiar este hilo a Codex · GPT-6 Sol"). */
+export function SwitchConfirm({ toast, upsert }: { toast: (text: string) => void; upsert: (card: Card) => void }) {
+  const ask = useSwitchAsk();
+  if (!ask) return null;
+  return <Confirm title={m.forge.harness.confirmTitle(targetName(ask))} body={m.forge.harness.confirmBody} action={m.forge.harness.confirmAction} onCancel={cancelSwitch} onConfirm={() => void confirmSwitch(toast, upsert)} />;
 }
 
 /** A short question before something that cannot be taken back. Escape or a click outside cancels. */

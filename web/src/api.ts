@@ -238,6 +238,8 @@ export const api = {
   answer: (id: string, questionId: string, text: string, affirm = false) => request<Card>('POST', `${card(id)}/answer`, { questionId, text, affirm }),
   close: (c: Card, force = false) => request<Card>('POST', `${card(c.id)}/close`, { sessionId: c.sessionId, sessionCreated: c.sessionCreated, force }),
   reopen: (id: string) => request<Card>('POST', `${card(id)}/reopen`, {}),
+  /** Increment 5: the same thread on another agent (409/502 with a plain reason when it cannot now). */
+  harness: (id: string, agent: string, model: string) => request<Card>('POST', `${card(id)}/harness`, { agent, model }),
   /** Iteration 10: Cerrar ends the session's CLI and archives the card; 409 `working` unless `force`. */
   end: (c: Card, force = false) => request<Card>('POST', `${card(c.id)}/end`, { sessionId: c.sessionId, sessionCreated: c.sessionCreated, force }),
   /** Iteration 10: Borrar removes the card for good (the transcript stays on disk). */

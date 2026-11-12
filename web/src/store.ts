@@ -209,8 +209,17 @@ function visibleInbox(items: InboxItem[], _version: number): InboxItem[] {
 }
 
 export const inboxKey = (item: InboxItem) => `${item.id}@${item.since}`;
-/** What the "Para ti" tab and the bell count: every item that is not old. */
-export const inboxCount = (inbox: InboxItem[]) => inbox.filter((i) => !i.old).length;
+/**
+ * Para ti's one count, the same in its badge, the tab title, its header and its progress: each decision it shows one
+ * at a time (one per open question, or the decision itself when it has none) plus each notice under them ("Avisos de
+ * hoy"). Old questions (Antiguas) are not counted.
+ */
+export function paraTiCount(inbox: InboxItem[]): { decisions: number; notices: number; total: number } {
+  const fresh = inbox.filter((i) => !i.old);
+  const decisions = fresh.filter((i) => i.priority === 'decision').reduce((n, i) => n + Math.max(1, i.questions.length), 0);
+  const notices = fresh.filter((i) => i.priority !== 'decision' && !i.questions.length).length;
+  return { decisions, notices, total: decisions + notices };
+}
 
 // ---------- routing (hash) ----------
 /** Forge: `home` is the list on the phone and Para ti on a desk; `#/b/<board>` (an old board link) lands there too. */

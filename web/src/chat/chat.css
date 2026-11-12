@@ -298,10 +298,16 @@ button.cchip:hover { background: var(--bg2); color: var(--tx); }
 
 /* popovers: model and effort, permission mode */
 .cpop { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 20; min-width: 280px; padding: 6px; border: 1px solid var(--bd); border-radius: 12px; background: var(--sf); box-shadow: 0 10px 30px var(--shadow); display: flex; flex-direction: column; }
-.cpop > button { display: flex; align-items: center; justify-content: space-between; gap: 10px; height: 36px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; color: var(--tx); font-size: 13.5px; text-align: left; }
-.cpop > button:hover:not(:disabled) { background: var(--bg3); }
-.cpop > button:disabled { color: var(--txq); cursor: default; opacity: 1; }
-.cpop > button svg { color: var(--pri); }
+.cpop, .csw { max-height: min(70vh, 560px); overflow-y: auto; overscroll-behavior: contain; }
+.csw { max-height: none; overflow: visible; display: flex; flex-direction: column; }
+.csep { height: 1px; background: var(--bd); margin: 6px 4px 2px; flex: none; }
+.cpop > button, .csw > button { display: flex; align-items: center; justify-content: space-between; gap: 10px; height: 36px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; color: var(--tx); font-size: 13.5px; text-align: left; }
+.cpop > button:hover:not(:disabled), .csw > button:hover:not(:disabled) { background: var(--bg3); }
+.cpop > button:disabled, .csw > button:disabled { color: var(--txq); cursor: default; opacity: 1; }
+.cpop > button svg, .csw > button svg { color: var(--pri); }
+.csw > button:disabled svg { color: var(--txq); }
+/* Increment 5: the thread switched agents here */
+.cswitch { color: var(--tx3); }
 .cph2 { font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--txq); padding: 8px 10px 4px; }
 .cpnote { font-size: 12px; color: var(--txq); padding: 0 10px 6px; }
 .ceff { display: flex; gap: 4px; padding: 2px 4px 4px; flex-wrap: wrap; }
@@ -317,7 +323,7 @@ button.cchip:hover { background: var(--bg2); color: var(--tx); }
 .ctk-h span { flex: 1; }
 .ctasks ul { list-style: none; margin: 0; padding: 4px; overflow-y: auto; }
 .ctasks .ctk-more { flex: none; margin: 4px 8px 8px; min-height: 40px; }
-.cpop > button:focus-visible { outline: 2px solid var(--pri); outline-offset: -2px; }
+.csw > button:focus-visible, .cpop > button:focus-visible { outline: 2px solid var(--pri); outline-offset: -2px; }
 .ctasks li button { width: 100%; display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 6px 10px; border: 0; border-radius: 10px; background: transparent; color: var(--tx); text-align: left; }
 .ctasks li button:hover { background: var(--bg2); }
 .ctasks li button > svg { flex: none; color: var(--txq); }

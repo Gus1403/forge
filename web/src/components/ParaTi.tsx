@@ -118,7 +118,8 @@ export function ParaTi({ inbox, cards, boards, stuck, touch, item, toast, upsert
       <div className="oh">
         <div className="tt">
           <h1>{m.forge.paraTi}</h1>
-          <div className="st">{rows.length ? m.forge.decisionsN(rows.length) : m.inboxEmpty}</div>
+          {/* the badge counts both: the decisions (shown one by one, "1 de N") and the notices under them */}
+          <div className="st">{[rows.length ? m.forge.decisionsN(rows.length) : '', notices.length ? m.forge.noticesN(notices.length) : ''].filter(Boolean).join(' · ') || m.inboxEmpty}</div>
         </div>
         {rows.length > 0 && (
           <div className="tabs" role="tablist" aria-label={m.forge.paraTi}>
