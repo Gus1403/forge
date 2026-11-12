@@ -9,6 +9,8 @@ import { expand } from './config.js';
 const MAX_BYTES = 25_000_000;
 const MIME = new Set(['audio/webm', 'audio/mp4', 'audio/mpeg', 'audio/wav', 'audio/ogg']);
 const TIMEOUT_MS = 120_000;
+// The provider picks its decoder from the file name: an audio-only MP4 (what Safari records) is refused as .mp4 and accepted as .m4a.
+const EXTENSION: Record<string, string> = { 'audio/webm': 'webm', 'audio/mp4': 'm4a', 'audio/mpeg': 'mp3', 'audio/wav': 'wav', 'audio/ogg': 'ogg' };
 type Result = { status: number; body: { error: string } | { text: string; seconds: number | null; language: string | null } };
 type Row = { at: string; seconds: number; bytes: number; ms: number; ok: boolean; status: number };
 
@@ -75,7 +77,7 @@ export class Dictation {
     const field = (name: string, value: string) => `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`;
     const prefix = field('model', this.config?.model || 'whisper-1') + field('response_format', 'verbose_json') +
       (options.language ? field('language', options.language) : '') + (options.prompt ? field('prompt', options.prompt) : '') +
-      `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="dictation.${type.split('/')[1]}"\r\nContent-Type: ${type}\r\n\r\n`;
+      `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="dictation.${EXTENSION[type]}"\r\nContent-Type: ${type}\r\n\r\n`;
     const controller = new AbortController();
     let oversized = false;
     let timedOut = false;
