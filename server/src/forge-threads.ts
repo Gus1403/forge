@@ -33,9 +33,11 @@ export class ThreadReferenceError extends Error {
 export function resolveThread(board: BoardService, ref: unknown, own?: string): Card {
   const target = typeof ref === 'string' && ref.trim() ? ref : own;
   if (!target) throw new Error('thread reference required outside tmux');
+  // no reference inside a session: this thread, by its id (an id may also be another thread's name)
+  if (target === own && !(typeof ref === 'string' && ref.trim())) { const mine = board.card(own!); if (mine) return mine; }
   const matches = findThreads(board, target);
   if (!matches.length) throw new ThreadReferenceError(4, []);
-  if (matches.length > 1 && matches[0].score - matches[1].score < 100) throw new ThreadReferenceError(3, matches.slice(0, 10));
+  if (matches.length > 1 && matches[0].score - matches[1].score <= 100) throw new ThreadReferenceError(3, matches.slice(0, 10));
   return board.card(matches[0].id)!;
 }
 export function threadState(board: BoardService, card: Card) {
@@ -57,7 +59,7 @@ export function threadShow(board: BoardService, card: Card) {
 }
 export async function forgeThreadRequest(board: BoardService, action: string, args: Record<string, unknown>, own?: string, sender?: Card) {
   if (action === 'list') return { ok: true, data: threadList(board, args.folder, args.state) };
-  if (action === 'find') { const matches = findThreads(board, String(args.ref || '')); if (!matches.length) throw new ThreadReferenceError(4, []); if (matches.length > 1 && matches[0].score - matches[1].score < 100) throw new ThreadReferenceError(3, matches.slice(0, 10)); return { ok: true, data: matches.slice(0, 10) }; }
+  if (action === 'find') { const matches = findThreads(board, String(args.ref || '')); if (!matches.length) throw new ThreadReferenceError(4, []); if (matches.length > 1 && matches[0].score - matches[1].score <= 100) throw new ThreadReferenceError(3, matches.slice(0, 10)); return { ok: true, data: matches.slice(0, 10) }; }
   if (action === 'new') {
     const message = args.text;
     if (typeof message !== 'string' || !message.trim()) throw new Error('first message required');
