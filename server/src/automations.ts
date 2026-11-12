@@ -16,13 +16,17 @@ const cleanText = (value: unknown, label: string, max: number) => {
   if (typeof value !== 'string' || !value.trim() || value.length > max || /[\u0000-\u001f\u007f]/.test(value)) throw new Error(`invalid ${label}`);
   return value.trim();
 };
-const cadence = (schedule: Schedule) => {
+const DAY_NAMES = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
+/** The schedule in the owner's words: "Todos los días · 15:00 y 22:00 · UTC", "lun, vie · 21:00 · New York". */
+export const cadence = (schedule: Schedule) => {
   if (schedule.kind === 'manual') return 'Manual';
   if (schedule.kind === 'once') return `Una vez · ${schedule.at}`;
   const [minute, hour, , , day] = schedule.cron.split(' ');
-  const time = /^\d+$/.test(minute) && /^\d+$/.test(hour) ? `${hour.padStart(2, '0')}:${minute.padStart(2, '0')}` : schedule.cron;
-  const days = day === '*' ? 'Todos los días' : day === '1-5' ? 'Lunes a viernes' : `Días ${day}`;
-  return `${days} · ${time} · ${schedule.timezone}`;
+  const plain = (value: string) => /^\d+(,\d+)*$/.test(value);
+  const time = /^\d+$/.test(minute) && plain(hour) ? hour.split(',').map(h => `${h.padStart(2, '0')}:${minute.padStart(2, '0')}`).join(' y ') : schedule.cron;
+  const list = day === '*' ? [0, 1, 2, 3, 4, 5, 6] : day === '1-5' ? [1, 2, 3, 4, 5] : plain(day) ? [...new Set(day.split(',').map(d => Number(d) % 7))].sort((x, y) => (x || 7) - (y || 7)) : null;
+  const days = !list ? `Días ${day}` : list.length === 7 ? 'Todos los días' : list.join() === '1,2,3,4,5' ? 'Lunes a viernes' : list.map(d => DAY_NAMES[d]).join(', ');
+  return `${days} · ${time} · ${schedule.timezone.split('/').at(-1)!.replaceAll('_', ' ')}`;
 };
 const dueAt = (item: Automation) => item.nextRunAt ? item.nextRunAt.slice(11, 16) : undefined;
 
