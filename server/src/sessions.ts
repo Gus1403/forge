@@ -13,7 +13,8 @@ const execFileAsync = promisify(execFile);
 const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
 
 export async function options(board: BoardService) {
-  return { agents: await Promise.all(Object.entries(board.config.agents).map(async ([id, agent]) => ({ id, label: agent.label, models: agent.models, accounts: (await homes(agent.homesGlob)).map(path => ({ id: basename(path), label: accountLabel(path)! })) }))) };
+  // `transports`: what POST /api/sessions accepts (docs/ref-api.md "Protocol sessions"); the web offers Texto en vivo by it
+  return { agents: await Promise.all(Object.entries(board.config.agents).map(async ([id, agent]) => ({ id, label: agent.label, models: agent.models, accounts: (await homes(agent.homesGlob)).map(path => ({ id: basename(path), label: accountLabel(path)! })) }))), transports: ['terminal', 'protocol'] };
 }
 export async function waitForSessionReady(board: BoardService, cardId: string, kind: string, sessionName = cardId) {
   const agent = board.config.agents[kind];
