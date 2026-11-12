@@ -144,7 +144,7 @@ export async function runWorker(dir: string) {
       case 'interrupt': await agent.interrupt(); reply(socket, command.id, { ok: true }); return;
       case 'setModel': if (typeof command.model !== 'string') throw new Error('model required'); if (config.kind === 'claude' && agent.working) throw new Error('agent working'); state.model = command.model; agent.setModel(state.model); await save(); if (config.kind === 'claude') await restartForSetting(); reply(socket, command.id, { ok: true }); return;
       case 'setEffort': if (typeof command.effort !== 'string') throw new Error('effort required'); if (config.kind === 'claude' && agent.working) throw new Error('agent working'); state.effort = command.effort; agent.setEffort(state.effort); await save(); if (config.kind === 'claude') await restartForSetting(); reply(socket, command.id, { ok: true }); return;
-      case 'stop': state.stopped = true; await save(); agent.stop(); reply(socket, command.id, { ok: true }); server.close(); setTimeout(() => process.exit(0), 200).unref(); return;
+      case 'stop': state.stopped = true; state.state = 'gone'; await append({ type: 'status', state: 'gone' }); agent.stop(); reply(socket, command.id, { ok: true }); server.close(); setTimeout(() => process.exit(0), 200).unref(); return;
       default: throw new Error('unknown command');
     }
   };
