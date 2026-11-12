@@ -10,7 +10,9 @@ const label = (card: Card) => card.name || card.customer?.name || card.title || 
 const threads = (board: BoardService) => board.state.cards.filter(card => card.kind === 'session' || card.kind === 'routine');
 const candidate = (card: Card, ref: string) => {
   const query = fold(ref);
-  const fields: [string, string, number][] = [['id', card.id, 1000], ['session', card.session || '', 950], ['name', label(card), 900], ['customer', card.customer?.name || '', 850], ['work note', card.work || '', 500], ['last words', card.lastSaid || '', 450]];
+  // what the owner reads in the list when a thread has no name: the id without its prefix, dashes as spaces
+  const readable = card.id.replace(/^(prog|cust|routine|rutina|automation)-/, '');
+  const fields: [string, string, number][] = [['id', card.id, 1000], ['session', card.session || '', 950], ['name', label(card), 900], ['name', readable, 900], ['customer', card.customer?.name || '', 850], ['work note', card.work || '', 500], ['last words', card.lastSaid || '', 450]];
   let best = { score: 0, why: '' };
   for (const [why, value, exact] of fields) {
     const text = fold(value);
@@ -18,7 +20,9 @@ const candidate = (card: Card, ref: string) => {
     const score = text === query ? exact : text.includes(query) ? exact - 200 : query.length >= 4 && query.split(' ').every(word => text.includes(word)) ? exact - 300 : 0;
     if (score > best.score) best = { score, why };
   }
-  return best.score ? { id: card.id, name: label(card), ...best } : null;
+  // an archived thread only wins when nothing live matches as well
+  if (best.score && card.closedAt) best.score -= 150;
+  return best.score > 0 ? { id: card.id, name: label(card), ...best } : null;
 };
 export function findThreads(board: BoardService, ref: string) {
   return threads(board).flatMap(card => candidate(card, ref) || []).sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
