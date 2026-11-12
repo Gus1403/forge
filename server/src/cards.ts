@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { hostname } from 'node:os';
 import type { Config, BoardConfig } from './config.js';
-import { detectAgents, processes, type Detected } from './agents.js';
+import { detectAgents, pickHome, processes, type Detected } from './agents.js';
 import { backgroundShells, liveChildren, openCodexTurn, ownedLaneActive, ownedUnitLive, screenWork } from './work-active.js';
 import { panes, paneScreen, paneText, send, tmux } from './tmux.js';
 import { automaticSend, parseClaudeScreen, routineDraftWait } from './conversation-parity.js';
@@ -192,23 +192,26 @@ export class BoardService {
     const saved = this.store.cards[id];
     return agent ? { home: agent.home, pid: agent.pid, id: saved?.resumeId } : saved?.resumeHome && saved.resumeId ? { home: saved.resumeHome, id: saved.resumeId } : null;
   }
-  private async harnessFacts(card: Card, ignoreLock = false): Promise<{ harness: NonNullable<Card['harness']>; limit: Card['limit'] }> {
+  private async harnessFacts(card: Card, live = false): Promise<{ harness: NonNullable<Card['harness']>; limit: Card['limit'] }> {
     const targets = Object.entries(this.config.agents).filter(([kind, agent]) => kind !== card.agent && agent.models.length > 0).map(([agent, value]) => ({ agent, label: value.label, models: value.models }));
     const deny = (reason: string, limit: Card['limit'] = null) => ({ harness: { canSwitch: false, reason, targets }, limit });
     if (!['session', 'routine'].includes(card.kind) || !card.session) return deny('not a session');
     const pane = this.paneByCard.get(card.id);
     if (!pane) return deny('no pane');
     if (!targets.length) return deny('no alternate agent');
-    if (!ignoreLock && this.switching.has(card.id)) return deny('switch in progress');
+    if (!live && this.switching.has(card.id)) return deny('switch in progress');
     if (card.agentState === 'gone' || pane.dead) return { harness: { canSwitch: true, targets }, limit: null };
-    const screen = await paneScreen(this.config, pane.id).catch(() => '');
+    // The board pass reads the screen it already has (no capture per card per pass); the switch itself looks at the live pane.
+    const cached = live ? null : this.screens.get(card.id)?.text;
+    if (!live && cached === undefined) return card.workActive || card.agentState === 'waiting' || card.agentState === 'busy' ? deny('agent working') : { harness: { canSwitch: true, targets }, limit: null };
+    const screen = live ? await paneScreen(this.config, pane.id).catch(() => '') : cached!;
     const tail = screen.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').split('\n').filter(line => line.trim()).slice(-16).join('\n');
     const wall = card.agent === 'claude' && /(?:^|\n)\s*(?:You've hit your limit|You've reached your usage limit|Usage limit reached|Claude usage limit reached)\b/i.test(tail);
     const reset = wall ? /\b(?:resets?|try again)\s+(?:at|on)\s+(\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?Z)/i.exec(tail)?.[1] : undefined;
     const limit = wall ? { agent: 'claude', ...(reset ? { resetsAt: reset } : {}) } : null;
     if (wall) return { harness: { canSwitch: true, targets }, limit };
     const codex = card.agent === 'codex' ? this.liveAgents.get(card.id) : undefined;
-    const active = codex ? card.background > 0 || await openCodexTurn(codex.pid) || screenWork(screen, this.config.agents.codex?.workingPattern) || await ownedLaneActive(codex.pid, [], new Map(), this.config, codex.home) : card.workActive;
+    const active = codex && live ? card.background > 0 || await openCodexTurn(codex.pid) || screenWork(screen, this.config.agents.codex?.workingPattern) || await ownedLaneActive(codex.pid, [], new Map(), this.config, codex.home) : card.workActive;
     if (active || card.agentState === 'waiting' || card.agent === 'claude' && card.agentState === 'busy') return deny('agent working', limit);
     if (card.agent === 'claude') {
       const parsed = parseClaudeScreen(screen);
@@ -1176,7 +1179,7 @@ export class BoardService {
       const kind = card.agent || (routine ? routine.agent ?? Object.keys(this.config.agents)[0] : undefined);
       const agent = kind ? this.config.agents[kind] : undefined;
       if (card.kind !== 'session' && !routine || !agent?.resume || !saved?.resumeId || !saved.resumeHome || !/^[\w-]+$/.test(saved.resumeId)) throw new Error('cannot wake');
-      const preferred = card.model ?? routine?.model;
+      const preferred = card.segments?.length ? card.model ?? routine?.model : routine?.model ?? card.model;
       const model = preferred && agent.models.includes(preferred) ? preferred : agent.models[0];
       const command = agent.resume.replaceAll('{id}', quote(saved.resumeId)).replaceAll('{model}', quote(model));
       const cwd = saved.resumeCwd || expand(this.config.sessionCwd || '~');
@@ -1313,8 +1316,7 @@ export class BoardService {
       const source = this.conversationSource(id);
       const oldId = source?.id || this.resume.get(id)?.id || (source?.pid && source.home ? (oldKind === 'codex' ? (await codexRollout(source.home, source.pid))?.id : (await transcriptFacts(this.config, source.home, source.pid)).id) : undefined);
       if (!source?.home || !oldId || !/^[\w-]+$/.test(oldId)) throw new Error('conversation unavailable');
-      const available = await homes(target.homesGlob);
-      const home = available[0];
+      const home = await pickHome(this.config, targetKind);
       if (!home) throw new Error('no account home');
       const handoffs = join(dirname(this.store.path), 'handoffs');
       const prefix = `${id.replace(/[^A-Za-z0-9_-]/g, '_')}-`;

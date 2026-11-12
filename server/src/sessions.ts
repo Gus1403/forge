@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { BoardService } from './cards.js';
 import { noteBrief } from './cards.js';
-import { accountLabel } from './agents.js';
+import { accountLabel, pickHome } from './agents.js';
 import { expand, homes, normalizeSessionName } from './config.js';
 import { exactSessionTarget, paneText, send, tmux } from './tmux.js';
 const execFileAsync = promisify(execFile);
@@ -49,14 +49,7 @@ export async function createSession(board: BoardService, input: Record<string, u
   let home: string | undefined;
   const account = String(input.account || 'auto');
   if (account === 'auto') {
-    const available = await homes(agent.homesGlob);
-    if (board.config.hooks?.pickAccount) {
-      try {
-        const { stdout } = await execFileAsync('/bin/sh', ['-c', 'exec ' + board.config.hooks.pickAccount + ' "$1"', 'forja-pick', kind], { timeout: 10000 });
-        if (available.includes(stdout.trim())) home = stdout.trim();
-      } catch { /* A missing or unavailable chooser uses the first configured home. */ }
-    }
-    home ||= available[0];
+    home = await pickHome(board.config, kind);
   } else { const available = await homes(agent.homesGlob); home = available.find(path => basename(path) === account); if (!home) throw new Error('invalid account'); }
   if (!home) throw new Error('no account home');
   const cwd = expand(board.config.sessionCwd || homedir());
