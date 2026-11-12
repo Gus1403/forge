@@ -291,7 +291,36 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
     [toast, upsert],
   );
   const { drag, begin } = useRowDrag(list, byId, onDrop);
-  const folders = buildFolders(cards, boards, selected, more, hovering && !touch ? frozen.current : null, state.lists, !!drag);
+  // With nothing pinned, a drag shows an empty Fijados above the folders. The list must not jump under the pointer:
+  // the zone opens above the view (scrolled by its height, with room at the bottom for it) and the pointer reaches
+  // it by dragging up to the edge, which scrolls; when the drag ends the list goes back to where it was.
+  const dragging = !!drag;
+  const pinRoom = useRef(0);
+  useLayoutEffect(() => {
+    const el = list.current;
+    if (!el) return;
+    if (dragging) {
+      const zone = el.querySelector<HTMLElement>('.fold.nopins[data-folder="pin"]');
+      if (!zone) return;
+      // what it pushed the folders down by: from its top to the next folder's top (margins collapse in between)
+      const next = zone.nextElementSibling as HTMLElement | null;
+      const h = next ? next.getBoundingClientRect().top - zone.getBoundingClientRect().top : zone.getBoundingClientRect().height;
+      pinRoom.current = h;
+      // room at the bottom for that scroll, also when the list is shorter than its box (scrollHeight is never less
+      // than the box, so the content's end is read from the last folder)
+      const pad = parseFloat(getComputedStyle(el).paddingBottom || '0');
+      const folds = el.querySelectorAll<HTMLElement>(':scope > .fold');
+      const end = folds.length ? folds[folds.length - 1].getBoundingClientRect().bottom - el.getBoundingClientRect().top + el.scrollTop + pad : el.scrollHeight;
+      const short = el.scrollTop + h + el.clientHeight - end;
+      if (short > 0) el.style.paddingBottom = `${pad + short}px`;
+      el.scrollTop += h;
+    } else if (pinRoom.current) {
+      el.scrollTop = Math.max(0, el.scrollTop - pinRoom.current);
+      el.style.paddingBottom = '';
+      pinRoom.current = 0;
+    }
+  }, [dragging]);
+  const folders = buildFolders(cards, boards, selected, more, hovering && !touch ? frozen.current : null, state.lists, dragging);
   const shown = folders.flatMap((f) => (closed.has(f.id) ? [] : [...f.rows, ...(archOpen.has(f.id) ? f.archived : [])]));
   visibleIds = shown.map((r) => r.card.id);
   if (!hovering) frozen.current = new Map(visibleIds.map((id, i) => [id, i]));
@@ -396,7 +425,7 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
         {folders.map((f) => {
           const isClosed = closed.has(f.id) && !(drag && f.id === 'pin');
           return (
-            <section key={f.id} className={cx('fold', drag && f.id === 'pin' && !f.rows.length && 'empty')} data-folder={f.id} data-mode={f.mode} aria-label={f.label}>
+            <section key={f.id} className={cx('fold', drag && f.id === 'pin' && !f.rows.length && 'nopins')} data-folder={f.id} data-mode={f.mode} aria-label={f.label}>
               <div className="sech">
                 <button className={cx('sec', isClosed && 'closed')} aria-expanded={!isClosed} onClick={() => toggleFolder(f.id)}>
                   <ChevronDown size={12} className="chev" aria-hidden="true" />
