@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { readFile, stat, unlink, realpath } from 'node:fs/promises';
+import { readFile, stat, unlink, realpath, appendFile, writeFile } from 'node:fs/promises';
 import { resolve, extname, dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { WebSocketServer } from 'ws';
@@ -15,6 +15,7 @@ import { ConversationService } from './conversation.js';
 import { ConversationParity, automaticSend, sendGuard, waitSendable } from './conversation-parity.js';
 import { Uploads } from './uploads.js';
 import type { State } from './types.js';
+import { AccountsReader } from './accounts.js';
 
 const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' };
 function json(res: ServerResponse, status: number, value: unknown) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); }
@@ -77,6 +78,12 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
   const terminals = new Map<import('ws').WebSocket, string>();
   const uploadsRoot = () => join(dirname(board.store.path), 'uploads');
   const uploads = new Uploads(uploadsRoot, () => board.now());
+  const accounts = new AccountsReader(board.config);
+  const terminalOpens = join(dirname(board.store.path), 'terminal-opens.jsonl');
+  const terminalCount = async () => {
+    try { const cutoff = board.now().getTime() - 7 * 86400000; return (await readFile(terminalOpens, 'utf8')).split('\n').filter(line => { try { return Date.parse(JSON.parse(line).at) >= cutoff; } catch { return false; } }).length; }
+    catch { return 0; }
+  };
   const pendingUploads = new Map<string, { cardId: string; sessionId: string; path: string; at: number; composed: boolean }>();
   const pendingPageUploads = new Map<string, { questionId: string; path: string; at: number }>();
   const server = createServer(async (req, res) => {
@@ -95,6 +102,24 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       if (req.method === 'GET' && path === '/api/state') { void board.freshenOutside(); json(res, 200, board.state); return; }
       if (req.method === 'GET' && path === '/api/next') { json(res, 200, board.next(new URL(req.url || '/', 'http://localhost').searchParams.get('after'))); return; }
       if (req.method === 'GET' && path === '/api/audit') { json(res, 200, board.auditSummary()); return; }
+      if (req.method === 'GET' && path === '/api/accounts') { json(res, 200, await accounts.read()); return; }
+      if (req.method === 'GET' && path === '/api/health') { const audit = board.auditSummary(); json(res, 200, { state: { checkedAt: audit.checkedAt, mismatches24h: audit.counted24h }, terminal: { opens7d: await terminalCount() } }); return; }
+      if (req.method === 'POST' && path === '/api/metrics/terminal-open') {
+        const input = JSON.parse((await body(req)).toString());
+        if (typeof input?.cardId !== 'string') throw new Error('cardId required');
+        if (board.card(input.cardId)) {
+          const now = board.now().toISOString();
+          try {
+            const info = await stat(terminalOpens).catch(() => null);
+            if (info && info.size > 128 * 1024) {
+              const recent = (await readFile(terminalOpens, 'utf8')).split('\n').filter(line => { try { return Date.parse(JSON.parse(line).at) >= board.now().getTime() - 7 * 86400000; } catch { return false; } }).slice(-2000);
+              await writeFile(terminalOpens, recent.join('\n') + '\n', { mode: 0o600 });
+            }
+            await appendFile(terminalOpens, JSON.stringify({ at: now, card: input.cardId }) + '\n', { mode: 0o600 });
+          } catch { /* a counter never blocks terminal use */ }
+        }
+        json(res, 200, { ok: true }); return;
+      }
       if (req.method === 'GET' && path === '/api/events') {
         const query = new URL(req.url || '/', 'http://localhost').searchParams;
         const cardId = query.get('conversation');
@@ -171,10 +196,19 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         // Agent-supplied HTML runs sandboxed in an opaque origin (never allow-same-origin): it cannot read the board or call
         // its API. It answers by postMessage to the board, which posts /api/pages/:id/answers itself (docs/ref-api.md §4).
         res.setHeader('Content-Security-Policy', pageCsp);
+        res.setHeader('X-Forja-Page-State', served.state);
         res.removeHeader('X-Frame-Options');
         res.writeHead(served.status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(served.content); return;
       }
       const pageAnswer = path.match(/^\/api\/pages\/([\w-]+)\/answers$/);
+      const pageDetail = path.match(/^\/api\/pages\/([\w-]+)$/);
+      if (req.method === 'GET' && pageDetail) {
+        await board.page(pageDetail[1]);
+        const info = board.pageAnswers(pageDetail[1]);
+        const q = board.store.questions[info.questionId];
+        if (!q?.storedPage) throw new Error('page not found');
+        json(res, 200, { ...info, label: q?.label || null, text: q?.text || '', pageUrl: `/pages/${q?.pageId || info.questionId}`, drafts: !!q?.pageDrafts }); return;
+      }
       const pageDraft = path.match(/^\/api\/pages\/([\w-]+)\/draft$/);
       const savedPageAnswers = path.match(/^\/api\/pages\/([\w-]+)\/saved-answers$/);
       if (req.method === 'GET' && savedPageAnswers) { json(res, 200, board.savedPageAnswers(savedPageAnswers[1])); return; }
@@ -319,7 +353,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         }
         if (req.method === 'PATCH' && !match[2]) {
           const input = JSON.parse((await body(req)).toString());
-          if (!input || typeof input !== 'object' || Object.keys(input).some(field => !['board', 'column', 'work', 'touches', 'need', 'needReason', 'title', 'sessionId'].includes(field))) throw new Error('invalid field');
+          if (!input || typeof input !== 'object' || Object.keys(input).some(field => !['board', 'column', 'work', 'touches', 'need', 'needReason', 'title', 'pinned', 'name', 'sessionId'].includes(field))) throw new Error('invalid field');
           sessionMatches(board, id, input.sessionId);
           delete input.sessionId;
           json(res, 200, await board.patch(id, input)); return;

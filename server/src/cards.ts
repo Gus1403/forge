@@ -79,10 +79,10 @@ function boardFor(config: Config, name: string, customers?: Set<string>): BoardC
 // The owner names a card by its customer, what the session works on, or its title (same rule as the web's cardName).
 const name = (card: Card) => (card.customer?.name || (card.kind === 'session' ? card.work || card.summary : '') || card.title).split('\n')[0].slice(0, 120);
 function baseCard(id: string, kind: Card['kind'], board: BoardConfig, title: string): Card {
-  return { id, kind, session: kind === 'session' ? id : null, board: board.id, column: column(board, 'rest'), conversation: false, title, work: '', touches: [], crosses: [], requestedBy: null, agent: null, model: null, account: null, agentState: null, background: 0, need: null, needReason: '', questions: [], questionsOpen: 0, thread: [], awaitingReply: false, summary: '', contextPct: null, activityAt: null, size: null, updatedAt: iso(), delivery: null, closedAt: null, customer: null, links: [], turn: 'rest', dot: false, why: null, line: '', since: null, lastSaid: '', asleep: false, canWake: false, canMessage: false, seenAt: null };
+  return { id, kind, session: kind === 'session' ? id : null, board: board.id, column: column(board, 'rest'), conversation: false, pinned: false, name: null, workingSince: null, title, work: '', touches: [], crosses: [], requestedBy: null, agent: null, model: null, account: null, agentState: null, background: 0, need: null, needReason: '', questions: [], questionsOpen: 0, thread: [], awaitingReply: false, summary: '', contextPct: null, activityAt: null, size: null, updatedAt: iso(), delivery: null, closedAt: null, customer: null, links: [], turn: 'rest', dot: false, why: null, line: '', since: null, lastSaid: '', asleep: false, canWake: false, canMessage: false, seenAt: null };
 }
 // The persisted part of a card, compared to decide whether the store needs a write.
-const STORED = ['board', 'title', 'work', 'touches', 'requestedBy', 'startedBy', 'delivery', 'closedAt', 'closeReason', 'customer', 'links', 'republishRequestedWalks', 'workedAt', 'lastSaid', 'replyKey', 'seenAt', 'resumeId', 'resumeHome', 'resumeCwd', 'need', 'needReason', 'agent', 'model', 'account', 'sessionId', 'sessionCreated', 'createdBy', 'createdAt', 'thread', 'awaitingReply', 'replyWorkSeen', 'replyBaselineHash', 'replyBaselineKey', 'replyEchoText', 'repliedAt', 'givenTo', 'pending', 'pendingBriefs', 'sleptAt', 'lines'] as const;
+const STORED = ['board', 'title', 'pinned', 'name', 'workingSince', 'work', 'touches', 'requestedBy', 'startedBy', 'delivery', 'closedAt', 'closeReason', 'customer', 'links', 'republishRequestedWalks', 'workedAt', 'lastSaid', 'replyKey', 'seenAt', 'resumeId', 'resumeHome', 'resumeCwd', 'need', 'needReason', 'agent', 'model', 'account', 'sessionId', 'sessionCreated', 'createdBy', 'createdAt', 'thread', 'awaitingReply', 'replyWorkSeen', 'replyBaselineHash', 'replyBaselineKey', 'replyEchoText', 'repliedAt', 'givenTo', 'pending', 'pendingBriefs', 'sleptAt', 'lines'] as const;
 // A refresh pass awaits tmux and transcripts between reading a stored card and writing it back; meanwhile an action
 // (seen, ask, answer, done, PATCH, wake) may have written. The pass writes only the fields it changed itself, onto the
 // latest stored card; links it found are added to the links already there.
@@ -379,19 +379,22 @@ export class BoardService {
     }
     const serve = (html: string) => {
       const copied = withCopyShim(html);
-      if (!question) return copied;
+      const readOnly = state === 'open' ? '' : `<script>addEventListener('DOMContentLoaded',()=>{document.querySelectorAll('input,textarea,select,button').forEach(el=>{el.disabled=true})});addEventListener('submit',e=>e.preventDefault(),true)</script>`;
+      const rendered = readOnly ? /<script\b/i.test(copied) ? copied.replace(/<script\b/i, tag => readOnly + tag) : /<\/body\s*>/i.test(copied) ? copied.replace(/<\/body\s*>/i, tag => readOnly + tag) : copied + readOnly : copied;
+      if (!question) return rendered;
       const redirect = `<script>if(window.top===window)window.location.replace('/#/pagina/${question.id}');</script>`;
-      return copied.replace(/<script\b/i, tag => redirect + tag);
+      return rendered.replace(/<script\b/i, tag => redirect + tag);
     };
     // every stored page copies through the copy script, placed before its own scripts
     const bridgeNeeded = content.includes('walkSync') && (question?.pageDrafts || this.store.walkPages[id]?.nativeSubmit === false);
-    if (!bridgeNeeded) return { status: 200 as const, content: Buffer.from(serve(content.toString('utf8'))) };
+    const state = question ? this.pageAnswers(question.id).state : 'closed';
+    if (!bridgeNeeded) return { status: 200 as const, state, content: Buffer.from(serve(content.toString('utf8'))) };
     // The frame has an opaque origin. Its parent verifies the source window and saves drafts through the board API.
-    const state = JSON.stringify(saved).replace(/[<>&\u2028\u2029]/g, char => `\\u${char.codePointAt(0)!.toString(16).padStart(4, '0')}`);
-    const bridge = `<script>let __forjaSaves=0;window.walkSync={load:async()=>window.__forjaWalkAnswers,save:value=>(__forjaSaves++,new Promise((resolve,reject)=>{const done=e=>{if(e.source!==parent||e.data?.type!=='forja-page-drafted')return;removeEventListener('message',done);clearTimeout(timer);e.data.ok?(window.__forjaWalkAnswers=value,resolve(value)):reject(new Error('No se guardó el borrador'))};const timer=setTimeout(()=>{removeEventListener('message',done);reject(new Error('El borrador tardó demasiado'))},15000);addEventListener('message',done);parent.postMessage({type:'forja-page-draft',text:typeof value==='string'?value:JSON.stringify(value)},'*')}))};window.__forjaWalkAnswers=${state};addEventListener('message',e=>{if(e.source!==parent||e.data?.type!=='forja-page-flush')return;const before=__forjaSaves,own=Object.getOwnPropertyDescriptor(document,'hidden');try{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'))}finally{if(own)Object.defineProperty(document,'hidden',own);else delete document.hidden}parent.postMessage({type:'forja-page-flushed',saved:__forjaSaves>before},'*')});</script>`;
+    const savedJson = JSON.stringify(saved).replace(/[<>&\u2028\u2029]/g, char => `\\u${char.codePointAt(0)!.toString(16).padStart(4, '0')}`);
+    const bridge = `<script>let __forjaSaves=0;window.walkSync={load:async()=>window.__forjaWalkAnswers,save:value=>(__forjaSaves++,new Promise((resolve,reject)=>{const done=e=>{if(e.source!==parent||e.data?.type!=='forja-page-drafted')return;removeEventListener('message',done);clearTimeout(timer);e.data.ok?(window.__forjaWalkAnswers=value,resolve(value)):reject(new Error('No se guardó el borrador'))};const timer=setTimeout(()=>{removeEventListener('message',done);reject(new Error('El borrador tardó demasiado'))},15000);addEventListener('message',done);parent.postMessage({type:'forja-page-draft',text:typeof value==='string'?value:JSON.stringify(value)},'*')}))};window.__forjaWalkAnswers=${savedJson};addEventListener('message',e=>{if(e.source!==parent||e.data?.type!=='forja-page-flush')return;const before=__forjaSaves,own=Object.getOwnPropertyDescriptor(document,'hidden');try{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'))}finally{if(own)Object.defineProperty(document,'hidden',own);else delete document.hidden}parent.postMessage({type:'forja-page-flushed',saved:__forjaSaves>before},'*')});</script>`;
     // The public ERP page appends its own sync script near </body>. Remove that copy and install ours before page code runs.
     const html = content.toString('utf8').replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, script => /window\.walkSync\s*=/.test(script) ? '' : script);
-    return { status: 200 as const, content: Buffer.from(serve(/<script\b/i.test(html) ? html.replace(/<script\b/i, tag => `${bridge}${tag}`) : /<\/body\s*>/i.test(html) ? html.replace(/<\/body\s*>/i, tag => `${bridge}${tag}`) : `${html}${bridge}`)) };
+    return { status: 200 as const, state, content: Buffer.from(serve(/<script\b/i.test(html) ? html.replace(/<script\b/i, tag => `${bridge}${tag}`) : /<\/body\s*>/i.test(html) ? html.replace(/<\/body\s*>/i, tag => `${bridge}${tag}`) : `${html}${bridge}`)) };
   }
   savedPageAnswers(id: string) {
     if (this.store.walkPages[id] && this.walkPageReferenced(id)) return this.store.walkPages[id].savedAnswers;
@@ -839,6 +842,14 @@ export class BoardService {
       if (!q.answerPending && id && id !== card.id) waiting.set(id, [...(waiting.get(id) || []), { ...q, cardId: card.id }]);
     }
     for (const card of cards) card.waiting = waiting.get(card.id) || [];
+    for (const card of cards) {
+      const saved = this.store.cards[card.id];
+      card.pinned = saved?.pinned ?? false;
+      card.name = saved?.name ?? null;
+      const workingSince = card.turn === 'working' ? (saved?.turn === 'working' ? saved.workingSince : null) || this.clock().toISOString() : null;
+      card.workingSince = workingSince;
+      if (saved && saved.workingSince !== workingSince) { saved.workingSince = workingSince; dirty = true; }
+    }
     const ordered = this.orderCards(cards);
     if (ordered.changed) dirty = true;
     if (dirty) await this.store.save();
@@ -1288,10 +1299,18 @@ export class BoardService {
   async dismissExternal(ids: unknown) { if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string')) throw new Error('invalid ids'); for (const id of ids) await this.closeQuestion(id, 'dismissed', 'owner'); }
   async patch(id: string, input: Record<string, unknown>) {
     const current = this.card(id); if (!current) throw new Error('card not found');
-    const allowed = ['board', 'column', 'work', 'touches', 'need', 'needReason', 'title', 'requestedBy', 'resultUrl', 'lastRunAt'];
+    const allowed = ['board', 'column', 'work', 'touches', 'need', 'needReason', 'title', 'requestedBy', 'resultUrl', 'lastRunAt', 'pinned', 'name'];
     if (Object.keys(input).some(key => !allowed.includes(key))) throw new Error('invalid field');
     for (const field of ['board', 'work', 'needReason', 'title', 'resultUrl', 'lastRunAt']) if (input[field] !== undefined && (typeof input[field] !== 'string' || (input[field] as string).length > (field === 'work' ? 10000 : 500))) throw new Error('invalid field');
     if (input.requestedBy !== undefined && input.requestedBy !== null && (typeof input.requestedBy !== 'string' || input.requestedBy.length > 500)) throw new Error('invalid field');
+    if (input.pinned !== undefined && typeof input.pinned !== 'boolean') throw new Error('invalid pinned');
+    if (input.name !== undefined) {
+      if (input.name !== null && typeof input.name !== 'string') throw new Error('invalid name');
+      if (typeof input.name === 'string' && /[\u0000-\u001f\u007f-\u009f]/u.test(input.name)) throw new Error('invalid name');
+      const name = typeof input.name === 'string' ? input.name.trim() : '';
+      if (name.length > 80) throw new Error('invalid name');
+      input.name = name || null;
+    }
     if (typeof input.resultUrl === 'string' && input.resultUrl && !/^https?:$/.test(new URL(input.resultUrl).protocol)) throw new Error('invalid result URL');
     // Every column is derived from what the board measures; nobody places a card by hand.
     if (input.column !== undefined || input.board !== undefined) throw new Error('derived board');

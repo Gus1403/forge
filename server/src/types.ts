@@ -24,6 +24,7 @@ export interface ExternalAsk { id: string; session: string; label: string; text:
 export interface CustomerStatus { name: string; lastFrom: 'customer' | 'us'; lastAt: string; lastText: string; waitingSince?: string }
 export interface Card {
   id: string; kind: 'session' | 'note' | 'routine'; session: string | null; board: string; column: number;
+  pinned: boolean; name: string | null; workingSince: string | null;
   conversation: boolean;
   sessionId?: string; sessionCreated?: string;
   title: string; work: string; touches: string[]; crosses: string[]; requestedBy: string | null; startedBy?: string;
@@ -47,4 +48,8 @@ export interface Card {
   workedAt?: string | null; createdBy?: string; createdAt?: string; brief?: string; givenTo?: string; repliedAt?: string; replyWorkSeen?: boolean; replyBaselineHash?: string; replyKey?: string; replyBaselineKey?: string; replyEchoText?: string;
 }
 export interface State { boards: { id: string; name: string; columns: string[]; groups: string[]; customers?: boolean; routines?: boolean }[]; cards: Card[]; inbox: InboxItem[]; others: { session: string }[]; tool: { name: string }; features: { conversation: boolean }; stuck: number; sleepy: number; now: string }
+export interface AccountWindow { kind: string; usedPercent: number | null; resetsAt: string | null }
+export interface AccountView { id: string; label: string; email: string | null; active: boolean; usable: boolean; error: string | null; limitObserved: boolean; limitResetsAt: string | null; windows: AccountWindow[]; loginExpiresAt: string | null }
+export interface AccountsView { observedAt: string | null; providers: { id: 'claude' | 'codex'; activeAccountId: string | null; accounts: AccountView[] }[]; autoResumes: number }
+export interface HealthView { state: { checkedAt: string | null; mismatches24h: number }; terminal: { opens7d: number } }
 export type StoredCard = Partial<Card> & { id: string; kind: Card['kind']; updatedAt: string; lastSeenAt?: string; lastStartedAt?: string; goneSince?: string; sleptAt?: string; wokeAt?: string; resumeId?: string; resumeHome?: string; resumeCwd?: string; pendingBriefs?: Record<string, string>; question?: { id: string; text: string; recommendation?: string; askedAt: string } | null; laterQuestions?: { id: string; text: string; recommendation?: string; askedAt: string }[] };

@@ -73,6 +73,9 @@ export interface ThreadEntry {
 
 export interface Card {
   id: string;
+  pinned: boolean;
+  name: string | null;
+  workingSince: string | null;
   kind: 'session' | 'note' | 'routine';
   session: string | null;
   /** Iteration 9: the card opens on its Conversación (the server's general switch and the card's own are both on). */
@@ -160,6 +163,11 @@ export interface Card {
   /** Iteration 13: one-line notes other sessions left on this card (`forja card line --to`), oldest first, the last 20. */
   lines?: { by: string; text: string; at: string }[];
 }
+
+export interface AccountWindow { kind: string; usedPercent: number | null; resetsAt: string | null }
+export interface AccountView { id: string; label: string; email: string | null; active: boolean; usable: boolean; error: string | null; limitObserved: boolean; limitResetsAt: string | null; windows: AccountWindow[]; loginExpiresAt: string | null }
+export interface AccountsView { observedAt: string | null; providers: { id: 'claude' | 'codex'; activeAccountId: string | null; accounts: AccountView[] }[]; autoResumes: number }
+export interface HealthView { state: { checkedAt: string | null; mismatches24h: number }; terminal: { opens7d: number } }
 
 /** Iteration 11: approved work a card still owes (a note given to it): who gave it (`by`) and when. */
 export interface PendingWork {

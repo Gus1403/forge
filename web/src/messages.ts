@@ -134,6 +134,8 @@ export const m = {
   /** A board page in the card's links (where it lives, in a word). */
   linkPage: 'Página',
   pageAnswered: 'Respuesta enviada',
+  pageReadAnswered: 'Contestada',
+  pageReadClosed: 'Cerrada',
   pageAnswerEmpty: 'La respuesta está vacía.',
   pageAnswerLong: 'La respuesta es demasiado larga.',
   pageFilesMany: 'Son demasiados adjuntos: el máximo es 20.',

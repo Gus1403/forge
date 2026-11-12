@@ -11,6 +11,7 @@ export interface Config {
   auth: { mode: 'none' | 'cloudflare-access'; teamDomain?: string; audience?: string; allowEmails?: string[]; allowServiceTokens?: string[]; certsUrl?: string; publicOrigin?: string };
   push?: { vapidFile?: string; subject?: string };
   conversation?: { enabled?: boolean; shadow?: boolean };
+  accounts?: { stateFile?: string };
   waker?: { mode?: 'log' | 'on' };
   sleeper?: { mode?: 'log' | 'on'; idleHours?: number; sessionIdleHours?: Record<string, number>; maxPerPass?: number };
   /** Iteration 13, NEW MACHINERY (log-only first): `forja ask` records which parts of the decision format a question has;
@@ -51,6 +52,7 @@ export function validate(config: Config): Config {
   if (config.listen.host !== '127.0.0.1' && config.listen.host !== '::1') throw new Error('Forja only listens on loopback');
   if (config.auth.mode === 'none' && process.env.FORJA_ALLOW_NO_AUTH !== '1') throw new Error('Unauthenticated mode requires FORJA_ALLOW_NO_AUTH=1');
   if (config.conversation !== undefined && (typeof config.conversation !== 'object' || config.conversation === null || ['enabled', 'shadow'].some(key => (config.conversation as Record<string, unknown>)[key] !== undefined && typeof (config.conversation as Record<string, unknown>)[key] !== 'boolean'))) throw new Error('Invalid conversation config');
+  if (config.accounts !== undefined && (typeof config.accounts !== 'object' || config.accounts === null || Object.keys(config.accounts).some(key => key !== 'stateFile') || config.accounts.stateFile !== undefined && (typeof config.accounts.stateFile !== 'string' || !config.accounts.stateFile.trim()))) throw new Error('Invalid accounts config');
   if (config.waker !== undefined && (typeof config.waker !== 'object' || config.waker === null || (config.waker.mode !== undefined && !['log', 'on'].includes(config.waker.mode)))) throw new Error('Invalid waker config');
   for (const key of ['askFormat', 'staleCheck'] as const) {
     const value = config[key] as Record<string, unknown> | null | undefined;

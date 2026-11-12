@@ -659,10 +659,10 @@ function flushPage(id: string): Promise<void> {
  * Copying: the server puts a copy script in every page (server/src/page-copy.mjs); when the page's own clipboard call and
  * execCommand both fail it posts `{type: 'forja-page-copy', text, id}` and the board answers `{type: 'forja-page-copied', ok, id}`.
  */
-export function PageFrame({ q, url, title, acts, onStatus }: { q: Question; url: string; title: string; acts: Acts; onStatus?: (status: 'sending' | 'ok' | 'failed') => void }) {
+export function PageFrame({ q, url, title, acts, onStatus, readOnly = false }: { q: Question; url: string; title: string; acts: Acts; onStatus?: (status: 'sending' | 'ok' | 'failed') => void; readOnly?: boolean }) {
   const ref = useRef<HTMLIFrameElement>(null);
-  const latest = useRef({ q, acts, onStatus });
-  latest.current = { q, acts, onStatus };
+  const latest = useRef({ q, acts, onStatus, readOnly });
+  latest.current = { q, acts, onStatus, readOnly };
   useEffect(() => {
     let busy = false;
     // leaving the page stops its files on their way up (the upload drops what the server kept)
@@ -700,6 +700,11 @@ export function PageFrame({ q, url, title, acts, onStatus }: { q: Question; url:
         const copied = (ok: boolean) => source.postMessage({ type: 'forja-page-copied', ok, id }, '*');
         if (typeof data.text !== 'string' || !data.text || data.text.length > PAGE_COPY_MAX) return copied(false);
         return void writeClipboard(data.text).then(copied);
+      }
+      if (latest.current.readOnly) {
+        if (data.type === 'forja-page-draft') source.postMessage({ type: 'forja-page-drafted', ok: false, error: m.pageGone }, '*');
+        else source.postMessage({ type: 'forja-page-answered', ok: false, error: m.pageGone }, '*');
+        return;
       }
       const text = typeof data.text === 'string' ? data.text.trim() : '';
       if (data.type === 'forja-page-draft') {
@@ -836,15 +841,24 @@ export function PageScreen({ id, cards, inbox, acts }: { id: string; cards: Card
   // the question leaves the state once answered; the page it showed stays on screen
   const seen = useRef<Question | null>(null);
   const [status, setStatus] = useState<'sending' | 'ok' | 'failed' | null>(null);
+  const [detail, setDetail] = useState<{ state: 'open' | 'answered' | 'closed'; label: string | null; text: string; pageUrl: string; drafts: boolean } | null | undefined>(undefined);
+  useEffect(() => {
+    let live = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (found || status === 'ok') setDetail(null);
+    else { setDetail(undefined); timer = setTimeout(() => { void fetch(`/api/pages/${encodeURIComponent(id)}`, { credentials: 'same-origin' }).then(res => res.ok ? res.json() : null).then(value => { if (live) setDetail(value); }).catch(() => { if (live) setDetail(null); }); }, 150); }
+    return () => { live = false; if (timer) clearTimeout(timer); };
+  }, [id, !!found, status === 'ok']);
   const answered = status === 'ok';
   if (found) seen.current = found;
-  const q = seen.current;
+  const q = found || (detail && { id, label: detail.label || undefined, text: detail.text, askedAt: '', old: false, via: 'board' as const, answerable: detail.state === 'open', page: { url: detail.pageUrl, state: 'tablero' as const, drafts: detail.drafts } }) || seen.current;
   const url = q?.page?.url;
-  if (!q || !url || !framable(url) || (!found && status !== 'sending' && !answered)) {
+  const closedState = detail?.state && detail.state !== 'open' ? detail.state : answered ? 'answered' : null;
+  if (!q || !url || !framable(url) || (!found && !detail && status !== 'sending' && !answered)) {
     return (
       <div className="full">
         <div className="bx">
-          <p>{q && url && !framable(url) ? m.pageCannotHint : m.pageGone}</p>
+          <p>{!found && detail === undefined ? m.loading : q && url && !framable(url) ? m.pageCannotHint : m.pageGone}</p>
           <div className="acts">
             {q && url && !framable(url) && (
               <a className="btn p" href={url} target="_blank" rel="noreferrer">
@@ -871,15 +885,15 @@ export function PageScreen({ id, cards, inbox, acts }: { id: string; cards: Card
         <span className="n">{m.pageFor}</span>
         <span className="nm">{name}</span>
         <span className="sp" />
-        {answered && (
+        {closedState && (
           <span className="ok" role="status">
             <Check size={14} aria-hidden="true" />
-            {m.pageAnswered}
+            {closedState === 'answered' ? m.pageReadAnswered : m.pageReadClosed}
           </span>
         )}
       </div>
-      <PageFrame q={q} url={url} title={`${m.pageFor}: ${name}`} acts={acts} onStatus={setStatus} />
-      {q.page?.drafts && !answered && <SendSaved q={q} acts={acts} busy={status === 'sending'} onStatus={setStatus} />}
+      <PageFrame q={q} url={url} title={`${m.pageFor}: ${name}`} acts={acts} onStatus={setStatus} readOnly={!!closedState} />
+      {q.page?.drafts && !closedState && <SendSaved q={q} acts={acts} busy={status === 'sending'} onStatus={setStatus} />}
     </div>
   );
 }

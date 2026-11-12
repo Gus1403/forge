@@ -10,7 +10,7 @@ const positionals = [];
 for (let i = 0; i < argv.length; i++) {
   if (argv[i].startsWith('--')) {
     const name = argv[i].slice(2);
-    if (name === 'mine' || name === 'json' || name === 'start' || name === 'keep') { flags[name] = true; continue; }
+    if (name === 'mine' || name === 'json' || name === 'start' || name === 'keep' || name === 'off' || name === 'yes') { flags[name] = true; continue; }
     if (!name || i + 1 >= argv.length || argv[i + 1].startsWith('--')) { fail(`missing value for --${name}`); process.exit(); }
     flags[name] = argv[++i];
   } else positionals.push(argv[i]);
@@ -23,6 +23,13 @@ if (args['replaced-by'] !== undefined) { args.replacedBy = args['replaced-by']; 
 if (head === 'card' && action === 'line') {
   if (!flags.to || positionals.length < 3) { fail('card line needs --to <card or session> and the text'); process.exit(); }
   cmd = 'card-line'; args.text = positionals.slice(2).join(' ');
+} else if (head === 'card' && ['pin', 'rename', 'archive', 'reopen', 'delete'].includes(action)) {
+  if (action === 'delete' && flags.yes !== true) { fail('card delete needs --yes'); process.exit(); }
+  if (action === 'rename' && positionals.length !== 3) { fail('card rename needs a name'); process.exit(); }
+  if (action !== 'rename' && positionals.length !== 2) { fail(`card ${action} takes no positional value`); process.exit(); }
+  if (flags.off && action !== 'pin' || flags.yes && action !== 'delete') { fail(`invalid flag for card ${action}`); process.exit(); }
+  cmd = `card-${action}`;
+  if (action === 'rename') args.name = value;
 } else if (head === 'card' && ['note', 'done', 'clear', 'link'].includes(action)) {
   cmd = action;
   if (action === 'note' && !['work', 'touches', 'requested-by'].some(key => Object.hasOwn(flags, key))) { fail('card note needs an update'); process.exit(); }
@@ -63,7 +70,7 @@ else if (head === 'note' && action === 'close') {
   if (!value || positionals.length !== 3 || !flags.reason) { fail('note close needs a note id and --reason'); process.exit(); }
   cmd = 'note-close'; args.noteId = value; args.givenTo = args.to; delete args.to;
 }
-else { fail('usage: forja card note|clear|done|link|line, ask, questions [--json] [--close-stale <id> --reason r], page publish|answers|close, answer, board, whoami, wake, routine start|run|done, note add|start'); process.exit(); }
+else { fail('usage: forja card pin|rename|archive|reopen|delete --yes|note|clear|done|link|line, ask, questions [--json] [--close-stale <id> --reason r], page publish|answers|close, answer, board, whoami, wake, routine start|run|done, note add|start'); process.exit(); }
 
 const socketPath = process.env.FORJA_AGENT_SOCKET || path.join(os.homedir(), '.local/state/forja/agent.sock');
 const socket = net.createConnection(socketPath);
@@ -92,6 +99,8 @@ socket.on('end', () => {
       else for (const question of response.questions) console.log([question.id, question.askedAt, question.text.replace(/[\t\r\n\u2028\u2029]+/g, ' ')].join('\t'));
     }
     else if (cmd === 'whoami') console.log(response.cardId);
+    else if (cmd?.startsWith('card-') && ['card-pin', 'card-rename', 'card-archive', 'card-reopen'].includes(cmd)) console.log(JSON.stringify(response.card));
+    else if (cmd === 'card-delete') console.log(`deleted ${response.deletedId}`);
     else if (cmd === 'note-start' || cmd === 'note-add' && !flags.keep) console.log(JSON.stringify(response.card));
     else if (cmd === 'note-add') console.log(`${response.card.id}\t${response.card.title}: ${response.card.need || response.card.column}`);
     else if (cmd === 'note-close' || cmd === 'wake') console.log(JSON.stringify(response.card));
@@ -106,6 +115,6 @@ socket.on('end', () => {
 });
 socket.on('error', error => {
   finished = true;
-  if (error.code === 'ENOENT' && process.env.FORJA_STRICT !== '1' && !(cmd === 'routine' && action === 'run') && !['wake', 'questions', 'close-stale'].includes(cmd)) return;
+  if (error.code === 'ENOENT' && process.env.FORJA_STRICT !== '1' && !(cmd === 'routine' && action === 'run') && !['wake', 'questions', 'close-stale'].includes(cmd) && !cmd?.startsWith('card-')) return;
   fail(error.message);
 });
