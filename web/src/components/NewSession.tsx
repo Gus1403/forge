@@ -252,7 +252,7 @@ function FolderChip({ boards, value, name, onPick, inline }: { boards: Board[]; 
 }
 
 /** The agent and model, the same choices a thread's menu offers; the account at its foot ("Cuenta: automática ▸"). */
-function ModelChip({ options, agent, model, account, onPick, onAccount }: { options: Options; agent: string; model: string; account: string; onPick: (agent: string, model: string) => void; onAccount: (account: string) => void }) {
+export function ModelChip({ options, agent, model, account, onPick, onAccount }: { options: Options; agent: string; model: string; account: string; onPick: (agent: string, model: string) => void; onAccount?: (account: string) => void }) {
   const [open, setOpen] = useState(false);
   const [accounts, setAccounts] = useState(false);
   const ag = options.agents.find((a) => a.id === agent);
@@ -276,12 +276,12 @@ function ModelChip({ options, agent, model, account, onPick, onAccount }: { opti
               ))}
             </div>
           ))}
-          <div className="csep" role="separator" />
-          <button role="menuitem" data-act="account" aria-expanded={accounts} onClick={() => setAccounts((v) => !v)}>
+          {onAccount && <div className="csep" role="separator" />}
+          {onAccount && <button role="menuitem" data-act="account" aria-expanded={accounts} onClick={() => setAccounts((v) => !v)}>
             <span className="muted">{m.forge.start.accountIs(accountLabel)}</span>
             <ChevronRight size={14} aria-hidden="true" />
-          </button>
-          {accounts && ag && (
+          </button>}
+          {onAccount && accounts && ag && (
             <div className="csw" role="group" aria-label={m.account}>
               {[{ id: 'auto', label: m.forge.start.accountAuto }, ...ag.accounts].map((a) => (
                 <button key={a.id} role="menuitemradio" aria-checked={a.id === account} onClick={() => (setOpen(false), onAccount(a.id))}>

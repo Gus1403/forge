@@ -17,6 +17,8 @@ import { Glyph, Logo, Spinner } from './Glyph';
 import { endCard, isArchiving, isGone, patchCard, useMoves, withPatch } from './actions';
 import { shownTasks, useCardTasks, useTaskPoller } from './tasks';
 import { openPalette } from './Palette';
+import { AutomationRows, AutomationsEmpty, NewAutomationButton, useAutomationSync } from './Automations';
+import { automationOf, cardOfAutomation, isRunning, useAutomations } from '../automations';
 import { dropThread, listShown, modeOverride, moveThread, noteFolderModes, orderOverride, rowPlaces, setFolderMode, settleOverrides, useListOverrides } from './listOrder';
 
 interface Props {
@@ -33,6 +35,8 @@ interface Props {
   upsert: (card: Card) => void;
   /** The fleet's agents: the row's ⋯ names a thread's agent and model under Técnico. */
   agents: AgentOption[];
+  /** The automation whose page is open (its row is marked). */
+  automation: string | null;
 }
 
 /** The order the list shows its rows in, for ↑/↓ outside text fields (App reads it). */
@@ -71,7 +75,8 @@ const byOwner = <T extends { card: Card }>(rows: T[], ids: string[]) => {
 /** Fijados first (pinned and not archived), then one folder per board; a pinned thread is not repeated in its folder. */
 function buildFolders(cards: Card[], boards: Board[], selected: string | null, more: Set<string>, frozen: Map<string, number> | null, lists: Lists | undefined, dragging: boolean): FolderView[] {
   const boardOf = (c: Card) => boards.find((b) => b.id === c.board) ?? boards[0];
-  const all = cards.filter((c) => !isGone(c.id) && c.kind !== 'note').map((raw) => {
+  // an automation's own session card is its row in Automatizaciones, never a thread row
+  const all = cards.filter((c) => !isGone(c.id) && c.kind !== 'note' && !automationOf(c)).map((raw) => {
     const card = withPatch(raw);
     const archived = isArchived(card, boardOf(card)) || isArchiving(card.id);
     return { card, archived, status: archived ? ('rest' as ThreadStatus) : statusOf(card, isHiddenQuestion) };
@@ -85,7 +90,7 @@ function buildFolders(cards: Card[], boards: Board[], selected: string | null, m
   };
   const folders: { id: string; list: string; label: string; mode: ListMode | 'pinned'; items: typeof all }[] = [
     { id: 'pin', list: 'pinned', label: m.forge.pinned, mode: 'pinned', items: all.filter((x) => x.card.pinned && !x.archived) },
-    ...boards.map((b) => ({ id: b.id, list: b.id, label: b.customers ? m.forge.customersFolder : b.name, mode: modeOverride(b.id) ?? lists?.folders[b.id]?.mode ?? ('priority' as ListMode), items: all.filter((x) => boardOf(x.card)?.id === b.id && !(x.card.pinned && !x.archived)) })),
+    ...boards.map((b) => ({ id: b.id, list: b.id, label: b.customers ? m.forge.customersFolder : b.routines ? m.auto.title : b.name, mode: modeOverride(b.id) ?? lists?.folders[b.id]?.mode ?? ('priority' as ListMode), items: all.filter((x) => boardOf(x.card)?.id === b.id && !(x.card.pinned && !x.archived)) })),
   ];
   return folders
     .filter((f) => f.id !== 'pin' || f.items.length || dragging)
@@ -259,8 +264,11 @@ function useRowDrag(list: React.RefObject<HTMLDivElement | null>, byId: Map<stri
   return { drag, begin };
 }
 
-export function Sidebar({ state, cards, waiting, selected, current, phone, touch, owner, toast, upsert, agents }: Props) {
+export function Sidebar({ state, cards, waiting, selected, current, phone, touch, owner, toast, upsert, agents, automation }: Props) {
   useHiddenVersion();
+  const autos = useAutomations();
+  useAutomationSync(cards);
+  const autoRunning = autos.list.filter((x) => isRunning(x, cardOfAutomation(cards, x.id))).length;
   useMoves();
   useListOverrides();
   const [closed, setClosed] = useState(readClosed);
@@ -424,6 +432,8 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
       >
         {folders.map((f) => {
           const isClosed = closed.has(f.id) && !(drag && f.id === 'pin');
+          const isAuto = !!boardById.get(f.list)?.routines;
+          const working = f.working + (isAuto ? autoRunning : 0);
           return (
             <section key={f.id} className={cx('fold', drag && f.id === 'pin' && !f.rows.length && 'nopins')} data-folder={f.id} data-mode={f.mode} aria-label={f.label}>
               <div className="sech">
@@ -431,10 +441,10 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
                   <ChevronDown size={12} className="chev" aria-hidden="true" />
                   <span className="sl">{f.label}</span>
                   <span className="n">
-                    {f.working > 0 && (
-                      <span className="nw" title={m.forge.folderWorking(f.working)} aria-label={m.forge.folderWorking(f.working)}>
+                    {working > 0 && (
+                      <span className="nw" title={m.forge.folderWorking(working)} aria-label={m.forge.folderWorking(working)}>
                         <Spinner size={11} />
-                        {f.working}
+                        {working}
                       </span>
                     )}
                     {f.yours > 0 && (
@@ -445,11 +455,14 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
                     )}
                   </span>
                 </button>
-                {f.mode !== 'pinned' && <FolderTools folder={f.list} label={f.label} mode={f.mode} closed={isClosed} onToggle={() => toggleFolder(f.id)} canCreate={!boardById.get(f.list)?.routines} toast={toast} />}
+                {isAuto && <NewAutomationButton />}
+                {f.mode !== 'pinned' && !isAuto && <FolderTools folder={f.list} label={f.label} mode={f.mode} closed={isClosed} onToggle={() => toggleFolder(f.id)} canCreate={!boardById.get(f.list)?.routines} toast={toast} />}
               </div>
               {!isClosed && (
                 <>
                   {drag && f.id === 'pin' && !f.rows.length && <div className="dropzone">{m.forge.order.dropToPin}</div>}
+                  {isAuto && <AutomationRows cards={cards} selected={automation} />}
+                  {isAuto && <AutomationsEmpty legacy={f.rows.length + f.archived.length} />}
                   {f.rows.map(({ card, status }) => (
                     <ThreadRow
                       key={card.id}

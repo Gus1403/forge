@@ -19,6 +19,7 @@ import { NewSession } from './components/NewSession';
 import { StartingThread } from './components/StartingThread';
 import { noteLastBoard, startingCards, startingOf, useStarting } from './components/newSession';
 import { InstallHint } from './components/InstallHint';
+import { AutomationPage, AutomationsIndex } from './components/Automations';
 import { makeActs, PageScreen } from './components/TeToca';
 import { SwitchConfirm, WorkingConfirm } from './components/CardMenu';
 
@@ -71,6 +72,8 @@ export function App() {
     if (!d) return;
     // a page opened from Para ti stays while Para ti shows (the phone's home is the list, not Para ti)
     const paraTi = route.name === 'inbox' || (route.name === 'home' && !phone);
+    // a run's result belongs to its automation's page
+    if (d.kind === 'run') return void (!(route.name === 'automation' && route.id === d.automationId) && docs.close());
     if (d.kind === 'page' ? !paraTi && d.cardId !== openId : d.cardId !== openId) docs.close();
   }, [route, openId, phone]);
 
@@ -186,12 +189,14 @@ export function App() {
       );
     else if (route.name === 'new')
       main = <NewSession options={options} reloadOptions={forja.reloadOptions} boards={state.boards} board={route.board} cards={cards} touch={touch} toast={show} upsert={forja.upsert} />;
+    else if (route.name === 'automation') main = <AutomationPage id={route.id} cards={cards} boards={state.boards} options={options} reloadOptions={forja.reloadOptions} phone={phone} toast={show} />;
+    else if (route.name === 'automations') main = <AutomationsIndex cards={cards} phone={phone} />;
     else if (route.name === 'config') main = <Settings section={route.section} state={state} cards={cards} accounts={accounts} toast={show} />;
     else if (!listScreen) main = <ParaTi inbox={inbox} cards={cards} boards={state.boards} stuck={state.stuck ?? 0} touch={touch} item={route.name === 'inbox' ? route.item : null} toast={show} upsert={forja.upsert} />;
     const tabbar = phone && (home || route.name === 'inbox' || route.name === 'config');
     body = (
       <div className={cx('shell', listScreen && 'listing', !!doc && 'doc', tabbar && 'withbar')}>
-        <Sidebar state={state} cards={cards} waiting={waiting} selected={openId} current={route.name === 'inbox' || (home && !phone) ? 'inbox' : route.name === 'config' ? 'config' : null} phone={phone} touch={touch} owner={owner} toast={show} upsert={forja.upsert} agents={options?.agents ?? []} />
+        <Sidebar state={state} cards={cards} waiting={waiting} selected={openId} automation={route.name === 'automation' ? route.id : null} current={route.name === 'inbox' || (home && !phone) ? 'inbox' : route.name === 'config' ? 'config' : null} phone={phone} touch={touch} owner={owner} toast={show} upsert={forja.upsert} agents={options?.agents ?? []} />
         {main && <main className="main">{main}</main>}
         <DocPanel cards={cards} inbox={inbox} acts={pageActs} phone={phone} />
         {tabbar && (
