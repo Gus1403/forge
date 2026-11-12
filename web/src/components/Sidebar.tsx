@@ -17,7 +17,7 @@ import { Glyph, Logo, Spinner } from './Glyph';
 import { endCard, isArchiving, isGone, patchCard, useMoves, withPatch } from './actions';
 import { shownTasks, useCardTasks, useTaskPoller } from './tasks';
 import { openPalette } from './Palette';
-import { dropThread, listShown, modeOverride, moveThread, noteFolderModes, orderOverride, rowPlaces, setFolderMode, useListOverrides } from './listOrder';
+import { dropThread, listShown, modeOverride, moveThread, noteFolderModes, orderOverride, rowPlaces, setFolderMode, settleOverrides, useListOverrides } from './listOrder';
 
 interface Props {
   state: State;
@@ -304,6 +304,8 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
     f.all.forEach((id, i) => rowPlaces.set(id, { list: f.list, mode: f.mode, prev: f.all[i - 1] ?? null, next: f.all[i + 1] ?? null, index: i }));
   }
   useTaskPoller(cards, selected, true);
+  // the server's next order (a new state frame) replaces what showed while it answered
+  useEffect(() => settleOverrides(), [state.lists]);
 
   const flip = (set: Set<string>, id: string) => {
     const next = new Set(set);

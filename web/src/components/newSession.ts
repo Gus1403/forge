@@ -72,8 +72,8 @@ export const lastFolder = () => lastBoard;
 /** "Revisa el cálculo del IVA de octubre" → "Revisa el cálculo del IVA" (his own first words, at most four). */
 export function readableName(text: string): string {
   const words = text.replace(/\s+/g, ' ').trim().split(' ').filter(Boolean).slice(0, 4).map((w) => w.replace(/[.,;:!?¿¡…]+$/u, ''));
-  // it does not end on a short joining word ("del", "a", "to"): those carry nothing on their own
-  while (words.length > 1 && words[words.length - 1].length <= 3) words.pop();
+  // it does not end on a short joining word ("de", "a", "si", "to"): those carry nothing on their own ("bug", "e2e" do)
+  while (words.length > 1 && /^\p{L}{1,2}$/u.test(words[words.length - 1])) words.pop();
   return words.join(' ').slice(0, 80);
 }
 

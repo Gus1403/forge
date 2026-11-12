@@ -43,6 +43,17 @@ export function useListOverrides(): number {
 }
 export const orderOverride = (list: string) => orders.get(list);
 export const modeOverride = (list: string) => modes.get(list);
+/** Overrides the server answered for: they stay until its next state frame shows them (no flash of the old order). */
+const answered = new Set<string>();
+const answeredModes = new Set<string>();
+export function settleOverrides() {
+  if (!answered.size && !answeredModes.size) return;
+  for (const l of answered) orders.delete(l);
+  for (const l of answeredModes) modes.delete(l);
+  answered.clear();
+  answeredModes.clear();
+  bump();
+}
 
 const listOf = (c: Card) => (c.pinned ? 'pinned' : c.board);
 
@@ -62,14 +73,17 @@ export async function placeThread(c: Card, place: Place & { list: string }, toas
     if (out && typeof out === 'object' && 'id' in out) upsert(out);
     if (fromList !== place.list) toast(place.list === 'pinned' ? m.forge.pinned1 : m.forge.unpinned);
     else if (wasPriority) toast(m.forge.order.nowManual, { label: m.forge.order.undo, run: () => void setFolderMode(place.list, 'priority', toast) });
+    answered.add(place.list);
+    if (place.list !== 'pinned') answeredModes.add(place.list);
+    // a frame that came before this answer already showed it: then the next tick is enough
+    window.setTimeout(settleOverrides, 1500);
     return true;
   } catch (err) {
     if (!(err instanceof ApiError && err.status === 401)) toast(m.forge.order.failed);
-    return false;
-  } finally {
     orders.delete(place.list);
     modes.delete(place.list);
     bump();
+    return false;
   }
 }
 
@@ -107,12 +121,13 @@ export async function setFolderMode(list: string, mode: ListMode, toast: Toast):
   bump();
   try {
     await api.listMode(list, mode, mode === 'manual' ? listShown.get(list) : undefined);
+    answeredModes.add(list);
+    window.setTimeout(settleOverrides, 1500);
     return true;
   } catch (err) {
     if (!(err instanceof ApiError && err.status === 401)) toast(m.forge.order.failed);
-    return false;
-  } finally {
     modes.delete(list);
     bump();
+    return false;
   }
 }

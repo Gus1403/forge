@@ -11,7 +11,7 @@ import { go, href } from '../store';
 import { GiveControl } from './TeToca';
 import { Composer, draft, type Attachment } from '../chat/ChatView';
 import { Logo } from './Glyph';
-import { clearRefused, lastFolder, newChoice, refusedStart, setNewChoice, startSession, useStarting } from './newSession';
+import { clearRefused, lastFolder, newChoice, readableName, refusedStart, setNewChoice, startSession, useStarting } from './newSession';
 import type { Board, Card, Options } from '../types';
 
 interface Props {
@@ -129,6 +129,9 @@ export function NewSession({ options, reloadOptions, boards, board: wanted, card
       const card = await api.createSession({ name, task: '', agent: ag.id, model: mo, account: ac, board: target.id, fromNote: note.id });
       taken();
       upsert(card);
+      // like any new session: its readable name is the note's first words (and its address follows)
+      const named = await api.patchCard(card.id, { name: readableName(note.title) || m.forge.start.fallbackName }).catch(() => null);
+      if (named) upsert(named);
       go(href.card(card.id));
     } catch (err) {
       await dropNote().catch(() => undefined);
