@@ -1035,8 +1035,8 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   // the model and effort picker, the permission mode, the "/" menu and the guarded controls are Claude Code's; a Codex
   // conversation writes the same way and stops with Escape
   const claude = card.agent === 'claude' || !card.agent;
-  // a protocol session (docs/ref-api.md "Protocol sessions"): text goes through its worker, model, effort and interrupt
-  // through the control route for either agent; no files, no "/" commands, no permission mode
+  // a protocol session (docs/ref-api.md "Protocol sessions"): text and files go through its worker, model, effort and
+  // interrupt through the control route for either agent; no "/" commands, no permission mode
   const protocol = card.transport === 'protocol';
   const modelChoices = claude ? [...CLAUDE_MODELS] : models;
   // A sleeping session (no running pane) shows its saved conversation; what is written to it wakes it first (the same
@@ -1186,8 +1186,8 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
           uploadStops.current.delete(stop);
           if (sending.length) setUploading(null);
         }
-        if (protocol) await api.protocolSend(card.id, text);
-        else await api.compose(card.id, text, ids, !!opts?.replaceDraft);
+        // a protocol session takes the same guarded send: its worker resolves the upload ids (docs/ref-api.md)
+        await api.compose(card.id, text, ids, !!opts?.replaceDraft);
         setTermDraft(null);
         // a command that answers in a terminal dialog leaves no transcript message: it shows where it answers
         if (command?.pane) {
@@ -1554,7 +1554,6 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         }
         placeholder={placeholder}
         slashes={claude && !protocol}
-        attach={!protocol}
         onSend={send}
         sendRef={sendRef}
         onPicker={() => setStripMenu('model')}

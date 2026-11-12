@@ -239,8 +239,10 @@
 .phone .cjump { height: 40px; border-radius: 20px; padding: 0 16px; }
 .cnb { pointer-events: auto; height: 34px; padding: 0 12px 0 14px; border: 1px solid var(--bd); border-radius: 10px; background: var(--sf); color: var(--tx); font-size: 13px; font-weight: 500; display: inline-flex; align-items: center; gap: 4px; box-shadow: 0 4px 14px var(--shadow); }
 .cnb:hover { background: var(--bg2); }
+.cnb.round { width: 34px; padding: 0; justify-content: center; border-radius: 17px; }
 .phone .cnav { padding: 0 12px 8px; }
 .phone .cnb { height: 40px; }
+.phone .cnb.round { width: 40px; border-radius: 20px; }
 
 /* ---------- composer (owner's GO 2026-11-12, the approved prototype) ---------- */
 .cc { flex: none; padding: 0 18px calc(14px + var(--sab)); background: var(--bg); position: relative; }
@@ -304,6 +306,11 @@
 .phone .ccb textarea { min-height: 48px; }
 .phone .cci, .phone .ccs { width: 40px; height: 40px; border-radius: 20px; }
 .phone .ccf { padding: 2px 6px 6px 6px; gap: 2px; }
+.phone .cqd .lnk, .phone .cqx { height: 40px; min-width: 40px; }
+.phone .cqd { padding-top: 6px; }
+.phone .ccth .th { height: 40px; }
+.phone .ccth .th button { width: 36px; height: 40px; }
+.phone .cdict .rb { width: 40px; height: 40px; border-radius: 20px; }
 .cblock { margin: 0 0 8px; display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 6px 8px 6px 14px; border-radius: 12px; background: var(--bg3); color: var(--tx2); font-size: 13.5px; line-height: 1.4; }
 .cblock span { flex: 1; min-width: 0; }
 .cblock .btn { flex: none; min-height: 40px; }

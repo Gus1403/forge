@@ -1,7 +1,8 @@
-// Iteration 9, parity contract (parity/report.md §1 P1 rows, §3 shapes): what the terminal shows around the
-// conversation and what can be changed from it. The status strip above the composer (model · effort · context ·
-// 5 h / 7 d · permission mode · working), its pickers, the background tasks with their live output, the "/" menu
-// and the card for a prompt the pane is showing. Every control types into the same pane through the server.
+// Iteration 9, parity contract (parity/report.md §1 P1 rows, §3 shapes), redesigned with the composer (GO 2026-11-12):
+// what the terminal shows around the conversation and what can be changed from it. The composer bar's pills (the model
+// with its effort slider and the switch to the other agent, the permissions shield, the context ring, what waits in the
+// CLI's queue, the background tasks), the background tasks with their live output, the "/" menu and the card for a
+// prompt the pane is showing. Every control goes to the same session through the server.
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Bot, Check, ChevronDown, CircleAlert, Cpu, Eye, Layers, LoaderCircle, Radio, Shield, ShieldQuestion, SquareTerminal, X } from 'lucide-react';
 import { Menu } from './Menu';

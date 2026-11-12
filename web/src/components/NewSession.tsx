@@ -142,7 +142,6 @@ export function NewSession({ options, reloadOptions, boards, board: wanted, card
         above={refused ? <p className="nserr" role="alert">{refused.error}</p> : undefined}
         placeholder={s.placeholder}
         slashes={false}
-        attach={!(liveOffered && live)}
         onSend={send}
         onPicker={() => undefined}
         restore={restore}

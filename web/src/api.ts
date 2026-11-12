@@ -295,8 +295,6 @@ export const api = {
   /** Dictation (docs/ref-api.md): the recording as raw bytes; the thread's name is the vocabulary hint. */
   dictate: (audio: Blob, seconds: number, prompt: string) =>
     request<{ text: string; seconds: number | null; language: string | null }>('POST', `/api/dictation${prompt ? `?prompt=${encodeURIComponent(prompt.slice(0, 400))}` : ''}`, undefined, { blob: audio, headers: { 'X-Audio-Seconds': String(Math.max(0, Math.round(seconds * 10) / 10)) } }),
-  /** A protocol session's own send (docs/ref-api.md "Protocol sessions"): the worker queues it while a turn runs. */
-  protocolSend: (id: string, text: string) => request<unknown>('POST', `${card(id)}/send`, { text }),
   pushKey: () => request<{ publicKey: string }>('GET', '/api/push/key'),
   pushSubscribe: (subscription: PushSubscriptionJSON) => request<void>('POST', '/api/push/subscribe', subscription),
   pushUnsubscribe: (endpoint: string) => request<void>('POST', '/api/push/unsubscribe', { endpoint }),

@@ -121,8 +121,6 @@ export interface ComposerProps {
   over?: React.ReactNode;
   placeholder?: string;
   slashes: boolean;
-  /** Files can go with the message (a protocol session takes none yet). */
-  attach?: boolean;
   onSend: (text: string, opts?: SendOpts) => boolean;
   onPicker: () => void;
   restore: { text: string; seq: number } | null;
@@ -135,7 +133,6 @@ export interface ComposerProps {
 
 export function Composer(p: ComposerProps) {
   const { cardId, name, files, setFiles, disabled, blocked, onTerminal, working, controls, above, over, slashes, onSend, onPicker, restore, active, touch, uploading, onCancelUpload, sendRef, plus } = p;
-  const canAttach = p.attach !== false;
   const [text, setText] = useState(() => draft.get(cardId));
   useEffect(() => draft.set(cardId, text), [cardId, text]);
   const [pastes, setPastes] = useState<Paste[]>([]);
@@ -194,7 +191,7 @@ export function Composer(p: ComposerProps) {
       const words = pasted.length ? '' : e.clipboardData.getData('text/plain');
       if (!pasted.length && !words) return;
       e.preventDefault();
-      if (pasted.length) canAttach && setFiles((f) => [...f, ...named(pasted).map(attach)]);
+      if (pasted.length) setFiles((f) => [...f, ...named(pasted).map(attach)]);
       else if (isLong(words)) addPaste(words);
       else setText((now) => now + words);
       requestAnimationFrame(focusEnd);
@@ -205,7 +202,7 @@ export function Composer(p: ComposerProps) {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('paste', onPaste);
     };
-  }, [active, blocked, setFiles, focusEnd, addPaste, canAttach]);
+  }, [active, blocked, setFiles, focusEnd, addPaste]);
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
@@ -245,7 +242,7 @@ export function Composer(p: ComposerProps) {
   const at = mentionAt(text, caret);
   const mentionOpen = !!at && mentionOff !== at.start && !slash.length;
   const found = mentionOpen ? mentionCandidates(threads.cards, threads.boards, at.query, cardId) : [];
-  const add = (list: File[]) => !blocked && canAttach && list.length && setFiles((f) => [...f, ...list.map(attach)]);
+  const add = (list: File[]) => !blocked && list.length && setFiles((f) => [...f, ...list.map(attach)]);
   const remove = (a: Attachment) => {
     if (a.url) URL.revokeObjectURL(a.url);
     setFiles((f) => f.filter((x) => x !== a));
@@ -296,7 +293,7 @@ export function Composer(p: ComposerProps) {
   const recording = dict.phase === 'recording';
   const placeholder = working && !p.placeholder ? t.placeholderQueue : (p.placeholder ?? t.placeholder(name));
   const plusItems = [
-    ...(canAttach ? [{ act: 'attach', label: t.attachFiles, icon: <Paperclip size={16} aria-hidden="true" />, run: () => picker.current?.click() }] : []),
+    { act: 'attach', label: t.attachFiles, icon: <Paperclip size={16} aria-hidden="true" />, run: () => picker.current?.click() },
     ...(plus ?? []).map((x) => ({ act: x.act, label: x.label, icon: <FileText size={16} aria-hidden="true" />, run: () => x.run(text) })),
     { act: 'mention', label: t.mention, icon: <span className="at" aria-hidden="true">@</span>, run: startMention },
   ];
