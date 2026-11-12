@@ -97,11 +97,13 @@ function groupTurns(blocks: Block[], working: boolean): Block[] {
     let answer = turn.length - 1;
     while (answer >= 0 && turn[answer].t === 'meta') answer--;
     const finished = !last || (!working && turn.some((b) => b.t === 'meta'));
-    const hasDivider = turn.some((b) => b.t === 'divider');
     const answered = answer >= 0 && turn[answer].t === 'one' && (turn[answer] as Extract<Block, { t: 'one' }>).ev.k === 'text';
-    const middle = answered ? turn.slice(0, answer) : turn.filter((b) => b.t !== 'meta');
+    // "Hasta aquí leíste" among the steps goes before their line, so what is new still starts at it
+    const before = answered ? turn.slice(0, answer) : turn.filter((b) => b.t !== 'meta');
+    const divider = before.find((b) => b.t === 'divider');
+    const middle = before.filter((b) => b.t !== 'divider');
     const steps = middle.filter((b) => b.t === 'act' || (b.t === 'one' && b.ev.k !== 'question'));
-    if (!finished || hasDivider || steps.length < 1 || steps.length !== middle.length) {
+    if (!finished || steps.length < 1 || steps.length !== middle.length) {
       out.push(blocks[i], ...turn);
       i = end;
       continue;
@@ -115,8 +117,8 @@ function groupTurns(blocks: Block[], working: boolean): Block[] {
     const lastEv = evs[evs.length - 1];
     const endAt = Date.parse(lastEv?.at ?? '') + ((lastEv as { ms?: number } | undefined)?.ms ?? 0);
     const ms = meta?.ms ?? (Number.isFinite(startAt) && Number.isFinite(endAt) && endAt > startAt ? endAt - startAt : 0);
-    out.push(blocks[i], { t: 'steps', key: `s:${middle[0].key}`, blocks: middle, ms, n: Math.max(n, 1), errors });
-    for (const b of turn.slice(middle.length)) out.push(b.t === 'meta' ? { ...b, bare: true } : b);
+    out.push(blocks[i], ...(divider ? [divider] : []), { t: 'steps', key: `s:${middle[0].key}`, blocks: middle, ms, n: Math.max(n, 1), errors });
+    for (const b of answered ? turn.slice(answer) : turn.filter((x) => x.t === 'meta')) out.push(b.t === 'meta' ? { ...b, bare: true } : b);
     i = end;
   }
   return out;

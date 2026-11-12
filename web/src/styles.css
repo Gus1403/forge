@@ -639,6 +639,7 @@ a { color: inherit; text-decoration: none; }
 .phone .tbody > .termbox, .phone .tbody .chatwrap > .termbox { margin: 8px 8px 8px; }
 .phone .pt { padding: 22px 16px 32px; }
 .phone .dec h2 { font-size: 19px; }
+.phone .dec .btns .b { height: 40px; }
 .phone .dec .skip { margin-left: 0; }
 .phone .cfg { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
 .phone .cfgn { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--bd); padding: 8px; scrollbar-width: none; }
