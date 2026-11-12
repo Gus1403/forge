@@ -18,7 +18,7 @@ import { endCard, isArchiving, isGone, patchCard, useMoves, withPatch } from './
 import { shownTasks, useCardTasks, useTaskPoller } from './tasks';
 import { openPalette } from './Palette';
 import { AutomationRows, AutomationsEmpty, NewAutomationButton, useAutomationSync } from './Automations';
-import { automationOf, cardOfAutomation, isRunning, useAutomations } from '../automations';
+import { automationOf, automationsSettled, cardOfAutomation, isRunning, useAutomations } from '../automations';
 import { dropThread, listShown, modeOverride, moveThread, noteFolderModes, orderOverride, rowPlaces, setFolderMode, settleOverrides, useListOverrides } from './listOrder';
 
 interface Props {
@@ -76,7 +76,8 @@ const byOwner = <T extends { card: Card }>(rows: T[], ids: string[]) => {
 function buildFolders(cards: Card[], boards: Board[], selected: string | null, more: Set<string>, frozen: Map<string, number> | null, lists: Lists | undefined, dragging: boolean): FolderView[] {
   const boardOf = (c: Card) => boards.find((b) => b.id === c.board) ?? boards[0];
   // an automation's own session card is its row in Automatizaciones, never a thread row
-  const all = cards.filter((c) => !isGone(c.id) && c.kind !== 'note' && !automationOf(c)).map((raw) => {
+  // (until the list answered, no routine card shows: none flashes as a thread row and then leaves)
+  const all = cards.filter((c) => !isGone(c.id) && c.kind !== 'note' && !(c.kind === 'routine' && (!automationsSettled() || automationOf(c)))).map((raw) => {
     const card = withPatch(raw);
     const archived = isArchived(card, boardOf(card)) || isArchiving(card.id);
     return { card, archived, status: archived ? ('rest' as ThreadStatus) : statusOf(card, isHiddenQuestion) };

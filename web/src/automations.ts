@@ -159,6 +159,8 @@ export function dropAutomation(id: string) {
   bump();
 }
 export const isReadOnly = () => readOnly;
+/** The list answered once (or failed): until then the list cannot tell an automation's session card from a legacy routine. */
+export const automationsSettled = () => loaded || failed;
 /** The automation a routine card is the session of (`routine-<id>`), when the server has it. */
 export function automationOf(card: Card | undefined): Automation | undefined {
   if (!card || card.kind !== 'routine' || !card.id.startsWith('routine-')) return undefined;

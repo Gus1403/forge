@@ -176,7 +176,8 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
           </div>
         )}
         {/* the row's ⋯ in the list has every action; on a phone the list is not beside the thread */}
-        {phone && <CardMenu card={c} board={board} toast={toast} upsert={upsert} onDone={onGone} facts={{ agents, cards }} where="head" />}
+        {/* an automation's session has no row in the list: a routine's header keeps the ⋯ on a desk too */}
+        {(phone || c.kind === 'routine') && <CardMenu card={c} board={board} toast={toast} upsert={upsert} onDone={onGone} facts={{ agents, cards }} where="head" />}
       </div>
       <div className="tbody">
         {view ? (

@@ -130,7 +130,7 @@ export function App() {
       const emptyComposer = t instanceof HTMLTextAreaElement && !!t.closest('.ccb') && !t.value;
       if ((!emptyComposer && ownsKeys(t)) || document.querySelector('.cdlg, .cmpop')) return;
       // a page that scrolls (the conversation) keeps its own arrows once it has the focus
-      if (t?.closest?.('.cscroll, .db, .cfgb, .ptb')) return;
+      if (t?.closest?.('.cscroll, .db, .cfgb, .ptb, .autob')) return;
       const ids = visibleIds;
       if (!ids.length) return;
       const at = openId ? ids.indexOf(openId) : -1;

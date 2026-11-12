@@ -653,7 +653,7 @@ function ScheduleEditor({ value, presets, onSave, onCancel, live }: { value: Sch
           <div className="afield">
             <label className="afield">
               <span>{a.when.at}</span>
-              <input className="atime" type="time" step={60} value={hhmm(pick.h1, pick.m)} onChange={(e) => { const t = fromTime(e.target.value); if (t) apply({ ...pick, h1: t.h, m: t.m }); }} data-field="time" aria-label={a.when.at} />
+              <input className="atime" type="time" step={60} value={hhmm(pick.h1, pick.m)} onChange={(e) => { const t = fromTime(e.target.value); if (t) apply({ ...pick, h1: t.h, h2: t.h === pick.h2 ? (t.h + 12) % 24 : pick.h2, m: t.m }); }} data-field="time" aria-label={a.when.at} />
             </label>
             <label className="afield">
               <span>{a.when.and}</span>
