@@ -68,7 +68,6 @@ else if (head === 'routine' && ['start', 'done', 'run'].includes(action)) { cmd 
 else if (head === 'automation' && ['list', 'show', 'create', 'edit', 'pause', 'resume', 'run', 'runs', 'delete', 'start', 'done', 'dir'].includes(action)) {
   cmd = 'automation'; args.action = action; args.id = value;
   if (action === 'delete' && flags.yes !== true) { fail('automation delete needs --yes'); process.exit(); }
-  if (['show', 'edit', 'pause', 'resume', 'runs', 'delete'].includes(action) && !value) { fail(`automation ${action} needs an id`); process.exit(); }
   if (['create', 'edit'].includes(action)) {
     const input = {};
     if (flags.name !== undefined) input.name = flags.name;

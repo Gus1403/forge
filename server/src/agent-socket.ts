@@ -158,7 +158,7 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
     const action = args.action;
     const caller = request.session ? await sessionName(board, request.session, request.pane) : '';
     let id = args.id;
-    if (id === undefined && ['start', 'done', 'run', 'dir'].includes(String(action))) id = Object.values(board.store.automations).find(item => item.session === caller)?.id;
+    if (id === undefined && action !== 'list' && action !== 'create') id = Object.values(board.store.automations).find(item => item.session === caller)?.id;
     if (action === 'list') return { ok: true, data: await board.automations.list() };
     if (action === 'create') {
       if (Object.values(board.store.automations).some(item => item.session === caller)) throw new Error('an automation session cannot create another automation');
