@@ -6,6 +6,7 @@ import { detectAgents, pickHome, processes, type Detected } from './agents.js';
 import { backgroundShells, liveChildren, openCodexTurn, ownedLaneActive, ownedUnitLive, screenWork } from './work-active.js';
 import { panes, paneScreen, paneText, send, tmux } from './tmux.js';
 import { automaticSend, parseClaudeScreen, routineDraftWait } from './conversation-parity.js';
+import { Automations } from './automations.js';
 import type { Pane } from './tmux.js';
 import type { Card, ClosedQuestion, HarnessSegment, ListsView, Question, QuestionCloser, QuestionWaits, State, StoredCard, StoredQuestion, ThreadEntry, WaitingQuestion } from './types.js';
 import type { AskFormat } from './ask-format.js';
@@ -121,6 +122,7 @@ function hook(command: string, args: string[] = [], timeout = 10000): Promise<st
   });
 }
 export class BoardService {
+  readonly automations: Automations;
   state: State;
   private paneByCard = new Map<string, Pane>();
   private livePanes = new Map<string, Pane>();
@@ -172,6 +174,7 @@ export class BoardService {
     this.config.boards = config.boards.map(board => ({ ...board, columns: board.columns.filter((_, index) => board.groups[index] !== 'todo'), groups: board.groups.filter(group => group !== 'todo') }));
     this.legacyQuestions = new Set(Object.values(store.questions).filter(q => q.via === 'board' && !q.notifyId && !q.notifyError && !q.notifyAttempts).map(q => q.id));
     this.state = { boards: config.boards.map(({ id, name, columns, groups, routines, customers }) => ({ id, name, columns, groups, ...(routines ? { routines } : {}), ...(customers ? { customers } : {}) })), cards: [], inbox: [], others: [], tool: { name: config.toolName || 'Forge' }, features: { conversation: !!config.conversation?.enabled }, stuck: 0, sleepy: 0, now: this.clock().toISOString() };
+    this.automations = new Automations(this);
   }
   pane(id: string) { return this.paneByCard.get(id); }
   now() { return this.clock(); }
@@ -246,7 +249,7 @@ export class BoardService {
   private rerun: Promise<State> | null = null;
   async refresh(): Promise<State> {
     if (this.refreshPromise) { this.rerun ||= this.refreshPromise.catch(() => undefined).then(() => { this.rerun = null; return this.refresh(); }); return this.rerun; }
-    this.refreshPromise = this.rebuild().then(state => { void this.migratePass(); void this.wakerPass().catch(() => console.error('waker pass failed')); void this.sleeperPass().catch(() => console.error('sleeper pass failed')); this.retryPendingAnswers(); return state; }).finally(() => { this.refreshPromise = null; }); return this.refreshPromise;
+    this.refreshPromise = this.rebuild().then(state => { void this.migratePass(); void this.wakerPass().catch(() => console.error('waker pass failed')); void this.sleeperPass().catch(() => console.error('sleeper pass failed')); void this.automations.tick().catch(() => console.error('automations pass failed')); this.retryPendingAnswers(); return state; }).finally(() => { this.refreshPromise = null; }); return this.refreshPromise;
   }
   // A fresh page load (GET /api/state) reads the outside list again when the last read is older than 10 s, so a question
   // answered elsewhere leaves at once instead of after the 60 s cache; the new state reaches the page through its
@@ -815,12 +818,12 @@ export class BoardService {
       const today = now.toISOString().slice(0, 10);
       const weekday = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][now.getUTCDay()];
       let routineChanged = false;
-      if (card.runningSince && now.getTime() > Date.parse(card.runningSince) + (routine.maxMinutes ?? 120) * 60000 && card.needReason !== 'Empezó y no terminó') {
+      if (!this.automations.has(routine.id) && card.runningSince && now.getTime() > Date.parse(card.runningSince) + (routine.maxMinutes ?? 120) * 60000 && card.needReason !== 'Empezó y no terminó') {
         card.lastStatus = 'failed'; card.need = 'stuck'; card.needReason = 'Empezó y no terminó'; card.updatedAt = now.toISOString(); dirty = true;
         this.recordHistory(card, this.historyEntry(card, 'failed', card.needReason, card.resultUrl || '', now.toISOString()));
         card.runningSince = null;
         routineChanged = true;
-      } else if (routine.dueAt && (!routine.days || routine.days.includes(weekday)) && !card.runningSince && saved?.lastStartedAt?.slice(0, 10) !== today && now.getTime() > Date.parse(`${today}T${routine.dueAt}:00Z`) + (routine.graceMinutes ?? 30) * 60000 && card.needReason !== 'No corrió hoy') {
+      } else if (!this.automations.has(routine.id) && routine.dueAt && (!routine.days || routine.days.includes(weekday)) && !card.runningSince && saved?.lastStartedAt?.slice(0, 10) !== today && now.getTime() > Date.parse(`${today}T${routine.dueAt}:00Z`) + (routine.graceMinutes ?? 30) * 60000 && card.needReason !== 'No corrió hoy') {
         card.lastStatus = 'missed'; card.need = 'stuck'; card.needReason = 'No corrió hoy'; card.updatedAt = now.toISOString(); dirty = true;
         this.recordHistory(card, this.historyEntry(card, 'missed', card.needReason, '', now.toISOString()));
         routineChanged = true;
@@ -1764,7 +1767,7 @@ export class BoardService {
     const routine = this.config.routines?.find(item => item.id === id);
     if (!routine?.session) throw new Error('routine has no session');
     const agentId = routine.agent ?? Object.keys(this.config.agents)[0];
-    return createSession(this, { name: routine.session, task, agent: agentId, model: routine.model ?? this.config.agents[agentId].models[0], account: 'auto' }, `routine-${routine.id}`);
+    return createSession(this, { name: routine.session, task, agent: agentId, model: routine.model ?? this.config.agents[agentId].models[0], account: 'auto', ...(this.automations.has(id) ? { dir: this.automations.directory(id) } : {}) }, `routine-${routine.id}`);
   }
   private async sendToUnboundPane(pane: Pane, line: string) {
     if (['sh', 'bash', 'zsh', 'fish', 'dash', 'ksh', 'nu', 'pwsh', 'powershell'].includes(pane.command)) await send(this.config, pane.id, line);

@@ -24,7 +24,7 @@ async function body(req: IncomingMessage, max = 64 * 1024): Promise<Buffer> {
   for await (const chunk of req) { length += chunk.length; if (length > max) throw new Error('body too large'); chunks.push(chunk); }
   return Buffer.concat(chunks);
 }
-function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /task gone/.test(message) ? 410 : /upload quota/.test(message) ? 507 : /body too large|file too large/.test(message) ? 413 : /not found|not running|not a note|cannot wake/.test(message) ? 404 : /exists|already answered|stale session|stale upload|incomplete upload|stale screen|screen blocked|draft in composer|stale cursor|session running|conversation unavailable|working|has open questions|different column|different folder|cannot place|invalid column|invalid move|only the session decides it is working|cannot archive|cannot delete|cannot reopen|same agent|no pane|not a session|dialog open|switch in progress|agent working|cannot resume previous agent|agent did not stop/.test(message) ? 409 : /hook unavailable|did not start|hook failed/.test(message) ? 502 : 400; }
+function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /task gone/.test(message) ? 410 : /upload quota/.test(message) ? 507 : /body too large|file too large/.test(message) ? 413 : /not found|not running|not a note|cannot wake/.test(message) ? 404 : /exists|already answered|stale session|stale upload|incomplete upload|stale screen|screen blocked|draft in composer|stale cursor|session running|automation running|automation already running|session not created by Forge|conversation unavailable|working|has open questions|different column|different folder|cannot place|invalid column|invalid move|only the session decides it is working|cannot archive|cannot delete|cannot reopen|same agent|no pane|not a session|dialog open|switch in progress|agent working|cannot resume previous agent|agent did not stop/.test(message) ? 409 : /hook unavailable|did not start|hook failed/.test(message) ? 502 : 400; }
 function originAllowed(req: IncomingMessage, websocket = false, publicOrigin?: string) {
   try {
     if (!req.headers.origin) return !websocket && (!req.headers['sec-fetch-site'] || ['same-origin', 'none'].includes(String(req.headers['sec-fetch-site'])));
@@ -187,6 +187,27 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         return;
       }
       if (req.method === 'GET' && path === '/api/options') { json(res, 200, await options(board)); return; }
+      if (path === '/api/automations') {
+        if (req.method === 'GET') { json(res, 200, await board.automations.list()); return; }
+        if (identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; }
+        if (req.method === 'POST') { json(res, 201, await board.automations.create(JSON.parse((await body(req)).toString()))); return; }
+      }
+      const automationRoute = path.match(/^\/api\/automations\/([a-z0-9-]+)(?:\/(runs|run|pause|resume))?$/);
+      if (automationRoute) {
+        const [, id, action] = automationRoute;
+        if (req.method === 'GET' && !action) { json(res, 200, await board.automations.detail(id)); return; }
+        if (req.method === 'GET' && action === 'runs') {
+          const before = new URL(req.url || '/', 'http://localhost').searchParams.get('before');
+          if (before !== null && (!/^\d+$/.test(before) || Number(before) < 1)) throw new Error('invalid cursor');
+          json(res, 200, { runs: board.automations.runs(id, before === null ? undefined : Number(before)) }); return;
+        }
+        if (identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; }
+        if (req.method === 'PATCH' && !action) { json(res, 200, await board.automations.edit(id, JSON.parse((await body(req)).toString()))); return; }
+        if (req.method === 'DELETE' && !action) { await board.automations.remove(id); res.writeHead(204); res.end(); return; }
+        if (req.method === 'POST' && action === 'run') { json(res, 200, await board.automations.run(id, 'manual')); return; }
+        if (req.method === 'POST' && action === 'pause') { json(res, 200, await board.automations.pause(id)); return; }
+        if (req.method === 'POST' && action === 'resume') { json(res, 200, await board.automations.resume(id)); return; }
+      }
       if (req.method === 'GET' && path === '/api/push/key') { if (!push) throw new Error('unavailable'); json(res, 200, { publicKey: push.publicKey() }); return; }
       if (req.method === 'POST' && path === '/api/push/subscribe') { if (!push) throw new Error('unavailable'); await push.subscribe(identity.owner, JSON.parse((await body(req)).toString())); res.writeHead(204); res.end(); return; }
       if (req.method === 'POST' && path === '/api/push/unsubscribe') { if (!push) throw new Error('unavailable'); await push.unsubscribeEndpoint(identity.owner, JSON.parse((await body(req)).toString()).endpoint); res.writeHead(204); res.end(); return; }
