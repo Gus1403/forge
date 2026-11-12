@@ -10,7 +10,7 @@ const positionals = [];
 for (let i = 0; i < argv.length; i++) {
   if (argv[i].startsWith('--')) {
     const name = argv[i].slice(2);
-    if (name === 'mine' || name === 'json' || name === 'start' || name === 'keep' || name === 'off' || name === 'yes') { flags[name] = true; continue; }
+    if (name === 'mine' || name === 'json' || name === 'start' || name === 'keep' || name === 'off' || name === 'yes' || name === 'top' || name === 'bottom') { flags[name] = true; continue; }
     if (!name || i + 1 >= argv.length || argv[i + 1].startsWith('--')) { fail(`missing value for --${name}`); process.exit(); }
     flags[name] = argv[++i];
   } else positionals.push(argv[i]);
@@ -30,6 +30,11 @@ if (head === 'card' && action === 'line') {
   if (flags.off && action !== 'pin' || flags.yes && action !== 'delete') { fail(`invalid flag for card ${action}`); process.exit(); }
   cmd = `card-${action}`;
   if (action === 'rename') args.name = value;
+} else if (head === 'card' && action === 'move') {
+  // iteración 16: one place in the thread list: before or after another thread (id or session), or the top or bottom
+  const places = ['before', 'after', 'top', 'bottom'].filter(key => Object.hasOwn(flags, key));
+  if (positionals.length !== 2 || places.length !== 1 || Object.keys(flags).some(key => !['before', 'after', 'top', 'bottom', 'card'].includes(key))) { fail('card move needs one of --before <id or session>, --after <id or session>, --top, --bottom [--card <id or session>]'); process.exit(); }
+  cmd = 'card-move';
 } else if (head === 'card' && action === 'harness') {
   if (!value || positionals.length !== 3 || Object.keys(flags).some(key => !['card', 'model'].includes(key))) { fail('card harness needs <agent> [--model m] [--card <id or session>]'); process.exit(); }
   cmd = 'card-harness'; args.agent = value;
@@ -73,7 +78,7 @@ else if (head === 'note' && action === 'close') {
   if (!value || positionals.length !== 3 || !flags.reason) { fail('note close needs a note id and --reason'); process.exit(); }
   cmd = 'note-close'; args.noteId = value; args.givenTo = args.to; delete args.to;
 }
-else { fail('usage: forja card pin|rename|archive|reopen|delete --yes|harness <agent>|note|clear|done|link|line, ask, questions [--json] [--close-stale <id> --reason r], page publish|answers|close, answer, board, whoami, wake, routine start|run|done, note add|start'); process.exit(); }
+else { fail('usage: forja card pin|rename|archive|reopen|delete --yes|harness <agent>|move --before|--after|--top|--bottom|note|clear|done|link|line, ask, questions [--json] [--close-stale <id> --reason r], page publish|answers|close, answer, board, whoami, wake, routine start|run|done, note add|start'); process.exit(); }
 
 const socketPath = process.env.FORJA_AGENT_SOCKET || path.join(os.homedir(), '.local/state/forja/agent.sock');
 const socket = net.createConnection(socketPath);
@@ -102,7 +107,7 @@ socket.on('end', () => {
       else for (const question of response.questions) console.log([question.id, question.askedAt, question.text.replace(/[\t\r\n\u2028\u2029]+/g, ' ')].join('\t'));
     }
     else if (cmd === 'whoami') console.log(response.cardId);
-    else if (cmd?.startsWith('card-') && ['card-pin', 'card-rename', 'card-archive', 'card-reopen', 'card-harness'].includes(cmd)) console.log(JSON.stringify(response.card));
+    else if (cmd?.startsWith('card-') && ['card-pin', 'card-rename', 'card-archive', 'card-reopen', 'card-harness', 'card-move'].includes(cmd)) console.log(JSON.stringify(response.card));
     else if (cmd === 'card-delete') console.log(`deleted ${response.deletedId}`);
     else if (cmd === 'note-start' || cmd === 'note-add' && !flags.keep) console.log(JSON.stringify(response.card));
     else if (cmd === 'note-add') console.log(`${response.card.id}\t${response.card.title}: ${response.card.need || response.card.column}`);

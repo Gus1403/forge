@@ -7,7 +7,7 @@ import { backgroundShells, liveChildren, openCodexTurn, ownedLaneActive, ownedUn
 import { panes, paneScreen, paneText, send, tmux } from './tmux.js';
 import { automaticSend, parseClaudeScreen, routineDraftWait } from './conversation-parity.js';
 import type { Pane } from './tmux.js';
-import type { Card, ClosedQuestion, HarnessSegment, Question, QuestionCloser, QuestionWaits, State, StoredCard, StoredQuestion, ThreadEntry, WaitingQuestion } from './types.js';
+import type { Card, ClosedQuestion, HarnessSegment, ListsView, Question, QuestionCloser, QuestionWaits, State, StoredCard, StoredQuestion, ThreadEntry, WaitingQuestion } from './types.js';
 import type { AskFormat } from './ask-format.js';
 import type { ExternalAsk, CustomerStatus, InboxItem, HistoryEntry } from './types.js';
 import { Store } from './store.js';
@@ -893,12 +893,14 @@ export class BoardService {
     }
     const ordered = this.orderCards(cards);
     if (ordered.changed) dirty = true;
+    const lists = this.listsOf(ordered.cards);
+    if (lists.changed) dirty = true;
     if (dirty) await this.store.save();
     this.paneByCard = paneByCard;
     this.conversationAgents = conversationAgents;
     this.liveAgents = liveAgents;
     const harnessFacts = await Promise.all(ordered.cards.map(card => this.harnessFacts(card)));
-    this.state = { ...this.state, cards: ordered.cards.map((card, index) => { const { pendingBriefs: _private, ...publicCard } = card as StoredCard & Card; return { ...publicCard, ...harnessFacts[index], ...(this.store.cards[card.id]?.lines ? { lines: this.store.cards[card.id].lines } : {}), stuck: this.stuckReason(card), conversation: this.hasConversation(card) && (card.agent === 'codex' ? !!this.conversationSource(card.id) : !!card.session || !!this.conversationSource(card.id)), canMessage: !!this.messageRoute(card), ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}) }; }), inbox: this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString() };
+    this.state = { ...this.state, cards: ordered.cards.map((card, index) => { const { pendingBriefs: _private, ...publicCard } = card as StoredCard & Card; return { ...publicCard, ...harnessFacts[index], ...(this.store.cards[card.id]?.lines ? { lines: this.store.cards[card.id].lines } : {}), stuck: this.stuckReason(card), conversation: this.hasConversation(card) && (card.agent === 'codex' ? !!this.conversationSource(card.id) : !!card.session || !!this.conversationSource(card.id)), canMessage: !!this.messageRoute(card), ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}) }; }), inbox: this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString() , lists: lists.view };
     const inboxIds = this.state.inbox.filter(item => item.cardId && !item.old).map(item => item.cardId!);
     inboxIds.forEach((id, index) => this.followers.set(id, inboxIds.slice(index + 1)));
     this.publish();
@@ -1013,6 +1015,8 @@ export class BoardService {
     const groups = new Map<string, Card[]>();
     for (const card of cards) { const key = this.orderKey(card); groups.set(key, [...(groups.get(key) || []), card]); }
     for (const [key, ids] of Object.entries(this.store.order)) {
+      // Iteración 16: the thread list's own orders (`list:…`) keep a row while it is away (archived, then reopened)
+      if (key.startsWith('list:')) continue;
       const kept = ids.filter(id => groups.get(key)?.some(card => card.id === id));
       if (kept.length !== ids.length) { if (kept.length) this.store.order[key] = kept; else delete this.store.order[key]; changed = true; }
     }
@@ -1033,6 +1037,92 @@ export class BoardService {
       result.push(...explicit.map(id => byId.get(id)).filter((card): card is Card => !!card), ...group.filter(card => !explicit.includes(card.id)));
     }
     return { cards: result, changed };
+  }
+  // ---------- Iteración 16: the owner's order of the thread list ----------
+  private static PINNED = 'list:pinned';
+  private listKey(list: string) { return list === 'pinned' ? BoardService.PINNED : `list:${list}`; }
+  /** A thread the list shows in a list at all: not archived (archived rows keep their own time order). */
+  private listed(card: Card) { return !card.closedAt && !archivedColumn(this.config, card); }
+  private members(cards: Card[], list: string) {
+    return cards.filter(card => this.listed(card) && (list === 'pinned' ? !!card.pinned : !card.pinned && card.board === list));
+  }
+  /**
+   * Fijados in the owner's order (a pin he has not placed goes last) and every folder in Manual in his order: a row he
+   * has not placed shows last, except one that starts working, which takes the top once and keeps it. Rows that leave a
+   * list leave its saved order only when that order is written again.
+   */
+  private listsOf(cards: Card[]): { view: ListsView; changed: boolean } {
+    let changed = false;
+    const sequence = (list: string, members: Card[], top: (card: Card) => boolean) => {
+      const key = this.listKey(list);
+      const ids = new Set(members.map(card => card.id));
+      const saved = (this.store.order[key] || []).filter(id => ids.has(id));
+      const placed = new Set(saved);
+      const rising = members.filter(card => !placed.has(card.id) && top(card)).map(card => card.id);
+      if (rising.length) { this.store.order[key] = [...rising, ...(this.store.order[key] || [])]; changed = true; }
+      const head = [...rising, ...saved];
+      return [...head, ...members.filter(card => !head.includes(card.id)).map(card => card.id)];
+    };
+    const pinned = sequence('pinned', this.members(cards, 'pinned'), () => false);
+    const folders: ListsView['folders'] = {};
+    for (const board of this.config.boards) {
+      const manual = this.store.listModes[board.id] === 'manual';
+      folders[board.id] = manual ? { mode: 'manual', ids: sequence(board.id, this.members(cards, board.id), card => card.turn === 'working') } : { mode: 'priority', ids: [] };
+    }
+    return { view: { pinned, folders }, changed };
+  }
+  /** The list a card shows in: Fijados while pinned, else its folder (its board). */
+  private listOfCard(card: Card) { return card.pinned ? 'pinned' : card.board; }
+  /**
+   * Puts a thread at a place in a list (docs/ref-api.md, iteración 16): before or after another row of that list, or at
+   * its top or bottom (the default). `list: "pinned"` pins it there; its folder's id unpins it there. A folder becomes
+   * Manual; `shown` (that list's ids as the owner sees it) seeds its order the first time.
+   */
+  async placeInList(id: string, input: { list?: unknown; before?: unknown; after?: unknown; position?: unknown; shown?: unknown }) {
+    const card = this.card(id); if (!card) throw new Error('card not found');
+    const anchors = [input.before, input.after, input.position].filter(value => value !== undefined && value !== null);
+    if (anchors.length > 1) throw new Error('invalid place');
+    if (input.position !== undefined && input.position !== null && input.position !== 'top' && input.position !== 'bottom') throw new Error('invalid place');
+    for (const value of [input.before, input.after, input.list]) if (value !== undefined && value !== null && typeof value !== 'string') throw new Error('invalid place');
+    if (input.shown !== undefined && (!Array.isArray(input.shown) || input.shown.length > 2000 || !input.shown.every(value => typeof value === 'string'))) throw new Error('invalid place');
+    if (!this.listed(card)) throw new Error('cannot place an archived card');
+    const list = (input.list as string | undefined) ?? this.listOfCard(card);
+    if (list !== 'pinned' && list !== card.board) throw new Error(this.config.boards.some(board => board.id === list) ? 'different folder' : 'invalid place');
+    const pinned = list === 'pinned';
+    const next = { ...card, pinned } as Card;
+    const members = this.members(this.state.cards.map(other => other.id === id ? next : other), list);
+    const current = list === 'pinned' ? this.state.lists?.pinned ?? [] : this.state.lists?.folders[list]?.mode === 'manual' ? this.state.lists.folders[list].ids : [];
+    const ids = new Set(members.map(other => other.id));
+    const seed = Array.isArray(input.shown) && (list === 'pinned' || this.store.listModes[list] !== 'manual') ? (input.shown as string[]) : current;
+    const base = [...new Set(seed.filter(other => ids.has(other)))];
+    for (const other of members) if (!base.includes(other.id)) base.push(other.id);
+    const order = base.filter(other => other !== id);
+    const anchor = (input.before ?? input.after) as string | undefined;
+    if (anchor !== undefined && anchor !== null && !order.includes(anchor)) throw new Error(anchor === id ? 'invalid place' : 'different folder');
+    const at = input.before ? order.indexOf(input.before as string) : input.after ? order.indexOf(input.after as string) + 1 : input.position === 'top' ? 0 : order.length;
+    order.splice(at, 0, id);
+    this.store.order[this.listKey(list)] = order;
+    if (!pinned) this.store.listModes[list] = 'manual';
+    if (!!card.pinned !== pinned) {
+      const stored = this.store.cards[id] || card;
+      await this.store.set({ ...stored, pinned, updatedAt: this.clock().toISOString() } as StoredCard);
+      if (!pinned) this.store.order[BoardService.PINNED] = (this.store.order[BoardService.PINNED] || []).filter(other => other !== id);
+    }
+    await this.store.save(); await this.refresh(); return this.card(id)!;
+  }
+  /** A folder's sort mode: Prioridad (Forge's rule) or Manual (the owner's order, seeded with `shown`). */
+  async setListMode(list: string, mode: unknown, shown?: unknown) {
+    if (list === 'pinned') throw new Error('invalid mode');
+    if (!this.config.boards.some(board => board.id === list)) throw new Error('list not found');
+    if (mode !== 'priority' && mode !== 'manual') throw new Error('invalid mode');
+    if (shown !== undefined && (!Array.isArray(shown) || shown.length > 2000 || !shown.every(value => typeof value === 'string'))) throw new Error('invalid mode');
+    if (mode === 'priority') { delete this.store.listModes[list]; delete this.store.order[this.listKey(list)]; }
+    else {
+      const ids = new Set(this.members(this.state.cards, list).map(card => card.id));
+      if (this.store.listModes[list] !== 'manual' || shown) this.store.order[this.listKey(list)] = [...new Set(((shown as string[] | undefined) ?? []).filter(id => ids.has(id)))];
+      this.store.listModes[list] = 'manual';
+    }
+    await this.store.save(); await this.refresh(); return this.state.lists!;
   }
   async order(id: string, before: unknown) {
     const card = this.card(id); if (!card) throw new Error('card not found');
@@ -1458,6 +1548,11 @@ export class BoardService {
     if (input.need !== undefined && input.need !== null && !['ask', 'stuck'].includes(String(input.need))) throw new Error('invalid need');
     if (input.need === 'stuck' && current.kind === 'session') throw new Error('invalid need');
     if (input.touches !== undefined && (!Array.isArray(input.touches) || input.touches.length > 100 || !input.touches.every(value => typeof value === 'string' && value.length <= 500))) throw new Error('invalid touches');
+    // Iteración 16: a new pin goes last in Fijados; unpinning takes it out of the owner's order there
+    if (typeof input.pinned === 'boolean' && input.pinned !== !!current.pinned) {
+      const pins = (this.store.order[BoardService.PINNED] || []).filter(other => other !== id);
+      this.store.order[BoardService.PINNED] = input.pinned ? [...(this.state.lists?.pinned ?? []).filter(other => other !== id && !pins.includes(other)), ...pins, id] : pins;
+    }
     const next = { ...current, ...this.store.cards[id], ...input, updatedAt: this.clock().toISOString() } as Card;
     await this.store.set({ ...next, need: input.need === undefined ? this.store.cards[id]?.need || null : next.need, needReason: input.needReason === undefined ? this.store.cards[id]?.needReason || '' : next.needReason, crosses: [] }); await this.refresh(); return this.card(id)!;
   }

@@ -24,7 +24,7 @@ async function body(req: IncomingMessage, max = 64 * 1024): Promise<Buffer> {
   for await (const chunk of req) { length += chunk.length; if (length > max) throw new Error('body too large'); chunks.push(chunk); }
   return Buffer.concat(chunks);
 }
-function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /task gone/.test(message) ? 410 : /upload quota/.test(message) ? 507 : /body too large|file too large/.test(message) ? 413 : /not found|not running|not a note|cannot wake/.test(message) ? 404 : /exists|already answered|stale session|stale upload|incomplete upload|stale screen|screen blocked|draft in composer|stale cursor|session running|conversation unavailable|working|has open questions|different column|invalid column|invalid move|only the session decides it is working|cannot archive|cannot delete|cannot reopen|same agent|no pane|not a session|dialog open|switch in progress|agent working|cannot resume previous agent|agent did not stop/.test(message) ? 409 : /hook unavailable|did not start|hook failed/.test(message) ? 502 : 400; }
+function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /task gone/.test(message) ? 410 : /upload quota/.test(message) ? 507 : /body too large|file too large/.test(message) ? 413 : /not found|not running|not a note|cannot wake/.test(message) ? 404 : /exists|already answered|stale session|stale upload|incomplete upload|stale screen|screen blocked|draft in composer|stale cursor|session running|conversation unavailable|working|has open questions|different column|different folder|cannot place|invalid column|invalid move|only the session decides it is working|cannot archive|cannot delete|cannot reopen|same agent|no pane|not a session|dialog open|switch in progress|agent working|cannot resume previous agent|agent did not stop/.test(message) ? 409 : /hook unavailable|did not start|hook failed/.test(message) ? 502 : 400; }
 function originAllowed(req: IncomingMessage, websocket = false, publicOrigin?: string) {
   try {
     if (!req.headers.origin) return !websocket && (!req.headers['sec-fetch-site'] || ['same-origin', 'none'].includes(String(req.headers['sec-fetch-site'])));
@@ -104,6 +104,13 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       if (req.method === 'GET' && path === '/api/audit') { json(res, 200, board.auditSummary()); return; }
       if (req.method === 'GET' && path === '/api/accounts') { json(res, 200, await accounts.read()); return; }
       if (req.method === 'GET' && path === '/api/health') { const audit = board.auditSummary(); json(res, 200, { state: { checkedAt: audit.checkedAt, mismatches24h: audit.counted24h }, terminal: { opens7d: await terminalCount() } }); return; }
+      // Iteración 16: a folder's sort mode (owner state, like pins)
+      const listMode = path.match(/^\/api\/lists\/([^/]+)\/mode$/);
+      if (listMode && req.method === 'POST') {
+        if (identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; }
+        const input = JSON.parse((await body(req)).toString() || '{}');
+        json(res, 200, await board.setListMode(decodeURIComponent(listMode[1]), input?.mode, input?.shown)); return;
+      }
       if (req.method === 'POST' && path === '/api/metrics/terminal-open') {
         const input = JSON.parse((await body(req)).toString());
         if (typeof input?.cardId !== 'string') throw new Error('cardId required');
@@ -329,10 +336,10 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         }
         json(res, 404, { error: 'not found' }); return;
       }
-      const match = path.match(/^\/api\/cards\/([^/]+)(?:\/(send|key|answer|message|close|end|move|order|reopen|missing|history|file|seen|wake|screen|give|give-options|conversation|harness))?$/);
+      const match = path.match(/^\/api\/cards\/([^/]+)(?:\/(send|key|answer|message|close|end|move|order|reopen|missing|history|file|seen|wake|screen|give|give-options|conversation|harness|place))?$/);
       if (match) {
         const id = decodeURIComponent(match[1]);
-        if (identity.owner.startsWith('service:') && (req.method === 'DELETE' && !match[2] || req.method === 'POST' && ['order', 'move', 'end', 'close', 'reopen', 'harness'].includes(match[2] || ''))) { json(res, 403, { error: 'forbidden' }); return; }
+        if (identity.owner.startsWith('service:') && (req.method === 'DELETE' && !match[2] || req.method === 'POST' && ['order', 'move', 'end', 'close', 'reopen', 'harness', 'place'].includes(match[2] || ''))) { json(res, 403, { error: 'forbidden' }); return; }
         // A full pass costs hundreds of ms with many sessions; the poll keeps the snapshot current and sends target the exact pane id.
         if (!board.card(id)) await board.refresh();
         if (!board.card(id)) { if (req.method === 'DELETE' && !match[2]) { res.writeHead(204); res.end(); return; } json(res, 404, { error: 'card not found' }); return; }
@@ -365,6 +372,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           const input = raw.trim() ? JSON.parse(raw) : {};
           sessionMatches(board, id, input.sessionId);
           if (match[2] === 'order') { json(res, 200, await board.order(id, input.before)); return; }
+          if (match[2] === 'place') { json(res, 200, await board.placeInList(id, input)); return; }
           if (match[2] === 'harness') { json(res, 200, await board.switchHarness(id, input.agent, input.model)); return; }
           if (match[2] === 'move') { const expected = input.to === 'archived' ? destructiveMatches(board, id, input) : undefined; json(res, 200, await board.move(id, input.to, input.before, expected)); return; }
           if (match[2] === 'end') { const expected = destructiveMatches(board, id, input); if (input.force !== undefined && typeof input.force !== 'boolean') throw new Error('invalid force'); json(res, 200, await board.endCard(id, input.force === true, expected)); return; }
@@ -433,7 +441,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       catch { file = resolve(dist, 'index.html'); }
       try { const content = await readFile(file); res.writeHead(200, { 'Content-Type': mime[extname(file)] || 'application/octet-stream', 'Cache-Control': /[\\/]assets[\\/]/.test(file) ? 'public, max-age=31536000, immutable' : 'no-cache', 'X-Content-Type-Options': 'nosniff' }); res.end(req.method === 'HEAD' ? undefined : content); }
       catch { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(req.method === 'HEAD' ? undefined : 'Forja server running'); }
-    } catch (error) { if (!res.headersSent) { const reason = error instanceof Error ? error.message : ''; json(res, badRequest(error), { error: path.endsWith('/harness') || reason === 'page not found' || reason.startsWith('invalid uploads:') || ['derived board', 'working', 'has open questions', 'different column', 'invalid column', 'invalid move', 'only the session decides it is working', 'cannot archive', 'cannot delete', 'stale session', 'draft in composer', 'screen blocked'].includes(reason) ? reason : 'request failed' }); } else res.end(); }
+    } catch (error) { if (!res.headersSent) { const reason = error instanceof Error ? error.message : ''; json(res, badRequest(error), { error: path.endsWith('/harness') || reason === 'page not found' || reason.startsWith('invalid uploads:') || ['derived board', 'working', 'has open questions', 'different column', 'invalid column', 'invalid move', 'only the session decides it is working', 'cannot archive', 'cannot delete', 'stale session', 'draft in composer', 'screen blocked', 'different folder'].includes(reason) ? reason : 'request failed', ...(reason === 'draft in composer' && typeof (error as { draft?: unknown }).draft === 'string' ? { draft: (error as { draft: string }).draft } : {}) }); } else res.end(); }
   });
   server.on('upgrade', async (req, socket, head) => {
     try {

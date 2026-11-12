@@ -268,11 +268,20 @@ function humanText(content) {
     }
   }
   text = text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '');
+  // Forge: text the owner pasted is kept by Claude Code as <pasted_content …>…</pasted_content>: his own words are the
+  // message, each pasted block its own part (never the tags)
+  const pasted = [];
+  text = text.replace(PASTED, (_all, body) => {
+    const clip = body.replace(/^\r?\n/, '').replace(/\r?\n$/, '');
+    if (clip.trim()) pasted.push({ text: redact(clip.slice(0, TEXT_CHARS)), lines: clip.split(/\r?\n/).length });
+    return ' ';
+  });
   const drops = text.match(CMUX_DROP)?.length ?? 0;
   const refs = text.match(IMAGE_REF)?.length ?? 0;
   text = text.replace(CMUX_DROP, ' ').replace(IMAGE_REF, ' ').replace(/[ \t]{2,}/g, ' ').trim();
-  return { text, images: Math.max(images, drops, refs) };
+  return { text, images: Math.max(images, drops, refs), pasted };
 }
+const PASTED = /<pasted_content\b[^>]*>([\s\S]*?)<\/pasted_content>/g;
 
 /** The text a human record or a queued command carries, used only to recognise the same prompt recorded twice. */
 function promptKey(content) {
@@ -502,12 +511,12 @@ export class ClaudeNormalizer {
       add({ k: 'notice', id: id('n'), at, text: 'Interrumpido' });
       return false;
     }
-    const { text, images } = humanText(content);
-    if (!text && !images) return false;
+    const { text, images, pasted } = humanText(content);
+    if (!text && !images && !pasted.length) return false;
     if (text === '/compact') return false;
     // a message another session sent into this pane ("[king 21:07Z] (prog-tablero) …")
     const from = /^\[([a-z0-9][\w-]{1,40})(?: \d{1,2}:\d{2}Z?)?\]/i.exec(text)?.[1];
-    add({ k: 'user', id: id('u'), at, text: redact(text.slice(0, TEXT_CHARS)), ...(images ? { images } : {}), ...(from && from !== 'Image' ? { from } : {}) });
+    add({ k: 'user', id: id('u'), at, text: redact(text.slice(0, TEXT_CHARS)), ...(images ? { images } : {}), ...(pasted.length ? { pasted } : {}), ...(from && from !== 'Image' ? { from } : {}) });
     return true;
   }
 }
@@ -571,9 +580,10 @@ export function normalizeCodex(records) {
           if (b?.type === 'text') text += (text ? '\n' : '') + b.text;
           else if (/image/.test(b?.type ?? '')) images++;
         }
-        text = humanText(text).text;
+        const human = humanText(text);
+        text = human.text;
         if (text.startsWith('[FORJA_HARNESS_HANDOFF]')) break;
-        if (text || images) events.push({ k: 'user', id: id('u'), at: start, text: redact(text.slice(0, TEXT_CHARS)), ...(images ? { images } : {}) });
+        if (text || images || human.pasted.length) events.push({ k: 'user', id: id('u'), at: start, text: redact(text.slice(0, TEXT_CHARS)), ...(images ? { images } : {}), ...(human.pasted.length ? { pasted: human.pasted } : {}) });
         break;
       }
       case 'AgentMessage': {
