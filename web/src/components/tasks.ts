@@ -50,6 +50,11 @@ export const runningOf = (tasks: Task[] | undefined) => tasks?.filter((t) => t.s
 
 const POLL_MS = 10000;
 const PARALLEL = 3;
+/** A thread that only works (no background shell, no task known to run) is asked again this often: each ask costs the
+ * server a read of its transcript, and measured live the list alone asked ~57 times a minute. */
+const QUIET_MS = 60000;
+const askedAt = new Map<string, number>();
+const due = (c: Card, now: number) => (c.background ?? 0) > 0 || runningOf(byCard.get(c.id)).length > 0 || now - (askedAt.get(c.id) ?? 0) >= QUIET_MS;
 /** The cards worth asking about: a live conversation that works, or one with background shells or running tasks. */
 const wanted = (c: Card) => !!c.conversation && !!c.session && !c.closedAt && (c.turn === 'working' || (c.background ?? 0) > 0 || runningOf(byCard.get(c.id)).length > 0);
 
@@ -66,11 +71,13 @@ export function useTaskPoller(cards: Card[], skip: string | null, on: boolean) {
     let timer: number | undefined;
     const pass = async () => {
       if (off || document.hidden || !supported('tasks')) return;
-      const todo = current.cards.filter((c) => c.id !== current.skip && wanted(c));
+      const now = Date.now();
+      const todo = current.cards.filter((c) => c.id !== current.skip && wanted(c) && due(c, now));
       let at = 0;
       const worker = async () => {
         while (!off && at < todo.length) {
           const c = todo[at++];
+          askedAt.set(c.id, Date.now());
           try {
             taskStore.set(c.id, (await api.conversationTasks(c.id)).tasks);
           } catch (err) {
