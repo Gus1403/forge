@@ -30,6 +30,9 @@ if (head === 'card' && action === 'line') {
   if (flags.off && action !== 'pin' || flags.yes && action !== 'delete') { fail(`invalid flag for card ${action}`); process.exit(); }
   cmd = `card-${action}`;
   if (action === 'rename') args.name = value;
+} else if (head === 'card' && action === 'harness') {
+  if (!value || positionals.length !== 3 || Object.keys(flags).some(key => !['card', 'model'].includes(key))) { fail('card harness needs <agent> [--model m] [--card <id or session>]'); process.exit(); }
+  cmd = 'card-harness'; args.agent = value;
 } else if (head === 'card' && ['note', 'done', 'clear', 'link'].includes(action)) {
   cmd = action;
   if (action === 'note' && !['work', 'touches', 'requested-by'].some(key => Object.hasOwn(flags, key))) { fail('card note needs an update'); process.exit(); }
@@ -70,7 +73,7 @@ else if (head === 'note' && action === 'close') {
   if (!value || positionals.length !== 3 || !flags.reason) { fail('note close needs a note id and --reason'); process.exit(); }
   cmd = 'note-close'; args.noteId = value; args.givenTo = args.to; delete args.to;
 }
-else { fail('usage: forja card pin|rename|archive|reopen|delete --yes|note|clear|done|link|line, ask, questions [--json] [--close-stale <id> --reason r], page publish|answers|close, answer, board, whoami, wake, routine start|run|done, note add|start'); process.exit(); }
+else { fail('usage: forja card pin|rename|archive|reopen|delete --yes|harness <agent>|note|clear|done|link|line, ask, questions [--json] [--close-stale <id> --reason r], page publish|answers|close, answer, board, whoami, wake, routine start|run|done, note add|start'); process.exit(); }
 
 const socketPath = process.env.FORJA_AGENT_SOCKET || path.join(os.homedir(), '.local/state/forja/agent.sock');
 const socket = net.createConnection(socketPath);
@@ -99,7 +102,7 @@ socket.on('end', () => {
       else for (const question of response.questions) console.log([question.id, question.askedAt, question.text.replace(/[\t\r\n\u2028\u2029]+/g, ' ')].join('\t'));
     }
     else if (cmd === 'whoami') console.log(response.cardId);
-    else if (cmd?.startsWith('card-') && ['card-pin', 'card-rename', 'card-archive', 'card-reopen'].includes(cmd)) console.log(JSON.stringify(response.card));
+    else if (cmd?.startsWith('card-') && ['card-pin', 'card-rename', 'card-archive', 'card-reopen', 'card-harness'].includes(cmd)) console.log(JSON.stringify(response.card));
     else if (cmd === 'card-delete') console.log(`deleted ${response.deletedId}`);
     else if (cmd === 'note-start' || cmd === 'note-add' && !flags.keep) console.log(JSON.stringify(response.card));
     else if (cmd === 'note-add') console.log(`${response.card.id}\t${response.card.title}: ${response.card.need || response.card.column}`);

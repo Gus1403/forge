@@ -18,7 +18,7 @@ const WINDOW = 3000;
 const SEED_BYTES = 8 * 1024 * 1024;
 // One tick reads at most this much new data; the rest is read by the next tick.
 const TICK_BYTES = 8 * 1024 * 1024;
-type Cursor = { session: string; file: number; offset: number; dev: number; ino: number };
+type Cursor = { session: string; file: number; offset: number; dev: number; ino: number; segment?: number; boundary?: boolean };
 type Source = { id: string; home: string; pid?: number; session?: string; agent: string };
 type PublicEvent = ConversationEvent;
 export type ConversationListener = (event: 'conversation' | 'conversation-reset', value: unknown) => void;
@@ -40,7 +40,7 @@ function encode(cursor: Cursor) { return Buffer.from(JSON.stringify(cursor)).toS
 function decode(value: string): Cursor {
   let data: Cursor;
   try { data = JSON.parse(Buffer.from(value, 'base64url').toString('utf8')); } catch { throw new Error('invalid cursor'); }
-  if (!data || typeof data.session !== 'string' || !Number.isInteger(data.file) || !Number.isSafeInteger(data.offset) || data.offset < 0 || !Number.isInteger(data.dev) || !Number.isInteger(data.ino)) throw new Error('invalid cursor');
+  if (!data || typeof data.session !== 'string' || !Number.isInteger(data.file) || !Number.isSafeInteger(data.offset) || data.offset < 0 || !Number.isInteger(data.dev) || !Number.isInteger(data.ino) || data.segment !== undefined && (!Number.isInteger(data.segment) || data.segment < 0) || data.boundary !== undefined && typeof data.boundary !== 'boolean') throw new Error('invalid cursor');
   return data;
 }
 async function readBack(path: string, before: number, turns: number, maxBytes = Infinity, agent = 'claude') {
@@ -172,7 +172,8 @@ class Tail {
   skipped = 0;
   rowsNormalized = 0;
   // The first watcher's page cursor: the first seed reaches back to it (within SEED_BYTES), not only two turns.
-  constructor(private service: ConversationService, readonly source: Source, readonly shadow = false, private seedAfter: Cursor | null = null) { this.normalizer = source.agent === 'codex' ? new CodexNormalizer(WINDOW) : new ClaudeNormalizer(WINDOW); }
+  private agent: string;
+  constructor(private service: ConversationService, readonly source: Source, readonly shadow = false, private seedAfter: Cursor | null = null) { this.agent = source.agent; this.normalizer = source.agent === 'codex' ? new CodexNormalizer(WINDOW) : new ClaudeNormalizer(WINDOW); }
   get live() { return this.lastLive; }
   async start() {
     await this.tick(true);
@@ -217,10 +218,10 @@ class Tail {
     trim(this.transcript, WINDOW); trim(this.emitted, WINDOW);
   }
   private async seed(path: string, size: number, reach: number | null) {
-    let back = await readBack(path, size, this.shadow ? 200 : 2, SEED_BYTES, this.source.agent);
-    if (reach !== null && reach < back.before && size - reach < SEED_BYTES) back = await readBack(path, size, Infinity, size - reach + 1, this.source.agent);
+    let back = await readBack(path, size, this.shadow ? 200 : 2, SEED_BYTES, this.agent);
+    if (reach !== null && reach < back.before && size - reach < SEED_BYTES) back = await readBack(path, size, Infinity, size - reach + 1, this.agent);
     const partial = await trailingPartial(path, size);
-    const normalizer = this.source.agent === 'codex' ? new CodexNormalizer(WINDOW) : new ClaudeNormalizer(WINDOW);
+    const normalizer = this.agent === 'codex' ? new CodexNormalizer(WINDOW) : new ClaudeNormalizer(WINDOW);
     normalizer.push(back.records, back.offsets);
     this.rowsNormalized += back.records.length;
     this.normalizer = normalizer;
@@ -234,7 +235,9 @@ class Tail {
   private async step(initial: boolean) {
     if (this.closed) return;
     const bound = this.service.board.conversationSource(this.source.id);
-    const files = await this.service.files({ ...this.source, home: bound?.home || this.source.home, pid: bound?.pid, session: bound?.id || this.source.session });
+    const agent = this.service.board.card(this.source.id)?.agent || this.source.agent;
+    if (agent !== this.agent) { this.agent = agent; this.path = ''; }
+    const files = await this.service.files({ ...this.source, agent, home: bound?.home || this.source.home, pid: bound?.pid, session: bound?.id || this.source.session });
     const file = files.at(-1);
     if (!file || this.closed) return;
     const details = await stat(file.path);
@@ -331,38 +334,60 @@ export class ConversationService {
     if ((!internal && !card.conversation) || !['claude', 'codex'].includes(card.agent || '')) throw new Error('conversation unavailable');
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('invalid limit');
     const source = this.board.conversationSource(id);
-    if (!source) return { events: [], before: null, after: null, live: null };
-    const files = await this.files({ id, home: source.home, pid: source.pid, session: source.id, agent: card.agent! });
-    if (!files.length) return { events: [], before: null, after: null, live: null };
-    const session = files[0].id;
+    const sources: Source[] = [...(card.segments || []).map(segment => ({ id, home: segment.home, session: segment.id, agent: segment.agent })), ...(source ? [{ id, home: source.home, pid: source.pid, session: source.id, agent: card.agent! }] : [])];
+    if (!sources.length) return { events: [], before: null, after: null, live: null };
     const cursor = before ? decode(before) : null;
-    if (cursor && (cursor.session !== session || cursor.file >= files.length || cursor.file < 0)) throw new Error('stale cursor');
-    let index = cursor?.file ?? files.length - 1;
-    const newest = await stat(files[index].path);
+    let segmentIndex = cursor?.segment ?? sources.length - 1;
+    if (segmentIndex >= sources.length) throw new Error('stale cursor');
+    const firstFiles = await this.files(sources[segmentIndex]);
+    if (!firstFiles.length || cursor && (cursor.session !== firstFiles[0].id || cursor.file >= firstFiles.length || cursor.file < 0)) throw new Error('stale cursor');
+    const firstIndex = cursor?.file ?? firstFiles.length - 1;
+    const newest = await stat(firstFiles[firstIndex].path);
     let offset = cursor?.offset ?? newest.size;
-    // The newest page also says where it ends, so a stream opened later can resume exactly there (`after`).
     let after: string | null = null;
-    if (!cursor) { const partial = await trailingPartial(files[index].path, offset); if (!partial.oversized) after = encode({ session, file: index, offset: offset - partial.bytes.length, dev: newest.dev, ino: newest.ino }); }
-    const records: unknown[] = [];
-    const recordOffsets: number[] = [];
+    if (!cursor) { const partial = await trailingPartial(firstFiles[firstIndex].path, offset); if (!partial.oversized) after = encode({ session: firstFiles[0].id, file: firstIndex, offset: offset - partial.bytes.length, dev: newest.dev, ino: newest.ino, segment: segmentIndex }); }
+    const parts: PublicEvent[][] = [];
     let remaining = limit, next: string | null = null;
-    while (index >= 0 && remaining > 0) {
-      const details = await stat(files[index].path);
-      if (cursor && index === cursor.file && (cursor.dev !== details.dev || cursor.ino !== details.ino || offset > details.size)) throw new Error('stale cursor');
-      const chunk = await readBack(files[index].path, offset, remaining, Infinity, card.agent!);
-      for (let i = chunk.records.length - 1; i >= 0; i--) { records.unshift(chunk.records[i]); recordOffsets.unshift(chunk.offsets[i]); }
-      remaining -= chunk.records.filter(row => isHuman(row, card.agent!)).length;
-      if (!chunk.exhausted) { next = encode({ session, file: index, offset: chunk.before, dev: details.dev, ino: details.ino }); break; }
-      index--;
-      if (index >= 0) {
-        const previous = await stat(files[index].path);
-        offset = previous.size;
-        if (remaining <= 0) { next = encode({ session, file: index, offset, dev: previous.dev, ino: previous.ino }); break; }
+    if (cursor?.boundary && sources[segmentIndex + 1]) parts.unshift([this.boundary(card, segmentIndex)]);
+    for (; segmentIndex >= 0; segmentIndex--) {
+      const files = segmentIndex === (cursor?.segment ?? sources.length - 1) ? firstFiles : await this.files(sources[segmentIndex]);
+      if (!files.length) continue;
+      let index = segmentIndex === (cursor?.segment ?? sources.length - 1) ? firstIndex : files.length - 1;
+      if (index !== firstIndex || segmentIndex !== (cursor?.segment ?? sources.length - 1)) offset = (await stat(files[index].path)).size;
+      const records: unknown[] = [], recordOffsets: number[] = [];
+      for (; index >= 0 && remaining > 0; index--) {
+        const details = await stat(files[index].path);
+        if (cursor && segmentIndex === (cursor.segment ?? sources.length - 1) && index === cursor.file && (cursor.dev !== details.dev || cursor.ino !== details.ino || offset > details.size)) throw new Error('stale cursor');
+        const chunk = await readBack(files[index].path, offset, remaining, Infinity, sources[segmentIndex].agent);
+        records.unshift(...chunk.records); recordOffsets.unshift(...chunk.offsets);
+        remaining -= chunk.records.filter(row => isHuman(row, sources[segmentIndex].agent)).length;
+        if (!chunk.exhausted) { next = encode({ session: files[0].id, file: index, offset: chunk.before, dev: details.dev, ino: details.ino, segment: segmentIndex }); break; }
+        if (index > 0) {
+          const previous = await stat(files[index - 1].path);
+          offset = previous.size;
+          if (remaining <= 0) { next = encode({ session: files[0].id, file: index - 1, offset, dev: previous.dev, ino: previous.ino, segment: segmentIndex }); break; }
+        }
+      }
+      parts.unshift(safe((sources[segmentIndex].agent === 'codex' ? normalizeCodex(records.map((row: any, i) => ({ ...row, __forjaOffset: recordOffsets[i] }))) : normalizeClaude(records)).events));
+      if (next) break;
+      if (segmentIndex > 0) {
+        if (remaining <= 0) {
+          const prior = await this.files(sources[segmentIndex - 1]);
+          if (prior.length) { const file = prior.at(-1)!; const details = await stat(file.path); next = encode({ session: prior[0].id, file: prior.length - 1, offset: details.size, dev: details.dev, ino: details.ino, segment: segmentIndex - 1, boundary: true }); }
+          break;
+        }
+        parts.unshift([this.boundary(card, segmentIndex - 1)]);
       }
     }
     const pane = this.board.pane(id);
     const live = pane ? liveText(await paneText(this.board.config, pane.id).catch(() => '')) : null;
-    return { events: safe((card.agent === 'codex' ? normalizeCodex(records.map((row: any, i) => ({ ...row, __forjaOffset: recordOffsets[i] }))) : normalizeClaude(records)).events), before: next, after, live };
+    return { events: parts.flat(), before: next, after, live };
+  }
+  private boundary(card: import('./types.js').Card, older: number): PublicEvent {
+    const from = card.segments?.[older]?.agent || '';
+    const next = card.segments?.[older + 1];
+    const to = next?.agent || card.agent;
+    return { id: `harness:${card.id}:${older}`, k: 'notice', text: `${from} → ${to}`, at: card.segments?.[older]?.endedAt, from, to, model: next?.model || card.model };
   }
   /**
    * Subscribes `listener` to a card's conversation. Before it returns, the listener receives (synchronously, in this

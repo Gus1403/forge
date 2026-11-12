@@ -2,12 +2,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { hostname } from 'node:os';
 import type { Config, BoardConfig } from './config.js';
-import { detectAgents, processes, type Detected } from './agents.js';
+import { detectAgents, pickHome, processes, type Detected } from './agents.js';
 import { backgroundShells, liveChildren, openCodexTurn, ownedLaneActive, ownedUnitLive, screenWork } from './work-active.js';
 import { panes, paneScreen, paneText, send, tmux } from './tmux.js';
 import { automaticSend, parseClaudeScreen, routineDraftWait } from './conversation-parity.js';
 import type { Pane } from './tmux.js';
-import type { Card, ClosedQuestion, Question, QuestionCloser, QuestionWaits, State, StoredCard, StoredQuestion, ThreadEntry, WaitingQuestion } from './types.js';
+import type { Card, ClosedQuestion, HarnessSegment, Question, QuestionCloser, QuestionWaits, State, StoredCard, StoredQuestion, ThreadEntry, WaitingQuestion } from './types.js';
 import type { AskFormat } from './ask-format.js';
 import type { ExternalAsk, CustomerStatus, InboxItem, HistoryEntry } from './types.js';
 import { Store } from './store.js';
@@ -83,7 +83,7 @@ function baseCard(id: string, kind: Card['kind'], board: BoardConfig, title: str
   return { id, kind, session: kind === 'session' ? id : null, board: board.id, column: column(board, 'rest'), conversation: false, pinned: false, name: null, workingSince: null, title, work: '', touches: [], crosses: [], requestedBy: null, agent: null, model: null, account: null, agentState: null, background: 0, need: null, needReason: '', questions: [], questionsOpen: 0, thread: [], awaitingReply: false, summary: '', contextPct: null, activityAt: null, size: null, updatedAt: iso(), delivery: null, closedAt: null, customer: null, links: [], turn: 'rest', dot: false, why: null, line: '', since: null, lastSaid: '', asleep: false, canWake: false, canMessage: false, seenAt: null };
 }
 // The persisted part of a card, compared to decide whether the store needs a write.
-const STORED = ['board', 'title', 'pinned', 'name', 'workingSince', 'work', 'touches', 'requestedBy', 'startedBy', 'delivery', 'closedAt', 'closeReason', 'customer', 'links', 'republishRequestedWalks', 'workedAt', 'lastSaid', 'replyKey', 'seenAt', 'resumeId', 'resumeHome', 'resumeCwd', 'need', 'needReason', 'agent', 'model', 'account', 'sessionId', 'sessionCreated', 'createdBy', 'createdAt', 'thread', 'awaitingReply', 'replyWorkSeen', 'replyBaselineHash', 'replyBaselineKey', 'replyEchoText', 'repliedAt', 'givenTo', 'pending', 'pendingBriefs', 'sleptAt', 'lines'] as const;
+const STORED = ['board', 'title', 'pinned', 'name', 'workingSince', 'work', 'touches', 'requestedBy', 'startedBy', 'delivery', 'closedAt', 'closeReason', 'customer', 'links', 'republishRequestedWalks', 'workedAt', 'lastSaid', 'replyKey', 'seenAt', 'resumeId', 'resumeHome', 'resumeCwd', 'segments', 'need', 'needReason', 'agent', 'model', 'account', 'sessionId', 'sessionCreated', 'createdBy', 'createdAt', 'thread', 'awaitingReply', 'replyWorkSeen', 'replyBaselineHash', 'replyBaselineKey', 'replyEchoText', 'repliedAt', 'givenTo', 'pending', 'pendingBriefs', 'sleptAt', 'lines'] as const;
 // A refresh pass awaits tmux and transcripts between reading a stored card and writing it back; meanwhile an action
 // (seen, ask, answer, done, PATCH, wake) may have written. The pass writes only the fields it changed itself, onto the
 // latest stored card; links it found are added to the links already there.
@@ -165,6 +165,7 @@ export class BoardService {
   private sleeperAt = -Infinity;
   private sleeperHistory: { at: string; card: string; key: string }[] | null = null;
   private waking = new Map<string, Promise<unknown>>();
+  private switching = new Set<string>();
   private legacyQuestions: Set<string>;
   private refreshPromise: Promise<State> | null = null;
   constructor(public config: Config, public store: Store, private clock: () => Date = () => new Date(), private pageFetch: typeof fetch = fetch, private apiFetch: typeof fetch = fetch) {
@@ -185,13 +186,46 @@ export class BoardService {
     return note;
   }
   /** Every supported session card has one native conversation source. */
-  hasConversation(card: Pick<Card, 'kind' | 'agent'>) { return !!this.config.conversation?.enabled && card.kind === 'session' && (card.agent === 'claude' || card.agent === 'codex'); }
+  hasConversation(card: Pick<Card, 'kind' | 'agent' | 'segments'>) { return !!this.config.conversation?.enabled && (card.kind === 'session' || card.kind === 'routine' && !!card.segments?.length) && (card.agent === 'claude' || card.agent === 'codex'); }
   conversationSource(id: string) {
     const agent = this.conversationAgents.get(id);
     const saved = this.store.cards[id];
     return agent ? { home: agent.home, pid: agent.pid, id: saved?.resumeId } : saved?.resumeHome && saved.resumeId ? { home: saved.resumeHome, id: saved.resumeId } : null;
   }
-  liveClaudeSources() { return [...this.conversationAgents].map(([id, source]) => ({ id, ...source })); }
+  private async harnessFacts(card: Card, live = false): Promise<{ harness: NonNullable<Card['harness']>; limit: Card['limit'] }> {
+    const targets = Object.entries(this.config.agents).filter(([kind, agent]) => kind !== card.agent && agent.models.length > 0).map(([agent, value]) => ({ agent, label: value.label, models: value.models }));
+    const deny = (reason: string, limit: Card['limit'] = null) => ({ harness: { canSwitch: false, reason, targets }, limit });
+    if (!['session', 'routine'].includes(card.kind) || !card.session) return deny('not a session');
+    const pane = this.paneByCard.get(card.id);
+    if (!pane) return deny('no pane');
+    if (!targets.length) return deny('no alternate agent');
+    if (!live && this.switching.has(card.id)) return deny('switch in progress');
+    if (card.agentState === 'gone' || pane.dead) return { harness: { canSwitch: true, targets }, limit: null };
+    // The board pass reads the screen it already has (no capture per card per pass); the switch itself looks at the live pane.
+    const cached = live ? null : this.screens.get(card.id)?.text;
+    if (!live && cached === undefined) return card.workActive || card.agentState === 'waiting' || card.agentState === 'busy' ? deny('agent working') : { harness: { canSwitch: true, targets }, limit: null };
+    const screen = live ? await paneScreen(this.config, pane.id).catch(() => '') : cached!;
+    const tail = screen.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').split('\n').filter(line => line.trim()).slice(-16).join('\n');
+    const wall = card.agent === 'claude' && /(?:^|\n)\s*(?:You've hit your limit|You've reached your usage limit|Usage limit reached|Claude usage limit reached)\b/i.test(tail);
+    const reset = wall ? /\b(?:resets?|try again)\s+(?:at|on)\s+(\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?Z)/i.exec(tail)?.[1] : undefined;
+    const limit = wall ? { agent: 'claude', ...(reset ? { resetsAt: reset } : {}) } : null;
+    if (wall) return { harness: { canSwitch: true, targets }, limit };
+    const codex = card.agent === 'codex' ? this.liveAgents.get(card.id) : undefined;
+    const active = codex && live ? card.background > 0 || await openCodexTurn(codex.pid) || screenWork(screen, this.config.agents.codex?.workingPattern) || await ownedLaneActive(codex.pid, [], new Map(), this.config, codex.home) : card.workActive;
+    if (active || card.agentState === 'waiting' || card.agent === 'claude' && card.agentState === 'busy') return deny('agent working', limit);
+    if (card.agent === 'claude') {
+      const parsed = parseClaudeScreen(screen);
+      if (parsed.screen.kind !== 'composer') return deny(parsed.screen.kind === 'permission' || parsed.screen.kind === 'question' ? 'dialog open' : 'screen blocked', limit);
+      if (parsed.draft) return deny('draft in composer', limit);
+    } else if (card.agent === 'codex') {
+      if (/\besc to interrupt\b/i.test(tail)) return deny('agent working', limit);
+      const prompt = [...tail.split('\n')].reverse().find(line => /^\s*›(?: |$)/.test(line));
+      if (!prompt) return deny('screen blocked', limit);
+      if (prompt.replace(/^\s*› ?/, '').trim()) return deny('draft in composer', limit);
+    } else return deny('screen blocked', limit);
+    return { harness: { canSwitch: true, targets }, limit };
+  }
+  liveClaudeSources() { return [...this.conversationAgents].filter(([id]) => this.card(id)?.agent === 'claude').map(([id, source]) => ({ id, ...source })); }
   private resolveSession(session: string) {
     const seen = new Set<string>();
     while (this.store.sessionAliases[session] && !seen.has(session)) { seen.add(session); session = this.store.sessionAliases[session]; }
@@ -763,9 +797,10 @@ export class BoardService {
         routineWorkActive = !!agent && (card.background > 0 || agent.state === 'busy' || agent.kind === 'codex' && await openCodexTurn(agent.pid) || !!this.config.agents[agent.kind]?.workingPattern && screenWork(routineScreen, this.config.agents[agent.kind]?.workingPattern) || agent.kind === 'claude' && parseClaudeScreen(routineScreen).screen.kind === 'running' || await ownedLaneActive(agent.pid, allProcesses, checkedUnits, this.config, agent.home));
         if (agent?.home && (!routineResume || this.clock().getTime() - (this.linkAt.get(id) || -Infinity) >= 120000)) {
           this.linkAt.set(id, this.clock().getTime());
-          const facts = await transcriptFacts(this.config, agent.home, agent.pid);
+          const facts = agent.kind === 'codex' ? await codexTranscriptFacts(agent.home, agent.pid) : await transcriptFacts(this.config, agent.home, agent.pid);
           if (facts.id) routineResume = { id: facts.id, home: agent.home, cwd: pane.path };
         }
+        if (agent?.home) conversationAgents.set(id, { home: agent.home, pid: agent.pid });
         if (agent) { liveAgents.set(id, agent); routineAgentLive = true; }
         paneByCard.set(id, pane);
       } else {
@@ -859,7 +894,8 @@ export class BoardService {
     this.paneByCard = paneByCard;
     this.conversationAgents = conversationAgents;
     this.liveAgents = liveAgents;
-    this.state = { ...this.state, cards: ordered.cards.map(card => { const { pendingBriefs: _private, ...publicCard } = card as StoredCard & Card; return { ...publicCard, ...(this.store.cards[card.id]?.lines ? { lines: this.store.cards[card.id].lines } : {}), stuck: this.stuckReason(card), conversation: this.hasConversation(card) && (card.agent === 'codex' ? !!this.conversationSource(card.id) : !!card.session || !!this.conversationSource(card.id)), canMessage: !!this.messageRoute(card), ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}) }; }), inbox: this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString() };
+    const harnessFacts = await Promise.all(ordered.cards.map(card => this.harnessFacts(card)));
+    this.state = { ...this.state, cards: ordered.cards.map((card, index) => { const { pendingBriefs: _private, ...publicCard } = card as StoredCard & Card; return { ...publicCard, ...harnessFacts[index], ...(this.store.cards[card.id]?.lines ? { lines: this.store.cards[card.id].lines } : {}), stuck: this.stuckReason(card), conversation: this.hasConversation(card) && (card.agent === 'codex' ? !!this.conversationSource(card.id) : !!card.session || !!this.conversationSource(card.id)), canMessage: !!this.messageRoute(card), ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}) }; }), inbox: this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString() };
     const inboxIds = this.state.inbox.filter(item => item.cardId && !item.old).map(item => item.cardId!);
     inboxIds.forEach((id, index) => this.followers.set(id, inboxIds.slice(index + 1)));
     this.publish();
@@ -1143,7 +1179,7 @@ export class BoardService {
       const kind = card.agent || (routine ? routine.agent ?? Object.keys(this.config.agents)[0] : undefined);
       const agent = kind ? this.config.agents[kind] : undefined;
       if (card.kind !== 'session' && !routine || !agent?.resume || !saved?.resumeId || !saved.resumeHome || !/^[\w-]+$/.test(saved.resumeId)) throw new Error('cannot wake');
-      const preferred = routine?.model ?? card.model;
+      const preferred = card.segments?.length ? card.model ?? routine?.model : routine?.model ?? card.model;
       const model = preferred && agent.models.includes(preferred) ? preferred : agent.models[0];
       const command = agent.resume.replaceAll('{id}', quote(saved.resumeId)).replaceAll('{model}', quote(model));
       const cwd = saved.resumeCwd || expand(this.config.sessionCwd || '~');
@@ -1223,12 +1259,22 @@ export class BoardService {
     return fallback ?? defaultLinkTitle(url);
   }
   private archivable(id: string) { const card = this.card(id); if (!card) throw new Error('card not found'); const board = this.config.boards.find(item => item.id === card.board)!; if (card.kind !== 'session' || board.customers || board.routines || !board.groups.includes('archived')) throw new Error('cannot archive'); return card; }
-  private async stopSession(card: Card) {
+  private async stopSession(card: Card, keepPane = false) {
     const pane = this.pane(card.id);
     if (!pane || !card.sessionId) return;
     const same = async () => (await panes(this.config)).find(item => item.session === (card.session || card.id) && item.sessionId === card.sessionId && item.sessionCreated === card.sessionCreated && item.pid === pane.pid);
     if (!await same()) throw new Error('stale session');
-    if (card.agentState !== 'gone') await this.sendMessageToPane(card.id, '/exit');
+    if (keepPane) await tmux(this.config, ['set-window-option', '-t', pane.id, 'remain-on-exit', 'on']);
+    if (card.agentState !== 'gone') {
+      try { await this.sendMessageToPane(card.id, '/exit'); }
+      catch (error) {
+        const current = await same();
+        if (current) {
+          const found = await detectAgents(this.config, [{ pid: current.pid, command: current.command, session: current.session, id: current.id }], await processes([current.pid]));
+          if (found.has(current.pid)) throw error;
+        }
+      }
+    }
     const deadline = Date.now() + 10000;
     while (Date.now() < deadline) {
       const current = await same(); if (!current) return;
@@ -1236,7 +1282,95 @@ export class BoardService {
       if (!found.has(current.pid)) break;
       await new Promise(resolve => setTimeout(resolve, 200));
     }
-    if (await same()) await tmux(this.config, ['kill-session', '-t', card.sessionId]);
+    if (await same()) {
+      if (keepPane) {
+        const current = (await same())!;
+        const found = await detectAgents(this.config, [{ pid: current.pid, command: current.command, session: current.session, id: current.id }], await processes([current.pid]));
+        if (found.has(current.pid)) throw new Error('agent did not stop');
+        return;
+      }
+      await tmux(this.config, ['kill-session', '-t', card.sessionId]);
+    }
+  }
+  /** One native segment closes and the next CLI starts in the same tmux pane. */
+  async switchHarness(id: string, requestedAgent: unknown, requestedModel?: unknown) {
+    if (this.switching.has(id)) throw new Error('switch in progress');
+    const targetKind = typeof requestedAgent === 'string' ? requestedAgent : '';
+    const target = this.config.agents[targetKind];
+    if (!target) throw new Error('invalid agent');
+    if (requestedModel !== undefined && typeof requestedModel !== 'string') throw new Error('invalid model');
+    const model = requestedModel || target.models[0];
+    if (!target.models.includes(model)) throw new Error('invalid model');
+    this.switching.add(id);
+    try {
+      await this.refresh();
+      const card = this.card(id), pane = this.pane(id);
+      if (!card) throw new Error('card not found');
+      if (card.agent === targetKind) throw new Error('same agent');
+      if ((card.kind !== 'session' && card.kind !== 'routine') || !pane || !card.session) throw new Error('no pane');
+      const facts = await this.harnessFacts(card, true);
+      if (!facts.harness.canSwitch) throw new Error(facts.harness.reason || 'screen blocked');
+      const oldKind = card.agent;
+      const oldAgent = oldKind ? this.config.agents[oldKind] : undefined;
+      if (!oldKind || !oldAgent?.resume) throw new Error('cannot resume previous agent');
+      const source = this.conversationSource(id);
+      const oldId = source?.id || this.resume.get(id)?.id || (source?.pid && source.home ? (oldKind === 'codex' ? (await codexRollout(source.home, source.pid))?.id : (await transcriptFacts(this.config, source.home, source.pid)).id) : undefined);
+      if (!source?.home || !oldId || !/^[\w-]+$/.test(oldId)) throw new Error('conversation unavailable');
+      const home = await pickHome(this.config, targetKind);
+      if (!home) throw new Error('no account home');
+      const handoffs = join(dirname(this.store.path), 'handoffs');
+      const prefix = `${id.replace(/[^A-Za-z0-9_-]/g, '_')}-`;
+      const original = { ...(this.store.cards[id] || card) } as StoredCard;
+      const cwd = pane.path || original.resumeCwd || expand(this.config.sessionCwd || '~');
+      const launch = target.launch.replaceAll('{model}', quote(model));
+      const command = `exec env ${target.homeEnv}=${quote(home)} ${launch}`;
+      // Reuse the sleeper's bounded /exit path, then the wake path's respawn in this pane.
+      let stopped = card.agentState === 'gone' || !!pane.dead;
+      try {
+        if (!stopped) {
+          const lastCheck = await this.harnessFacts(card, true);
+          if (!lastCheck.harness.canSwitch) throw new Error(lastCheck.harness.reason || 'screen blocked');
+          await this.stopSession(card, true); stopped = true;
+        }
+        const { conversationText } = await import('./conversation.js');
+        const text = await conversationText(this, id, this.config.harness?.handoffBytes ?? 204800);
+        await mkdir(handoffs, { recursive: true, mode: 0o700 });
+        const existing = (await readdir(handoffs)).flatMap(name => { const match = name.startsWith(prefix) ? /-(\d+)\.md$/.exec(name) : null; return match ? [Number(match[1])] : []; }).sort((a, b) => a - b);
+        const handoff = join(handoffs, `${prefix}${(existing.at(-1) || 0) + 1}.md`);
+        await writeFile(handoff, text, { flag: 'wx', mode: 0o600 });
+        for (const number of existing.slice(0, Math.max(0, existing.length - 4))) await unlink(join(handoffs, `${prefix}${number}.md`));
+        const endedAt = this.clock().toISOString();
+        const segment: HarnessSegment = { agent: oldKind, home: source.home, id: oldId, startedAt: original.segments?.at(-1)?.endedAt || original.createdAt || new Date(Number(card.sessionCreated || 0) * 1000).toISOString(), endedAt, ...(card.model ? { model: card.model } : {}) };
+        this.resume.delete(id);
+        this.screenSeen.delete(id); this.paneHints.delete(id); this.screens.delete(id); this.linkAt.delete(id);
+        await this.store.set({ ...original, agent: targetKind, model, account: null, resumeId: undefined, resumeHome: home, resumeCwd: cwd, segments: [...(original.segments || []), segment] });
+        await tmux(this.config, ['respawn-pane', '-k', '-t', pane.id, '-c', cwd, command]);
+        await waitForSessionReady(this, id, targetKind, card.session);
+        const current = this.pane(id);
+        if (!current) throw new Error('agent did not start');
+        const ready = await this.harnessFacts(this.card(id)!, true);
+        if (!ready.harness.canSwitch) throw new Error(ready.harness.reason || 'screen blocked');
+        const prompt = `[FORJA_HARNESS_HANDOFF] The previous agent was ${oldKind}. Read ${handoff} fully as the conversation so far, then continue this same thread. Reply to this message with one line only when ready.`;
+        await this.sendMessageToPane(id, prompt, 0);
+        await this.refresh();
+        const live = this.conversationSource(id);
+        const newId = live?.id || (live?.pid && live.home ? (targetKind === 'codex' ? (await codexRollout(live.home, live.pid))?.id : (await transcriptFacts(this.config, live.home, live.pid)).id) : undefined);
+        if (newId) await this.store.set({ ...this.store.cards[id], resumeId: newId, resumeHome: home, resumeCwd: cwd });
+        await this.refresh();
+        return this.card(id)!;
+      } catch (error) {
+        if (!stopped) throw error;
+        try {
+          await this.store.set(original);
+          this.resume.set(id, { id: oldId, home: source.home, cwd });
+          this.screenSeen.delete(id); this.paneHints.delete(id); this.screens.delete(id); this.linkAt.delete(id);
+          const resume = oldAgent.resume.replaceAll('{id}', quote(oldId)).replaceAll('{model}', quote(card.model || oldAgent.models[0]));
+          await tmux(this.config, ['respawn-pane', '-k', '-t', pane.id, '-c', cwd, `exec env ${oldAgent.homeEnv}=${quote(source.home)} ${resume}`]);
+          await waitForSessionReady(this, id, oldKind, card.session);
+        } catch { throw new Error('agent did not start; previous agent could not resume'); }
+        throw error;
+      }
+    } finally { this.switching.delete(id); }
   }
   private async closeCardQuestions(id: string, reason: string) {
     for (const q of this.questionsFor(id)) {

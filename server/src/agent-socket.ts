@@ -81,7 +81,7 @@ async function startNote(board: BoardService, request: { session?: string; pane?
 }
 export async function handleAgentRequest(board: BoardService, request: { cmd?: string; args?: Record<string, unknown>; session?: string; pane?: string }): Promise<{ ok: boolean; card?: import('./types.js').Card; state?: import('./types.js').State | 'open' | 'answered' | 'closed'; cardId?: string; deletedId?: string; questionId?: string; questions?: unknown[]; action?: string; hint?: string; url?: string; updated?: boolean; answer?: string | null; saved?: unknown; answeredAt?: string | null; }> {
   const args = request.args || {};
-  const threadCommands = new Set(['card-pin', 'card-rename', 'card-archive', 'card-reopen', 'card-delete']);
+  const threadCommands = new Set(['card-pin', 'card-rename', 'card-archive', 'card-reopen', 'card-delete', 'card-harness']);
   if (request.session && (args.card !== undefined || args.session !== undefined) && !threadCommands.has(request.cmd || '') && !(request.cmd === 'done' && typeof args.card === 'string' && board.card(args.card)?.kind === 'note')) throw new Error('explicit card or session only outside tmux');
   if (threadCommands.has(request.cmd || '')) {
     const target = args.card === undefined ? board.cardForSession(await sessionName(board, args.session || request.session, request.pane)) : args.card;
@@ -94,6 +94,7 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
     if (request.cmd === 'card-rename') return { ok: true, card: await board.patch(card.id, { name: args.name }) };
     if (request.cmd === 'card-archive') return { ok: true, card: await board.move(card.id, 'archived', null, expected) };
     if (request.cmd === 'card-reopen') return { ok: true, card: await board.reopenCard(card.id) };
+    if (request.cmd === 'card-harness') return { ok: true, card: await board.switchHarness(card.id, args.agent, args.model) };
     if (request.cmd === 'card-delete') {
       if (args.yes !== true) throw new Error('card delete needs --yes');
       await board.deleteCard(card.id, false, expected);

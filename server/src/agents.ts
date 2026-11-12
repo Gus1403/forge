@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { expand, type Config } from './config.js';
+import { expand, homes, type Config } from './config.js';
 import type { AgentState } from './types.js';
 const execFileAsync = promisify(execFile);
 
@@ -119,4 +119,16 @@ export async function detectAgents(config: Config, paneRoots: { pid: number; com
     found.set(root.pid, { kind, pid: proc.pid, args: proc.args, home, model: modelFromArgs(proc.args), account: accountLabel(home), state });
   }
   return found;
+}
+
+/** The account home a new native session of this kind starts in: the configured chooser's pick, else the first home. */
+export async function pickHome(config: Config, kind: string): Promise<string | undefined> {
+  const available = await homes(config.agents[kind].homesGlob);
+  if (config.hooks?.pickAccount) {
+    try {
+      const { stdout } = await execFileAsync('/bin/sh', ['-c', 'exec ' + config.hooks.pickAccount + ' "$1"', 'forja-pick', kind], { timeout: 10000 });
+      if (available.includes(stdout.trim())) return stdout.trim();
+    } catch { /* A missing or unavailable chooser uses the first configured home. */ }
+  }
+  return available[0];
 }
