@@ -1,0 +1,216 @@
+import { appendFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import type { BoardService } from './cards.js';
+import { expand, normalizeSessionName } from './config.js';
+import { automationPresets, nextRunAt, validateSchedule, type Schedule } from './automation-schedule.js';
+import { runRoutine } from './agent-socket.js';
+import { exactSessionTarget, tmux } from './tmux.js';
+import { paneText } from './tmux.js';
+import { parseClaudeScreen } from './conversation-parity.js';
+
+export interface AutomationRun { n: number; trigger: 'schedule' | 'manual' | 'agent'; scheduledAt: string | null; startedAt: string; finishedAt: string | null; status: 'running' | 'ok' | 'needs' | 'failed' | 'timeout' | 'skipped'; summary: string; result: string; threadId: string | null }
+export interface Automation { id: string; name: string; enabled: boolean; schedule: Schedule; agent: string; model: string; threadMode: 'same' | 'new'; session: string; dir: string; createdBy: string; createdAt: string; nextRunAt: string | null; lastRun: AutomationRun | null; consecutiveFailures: number; pausedReason?: string; maxRunMinutes: number }
+
+const editable = new Set(['name', 'enabled', 'schedule', 'agent', 'model', 'threadMode', 'session', 'instructions', 'maxRunMinutes']);
+const cleanText = (value: unknown, label: string, max: number) => {
+  if (typeof value !== 'string' || !value.trim() || value.length > max || /[\u0000-\u001f\u007f]/.test(value)) throw new Error(`invalid ${label}`);
+  return value.trim();
+};
+const cadence = (schedule: Schedule) => {
+  if (schedule.kind === 'manual') return 'Manual';
+  if (schedule.kind === 'once') return `Una vez · ${schedule.at}`;
+  const [minute, hour, , , day] = schedule.cron.split(' ');
+  const time = /^\d+$/.test(minute) && /^\d+$/.test(hour) ? `${hour.padStart(2, '0')}:${minute.padStart(2, '0')}` : schedule.cron;
+  const days = day === '*' ? 'Todos los días' : day === '1-5' ? 'Lunes a viernes' : `Días ${day}`;
+  return `${days} · ${time} · ${schedule.timezone}`;
+};
+const dueAt = (item: Automation) => item.nextRunAt ? item.nextRunAt.slice(11, 16) : undefined;
+
+export class Automations {
+  private legacy: NonNullable<BoardService['config']['routines']>;
+  private legacyBoardName: string | undefined;
+  private passing = false;
+  constructor(private board: BoardService) { this.legacy = [...(board.config.routines || [])]; this.legacyBoardName = board.config.boards.find(item => item.routines)?.name; for (const item of Object.values(this.store.automations)) item.lastRun = this.store.automationRuns[item.id]?.at(-1) || null; this.sync(); }
+  get store() { return this.board.store; }
+  get(id: string) { const item = this.store.automations[id]; if (!item) throw new Error('automation not found'); return item; }
+  has(id: string) { return !!this.store.automations[id]; }
+  directory(id: string) { return this.get(id).dir; }
+  private root() { return join(resolve(expand(this.board.config.automations?.dataDir || dirname(this.store.path))), 'automations'); }
+  sync() {
+    const migrated = new Set(Object.keys(this.store.automations));
+    this.board.config.routines = [...this.legacy.filter(r => !migrated.has(r.id) && !this.store.deletedAutomations.includes(r.id)), ...Object.values(this.store.automations).map(a => ({ id: a.id, name: a.name, cadence: cadence(a.schedule), dueAt: dueAt(a), session: a.session, agent: a.agent, model: a.model, maxMinutes: a.maxRunMinutes, prompt: '' }))];
+    const title = migrated.size || this.store.deletedAutomations.length ? 'Automatizaciones' : this.legacyBoardName;
+    for (const item of this.board.config.boards) if (item.routines && title) item.name = title;
+    for (const item of this.board.state.boards) if (item.routines && title) item.name = title;
+  }
+  private validate(input: Record<string, unknown>, existing?: Automation) {
+    if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !editable.has(key))) throw new Error('invalid automation field');
+    const name = input.name === undefined ? existing?.name : cleanText(input.name, 'name', 120);
+    if (!name) throw new Error('name required');
+    const schedule = input.schedule === undefined ? existing?.schedule : validateSchedule(input.schedule);
+    if (!schedule) throw new Error('schedule required');
+    const agent = input.agent === undefined ? existing?.agent || Object.keys(this.board.config.agents)[0] : cleanText(input.agent, 'agent', 80);
+    const model = input.model === undefined ? existing?.model && existing.agent === agent ? existing.model : this.board.config.agents[agent]?.models[0] : cleanText(input.model, 'model', 120);
+    if (!agent || !model || !this.board.config.agents[agent]?.models.includes(model)) throw new Error('invalid agent or model');
+    const threadMode = input.threadMode === undefined ? existing?.threadMode || 'same' : input.threadMode;
+    if (threadMode !== 'same' && threadMode !== 'new') throw new Error('invalid threadMode');
+    const enabled = input.enabled === undefined ? existing?.enabled ?? true : input.enabled;
+    if (typeof enabled !== 'boolean') throw new Error('invalid enabled');
+    const maxRunMinutes = input.maxRunMinutes === undefined ? existing?.maxRunMinutes ?? 180 : input.maxRunMinutes;
+    if (!Number.isSafeInteger(maxRunMinutes) || Number(maxRunMinutes) < 1 || Number(maxRunMinutes) > 10080) throw new Error('invalid maxRunMinutes');
+    const session = input.session === undefined ? existing?.session : normalizeSessionName(cleanText(input.session, 'session', 80));
+    if (input.session !== undefined && (!session || session !== input.session)) throw new Error('invalid session');
+    if (session && Object.values(this.store.automations).some(a => a.id !== existing?.id && a.session === session) || session && this.legacy.some(r => r.id !== existing?.id && r.session === session)) throw new Error('session exists');
+    if (input.instructions !== undefined && (typeof input.instructions !== 'string' || input.instructions.length > 60000)) throw new Error('invalid instructions');
+    return { name, schedule, agent, model, threadMode: threadMode as 'same' | 'new', enabled, maxRunMinutes: Number(maxRunMinutes), session };
+  }
+  async create(input: Record<string, unknown>, createdBy = 'owner') {
+    const values = this.validate(input);
+    const base = normalizeSessionName(values.name).slice(0, 36) || 'automation';
+    let id = base;
+    for (let n = 2; this.store.automations[id] || this.legacy.some(r => r.id === id); n++) id = `${base}-${n}`;
+    const dir = join(this.root(), id);
+    const session = values.session || normalizeSessionName(`automation-${id}`);
+    if (this.board.config.routines?.some(r => r.session === session) || this.board.state.cards.some(c => c.session === session || c.id === session)) throw new Error('session exists');
+    const now = this.board.now().toISOString();
+    const item: Automation = { id, ...values, session, dir, createdBy, createdAt: now, nextRunAt: values.enabled ? nextRunAt(values.schedule, new Date(now)) : null, lastRun: null, consecutiveFailures: 0 };
+    await mkdir(join(dir, 'runs'), { recursive: true });
+    await writeFile(join(dir, 'instructions.md'), String(input.instructions || ''), { flag: 'wx', mode: 0o600 });
+    await writeFile(join(dir, 'notes.md'), '', { flag: 'wx', mode: 0o600 });
+    this.store.automations[id] = item; this.store.automationRuns[id] = [];
+    await this.store.save(); this.sync(); await this.board.refresh();
+    return this.detail(id);
+  }
+  async edit(id: string, input: Record<string, unknown>) {
+    const old = this.get(id), values = this.validate(input, old);
+    if (old.lastRun?.status === 'running' && (values.session !== old.session || values.threadMode !== old.threadMode)) throw new Error('automation running');
+    if (input.instructions !== undefined) await writeFile(join(old.dir, 'instructions.md'), input.instructions as string, { mode: 0o600 });
+    const changedSchedule = input.schedule !== undefined || input.enabled !== undefined;
+    this.store.automations[id] = { ...old, ...values, session: values.session || old.session, nextRunAt: changedSchedule ? values.enabled ? nextRunAt(values.schedule, this.board.now()) : null : old.nextRunAt, consecutiveFailures: !old.enabled && values.enabled ? 0 : old.consecutiveFailures, ...(values.enabled ? { pausedReason: undefined } : {}) };
+    await this.store.save(); this.sync(); await this.board.refresh();
+    return this.detail(id);
+  }
+  async pause(id: string, reason = 'Pausada por el usuario') { const item = this.get(id); item.enabled = false; item.pausedReason = reason; item.nextRunAt = null; await this.store.save(); this.sync(); return this.detail(id); }
+  async resume(id: string) { const item = this.get(id); item.enabled = true; item.pausedReason = undefined; item.consecutiveFailures = 0; item.nextRunAt = nextRunAt(item.schedule, this.board.now()); await this.store.save(); this.sync(); return this.detail(id); }
+  async remove(id: string) {
+    const item = this.get(id);
+    if (this.running(item)) throw new Error('automation running');
+    await mkdir(join(this.root(), '.deleted'), { recursive: true });
+    await rename(item.dir, join(this.root(), '.deleted', `${id}-${this.board.now().toISOString().replace(/[:.]/g, '-')}`));
+    delete this.store.automations[id]; delete this.store.automationRuns[id];
+    if (!this.store.deletedAutomations.includes(id)) this.store.deletedAutomations.push(id);
+    await this.store.save(); this.sync(); await this.board.refresh();
+  }
+  async list() { return { automations: await Promise.all(Object.values(this.store.automations).map(async a => ({ ...a, instructionsLength: (await readFile(join(a.dir, 'instructions.md'), 'utf8')).length }))), presets: automationPresets }; }
+  async detail(id: string) { const item = this.get(id); return { ...item, instructions: await readFile(join(item.dir, 'instructions.md'), 'utf8'), runs: this.runs(id) }; }
+  runs(id: string, before?: number) { this.get(id); return (this.store.automationRuns[id] || []).filter(run => before === undefined || run.n < before).slice(-20).reverse(); }
+  private append(item: Automation, run: AutomationRun) { const list = this.store.automationRuns[item.id] ||= []; list.push(run); while (list.length > 100) { const at = list.findIndex(row => row.status !== 'running'); if (at < 0) break; list.splice(at, 1); } item.lastRun = run; }
+  private running(item: Automation) { return [...(this.store.automationRuns[item.id] || [])].reverse().find(run => run.status === 'running') || null; }
+  private finished(item: Automation, run: AutomationRun, status: AutomationRun['status'], summary: string, result: string) {
+    run.status = status; run.finishedAt = this.board.now().toISOString(); run.summary = summary; run.result = result; item.lastRun = run;
+    if (status === 'ok' || status === 'needs') item.consecutiveFailures = 0;
+    if (status === 'failed' || status === 'timeout') {
+      item.consecutiveFailures++;
+      if (item.consecutiveFailures >= 3) { item.enabled = false; item.pausedReason = 'Tres ejecuciones fallidas seguidas'; item.nextRunAt = null; }
+    }
+  }
+  private prompt(item: Automation, n: number) { return `Automatización: ${item.name}\nEjecución ${n} · ${this.board.now().toISOString()}\nLee ${join(item.dir, 'instructions.md')} y ${join(item.dir, 'notes.md')}. Haz esta ejecución. Al terminar, usa forja automation done ${item.id} --status ok|needs|failed --summary "<una frase>" [--result <ruta o URL>].`; }
+  private async rotate(item: Automation, n: number) {
+    if (item.threadMode !== 'new') return;
+    const previous = item.session;
+    const card = this.board.card(`routine-${item.id}`);
+    if (card?.turn === 'working' && !card.runningSince) throw new Error('agent working');
+    const pane = this.board.pane(`routine-${item.id}`);
+    if (pane && card?.agent === 'claude') {
+      const parsed = parseClaudeScreen(await paneText(this.board.config, pane.id));
+      if (parsed.screen.kind !== 'composer' || parsed.draft) throw new Error(parsed.draft ? 'draft in composer' : 'screen blocked');
+    }
+    if (pane && card?.agent === 'codex') {
+      const screen = await paneText(this.board.config, pane.id);
+      const prompt = [...screen.replace(/\x1b\[2m[^\x1b]*\x1b\[(?:0|22)?m/g, '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').split('\n')].reverse().find(line => /^\s*›(?: |$)/.test(line));
+      if (!prompt || prompt.replace(/^\s*› ?/, '').trim()) throw new Error(prompt ? 'draft in composer' : 'screen blocked');
+    }
+    const target = exactSessionTarget(previous);
+    const marker = await tmux(this.board.config, ['show-options', '-v', '-t', target, '@forja_created']).catch(() => '');
+    if (marker.trim() === '1') await tmux(this.board.config, ['kill-session', '-t', target]);
+    else if (await tmux(this.board.config, ['has-session', '-t', target]).then(() => true, () => false)) throw new Error('session not created by Forge');
+    const cardId = `routine-${item.id}`;
+    const saved = this.store.cards[cardId];
+    if (saved) this.store.cards[cardId] = { ...saved, resumeId: undefined, resumeHome: undefined, resumeCwd: undefined, segments: [], sessionId: undefined, sessionCreated: undefined, sleptAt: undefined };
+    item.session = normalizeSessionName(`automation-${item.id}-${n}`);
+    this.sync(); await this.store.save(); await this.board.refresh();
+  }
+  async run(id: string, trigger: AutomationRun['trigger'] = 'manual', scheduledAt: string | null = null, context?: string) {
+    const item = this.get(id);
+    if (this.running(item)) throw new Error('automation already running');
+    const n = (this.store.automationRuns[id]?.at(-1)?.n || 0) + 1;
+    const run: AutomationRun = { n, trigger, scheduledAt, startedAt: this.board.now().toISOString(), finishedAt: null, status: 'running', summary: '', result: '', threadId: null };
+    this.append(item, run); await this.store.save();
+    try {
+      await this.rotate(item, n);
+      const routine = this.board.config.routines!.find(r => r.id === id)!;
+      routine.prompt = this.prompt(item, n);
+      const card = await runRoutine(this.board, id, context);
+      run.threadId = this.store.cards[card.id]?.resumeId || card.sessionId || null;
+      await this.store.save();
+      return this.detail(id);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.finished(item, run, 'failed', `No inició: ${message}`.slice(0, 240), '');
+      await this.store.save();
+      await this.board.routine('done', id, 'failed', run.summary, '').catch(() => {});
+      throw error;
+    }
+  }
+  async start(id: string, trigger: AutomationRun['trigger'] = 'agent') {
+    const item = this.get(id);
+    if (this.running(item)) throw new Error('automation already running');
+    const n = (this.store.automationRuns[id]?.at(-1)?.n || 0) + 1;
+    const run: AutomationRun = { n, trigger, scheduledAt: null, startedAt: this.board.now().toISOString(), finishedAt: null, status: 'running', summary: '', result: '', threadId: this.board.card(`routine-${id}`)?.sessionId || null };
+    this.append(item, run); await this.store.save();
+    await this.board.routine('start', id, undefined, undefined, undefined);
+    return this.detail(id);
+  }
+  async done(id: string, status: 'ok' | 'needs' | 'failed' = 'ok', summary = '', result = '') {
+    const item = this.get(id);
+    const run = this.running(item);
+    if (!run) throw new Error('automation not running');
+    if (!['ok', 'needs', 'failed'].includes(status) || typeof summary !== 'string' || summary.length > 240 || /[\r\n]/.test(summary)) throw new Error('invalid run result');
+    await this.board.routine('done', id, status, summary, result);
+    this.finished(item, run, status, summary, result);
+    await this.store.save();
+    return this.detail(id);
+  }
+  async tick() {
+    if (this.passing || this.board.config.automations?.scheduler === 'off') return;
+    this.passing = true;
+    try {
+      const now = this.board.now();
+      for (const item of Object.values(this.store.automations)) {
+        const current = this.running(item);
+        if (current?.status === 'running' && now.getTime() > Date.parse(current.startedAt) + item.maxRunMinutes * 60000) {
+          this.finished(item, current, 'timeout', 'Empezó y no terminó', '');
+          await this.store.save();
+          await this.board.routine('done', item.id, 'failed', 'Empezó y no terminó', '');
+        }
+        if (!item.enabled || !item.nextRunAt || Date.parse(item.nextRunAt) > now.getTime()) continue;
+        const scheduledAt = item.nextRunAt;
+        item.nextRunAt = nextRunAt(item.schedule, now);
+        await this.store.save(); this.sync();
+        const mode = this.board.config.automations?.scheduler || 'log';
+        if (mode === 'log') {
+          await appendFile(join(dirname(this.store.path), 'automations.jsonl'), JSON.stringify({ at: now.toISOString(), id: item.id, scheduledAt, action: 'would-start' }) + '\n', { mode: 0o600 });
+          continue;
+        }
+        const overlap = this.running(item);
+        if (overlap) {
+          const n = (this.store.automationRuns[item.id]?.at(-1)?.n || 0) + 1;
+          const row: AutomationRun = { n, trigger: 'schedule', scheduledAt, startedAt: now.toISOString(), finishedAt: now.toISOString(), status: 'skipped', summary: 'La ejecución anterior sigue activa', result: '', threadId: overlap.threadId };
+          this.append(item, row); await this.store.save();
+          continue;
+        }
+        await this.run(item.id, 'schedule', scheduledAt).catch(() => {});
+      }
+    } finally { this.passing = false; }
+  }
+}

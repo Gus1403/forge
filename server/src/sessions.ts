@@ -52,7 +52,7 @@ export async function createSession(board: BoardService, input: Record<string, u
     home = await pickHome(board.config, kind);
   } else { const available = await homes(agent.homesGlob); home = available.find(path => basename(path) === account); if (!home) throw new Error('invalid account'); }
   if (!home) throw new Error('no account home');
-  const cwd = expand(board.config.sessionCwd || homedir());
+  const cwd = expand(typeof input.dir === 'string' ? input.dir : board.config.sessionCwd || homedir());
   const launch = agent.launch.replaceAll('{model}', quote(model));
   const shell = `exec env ${agent.homeEnv}=${quote(home)} ${launch}`;
   try { await tmux(board.config, ['new-session', '-d', '-s', name, '-c', cwd, shell]); }
