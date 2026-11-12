@@ -219,9 +219,12 @@ export class BoardService {
       if (parsed.draft) return deny('draft in composer', limit);
     } else if (card.agent === 'codex') {
       if (/\besc to interrupt\b/i.test(tail)) return deny('agent working', limit);
-      const prompt = [...tail.split('\n')].reverse().find(line => /^\s*›(?: |$)/.test(line));
-      if (!prompt) return deny('screen blocked', limit);
-      if (prompt.replace(/^\s*› ?/, '').trim()) return deny('draft in composer', limit);
+      // The empty box shows a dim placeholder ("Ask Codex to do anything"): dim text is not a draft.
+      const typed = screen.replace(/\x1b\[2m[^\x1b]*\x1b\[(?:0|22)?m/g, '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').split('\n').filter(line => line.trim()).slice(-16);
+      const prompt = [...typed].reverse().find(line => /^\s*›(?: |$)/.test(line));
+      // The screen the pass keeps has no colours, so only the live look can tell a draft from the placeholder.
+      if (live && !prompt) return deny('screen blocked', limit);
+      if (live && prompt!.replace(/^\s*› ?/, '').trim()) return deny('draft in composer', limit);
     } else return deny('screen blocked', limit);
     return { harness: { canSwitch: true, targets }, limit };
   }
