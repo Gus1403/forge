@@ -270,6 +270,22 @@ export interface State {
   stuck?: number;
   /** Iteration 12: the sessions the last sleeper pass would put to sleep (a counter). */
   sleepy?: number;
+  /** Iteración 16: the owner's order of the list: Fijados top to bottom, and each folder's sort mode (Manual lists its rows). */
+  lists?: Lists;
+}
+
+export type ListMode = 'priority' | 'manual';
+export interface Lists {
+  pinned: string[];
+  folders: Record<string, { mode: ListMode; ids: string[] }>;
+}
+/** Where a thread goes in the list (POST /api/cards/:id/place). */
+export interface Place {
+  list?: string;
+  before?: string;
+  after?: string;
+  position?: 'top' | 'bottom';
+  shown?: string[];
 }
 
 export interface AgentOption {

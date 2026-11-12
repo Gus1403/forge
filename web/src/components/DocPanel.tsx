@@ -1,5 +1,5 @@
 // Forge: the right panel. Closed by default, it opens only for a document: a question's stored page, the card's files
-// and links, the approved work it still owes, the notes other sessions left, a routine's history, or one background
+// and links, the approved work it still owes, a routine's history, or one background
 // task's steps (drawn by the thread's own conversation into this panel's body). Esc or its close button closes it; on
 // the phone it takes the whole screen with a back arrow, and the focus returns to what opened it.
 import { useEffect, useRef } from 'react';
@@ -51,7 +51,6 @@ export function DocPanel({ cards, inbox, acts, phone }: Props) {
   else if (!card) body = <p className="muted small">{m.cardMissing}</p>;
   else if (doc.kind === 'links') body = <LinksBox card={card} />;
   else if (doc.kind === 'pending') body = <PendingBox card={card} />;
-  else if (doc.kind === 'notes') body = <LinesBox card={card} />;
   else body = <HistoryBox card={card} />;
   // on the phone the panel is the whole screen: Tab and Shift+Tab stay inside it (leaving either end lands on the other)
   const inside = (el: HTMLElement | null) => [...(el?.closest('.dp')?.querySelectorAll<HTMLElement>('button, a[href], iframe, textarea, input') ?? [])];
@@ -180,25 +179,6 @@ function PendingBox({ card: c }: { card: Card }) {
         ))}
       </ul>
       <p className="hint">{m.forge.pendingHint}</p>
-    </div>
-  );
-}
-
-/** Iteration 13: the lines other sessions left on this card (`forja card line --to`), newest first: who, when, what. */
-function LinesBox({ card: c }: { card: Card }) {
-  const lines = c.lines ?? [];
-  return (
-    <div className="sec lines">
-      <ul>
-        {[...lines].reverse().map((l, i) => (
-          <li key={`${l.at}-${i}`}>
-            <span className="t">{l.text}</span>
-            <span className="s">
-              {l.by} · <Ago at={l.at} />
-            </span>
-          </li>
-        ))}
-      </ul>
     </div>
   );
 }

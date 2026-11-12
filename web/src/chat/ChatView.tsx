@@ -3,12 +3,13 @@
 // ./feed.ts; what the owner writes is typed into the session's pane exactly like the terminal does.
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Activity as ActivityIcon, ArrowDown, ArrowUp, Bell, Bot, Brain, Check, ChevronDown, ChevronRight, CircleAlert, Clock, Copy, FileText, Globe, LoaderCircle, Moon, Paperclip, Pencil, Search, SquareTerminal, Upload, Wrench, X } from 'lucide-react';
+import { Activity as ActivityIcon, ArrowDown, ArrowUp, Plus, Bell, Bot, Brain, Check, ChevronDown, ChevronRight, CircleAlert, Clock, Copy, FileText, Globe, LoaderCircle, Moon, Paperclip, Pencil, Search, SquareTerminal, Upload, Wrench, X } from 'lucide-react';
 import { api, ApiError } from '../api';
 import { agentLabel, chatTime, cx, modelName } from '../format';
 import { m } from '../messages';
 import type { AgentOption, Card } from '../types';
-import { askSwitch, useModelMenuAsks, useSwitching } from '../components/harness';
+import { askSwitch, modelMenuAsked, useModelMenuAsk, useSwitching } from '../components/harness';
+import { takeFirstBubble } from '../components/newSession';
 import { pastedName } from '../paste';
 import { UploadBar, type UploadProgress } from '../components/UploadBar';
 import { supported, unsupported, type Feed } from './feed';
@@ -23,7 +24,14 @@ import { highlight, langOfFile, Markdown } from './Markdown';
 const t = m.chat;
 const WINDOW = 70;
 /** What "Siguiente sin leer" stops at: what the session said or asked, not its tool rows. */
+/** Round 4: `replaceDraft` empties the terminal's box first, only on the owner's own click. */
+interface SendOpts {
+  replaceDraft?: boolean;
+}
 const UNREAD_STOPS = new Set<ChatEvent['k']>(['text', 'question', 'agent', 'error']);
+/** Round 4: where the owner left each thread he scrolled up in, in this browser session (the first block he saw and its
+ * height). Opening it again puts him there; at the end, or after a reload, it opens at the end. */
+const readPlaces = new Map<string, { id: string; offset: number }>();
 
 // ---------- blocks ----------
 
@@ -242,8 +250,24 @@ function UserBubble({ ev }: { ev: Ev<'user'> }) {
       {ev.from && <div className="cuf">{t.fromSession(ev.from)}</div>}
       <div className="cub">
         {ev.text && <div className="cut">{ev.text}</div>}
+        {ev.pasted?.map((p, i) => <Pasted key={i} text={p.text} lines={p.lines} />)}
         {!!ev.images && <div className="cuimg">{t.images(ev.images)}</div>}
       </div>
+    </div>
+  );
+}
+
+/** Text the owner pasted into his message: a quiet line "Texto pegado · N líneas" that opens to the text itself. */
+function Pasted({ text, lines }: { text: string; lines: number }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className={cx('cpaste', open && 'open')}>
+      <button className="cph" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        <FileText size={13} aria-hidden="true" />
+        <span>{t.pasted(lines)}</span>
+        {open ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
+      </button>
+      {open && <pre className="cpt">{text}</pre>}
     </div>
   );
 }
@@ -616,7 +640,7 @@ function Meta({ ms, copy, bare }: { ms: number; copy: string; bare?: boolean }) 
 
 // ---------- composer ----------
 
-interface Attachment {
+export interface Attachment {
   key: string;
   file: File;
   /** An image's thumbnail (object URL). */
@@ -633,7 +657,7 @@ const named = (list: File[]) => {
  * it too (a private window or blocked site data keeps it in memory only). A send clears it. */
 const drafts = new Map<string, string>();
 const draftKey = (cardId: string) => `forja.draft.${cardId}`;
-const draft = {
+export const draft = {
   get: (cardId: string): string => {
     const now = drafts.get(cardId);
     if (now !== undefined) return now;
@@ -666,7 +690,7 @@ function typesText(e: KeyboardEvent): boolean {
   return [...e.key].length === 1 || e.key === 'Dead';
 }
 
-function Composer({ cardId, name, files, setFiles, disabled, blocked, onTerminal, queue, working, controls, above, placeholder, slashes, onSend, onPicker, restore, active, touch, uploading, onCancelUpload }: { cardId: string; active: boolean; touch: boolean; uploading: UploadProgress | null; onCancelUpload: () => void; name: string; files: Attachment[]; setFiles: (fn: (f: Attachment[]) => Attachment[]) => void; disabled: boolean; blocked: string | null; onTerminal: () => void; queue: boolean; working?: React.ReactNode; controls?: React.ReactNode; above?: React.ReactNode; placeholder?: string; slashes: boolean; onSend: (text: string) => boolean; onPicker: () => void; restore: { text: string; seq: number } | null }) {
+export function Composer({ cardId, name, files, setFiles, disabled, blocked, onTerminal, queue, working, controls, above, placeholder, slashes, onSend, onPicker, restore, active, touch, uploading, onCancelUpload, sendRef, plus }: { cardId: string; active: boolean; touch: boolean; uploading: UploadProgress | null; onCancelUpload: () => void; name: string; files: Attachment[]; setFiles: (fn: (f: Attachment[]) => Attachment[]) => void; disabled: boolean; blocked: string | null; onTerminal: () => void; queue: boolean; working?: React.ReactNode; controls?: React.ReactNode; above?: React.ReactNode; placeholder?: string; slashes: boolean; onSend: (text: string, opts?: SendOpts) => boolean; onPicker: () => void; restore: { text: string; seq: number } | null; sendRef?: React.MutableRefObject<((opts: SendOpts) => void) | null>; /** Round 4 (a new session): a "+" menu with Adjuntar and these items, in place of the paperclip. */ plus?: { label: string; act: string; run: (text: string) => void }[] }) {
   const [text, setText] = useState(() => draft.get(cardId));
   useEffect(() => draft.set(cardId, text), [cardId, text]);
   // a send that failed gives its text back (ahead of anything typed since)
@@ -730,13 +754,14 @@ function Composer({ cardId, name, files, setFiles, disabled, blocked, onTerminal
     if (a.url) URL.revokeObjectURL(a.url);
     setFiles((f) => f.filter((x) => x !== a));
   };
-  const send = () => {
+  const send = (opts?: SendOpts) => {
     if (disabled || blocked || (!text.trim() && !files.length)) return;
-    if (!onSend(text.trim())) return;
+    if (!onSend(text.trim(), opts)) return;
     setText('');
     // sent with the button: the focus comes back to the box (Enter never left it)
     if (!touch) box.current?.focus();
   };
+  if (sendRef) sendRef.current = send;
   const choose = (s: Slash) => {
     if (s.picker) {
       setText('');
@@ -831,6 +856,7 @@ function Composer({ cardId, name, files, setFiles, disabled, blocked, onTerminal
           }}
         />
         <div className={cx('ccf', !!working && 'busy')}>
+          {plus && <PlusMenu items={plus} text={text} onAttach={() => picker.current?.click()} disabled={!!blocked} />}
           {controls ?? <span className="cch">{t.composerHint}</span>}
           {working}
           <span className="sp" />
@@ -847,14 +873,60 @@ function Composer({ cardId, name, files, setFiles, disabled, blocked, onTerminal
               add(list);
             }}
           />
-          <button className="cci" aria-label={t.attach} title={t.attach} disabled={!!blocked} onClick={() => picker.current?.click()}>
-            <Paperclip size={18} />
-          </button>
-          <button className="ccs" aria-label={queue ? t.sendQueue : m.send} title={queue ? t.sendQueue : m.send} disabled={disabled || !!blocked || (!text.trim() && !files.length)} onClick={send}>
+          {!plus && (
+            <button className="cci" aria-label={t.attach} title={t.attach} disabled={!!blocked} onClick={() => picker.current?.click()}>
+              <Paperclip size={18} />
+            </button>
+          )}
+          <button className="ccs" aria-label={queue ? t.sendQueue : m.send} title={queue ? t.sendQueue : m.send} disabled={disabled || !!blocked || (!text.trim() && !files.length)} onClick={() => send()}>
             <ArrowUp size={18} />
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** Round 4: "+" in a new session's composer: attach files or images, and the other things this text can become. */
+function PlusMenu({ items, text, onAttach, disabled }: { items: { label: string; act: string; run: (text: string) => void }[]; text: string; onAttach: () => void; disabled: boolean }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <span className="cchip-w">
+      <button className="cci plus" aria-haspopup="menu" aria-expanded={open} aria-label={t.plus} title={t.plus} disabled={disabled} onClick={() => setOpen((o) => !o)}>
+        <Plus size={18} />
+      </button>
+      {open && (
+        <PlusPopover onClose={() => setOpen(false)}>
+          <button role="menuitem" data-act="attach" onClick={() => (setOpen(false), onAttach())}>
+            <span>{t.attachFiles}</span>
+            <Paperclip size={14} aria-hidden="true" />
+          </button>
+          {items.map((it) => (
+            <button key={it.act} role="menuitem" data-act={it.act} onClick={() => (setOpen(false), it.run(text))}>
+              <span>{it.label}</span>
+            </button>
+          ))}
+        </PlusPopover>
+      )}
+    </span>
+  );
+}
+function PlusPopover({ onClose, children }: { onClose: () => void; children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const down = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && !(e.target as HTMLElement).closest('.plus') && onClose();
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && (e.preventDefault(), e.stopPropagation(), onClose());
+    document.addEventListener('pointerdown', down, true);
+    document.addEventListener('keydown', key, true);
+    ref.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+    return () => {
+      document.removeEventListener('pointerdown', down, true);
+      document.removeEventListener('keydown', key, true);
+    };
+  }, [onClose]);
+  return (
+    <div ref={ref} className="cpop" role="menu">
+      {children}
     </div>
   );
 }
@@ -908,9 +980,13 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   const [anchor, setAnchor] = useState<string | null>(null);
   const [unreadId, setUnreadId] = useState<string | null>(null);
-  const [nav, setNav] = useState({ next: false, end: false });
+  const [nav, setNav] = useState({ next: false, end: false, above: 0 });
   const [files, setFiles] = useState<Attachment[]>([]);
-  const [pending, setPending] = useState<Pending[]>([]);
+  // round 4: a session he just started shows his first message until its transcript has it
+  const [pending, setPending] = useState<Pending[]>(() => {
+    const first = takeFirstBubble(card.id);
+    return first ? [{ key: 'first', text: first, files: [], state: 'sent', users: 0 }] : [];
+  });
   const [dropping, setDropping] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
@@ -985,19 +1061,28 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   // the top, or the end. A view behind the Terminal tab is `display: none`, which drops its scroll offset (it reads 0
   // there), so this is what brings him back to the same place.
   const reading = useRef<{ id: string | null; offset: number; top: number; bottom: boolean } | null>(null);
+  const placeBack = useRef<{ id: string; offset: number } | null>(null);
   const measure = useCallback(() => {
     const el = scroller.current;
-    if (!el || !el.clientHeight) return;
+    if (!el || !el.clientHeight || placeBack.current) return;
     const bottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     atBottom.current = bottom < 80;
     const view = el.getBoundingClientRect();
     const firstShown = firstInView(el, view.top);
     reading.current = { id: firstShown?.dataset.id ?? null, offset: firstShown ? firstShown.getBoundingClientRect().top - view.top : 0, top: el.scrollTop, bottom: atBottom.current };
-    const next = [...el.querySelectorAll<HTMLElement>('[data-u="1"]')].some((n) => n.getBoundingClientRect().top > view.bottom - 24);
-    setNav((p) => (p.next === next && p.end === bottom > 400 ? p : { next, end: bottom > 400 }));
-  }, []);
+    // where he left this thread, for the next time it opens in this browser session (at the end: nothing to keep)
+    if (atBottom.current || !firstShown?.dataset.id) readPlaces.delete(card.id);
+    else readPlaces.set(card.id, { id: firstShown.dataset.id, offset: reading.current.offset });
+    const unread = [...el.querySelectorAll<HTMLElement>('[data-u="1"]')];
+    const next = unread.some((n) => n.getBoundingClientRect().top > view.bottom - 24);
+    const div = el.querySelector<HTMLElement>('#unread');
+    const above = div && div.getBoundingClientRect().bottom < view.top ? unread.filter((n) => n.getBoundingClientRect().bottom < view.top).length : 0;
+    setNav((p) => (p.next === next && p.end === bottom > 400 && p.above === above ? p : { next, end: bottom > 400, above }));
+  }, [card.id]);
 
-  // first paint: at "Hasta aquí leíste" when there is something unread, else at the end
+  // first paint (round 4): at the end, always, unless the owner scrolled up in this thread earlier in this browser
+  // session and left it there: then exactly that place. "Hasta aquí leíste" stays where it is, and "N nuevos ↑" leads to
+  // it when it is above the screen.
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el || status !== 'ready' || placed.current || !active) return;
@@ -1009,12 +1094,28 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     }
     placed.current = true;
     lastSeenEnd.current = events.at(-1)?.id ?? null;
+    const saved = readPlaces.get(card.id);
+    const at = saved ? blocks.findIndex((b) => firstId(b) === saved.id) : -1;
+    if (saved && at >= 0) {
+      placeBack.current = saved;
+      setAnchor(keyOf(blocks[Math.max(0, Math.min(at - 6, initialFirst))]));
+      return;
+    }
     setAnchor(keyOf(blocks[initialFirst]));
-    const div = el.querySelector<HTMLElement>('#unread');
-    if (div) el.scrollTop = div.offsetTop - 12;
-    else el.scrollTop = el.scrollHeight;
+    el.scrollTop = el.scrollHeight;
     measure();
   }, [status, events, active, blocks, initialFirst, measure]);
+  // the place it is restored to is drawn in the window: put that block at the height it had
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    const r = placeBack.current;
+    if (!el || !r) return;
+    const node = el.querySelector<HTMLElement>(`.cbk[data-id="${CSS.escape(r.id)}"]`);
+    if (!node) return;
+    placeBack.current = null;
+    el.scrollTop += node.getBoundingClientRect().top - el.getBoundingClientRect().top - r.offset;
+    measure();
+  });
 
   // older blocks shown: keep what is on screen where it is
   useLayoutEffect(() => {
@@ -1059,6 +1160,19 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     }
   }, [active]);
 
+  // at the end, the end stays in view while what is drawn grows (a table, an image, the live line), not only when an
+  // event arrives
+  useEffect(() => {
+    const el = scroller.current;
+    const body = el?.firstElementChild;
+    if (!el || !body) return;
+    const ro = new ResizeObserver(() => {
+      if (placed.current && !placeBack.current && atBottom.current && el.clientHeight) el.scrollTop = el.scrollHeight;
+    });
+    ro.observe(body);
+    return () => ro.disconnect();
+  }, [status]);
+
   // something new at the end: follow it when the owner is at the end, else it starts the unread part
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -1098,6 +1212,11 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     if (target) el.scrollTo({ top: el.scrollTop + target.getBoundingClientRect().top - view.top - 16, behavior: 'smooth' });
   };
   const toEnd = () => scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: 'smooth' });
+  const toDivider = () => {
+    const el = scroller.current;
+    const div = el?.querySelector<HTMLElement>('#unread');
+    if (el && div) el.scrollTo({ top: div.offsetTop - 12, behavior: 'smooth' });
+  };
 
   // a sent message waits as a bubble until the transcript has it (the first user event after it)
   const userCount = useMemo(() => events.reduce((n, e) => n + (e.k === 'user' ? 1 : 0), 0), [events]);
@@ -1117,6 +1236,9 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   const dialogRef = useRef(dialog);
   dialogRef.current = dialog;
   const [restore, setRestore] = useState<{ text: string; seq: number } | null>(null);
+  // round 4: the text the terminal's box already held when a send was refused (his message stays in the composer)
+  const [termDraft, setTermDraft] = useState<string | null>(null);
+  const sendRef = useRef<((opts: SendOpts) => void) | null>(null);
   // the file on its way (each send's files go one after another), and how to stop every send still uploading
   const [uploading, setUploading] = useState<UploadProgress | null>(null);
   const uploadStops = useRef(new Set<AbortController>());
@@ -1137,15 +1259,13 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   const [stripMenu, setStripMenu] = useState<'model' | 'mode' | null>(null);
   // Increment 5: the thread's ⋯ "Cambiar a …" opens this menu; while a switch runs the composer waits
   const switching = useSwitching(card.id);
-  const menuAsks = useModelMenuAsks(card.id);
-  const menuAsksSeen = useRef(menuAsks);
+  const takeMenuAsk = useModelMenuAsk(card.id);
+  const asked = modelMenuAsked(card.id);
   useEffect(() => {
-    if (menuAsks === menuAsksSeen.current) return;
-    menuAsksSeen.current = menuAsks;
-    setStripMenu('model');
-  }, [menuAsks]);
+    if (asked && takeMenuAsk()) setStripMenu('model');
+  }, [asked, takeMenuAsk]);
   /** Files first (each saved next to the session), then their paths, the text and Enter in one guarded send. */
-  const send = (text: string): boolean => {
+  const send = (text: string, opts?: SendOpts): boolean => {
     if (!canWrite || dialog) return false;
     // `/model <x>` and `/effort <x>` would save x as the default of every new session of this Claude home: they go
     // through the control route (this session only), or the picker opens when the value is not one it offers
@@ -1205,7 +1325,8 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
           uploadStops.current.delete(stop);
           if (sending.length) setUploading(null);
         }
-        await api.compose(card.id, text, ids);
+        await api.compose(card.id, text, ids, !!opts?.replaceDraft);
+        setTermDraft(null);
         // a command that answers in a terminal dialog leaves no transcript message: it shows where it answers
         if (command?.pane) {
           setPending((p) => p.filter((x) => x.key !== key));
@@ -1222,7 +1343,9 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         setRestore({ text, seq: Date.now() });
         if (status === 401 || stop.signal.aborted) return;
         if (wakeFailed) return toast(status === 404 ? m.wakeCannot : t.wakeFailed);
-        toast(status === 413 ? m.uploadTooBig : status === 507 ? m.uploadNoSpace : status === 409 ? (dialogRef.current ? t.blockedMenu : err instanceof ApiError && err.reason === 'draft in composer' ? m.draftInTerminal : t.sendRefused) : t.sendFailed);
+        // the terminal's box already holds text: say what it is, and let him send his own in its place
+        if (status === 409 && err instanceof ApiError && err.reason === 'draft in composer' && !dialogRef.current) return setTermDraft(err.draft ?? '');
+        toast(status === 413 ? m.uploadTooBig : status === 507 ? m.uploadNoSpace : status === 409 ? (dialogRef.current ? t.blockedMenu : t.sendRefused) : t.sendFailed);
       }
     })();
     return true;
@@ -1467,6 +1590,12 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
             )}
           </div>
         </div>
+        {nav.above > 0 && (
+          <button className="cnew" data-above={nav.above} onClick={toDivider}>
+            {t.newAbove(nav.above)}
+            <ArrowUp size={14} aria-hidden="true" />
+          </button>
+        )}
         <div className="cnav">
           {nav.end && (
             <button className="cnb round" aria-label={t.toEnd} title={t.toEnd} onClick={toEnd}>
@@ -1525,11 +1654,29 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
           <>
             {tasksOpen && tasks && <TasksPanel cardId={card.id} tasks={tasks} nextPage={tasksNext} onOpen={ctx.openTask} onClose={() => setTasksOpen(false)} />}
             {bottom}
+            {termDraft !== null && (
+              <div className="cdraft" role="alert">
+                <p>{t.termDraft(termDraft.length > 80 ? `${termDraft.slice(0, 80)}…` : termDraft)}</p>
+                <div className="btns">
+                  <button className="b p" data-act="replace-draft" onClick={() => sendRef.current?.({ replaceDraft: true })}>
+                    {t.termDraftReplace}
+                  </button>
+                  <button className="b quiet" onClick={onTerminal}>
+                    {t.termDraftLook}
+                  </button>
+                  <span className="sp" />
+                  <button className="ib" aria-label={m.close} title={m.close} onClick={() => setTermDraft(null)}>
+                    <X size={14} />
+                  </button>
+                </div>
+              </div>
+            )}
           </>
         }
         placeholder={placeholder}
         slashes={claude}
         onSend={send}
+        sendRef={sendRef}
         onPicker={() => setStripMenu('model')}
         restore={restore}
         active={active}

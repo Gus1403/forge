@@ -25,7 +25,7 @@ export interface AskQuestion {
 }
 
 export type ChatEvent =
-  | (Base & { k: 'user'; text: string; images?: number; from?: string })
+  | (Base & { k: 'user'; text: string; images?: number; from?: string; /** Round 4: text he pasted, one entry per block (docs/ref-api.md). */ pasted?: { text: string; lines: number }[] })
   | (Base & { k: 'text'; md: string; phase?: string })
   | (Base & { k: 'thinking'; ms?: number; text?: string })
   | (Base & { k: 'tool'; kind: ToolKind; name: string; label: string; path?: string; summary?: string; status?: ToolStatus; error?: boolean; ms?: number; bg?: boolean; cmd?: string; out?: string })

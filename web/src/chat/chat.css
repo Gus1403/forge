@@ -42,6 +42,12 @@
 .cut { white-space: pre-wrap; overflow-wrap: anywhere; }
 .cuimg { font-size: 12.5px; color: var(--tx2); margin-top: 4px; }
 .cut + .cuimg { padding-top: 4px; border-top: 1px solid var(--bd); }
+/* round 4: text he pasted, quiet and folded until he opens it */
+.cpaste { margin-top: 6px; }
+.cut + .cpaste, .cpaste + .cpaste { padding-top: 6px; border-top: 1px solid var(--bd); }
+.cpaste .cph { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0; border: 0; background: transparent; color: var(--tx3); font-size: 13px; }
+.cpaste .cph:hover { color: var(--tx2); }
+.cpaste .cpt { margin: 4px 0 0; max-height: 320px; overflow: auto; padding: 8px 10px; border-radius: 8px; background: var(--bg); font: 12.5px/1.5 var(--mono, ui-monospace, monospace); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--tx2); }
 .cuth { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
 .cuth img { width: 96px; height: 72px; object-fit: cover; border-radius: 8px; display: block; }
 .cu.from { align-items: flex-start; }
@@ -203,6 +209,14 @@
 
 /* ---------- Siguiente sin leer, Ir al final ---------- */
 .cmain { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
+/* round 4: unread above the screen: one pill to it */
+.cnew { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 5; display: inline-flex; align-items: center; gap: 5px; height: 32px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--pri-bd); background: var(--sf); color: var(--pri-h); font-size: 12.5px; font-weight: 600; box-shadow: 0 6px 18px var(--shadow); }
+.cnew:hover { background: var(--pri-bg); }
+/* round 4: the terminal's box already holds text */
+.cdraft { max-width: 756px; margin: 0 auto 8px; padding: 10px 12px; border: 1px solid var(--bd2); border-radius: 12px; background: var(--bg2); }
+.cdraft p { margin: 0 0 8px; font-size: 13px; color: var(--tx2); line-height: 1.45; overflow-wrap: anywhere; }
+.cdraft .btns { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.cdraft .sp { flex: 1; }
 .cnav { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: center; padding: 0 20px 10px; pointer-events: none; max-width: 820px; margin: 0 auto; }
 .cnb { pointer-events: auto; height: 34px; padding: 0 12px 0 14px; border: 1px solid var(--bd); border-radius: 10px; background: var(--sf); color: var(--tx); font-size: 13px; font-weight: 500; display: inline-flex; align-items: center; gap: 4px; box-shadow: 0 4px 14px var(--shadow); }
 .cnb:hover { background: var(--bg2); }
@@ -380,3 +394,4 @@ button.cchip:hover { background: var(--bg2); color: var(--tx); }
 .phone .dpage .dt { min-height: 100%; }
 .phone .dpage .dtb.conv .om.live { display: flex; flex-direction: column; flex: 1; min-height: 0; padding-bottom: 0; }
 .phone .dpage .chatwrap { flex: 1; height: auto; min-height: 0; }
+.phone .cnew { height: 40px; }

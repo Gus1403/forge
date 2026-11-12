@@ -227,14 +227,14 @@ export type Route =
   | { name: 'home' }
   | { name: 'inbox'; item: string | null }
   | { name: 'card'; id: string }
-  | { name: 'new' }
+  | { name: 'new'; board: string | null }
   | { name: 'page'; id: string }
   | { name: 'config'; section: string | null };
 
 export function parseRoute(hash: string): Route {
   const [, a, b] = hash.replace(/^#/, '').split('/');
   if (a === 'card' && b) return { name: 'card', id: decodeURIComponent(b) };
-  if (a === 'new') return { name: 'new' };
+  if (a === 'new') return { name: 'new', board: b ? decodeURIComponent(b) : null };
   if (a === 'pagina' && b) return { name: 'page', id: decodeURIComponent(b) };
   if (a === 'config') return { name: 'config', section: b ? decodeURIComponent(b) : null };
   // "#/inbox" is Para ti; "#/inbox/<item id>" opens it on that item's first decision
@@ -248,7 +248,8 @@ export const href = {
   item: (id: string) => `#/inbox/${encodeURIComponent(id)}`,
   /** By the card's readable key (cardKeys); `#/card/<id>` links already sent keep opening (openCardOf). */
   card: (id: string) => `#/card/${encodeURIComponent(keys.get(id) ?? id)}`,
-  create: () => '#/new',
+  /** A new session (an empty conversation), in a folder when one is named. */
+  create: (board?: string) => (board ? `#/new/${encodeURIComponent(board)}` : '#/new'),
   config: (section?: string) => (section ? `#/config/${encodeURIComponent(section)}` : '#/config'),
   /** A question's stored page on the whole screen, answerable through Forge (its own tab). */
   page: (questionId: string) => `/#/pagina/${encodeURIComponent(questionId)}`,
@@ -335,7 +336,7 @@ export function useAwake(): boolean {
 export type Doc =
   | { kind: 'task'; cardId: string; taskId: string; title: string }
   | { kind: 'page'; cardId: string | null; questionId: string; title: string }
-  | { kind: 'links' | 'pending' | 'notes' | 'history'; cardId: string; title: string };
+  | { kind: 'links' | 'pending' | 'history'; cardId: string; title: string };
 let doc: Doc | null = null;
 /** Where a task's own drawer is drawn (the panel's body), registered by the panel while a task is open. */
 let docSlot: HTMLElement | null = null;
@@ -419,13 +420,18 @@ export function useMedia(query: string): boolean {
   return match;
 }
 
+/** A short message; with `action` it carries one button (Deshacer) and stays a little longer. */
+export interface ToastAction {
+  label: string;
+  run: () => void;
+}
 export function useToast() {
-  const [toast, setToast] = useState<{ text: string; n: number } | null>(null);
+  const [toast, setToast] = useState<{ text: string; n: number; action?: ToastAction } | null>(null);
   const timer = useRef<number>();
-  const show = useCallback((text: string) => {
+  const show = useCallback((text: string, action?: ToastAction) => {
     window.clearTimeout(timer.current);
-    setToast((t) => ({ text, n: (t?.n ?? 0) + 1 }));
-    timer.current = window.setTimeout(() => setToast(null), 2800);
+    setToast((t) => ({ text, n: (t?.n ?? 0) + 1, action }));
+    timer.current = window.setTimeout(() => setToast(null), action ? 6000 : 2800);
   }, []);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   return { toast, show };

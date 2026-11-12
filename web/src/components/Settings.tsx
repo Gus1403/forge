@@ -6,7 +6,8 @@ import { api } from '../api';
 import { cardName, cx, dueLocal, relative } from '../format';
 import { m } from '../messages';
 import { href, notifications, push, stored, useNow, usePushState } from '../store';
-import type { AccountsView, AccountView, Card, HealthView, State } from '../types';
+import type { AccountsView, AccountView, Card, HealthView, ListMode, State } from '../types';
+import { setFolderMode } from './listOrder';
 import { RoutineLine } from './RoutineLine';
 
 const c = m.forge.config;
@@ -18,9 +19,10 @@ interface Props {
   state: State;
   cards: Card[];
   accounts: AccountsView | null;
+  toast: (text: string) => void;
 }
 
-export function Settings({ section, state, cards, accounts }: Props) {
+export function Settings({ section, state, cards, accounts, toast }: Props) {
   const sec: Section = (SECTIONS as readonly string[]).includes(section ?? '') ? (section as Section) : 'cuentas';
   return (
     <div className="cfgv">
@@ -43,8 +45,8 @@ export function Settings({ section, state, cards, accounts }: Props) {
           {sec === 'dormir' && <Sleep state={state} cards={cards} />}
           {sec === 'rutinas' && <Routines cards={cards} />}
           {sec === 'avisos' && <Notices />}
-          {sec === 'apariencia' && <Appearance />}
-          {sec === 'salud' && <Health stuck={state.stuck ?? 0} />}
+          {sec === 'apariencia' && <Appearance state={state} toast={toast} />}
+          {sec === 'salud' && <Health stuck={state.stuck ?? 0} others={state.others.map((o) => o.session)} />}
         </div>
       </div>
     </div>
@@ -249,7 +251,8 @@ export function applyLook() {
   const theme = stored.get(THEME);
   if (theme === 'light' || theme === 'dark') root.dataset.theme = theme;
   else delete root.dataset.theme;
-  if (stored.get(DENSITY) === 'compact') root.dataset.density = 'compact';
+  // compact is the default (round 4: more threads fit); Cómoda is the owner's choice
+  if (stored.get(DENSITY) === 'comfy') root.dataset.density = 'comfy';
   else delete root.dataset.density;
 }
 
@@ -265,9 +268,13 @@ function Segmented({ value, options, onChange, label }: { value: string; options
   );
 }
 
-function Appearance() {
+function Appearance({ state, toast }: { state: State; toast: (text: string) => void }) {
   const [theme, setTheme] = useState(() => stored.get(THEME) ?? 'system');
-  const [density, setDensity] = useState(() => stored.get(DENSITY) ?? 'comfy');
+  const [density, setDensity] = useState(() => stored.get(DENSITY) ?? 'compact');
+  // one Orden for every folder (each folder's own menu sets it for that folder alone)
+  const folders = state.boards.map((b) => state.lists?.folders[b.id]?.mode ?? 'priority');
+  const all: ListMode | '' = folders.every((f) => f === folders[0]) ? (folders[0] ?? 'priority') : '';
+  const o = m.forge.order;
   return (
     <>
       <div className="setr">
@@ -297,8 +304,22 @@ function Appearance() {
           options={c.densities}
           onChange={(v) => {
             setDensity(v);
-            stored.set(DENSITY, v === 'comfy' ? null : v);
+            stored.set(DENSITY, v === 'compact' ? null : v);
             applyLook();
+          }}
+        />
+      </div>
+      <div className="setr">
+        <div>
+          {o.all}
+          <small>{all ? o.allHint : `${o.mixed}. ${o.allHint}`}</small>
+        </div>
+        <Segmented
+          label={o.all}
+          value={all}
+          options={o.modes}
+          onChange={(v) => {
+            for (const b of state.boards) if ((state.lists?.folders[b.id]?.mode ?? 'priority') !== v) void setFolderMode(b.id, v as ListMode, toast);
           }}
         />
       </div>
@@ -306,7 +327,7 @@ function Appearance() {
   );
 }
 
-function Health({ stuck }: { stuck: number }) {
+function Health({ stuck, others }: { stuck: number; others: string[] }) {
   const now = useNow();
   const [h, setH] = useState<HealthView | null>(null);
   const [failed, setFailed] = useState(false);
@@ -338,6 +359,14 @@ function Health({ stuck }: { stuck: number }) {
           <Row title={c.terminalOpens} hint={c.terminalOpensHint} value={<b data-metric="terminal">{h.terminal.opens7d}</b>} />
           <Row title={c.stuckNow} hint={c.stuckHint} value={<b data-metric="stuck">{stuck}</b>} />
         </>
+      )}
+      {/* tmux sessions that are not threads (a keeper, a test session): read only, out of the list */}
+      {others.length > 0 && (
+        <div className="otras" data-others>
+          <h3>{c.others(others.length)}</h3>
+          <p>{others.join(' · ')}</p>
+          <small className="muted">{m.othersHint}</small>
+        </div>
       )}
     </>
   );

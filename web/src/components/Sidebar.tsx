@@ -1,21 +1,23 @@
 // Forge: the left side. The brand with a new session, Para ti with its count, "Buscar o ir a…", the threads in their
-// folders (Fijados, then one per board), and the owner's button that opens Configuración. Each folder lists what
-// works, what finished unread and what needs the owner, then the most recent resting threads, with "Mostrar N más" and
-// "Archivados · N". A row moves only when its state changes (a FLIP animation), never while the pointer is over the
-// list; rows are memoized, so a state frame re-renders only the rows whose card changed.
+// folders (Fijados, then one per board), and the owner's button that opens Configuración. Fijados is in the owner's
+// order; each folder in Prioridad lists what works, what finished unread and what needs the owner, then the most recent
+// resting threads, and in Manual his order (iteración 16). Rows are dragged to order them (a long press on a touch
+// screen), Alt+↑/↓ moves a focused row. A row moves by itself only when its state changes (a FLIP animation), never while
+// the pointer is over the list; rows are memoized, so a state frame re-renders only the rows whose card changed.
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Archive, Bot, Check, ChevronDown, ChevronRight, CircleAlert, Cpu, Inbox, Pin, PinOff, Radio, Search, Settings, SquarePen, SquareTerminal } from 'lucide-react';
-import { agentLabel, cardName, compareThreads, modelName, cx, isArchived, shortAgo, statusOf, statusSentence, STATUS_RANK, type ThreadStatus } from '../format';
+import { Archive, Bot, Check, ChevronDown, ChevronRight, CircleAlert, Cpu, Inbox, MoreHorizontal, Pin, PinOff, Radio, Search, Settings, SquarePen, SquareTerminal } from 'lucide-react';
+import { cardName, compareThreads, cx, isArchived, shortAgo, statusOf, STATUS_RANK, type ThreadStatus } from '../format';
 import { m } from '../messages';
-import { docs, go, href, isHiddenQuestion, rename, stored, useHiddenVersion, useNow, useRenaming } from '../store';
-import type { AgentOption, Board, Card, State } from '../types';
+import { docs, go, href, isHiddenQuestion, rename, stored, useHiddenVersion, useNow, useRenaming, type ToastAction } from '../store';
+import type { AgentOption, Board, Card, ListMode, Lists, State } from '../types';
 import type { Task } from '../chat/types';
 import { taskName } from '../chat/Controls';
 import { CardMenu, lifecycle } from './CardMenu';
 import { Glyph, Logo, Spinner } from './Glyph';
 import { endCard, isArchiving, isGone, patchCard, useMoves, withPatch } from './actions';
-import { runningOf, shownTasks, useCardTasks, useTaskPoller } from './tasks';
+import { shownTasks, useCardTasks, useTaskPoller } from './tasks';
 import { openPalette } from './Palette';
+import { dropThread, listShown, modeOverride, moveThread, noteFolderModes, orderOverride, rowPlaces, setFolderMode, useListOverrides } from './listOrder';
 
 interface Props {
   state: State;
@@ -27,9 +29,9 @@ interface Props {
   phone: boolean;
   touch: boolean;
   owner: { name: string; warn: boolean };
-  toast: (text: string) => void;
+  toast: (text: string, action?: ToastAction) => void;
   upsert: (card: Card) => void;
-  /** The fleet's agents, for the preview's "Codex · GPT-6 Sol". */
+  /** The fleet's agents: the row's ⋯ names a thread's agent and model under Técnico. */
   agents: AgentOption[];
 }
 
@@ -47,16 +49,27 @@ const readClosed = (): Set<string> => {
 
 interface FolderView {
   id: string;
+  /** The list it is for the server: `pinned` or the board's id. */
+  list: string;
   label: string;
+  mode: ListMode | 'pinned';
   rows: { card: Card; status: ThreadStatus }[];
   restHidden: number;
   archived: { card: Card; status: ThreadStatus }[];
+  /** Every live row in its order (the ones behind "Mostrar N más" too). */
+  all: string[];
   working: number;
   yours: number;
 }
 
+/** A list's rows in the owner's order (ids he has not placed keep Forge's order after his). */
+const byOwner = <T extends { card: Card }>(rows: T[], ids: string[]) => {
+  const at = new Map(ids.map((id, i) => [id, i]));
+  return rows.map((x, i) => ({ x, i })).sort((a, b) => (at.get(a.x.card.id) ?? 1e9 + a.i) - (at.get(b.x.card.id) ?? 1e9 + b.i)).map((y) => y.x);
+};
+
 /** Fijados first (pinned and not archived), then one folder per board; a pinned thread is not repeated in its folder. */
-function buildFolders(cards: Card[], boards: Board[], selected: string | null, more: Set<string>, frozen: Map<string, number> | null): FolderView[] {
+function buildFolders(cards: Card[], boards: Board[], selected: string | null, more: Set<string>, frozen: Map<string, number> | null, lists: Lists | undefined, dragging: boolean): FolderView[] {
   const boardOf = (c: Card) => boards.find((b) => b.id === c.board) ?? boards[0];
   const all = cards.filter((c) => !isGone(c.id) && c.kind !== 'note').map((raw) => {
     const card = withPatch(raw);
@@ -70,36 +83,186 @@ function buildFolders(cards: Card[], boards: Board[], selected: string | null, m
     const at = (x: T) => frozen.get(x.card.id) ?? Number.MAX_SAFE_INTEGER;
     return rows.map((x, i) => ({ x, i })).sort((a, b) => at(a.x) - at(b.x) || a.i - b.i).map((y) => y.x);
   };
-  const folders: { id: string; label: string; items: typeof all }[] = [
-    { id: 'pin', label: m.forge.pinned, items: all.filter((x) => x.card.pinned && !x.archived) },
-    ...boards.map((b) => ({ id: b.id, label: b.customers ? m.forge.customersFolder : b.name, items: all.filter((x) => boardOf(x.card)?.id === b.id && !(x.card.pinned && !x.archived)) })),
+  const folders: { id: string; list: string; label: string; mode: ListMode | 'pinned'; items: typeof all }[] = [
+    { id: 'pin', list: 'pinned', label: m.forge.pinned, mode: 'pinned', items: all.filter((x) => x.card.pinned && !x.archived) },
+    ...boards.map((b) => ({ id: b.id, list: b.id, label: b.customers ? m.forge.customersFolder : b.name, mode: modeOverride(b.id) ?? lists?.folders[b.id]?.mode ?? ('priority' as ListMode), items: all.filter((x) => boardOf(x.card)?.id === b.id && !(x.card.pinned && !x.archived)) })),
   ];
   return folders
-    .filter((f) => f.id !== 'pin' || f.items.length)
+    .filter((f) => f.id !== 'pin' || f.items.length || dragging)
     .map((f) => {
-      const live = order(f.items.filter((x) => !x.archived));
-      const active = live.filter((x) => STATUS_RANK[x.status] < 3);
-      const rest = live.filter((x) => STATUS_RANK[x.status] >= 3);
-      const cap = more.has(f.id) ? Infinity : Math.max(5, 12 - active.length);
+      const owned = f.mode !== 'priority';
+      const ids = orderOverride(f.list) ?? (f.mode === 'pinned' ? lists?.pinned : lists?.folders[f.list]?.ids) ?? [];
+      // the owner's order (Fijados, a folder in Manual) never moves by itself, not even while he points at it
+      const live = owned ? byOwner(order(f.items.filter((x) => !x.archived)), ids) : order(f.items.filter((x) => !x.archived));
+      const active = owned ? [] : live.filter((x) => STATUS_RANK[x.status] < 3);
+      const rest = owned ? live : live.filter((x) => STATUS_RANK[x.status] >= 3);
+      const cap = more.has(f.id) || f.mode === 'pinned' ? Infinity : owned ? 12 : Math.max(5, 12 - active.length);
       const shown = rest.slice(0, cap);
       // the open thread always shows, wherever it sits
       const sel = rest.slice(shown.length).find((x) => x.card.id === selected);
       const archived = f.items.filter((x) => x.archived).sort((a, b) => (Date.parse(b.card.closedAt ?? b.card.since ?? '') || 0) - (Date.parse(a.card.closedAt ?? a.card.since ?? '') || 0));
+      const rows = [...active, ...shown, ...(sel ? [sel] : [])];
       return {
         id: f.id,
+        list: f.list,
         label: f.label,
-        rows: hold([...active, ...shown, ...(sel ? [sel] : [])]).map(({ card, status }) => ({ card, status })),
+        mode: f.mode,
+        rows: (owned ? rows : hold(rows)).map(({ card, status }) => ({ card, status })),
         restHidden: rest.length - shown.length - (sel ? 1 : 0),
         archived: archived.map(({ card, status }) => ({ card, status })),
+        all: live.map((x) => x.card.id),
         working: live.filter((x) => x.status === 'work').length,
         yours: live.filter((x) => x.status === 'ask' || x.status === 'done').length,
       };
     });
 }
 
+/** Where a drop goes: a list and a place in it, and where the line that shows it is drawn. */
+interface Target {
+  list: string;
+  before?: string;
+  after?: string;
+  position?: 'top';
+  /** The line's top, in the list's scrolled coordinates, and the folder's left and width. */
+  y: number;
+}
+const HOLD_MS = 380;
+const EDGE = 36;
+
+/**
+ * Drag a row to order it (iteración 16): with a mouse once it moved a few pixels, on a touch screen after a long press
+ * (a scroll before it is a scroll). A line shows where it goes; the list scrolls near its edges; Esc cancels.
+ * The places are Fijados and the row's own folder.
+ */
+function useRowDrag(list: React.RefObject<HTMLDivElement | null>, byId: Map<string, Card>, onDrop: (c: Card, t: Target) => void) {
+  const [drag, setDrag] = useState<{ id: string; x: number; y: number; target: Target | null } | null>(null);
+  const live = useRef<{ id: string; x: number; y: number; target: Target | null } | null>(null);
+  live.current = drag;
+  // the latest cards and drop, read when a drag starts: `begin` stays the same function, so rows do not re-render
+  const cardsRef = useRef(byId);
+  cardsRef.current = byId;
+  const dropRef = useRef(onDrop);
+  dropRef.current = onDrop;
+  const begin = useCallback(
+    (e: React.PointerEvent, id: string) => {
+      if (e.button !== 0 || (e.target as HTMLElement).closest('button, input, .acts')) return;
+      const el = list.current;
+      const card = cardsRef.current.get(id);
+      if (!el || !card || card.closedAt) return;
+      const touch = e.pointerType !== 'mouse';
+      const start = { x: e.clientX, y: e.clientY };
+      let started = false;
+      let timer: number | undefined;
+      let raf = 0;
+      let at = { x: e.clientX, y: e.clientY };
+      const lists = new Set(['pin', card.board]);
+      const targetAt = (y: number): Target | null => {
+        const box = el.getBoundingClientRect();
+        for (const fold of el.querySelectorAll<HTMLElement>('.fold[data-folder]')) {
+          const f = fold.dataset.folder!;
+          const r = fold.getBoundingClientRect();
+          if (y < r.top || y > r.bottom || !lists.has(f)) continue;
+          const rows = [...fold.querySelectorAll<HTMLElement>(':scope > .row[data-id]:not(.arch)')];
+          const listId = f === 'pin' ? 'pinned' : f;
+          const top = (n: HTMLElement) => n.getBoundingClientRect().top - box.top + el.scrollTop;
+          if (!rows.length) {
+            const zone = fold.querySelector<HTMLElement>('.dropzone') ?? fold;
+            return { list: listId, position: 'top', y: top(zone) + zone.offsetHeight / 2 };
+          }
+          for (const row of rows) {
+            const rr = row.getBoundingClientRect();
+            if (y < rr.top + rr.height / 2) return { list: listId, before: row.dataset.id!, y: top(row) };
+          }
+          const last = rows[rows.length - 1];
+          return { list: listId, after: last.dataset.id!, y: top(last) + last.offsetHeight };
+        }
+        return null;
+      };
+      const show = () => {
+        const t = targetAt(at.y);
+        const next = { id, x: at.x, y: at.y, target: t };
+        live.current = next;
+        setDrag(next);
+      };
+      // near the list's top or bottom edge it scrolls, faster closer to the edge
+      const scroll = () => {
+        const box = el.getBoundingClientRect();
+        const d = at.y < box.top + EDGE ? at.y - (box.top + EDGE) : at.y > box.bottom - EDGE ? at.y - (box.bottom - EDGE) : 0;
+        if (d) {
+          el.scrollTop += Math.max(-18, Math.min(18, d / 2));
+          show();
+        }
+        raf = requestAnimationFrame(scroll);
+      };
+      const startDrag = () => {
+        started = true;
+        document.body.classList.add('dragging-row');
+        show();
+        raf = requestAnimationFrame(scroll);
+      };
+      const noScroll = (ev: TouchEvent) => started && ev.preventDefault();
+      const move = (ev: PointerEvent) => {
+        at = { x: ev.clientX, y: ev.clientY };
+        if (!started) {
+          const far = Math.hypot(at.x - start.x, at.y - start.y);
+          // a touch that moves before the long press is a scroll; a mouse starts dragging after a few pixels
+          if (touch && far > 8) return stop(false);
+          if (!touch && far > 5) startDrag();
+          return;
+        }
+        ev.preventDefault();
+        show();
+      };
+      const stop = (drop: boolean) => {
+        window.clearTimeout(timer);
+        cancelAnimationFrame(raf);
+        window.removeEventListener('pointermove', move);
+        window.removeEventListener('pointerup', up);
+        window.removeEventListener('pointercancel', cancel);
+        window.removeEventListener('keydown', key, true);
+        window.removeEventListener('touchmove', noScroll);
+        document.body.classList.remove('dragging-row');
+        const t = live.current?.target ?? null;
+        if (started) {
+          // the click that ends a drag does not open the thread
+          const eat = (ev: MouseEvent) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+          };
+          window.addEventListener('click', eat, { capture: true, once: true });
+          window.setTimeout(() => window.removeEventListener('click', eat, true), 0);
+        }
+        live.current = null;
+        setDrag(null);
+        if (started && drop && t) dropRef.current(card, t);
+      };
+      const up = () => stop(true);
+      const cancel = () => stop(false);
+      const key = (ev: KeyboardEvent) => {
+        if (ev.key !== 'Escape') return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        stop(false);
+      };
+      window.addEventListener('pointermove', move, { passive: false });
+      window.addEventListener('pointerup', up);
+      window.addEventListener('pointercancel', cancel);
+      window.addEventListener('keydown', key, true);
+      window.addEventListener('touchmove', noScroll, { passive: false });
+      if (touch) timer = window.setTimeout(() => {
+        navigator.vibrate?.(10);
+        startDrag();
+      }, HOLD_MS);
+    },
+    [list],
+  );
+  return { drag, begin };
+}
+
 export function Sidebar({ state, cards, waiting, selected, current, phone, touch, owner, toast, upsert, agents }: Props) {
   useHiddenVersion();
   useMoves();
+  useListOverrides();
   const [closed, setClosed] = useState(readClosed);
   const [more, setMore] = useState<Set<string>>(() => new Set());
   const [archOpen, setArchOpen] = useState<Set<string>>(() => new Set());
@@ -111,10 +274,35 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
   const boardsKey = JSON.stringify(state.boards);
   const boards = useMemo(() => state.boards, [boardsKey]);
   const boardById = useMemo(() => new Map(boards.map((b) => [b.id, b])), [boards]);
-  const folders = buildFolders(cards, boards, selected, more, hovering && !touch ? frozen.current : null);
+  const byId = useMemo(() => new Map(cards.map((c) => [c.id, withPatch(c)])), [cards]);
+  // the ⋯ menu reads the technical facts when it opens: one object that always holds the latest ones, so a state frame
+  // does not re-render every row
+  const facts = useMemo(() => ({ agents, cards }), []);
+  facts.agents = agents;
+  facts.cards = cards;
+  const onDrop = useCallback(
+    (c: Card, t: Target) => {
+      const { y: _y, ...place } = t;
+      // a drop where it already is changes nothing
+      const at = rowPlaces.get(c.id);
+      if (at && at.list === place.list && (place.before === c.id || place.after === c.id || place.before === at.next || place.after === at.prev)) return;
+      void dropThread(c, place, toast, upsert);
+    },
+    [toast, upsert],
+  );
+  const { drag, begin } = useRowDrag(list, byId, onDrop);
+  const folders = buildFolders(cards, boards, selected, more, hovering && !touch ? frozen.current : null, state.lists, !!drag);
   const shown = folders.flatMap((f) => (closed.has(f.id) ? [] : [...f.rows, ...(archOpen.has(f.id) ? f.archived : [])]));
   visibleIds = shown.map((r) => r.card.id);
   if (!hovering) frozen.current = new Map(visibleIds.map((id, i) => [id, i]));
+  // where each row is, for the ⋯ menu's Mover …, Alt+↑/↓ and the drop: its list, its neighbours, that list's order
+  rowPlaces.clear();
+  listShown.clear();
+  noteFolderModes(state.lists?.folders);
+  for (const f of folders) {
+    listShown.set(f.list, f.all);
+    f.all.forEach((id, i) => rowPlaces.set(id, { list: f.list, mode: f.mode, prev: f.all[i - 1] ?? null, next: f.all[i + 1] ?? null, index: i }));
+  }
   useTaskPoller(cards, selected, true);
 
   const flip = (set: Set<string>, id: string) => {
@@ -152,8 +340,19 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
     tops.current = now;
   });
 
-  const preview = useHoverPreview(list, !touch && !phone);
+  // Alt+↑ / Alt+↓ on a focused row moves it one place in its list (the focus stays on it)
+  const onKey = (e: React.KeyboardEvent) => {
+    if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+    const id = (e.target as HTMLElement).closest<HTMLElement>('.row[data-id]:not(.arch)')?.dataset.id;
+    const c = id ? byId.get(id) : undefined;
+    if (!c) return;
+    e.preventDefault();
+    e.stopPropagation();
+    moveThread(c, e.key === 'ArrowUp' ? 'up' : 'down', toast, upsert);
+  };
+
   const tool = state.tool.name || m.forge.brand;
+  const dragged = drag ? byId.get(drag.id) : undefined;
 
   return (
     <aside className="side" aria-label={m.forge.sidebar}>
@@ -185,41 +384,57 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
         </nav>
       )}
       <div
-        className="list"
+        className={cx('list', drag && 'dragging')}
         ref={list}
         data-hold={hovering ? '1' : undefined}
         onPointerEnter={(e) => e.pointerType === 'mouse' && setHovering(true)}
-        onPointerLeave={() => {
-          setHovering(false);
-          preview.hide();
-        }}
+        onPointerLeave={() => setHovering(false)}
+        onKeyDown={onKey}
       >
         {folders.map((f) => {
-          const isClosed = closed.has(f.id);
+          const isClosed = closed.has(f.id) && !(drag && f.id === 'pin');
           return (
-            <section key={f.id} className="fold" data-folder={f.id} aria-label={f.label}>
-              <button className={cx('sec', isClosed && 'closed')} aria-expanded={!isClosed} onClick={() => toggleFolder(f.id)}>
-                <ChevronDown size={12} className="chev" aria-hidden="true" />
-                <span className="sl">{f.label}</span>
-                <span className="n">
-                  {f.working > 0 && (
-                    <span className="nw" title={m.forge.folderWorking(f.working)} aria-label={m.forge.folderWorking(f.working)}>
-                      <Spinner size={11} />
-                      {f.working}
-                    </span>
-                  )}
-                  {f.yours > 0 && (
-                    <span className="ny" title={m.forge.folderYours(f.yours)} aria-label={m.forge.folderYours(f.yours)}>
-                      <i />
-                      {f.yours}
-                    </span>
-                  )}
-                </span>
-              </button>
+            <section key={f.id} className={cx('fold', drag && f.id === 'pin' && !f.rows.length && 'empty')} data-folder={f.id} data-mode={f.mode} aria-label={f.label}>
+              <div className="sech">
+                <button className={cx('sec', isClosed && 'closed')} aria-expanded={!isClosed} onClick={() => toggleFolder(f.id)}>
+                  <ChevronDown size={12} className="chev" aria-hidden="true" />
+                  <span className="sl">{f.label}</span>
+                  <span className="n">
+                    {f.working > 0 && (
+                      <span className="nw" title={m.forge.folderWorking(f.working)} aria-label={m.forge.folderWorking(f.working)}>
+                        <Spinner size={11} />
+                        {f.working}
+                      </span>
+                    )}
+                    {f.yours > 0 && (
+                      <span className="ny" title={m.forge.folderYours(f.yours)} aria-label={m.forge.folderYours(f.yours)}>
+                        <i />
+                        {f.yours}
+                      </span>
+                    )}
+                  </span>
+                </button>
+                {f.mode !== 'pinned' && <FolderTools folder={f.list} label={f.label} mode={f.mode} closed={isClosed} onToggle={() => toggleFolder(f.id)} canCreate={!boardById.get(f.list)?.routines} toast={toast} />}
+              </div>
               {!isClosed && (
                 <>
+                  {drag && f.id === 'pin' && !f.rows.length && <div className="dropzone">{m.forge.order.dropToPin}</div>}
                   {f.rows.map(({ card, status }) => (
-                    <ThreadRow key={card.id} card={card} status={status} board={boardById.get(card.board)} selected={card.id === selected} kidsOpen={kids.has(card.id)} onKids={toggleKids} touch={touch} toast={toast} upsert={upsert} />
+                    <ThreadRow
+                      key={card.id}
+                      card={card}
+                      status={status}
+                      board={boardById.get(card.board)}
+                      selected={card.id === selected}
+                      kidsOpen={kids.has(card.id)}
+                      onKids={toggleKids}
+                      touch={touch}
+                      toast={toast}
+                      upsert={upsert}
+                      facts={facts}
+                      onDragStart={begin}
+                      dragging={drag?.id === card.id}
+                    />
                   ))}
                   {f.restHidden > 0 && (
                     <button className="more" onClick={() => setMore((s) => flip(s, f.id))}>
@@ -238,15 +453,20 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
                   )}
                   {archOpen.has(f.id) &&
                     f.archived.map(({ card, status }) => (
-                      <ThreadRow key={card.id} card={card} status={status} board={boardById.get(card.board)} selected={card.id === selected} kidsOpen={false} onKids={toggleKids} touch={touch} toast={toast} upsert={upsert} archived />
+                      <ThreadRow key={card.id} card={card} status={status} board={boardById.get(card.board)} selected={card.id === selected} kidsOpen={false} onKids={toggleKids} touch={touch} toast={toast} upsert={upsert} facts={facts} archived />
                     ))}
                 </>
               )}
             </section>
           );
         })}
-        {state.others.length > 0 && <Others sessions={state.others.map((o) => o.session)} />}
+        {drag?.target && <div className="dropline" style={{ top: drag.target.y }} aria-hidden="true" />}
       </div>
+      {drag && dragged && (
+        <div className="dghost" style={{ left: drag.x + 12, top: drag.y - 14 }} aria-hidden="true">
+          {cardName(dragged)}
+        </div>
+      )}
       {!phone && (
         <div className="foot">
           <a className={cx('navrow owner', current === 'config' && 'on')} href={href.config()} aria-current={current === 'config' ? 'page' : undefined} data-nav="config" title={m.forge.owner}>
@@ -259,8 +479,82 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
           </a>
         </div>
       )}
-      {preview.node(cards, agents)}
     </aside>
+  );
+}
+
+/**
+ * A folder's two tools at the right of its header (on hover, always on a touch screen): ⋯, its menu (the sort mode,
+ * Prioridad or Manual, and Contraer / Expandir), and a new session in this folder ("¿Qué hacemos en Programas?").
+ */
+function FolderTools({ folder, label, mode, closed, onToggle, canCreate, toast }: { folder: string; label: string; mode: ListMode; closed: boolean; onToggle: () => void; canCreate: boolean; toast: (text: string, action?: ToastAction) => void }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: PointerEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      setOpen(false);
+      box.current?.querySelector<HTMLElement>('.sortb')?.focus();
+    };
+    document.addEventListener('pointerdown', away, true);
+    window.addEventListener('keydown', key, true);
+    box.current?.querySelector<HTMLElement>('[role="menuitemradio"][aria-checked="true"]')?.focus();
+    return () => {
+      document.removeEventListener('pointerdown', away, true);
+      window.removeEventListener('keydown', key, true);
+    };
+  }, [open]);
+  const t = m.forge.order;
+  const st = m.forge.start;
+  return (
+    <div className="sortw" ref={box}>
+      <button className={cx('ib sortb', mode === 'manual' && 'manual', open && 'on')} aria-haspopup="menu" aria-expanded={open} title={st.folderMenu(label)} aria-label={st.folderMenu(label)} onClick={() => setOpen((o) => !o)}>
+        <MoreHorizontal size={13} aria-hidden="true" />
+      </button>
+      {canCreate && (
+        <a className="ib newf" href={href.create(folder)} title={st.newIn(label)} aria-label={st.newIn(label)}>
+          <SquarePen size={12} aria-hidden="true" />
+        </a>
+      )}
+      {open && (
+        <div className="sortm" role="menu" aria-label={st.folderMenu(label)}>
+          <div className="mh">{t.sortOf(label)}</div>
+          {(['priority', 'manual'] as const).map((k) => (
+            <button
+              key={k}
+              role="menuitemradio"
+              aria-checked={mode === k}
+              data-mode={k}
+              onClick={() => {
+                setOpen(false);
+                if (k !== mode) void setFolderMode(folder, k, toast);
+              }}
+            >
+              <span className="ml">
+                {t.modes[k]}
+                <small>{k === 'priority' ? t.priorityHint : t.manualHint}</small>
+              </span>
+              {mode === k && <Check size={14} aria-hidden="true" />}
+            </button>
+          ))}
+          <hr />
+          <button
+            role="menuitem"
+            data-act="fold"
+            onClick={() => {
+              setOpen(false);
+              onToggle();
+            }}
+          >
+            <span className="ml">{closed ? st.expand : st.collapse}</span>
+          </button>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -272,13 +566,18 @@ interface RowProps {
   kidsOpen: boolean;
   onKids: (id: string) => void;
   touch: boolean;
-  toast: (text: string) => void;
+  toast: (text: string, action?: ToastAction) => void;
   upsert: (card: Card) => void;
+  /** The thread's ⋯ lists its technical facts (agent, model, account, what it touches, who asked). */
+  facts: { agents: AgentOption[]; cards: Card[] };
+  /** Pointer down on the row: it may become a drag (archived rows are not dragged). */
+  onDragStart?: (e: React.PointerEvent, id: string) => void;
+  dragging?: boolean;
   archived?: boolean;
 }
 
 /** One thread: its name, one glyph (or its time at rest), and on hover Fijar, Archivar and ⋯. Memoized by its card. */
-const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, kidsOpen, onKids, touch, toast, upsert, archived }: RowProps) {
+const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, kidsOpen, onKids, touch, toast, upsert, facts, onDragStart, dragging, archived }: RowProps) {
   // Render counter for verify.mjs (only counts when the check asks for it).
   const perf = (window as { __forjaPerf?: { tiles: number } }).__forjaPerf;
   if (perf) perf.tiles++;
@@ -292,9 +591,10 @@ const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, ki
   return (
     <>
       <div
-        className={cx('row', selected && 'sel', strong && 'strong', archived && 'arch')}
+        className={cx('row', selected && 'sel', strong && 'strong', archived && 'arch', dragging && 'dragged')}
         data-id={c.id}
         data-status={status}
+        onPointerDown={!archived && !renaming && onDragStart ? (e) => onDragStart(e, c.id) : undefined}
         onDoubleClick={(e) => {
           if ((e.target as HTMLElement).closest('button, input')) return;
           e.preventDefault();
@@ -311,7 +611,7 @@ const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, ki
         {renaming ? (
           <RenameBox card={c} toast={toast} upsert={upsert} />
         ) : (
-          <a className="t" href={href.card(c.id)} aria-current={selected ? 'page' : undefined} draggable={false}>
+          <a className="t" href={href.card(c.id)} aria-current={selected ? 'page' : undefined} draggable={false} title={name}>
             {/* the name truncates in its own box: the link's ::after (the whole row's hit area) stays out of it */}
             <span className="tn">{name}</span>
           </a>
@@ -326,13 +626,14 @@ const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, ki
                 <Archive size={13} />
               </button>
             )}
-            <CardMenu card={c} board={board} toast={toast} upsert={upsert} where="row" />
+            {/* archived or deleted from its row while it is the open thread: back to the list, like its own ⋯ did */}
+            <CardMenu card={c} board={board} toast={toast} upsert={upsert} where="row" facts={facts} onDone={() => window.location.hash === href.card(c.id) && go(href.home)} />
           </span>
         )}
+        {kids.length > 0 && !kidsOpen && running > 0 && !renaming && <Cells kids={kids} />}
         {!renaming && (status === 'rest' ? <RowAgo card={c} /> : <span className="g">{<Glyph status={status} />}</span>)}
       </div>
       {kids.length > 0 && kidsOpen && <KidRows cardId={c.id} kids={kids} />}
-      {kids.length >= 2 && !kidsOpen && running > 0 && <Cells kids={kids} />}
     </>
   );
 });
@@ -371,15 +672,17 @@ function KidRows({ cardId, kids }: { cardId: string; kids: Task[] }) {
   );
 }
 
-/** Collapsed, a thread with two or more tasks shows one thin cell per task: lit while it runs, solid once it ended. */
+/** Collapsed, a thread with background work running shows, before its glyph, one thin cell per task (at most four):
+ * lit while it runs, solid once it ended. Nothing when none runs. */
 function Cells({ kids }: { kids: Task[] }) {
   const done = kids.filter((k) => k.status !== 'running').length;
+  const four = [...kids.filter((k) => k.status === 'running'), ...kids.filter((k) => k.status !== 'running')].slice(0, 4);
   return (
-    <div className="cells" title={m.forge.cells(done, kids.length)} aria-label={m.forge.cells(done, kids.length)} role="img">
-      {kids.map((k) => (
+    <span className="cells" title={m.forge.cells(done, kids.length)} aria-label={m.forge.cells(done, kids.length)} role="img">
+      {four.map((k) => (
         <i key={k.id} className={k.status === 'running' ? 'run' : 'done'} />
       ))}
-    </div>
+    </span>
   );
 }
 
@@ -422,97 +725,5 @@ export function RenameBox({ card: c, toast, upsert, className }: { card: Card; t
         }
       }}
     />
-  );
-}
-
-function Others({ sessions }: { sessions: string[] }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <div className="otras">
-      <button className="more" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        {m.forge.others(sessions.length)}
-      </button>
-      {open && (
-        <p>
-          {sessions.join(' · ')}
-          <span className="hint"> · {m.othersHint}</span>
-        </p>
-      )}
-    </div>
-  );
-}
-
-/** After ~500 ms over a row, its name, its status in words and its last words. */
-function useHoverPreview(list: React.RefObject<HTMLDivElement | null>, on: boolean) {
-  const [shown, setShown] = useState<{ id: string; top: number; left: number } | null>(null);
-  const timer = useRef<number | undefined>(undefined);
-  useEffect(() => {
-    const el = list.current;
-    if (!el || !on) return;
-    let over: string | null = null;
-    const move = (e: PointerEvent) => {
-      if (e.pointerType !== 'mouse') return;
-      const row = (e.target as HTMLElement).closest<HTMLElement>('.row[data-id]');
-      const id = row?.dataset.id ?? null;
-      if (id === over) return;
-      over = id;
-      window.clearTimeout(timer.current);
-      setShown(null);
-      if (!row || !id) return;
-      timer.current = window.setTimeout(() => {
-        if (!row.isConnected || document.querySelector('.cmpop, .rename')) return;
-        const r = row.getBoundingClientRect();
-        setShown({ id, top: r.top - 6, left: r.right + 10 });
-      }, 500);
-    };
-    const hide = () => {
-      over = null;
-      window.clearTimeout(timer.current);
-      setShown(null);
-    };
-    el.addEventListener('pointerover', move);
-    el.addEventListener('scroll', hide, { passive: true });
-    el.addEventListener('pointerdown', hide);
-    return () => {
-      el.removeEventListener('pointerover', move);
-      el.removeEventListener('scroll', hide);
-      el.removeEventListener('pointerdown', hide);
-      window.clearTimeout(timer.current);
-    };
-  }, [list, on]);
-  return {
-    hide: () => {
-      window.clearTimeout(timer.current);
-      setShown(null);
-    },
-    node: (cards: Card[], agents: AgentOption[]) => {
-      const c = shown ? cards.find((x) => x.id === shown.id) : undefined;
-      return shown && c ? <HoverCard card={c} agents={agents} top={shown.top} left={shown.left} /> : null;
-    },
-  };
-}
-
-function HoverCard({ card: c, agents, top, left }: { card: Card; agents: AgentOption[]; top: number; left: number }) {
-  const now = useNow();
-  const tasks = useCardTasks(c.id);
-  const ref = useRef<HTMLDivElement>(null);
-  const [y, setY] = useState(top);
-  useLayoutEffect(() => {
-    const h = ref.current?.offsetHeight ?? 0;
-    setY(Math.max(8, Math.min(top, window.innerHeight - h - 10)));
-  }, [top]);
-  const status = statusOf(c, isHiddenQuestion);
-  const run = runningOf(tasks);
-  const said = c.questions?.find((q) => !q.old)?.text || c.line || c.lastSaid || c.work || m.forge.noLastWords;
-  return (
-    <div ref={ref} className="hc" role="tooltip" style={{ top: y, left }}>
-      <b>{cardName(c)}</b>
-      <div className="s">
-        <Glyph status={status} />
-        <span>{statusSentence(c, status, { count: run.length, first: run[0] ? taskName(run[0]).toLowerCase() : null }, now)}</span>
-      </div>
-      {c.kind !== 'note' && c.agent && <div className="ag">{[agentLabel(c.agent, agents), modelName(c.model)].filter(Boolean).join(' · ')}</div>}
-      <p>{said}</p>
-    </div>
   );
 }

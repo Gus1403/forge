@@ -22,8 +22,8 @@ interface Ask extends SwitchTarget {
 let ask: Ask | null = null;
 /** Threads switching now (card id → the target), until the server answers. */
 const running = new Map<string, SwitchTarget>();
-/** A request to open a thread's model menu (the ⋯ entry), by card id, counted so each one opens it once. */
-const menuAsks = new Map<string, number>();
+/** Threads whose model menu was asked for (the ⋯ entry) and not opened yet: the thread may open after the ask. */
+const menuAsks = new Set<string>();
 let version = 0;
 const listeners = new Set<() => void>();
 const bump = () => {
@@ -98,13 +98,14 @@ export async function confirmSwitch(toast: (text: string) => void, upsert: (c: C
   }
 }
 
-/** The ⋯ entry: open this thread's model menu in its composer. */
+/** The ⋯ entry: open this thread's model menu in its composer (now, or when the thread opens). */
 export function openModelMenu(cardId: string) {
-  menuAsks.set(cardId, (menuAsks.get(cardId) ?? 0) + 1);
+  menuAsks.add(cardId);
   bump();
 }
-/** How many times the model menu was asked for this thread (a change opens it). */
-export function useModelMenuAsks(cardId: string): number {
+/** True once when the model menu was asked for this thread; reading it takes the ask. */
+export function useModelMenuAsk(cardId: string): () => boolean {
   useVersion();
-  return menuAsks.get(cardId) ?? 0;
+  return () => menuAsks.delete(cardId);
 }
+export const modelMenuAsked = (cardId: string) => menuAsks.has(cardId);
