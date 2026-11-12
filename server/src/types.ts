@@ -29,6 +29,7 @@ export interface Card {
   title: string; work: string; touches: string[]; crosses: string[]; requestedBy: string | null; startedBy?: string;
   agent: string | null; model: string | null; account: string | null; agentState: AgentState;
   workActive?: boolean;
+  background: number;
   need: Need; needReason: string; questions: Question[]; questionsOpen: number; waiting?: WaitingQuestion[]; thread: ThreadEntry[]; awaitingReply: boolean; cadence?: string; resultUrl?: string;
   summary: string; contextPct: number | null; lastRunAt?: string | null;
   runningSince?: string | null; lastStatus?: 'ok' | 'needs' | 'failed' | 'missed' | null; lastSummary?: string; dueAt?: string;

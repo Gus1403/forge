@@ -146,6 +146,10 @@ export async function ownedUnitLive(agentPid: number, config: Config, home: stri
   return null;
 }
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'fish', 'ksh']);
+/** Top-level shells under an agent in an existing board process snapshot. */
+export function backgroundShells(agentPid: number, all: Process[]): Process[] {
+  return all.filter(proc => proc.ppid === agentPid && SHELLS.has(proc.comm));
+}
 /** The live processes under the Claude process other than its MCP servers: Claude runs every tool call, background shell
  * and Monitor through a shell, and an MCP server as its own program. So a direct child that is a shell, and everything
  * under it, is work; a direct child that is not a shell is an MCP server, ignored with its subtree. */
@@ -154,7 +158,7 @@ export async function liveChildren(agentPid: number): Promise<Process[]> {
   const children = new Map<number, Process[]>();
   for (const proc of all) children.set(proc.ppid, [...(children.get(proc.ppid) || []), proc]);
   const found: Process[] = [];
-  const queue = (children.get(agentPid) || []).filter(proc => SHELLS.has(proc.comm));
+  const queue = backgroundShells(agentPid, all);
   while (queue.length) { const proc = queue.shift()!; found.push(proc); queue.push(...(children.get(proc.pid) || [])); }
   return found;
 }

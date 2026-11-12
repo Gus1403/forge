@@ -93,6 +93,7 @@ export interface Card {
   account: string | null;
   agentState: AgentState;
   workActive?: boolean;
+  background: number;
   /** Minutes without output while the agent says it is busy; not a `need`. */
   contextPct?: number | null;
   need: Need;

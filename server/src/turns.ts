@@ -11,7 +11,7 @@ export interface Facts {
   terminalWaiting: boolean;
   // The pane shows the agent working right now.
   screenWorking: boolean;
-  // Current main turn, validated busy agent, or proven owned bounded work.
+  // Current main turn, validated busy agent, or owned work including live shell children.
   workActive?: boolean;
   // The last moment the board saw the session working (or its pane's last activity when it never saw it work).
   workedAt: string | null;
@@ -53,7 +53,7 @@ export function place(kind: Card['kind'], board: BoardConfig, f: Facts): Placeme
     const r = f.routine;
     if (f.question && f.running && f.workActive) return working(null, r.summary, f.workedAt);
     if (f.question) return you('question', f.question.text, f.question.at, true);
-    if (r.running) return working(null, r.summary, r.at);
+    if (r.running || f.running && (f.workActive || f.screenWorking)) return working(null, r.summary, r.running ? r.at : f.workedAt);
     if (r.today && r.status === 'needs') return settle(you('done', r.summary, r.at));
     if (r.today && (r.status === 'failed' || r.status === 'missed')) return rest(r.status, r.summary, r.at);
     if (r.today && r.status === 'ok') return settle(you('done', r.summary, r.at));

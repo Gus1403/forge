@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { hostname } from 'node:os';
 import type { Config, BoardConfig } from './config.js';
 import { detectAgents, processes, type Detected } from './agents.js';
-import { liveChildren, openCodexTurn, ownedLaneActive, ownedUnitLive, screenWork } from './work-active.js';
+import { backgroundShells, liveChildren, openCodexTurn, ownedLaneActive, ownedUnitLive, screenWork } from './work-active.js';
 import { panes, paneScreen, paneText, send, tmux } from './tmux.js';
 import { automaticSend, parseClaudeScreen, routineDraftWait } from './conversation-parity.js';
 import type { Pane } from './tmux.js';
@@ -79,7 +79,7 @@ function boardFor(config: Config, name: string, customers?: Set<string>): BoardC
 // The owner names a card by its customer, what the session works on, or its title (same rule as the web's cardName).
 const name = (card: Card) => (card.customer?.name || (card.kind === 'session' ? card.work || card.summary : '') || card.title).split('\n')[0].slice(0, 120);
 function baseCard(id: string, kind: Card['kind'], board: BoardConfig, title: string): Card {
-  return { id, kind, session: kind === 'session' ? id : null, board: board.id, column: column(board, 'rest'), conversation: false, title, work: '', touches: [], crosses: [], requestedBy: null, agent: null, model: null, account: null, agentState: null, need: null, needReason: '', questions: [], questionsOpen: 0, thread: [], awaitingReply: false, summary: '', contextPct: null, activityAt: null, size: null, updatedAt: iso(), delivery: null, closedAt: null, customer: null, links: [], turn: 'rest', dot: false, why: null, line: '', since: null, lastSaid: '', asleep: false, canWake: false, canMessage: false, seenAt: null };
+  return { id, kind, session: kind === 'session' ? id : null, board: board.id, column: column(board, 'rest'), conversation: false, title, work: '', touches: [], crosses: [], requestedBy: null, agent: null, model: null, account: null, agentState: null, background: 0, need: null, needReason: '', questions: [], questionsOpen: 0, thread: [], awaitingReply: false, summary: '', contextPct: null, activityAt: null, size: null, updatedAt: iso(), delivery: null, closedAt: null, customer: null, links: [], turn: 'rest', dot: false, why: null, line: '', since: null, lastSaid: '', asleep: false, canWake: false, canMessage: false, seenAt: null };
 }
 // The persisted part of a card, compared to decide whether the store needs a write.
 const STORED = ['board', 'title', 'work', 'touches', 'requestedBy', 'startedBy', 'delivery', 'closedAt', 'closeReason', 'customer', 'links', 'republishRequestedWalks', 'workedAt', 'lastSaid', 'replyKey', 'seenAt', 'resumeId', 'resumeHome', 'resumeCwd', 'need', 'needReason', 'agent', 'model', 'account', 'sessionId', 'sessionCreated', 'createdBy', 'createdAt', 'thread', 'awaitingReply', 'replyWorkSeen', 'replyBaselineHash', 'replyBaselineKey', 'replyEchoText', 'repliedAt', 'givenTo', 'pending', 'pendingBriefs', 'sleptAt', 'lines'] as const;
@@ -655,7 +655,8 @@ export class BoardService {
       const read = await this.readScreen(card, pane, capturesRemaining > 0);
       // A working line left on screen by an agent that already exited is history, not work.
       const screen = { ...read, working: read.working && !!agent };
-      const workActive = !!agent && (screen.working || agent.state === 'busy' || agent.kind === 'codex' && await openCodexTurn(agent.pid) || await ownedLaneActive(agent.pid, allProcesses, checkedUnits, this.config, agent.home));
+      card.background = agent ? backgroundShells(agent.pid, allProcesses).length : 0;
+      const workActive = !!agent && (card.background > 0 || screen.working || agent.state === 'busy' || agent.kind === 'codex' && await openCodexTurn(agent.pid) || await ownedLaneActive(agent.pid, allProcesses, checkedUnits, this.config, agent.home));
       if (screen.captured) capturesRemaining--;
       card.summary = card.work ? '' : titleSummary(pane.title, pane.session) || this.paneHints.get(card.id)?.summary || '';
       card.contextPct = this.paneHints.get(card.id)?.contextPct ?? null;
@@ -751,7 +752,9 @@ export class BoardService {
         }
         card.summary = card.work ? '' : titleSummary(pane.title, pane.session) || hints?.summary || '';
         card.contextPct = hints?.contextPct ?? null;
-        routineWorkActive = !!agent && (agent.state === 'busy' || agent.kind === 'codex' && await openCodexTurn(agent.pid) || !!this.config.agents[agent.kind]?.workingPattern && screenWork(await paneText(this.config, pane.id).catch(() => ''), this.config.agents[agent.kind]?.workingPattern) || await ownedLaneActive(agent.pid, allProcesses, checkedUnits, this.config, agent.home));
+        card.background = agent ? backgroundShells(agent.pid, allProcesses).length : 0;
+        const routineScreen = agent ? await paneText(this.config, pane.id).catch(() => '') : '';
+        routineWorkActive = !!agent && (card.background > 0 || agent.state === 'busy' || agent.kind === 'codex' && await openCodexTurn(agent.pid) || !!this.config.agents[agent.kind]?.workingPattern && screenWork(routineScreen, this.config.agents[agent.kind]?.workingPattern) || agent.kind === 'claude' && parseClaudeScreen(routineScreen).screen.kind === 'running' || await ownedLaneActive(agent.pid, allProcesses, checkedUnits, this.config, agent.home));
         if (agent?.home && (!routineResume || this.clock().getTime() - (this.linkAt.get(id) || -Infinity) >= 120000)) {
           this.linkAt.set(id, this.clock().getTime());
           const facts = await transcriptFacts(this.config, agent.home, agent.pid);
@@ -922,6 +925,7 @@ export class BoardService {
     if (last && this.clock().getTime() - Date.parse(last) >= (this.config.autoCloseIdleDays ?? 7) * 86400000 && !this.questionsFor(card.id).length) card.closedAt = this.clock().toISOString();
   }
   private placeCard(card: Card, live: Pick<Facts, 'running' | 'screenWorking' | 'terminalWaiting' | 'goneAt' | 'goneNoticedAt'> & { workActive?: boolean }) {
+    if (!live.running) card.background = 0;
     card.workActive = !!(live.workActive || live.screenWorking || card.agentState === 'busy');
     const board = this.config.boards.find(item => item.id === card.board)!;
     card.questions = this.questionsFor(card.id).map(q => this.publicQuestion(q));
@@ -1055,12 +1059,13 @@ export class BoardService {
     const found: { cardId: string; expected: string; actual: string; detail: string }[] = [];
     for (const card of this.state.cards) {
       const pane = this.pane(card.id); const agent = card.agent ? this.config.agents[card.agent] : undefined;
-      if (!pane || !agent?.workingPattern) continue;
+      if (!pane) continue;
       let text = ''; try { text = await paneText(this.config, pane.id); } catch { continue; }
-      const working = screenWork(text, agent.workingPattern);
+      const working = !!agent?.workingPattern && screenWork(text, agent.workingPattern);
+      const running = card.agent === 'claude' && parseClaudeScreen(text).screen.kind === 'running';
       const worked = card.workedAt ?? card.activityAt; const still = worked ? now - Date.parse(worked) : Infinity;
-      if (working && card.turn !== 'working') found.push({ cardId: card.id, expected: 'working', actual: card.turn, detail: 'the screen shows the agent working' });
-      if (!working && card.turn === 'working' && still > 60000 && !(card.agent === 'claude' && card.agentState === 'busy')) found.push({ cardId: card.id, expected: 'you or rest', actual: 'working', detail: `the screen has been still for ${Math.round(still / 60000)} min` });
+      if ((running || card.background > 0 || working) && card.turn !== 'working' && !card.questionsOpen) found.push({ cardId: card.id, expected: 'working', actual: card.turn, detail: card.background > 0 ? 'the agent has a live background shell' : 'the screen shows the agent working' });
+      if (agent?.workingPattern && !working && !card.background && card.turn === 'working' && still > 60000 && !(card.agent === 'claude' && card.agentState === 'busy')) found.push({ cardId: card.id, expected: 'you or rest', actual: 'working', detail: `the screen has been still for ${Math.round(still / 60000)} min` });
     }
     for (const q of Object.values(this.store.questions)) {
       if (q.closedAt || this.oldAsk({ since: q.askedAt })) continue;
