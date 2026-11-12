@@ -84,7 +84,13 @@ export function ModelPill({ name, effort, open, onClick, title, anchor }: { name
 export function EffortSlider({ value, onChange, disabled }: { value: string | null; onChange: (effort: string) => void; disabled?: boolean }) {
   // an effort the status line does not report has no stop until he picks one
   const at = value ? EFFORTS.indexOf(value as (typeof EFFORTS)[number]) : -1;
-  const [shown, setShown] = useState(at);
+  const [shown, setShownState] = useState(at);
+  // the stop under the finger or key now (a key's release may come before the redraw of its press)
+  const now = useRef(at);
+  const setShown = (i: number) => {
+    now.current = i;
+    setShownState(i);
+  };
   const track = useRef<HTMLDivElement>(null);
   const held = useRef(false);
   useEffect(() => {
@@ -132,7 +138,8 @@ export function EffortSlider({ value, onChange, disabled }: { value: string | nu
         }}
         onKeyDown={(e) => {
           if (disabled) return;
-          const next = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? shown + 1 : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? shown - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? EFFORTS.length - 1 : null;
+          const cur = now.current;
+          const next = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? cur + 1 : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? cur - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? EFFORTS.length - 1 : null;
           if (next === null) return;
           e.preventDefault();
           e.stopPropagation();
@@ -140,7 +147,7 @@ export function EffortSlider({ value, onChange, disabled }: { value: string | nu
           setShown(Math.max(0, Math.min(EFFORTS.length - 1, next)));
         }}
         onKeyUp={(e) => {
-          if (held.current && ['ArrowRight', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'Home', 'End'].includes(e.key)) commit(shown);
+          if (held.current && ['ArrowRight', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'Home', 'End'].includes(e.key)) commit(now.current);
         }}
       >
         {EFFORTS.map((x, i) => (
