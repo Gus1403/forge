@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import type { BoardService } from '../cards.js';
 import type { Card, HarnessSegment, StoredCard } from '../types.js';
@@ -9,6 +9,7 @@ import { socketPath } from '../config.js';
 import { exactSessionTarget, send, tmux } from '../tmux.js';
 import { waitForSessionReady } from '../sessions.js';
 const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
+const privateWrite = async (path: string, value: string) => { await writeFile(path, value, { mode: 0o600 }); await chmod(path, 0o600); };
 
 export async function handoffFile(board: BoardService, card: Card) {
   const root = join(dirname(board.store.path), 'handoffs'); await mkdir(root, { recursive: true, mode: 0o700 });
@@ -32,7 +33,7 @@ export async function switchProtocolToProtocol(board: BoardService, card: Card, 
   await waitProtocolStopped(board.store, card.id);
   const segment: HarnessSegment = { agent: card.agent!, home: old.resumeHome, id: old.resumeId, startedAt: old.segments?.at(-1)?.endedAt || old.createdAt || new Date().toISOString(), endedAt: new Date().toISOString(), ...(card.model ? { model: card.model } : {}) };
   try {
-    await writeFile(join(dir, 'state.json'), JSON.stringify({ ...priorState, nativeId: undefined, nativePath: undefined, state: 'idle', model, lastSaid: '', partials: {}, stopped: true }), { mode: 0o600 });
+    await privateWrite(join(dir, 'state.json'), JSON.stringify({ ...priorState, nativeId: undefined, nativePath: undefined, state: 'idle', model, lastSaid: '', partials: {}, stopped: true }));
     const status = await startProtocol(board.store, card.id, { kind: targetKind as 'claude' | 'codex', cwd: old.resumeCwd || priorLaunch.cwd, home, homeEnv: target.homeEnv, model, command: target.process, agentSocket: socketPath(board.config) });
     await board.store.set({ ...old, agent: targetKind, model, account: basename(home), resumeId: status.nativeId, resumeHome: home, segments: [...(old.segments || []), segment], sleptAt: undefined });
     await board.refresh();
@@ -40,8 +41,8 @@ export async function switchProtocolToProtocol(board: BoardService, card: Card, 
     await board.refresh(); return board.card(card.id)!;
   } catch (error) {
     await protocolRequest(board.store, card.id, { cmd: 'stop' }).catch(() => {});
-    await writeFile(join(dir, 'state.json'), JSON.stringify({ ...priorState, stopped: true }), { mode: 0o600 });
-    await writeFile(join(dir, 'launch.json'), JSON.stringify(priorLaunch), { mode: 0o600 });
+    await privateWrite(join(dir, 'state.json'), JSON.stringify({ ...priorState, stopped: true }));
+    await privateWrite(join(dir, 'launch.json'), JSON.stringify(priorLaunch));
     await board.store.set(old);
     await startProtocol(board.store, card.id, priorLaunch).catch(() => {});
     await board.refresh(); throw error;
@@ -94,7 +95,7 @@ export async function switchTerminalToProtocol(board: BoardService, card: Card, 
     await board.store.set({ ...old, transport: 'protocol', session: card.id, sessionId: undefined, sessionCreated: undefined, agent: targetKind, model, account: basename(home), resumeId: undefined, resumeHome: home, resumeCwd: cwd, segments: [...(old.segments || []), segment], sleptAt: undefined });
     const dir = protocolDir(board.store, card.id);
     const previousState = await readFile(join(dir, 'state.json'), 'utf8').then(JSON.parse, () => null);
-    if (previousState) await writeFile(join(dir, 'state.json'), JSON.stringify({ ...previousState, nativeId: undefined, nativePath: undefined, state: 'idle', model, lastSaid: '', partials: {}, stopped: true }), { mode: 0o600 });
+    if (previousState) await privateWrite(join(dir, 'state.json'), JSON.stringify({ ...previousState, nativeId: undefined, nativePath: undefined, state: 'idle', model, lastSaid: '', partials: {}, stopped: true }));
     const status = await startProtocol(board.store, card.id, { kind: targetKind as 'claude' | 'codex', cwd, home, homeEnv: target.homeEnv, model, command: target.process, agentSocket: socketPath(board.config) });
     board.store.cards[card.id].resumeId = status.nativeId; await board.store.save();
     await board.refresh();

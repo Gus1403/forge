@@ -1,17 +1,21 @@
 import { spawn } from 'node:child_process';
 import { createConnection, type Socket } from 'node:net';
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Store } from '../store.js';
 import type { Launch } from './wire.js';
 
-export type ProtocolStatus = { seq: number; nativeId?: string; nativePath?: string; state: 'busy' | 'waiting' | 'idle' | 'gone'; model: string; effort?: string; lastSaid: string; partials: Record<string, string>; partialKinds?: Record<string, 'text' | 'thinking'>; pending?: { requestId: string; type: 'permission' | 'question'; params: unknown }; uncertain?: boolean; stopped?: boolean; pid?: number; background?: number; limit?: unknown };
+export type ProtocolStatus = { seq: number; nativeId?: string; nativePath?: string; state: 'busy' | 'waiting' | 'idle' | 'gone'; model: string; effort?: string; lastSaid: string; partials: Record<string, string>; partialKinds?: Record<string, 'text' | 'thinking'>; pending?: { requestId: string; type: 'permission' | 'question'; params: unknown }; uncertain?: boolean; stopped?: boolean; pid?: number; agentPid?: number; background?: number; limit?: unknown };
 export type ProtocolEvent = { seq: number; type: string; [key: string]: unknown };
 const workerFile = fileURLToPath(new URL('./worker.ts', import.meta.url));
 const socketOf = (store: Store, card: string) => join(dirname(store.path), 'protocol', card, 'control.sock');
 export const protocolDir = (store: Store, card: string) => dirname(socketOf(store, card));
+export async function protocolLaunchKind(store: Store, card: string): Promise<'claude' | 'codex' | null> {
+  try { const value = JSON.parse(await readFile(join(protocolDir(store, card), 'launch.json'), 'utf8')); return value.kind === 'claude' || value.kind === 'codex' ? value.kind : null; }
+  catch { return null; }
+}
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 export async function waitProtocolStopped(store: Store, card: string) {
   const status = await protocolStatus(store, card);
@@ -52,6 +56,7 @@ export async function startProtocol(store: Store, card: string, launch: Omit<Lau
   if (!/^[A-Za-z0-9_-]{1,100}$/.test(card)) throw new Error('invalid card');
   const dir = protocolDir(store, card);
   await mkdir(dir, { recursive: true, mode: 0o700 });
+  await chmod(dir, 0o700);
   const existing = await protocolStatus(store, card);
   if (existing && !existing.stopped) {
     try { await protocolRequest(store, card, { cmd: 'status' }, 500); return existing; } catch { /* stale socket */ }
@@ -60,6 +65,7 @@ export async function startProtocol(store: Store, card: string, launch: Omit<Lau
   const token = launch.token || randomBytes(32).toString('hex');
   const config: Launch = { ...launch, card, token };
   await writeFile(join(dir, 'launch.json'), JSON.stringify(config), { mode: 0o600 });
+  await chmod(join(dir, 'launch.json'), 0o600);
   const argv = [process.execPath, '--import', fileURLToPath(import.meta.resolve('tsx')), workerFile, dir];
   let started = false;
   if (process.env.FORJA_PROTOCOL_NO_SYSTEMD !== '1') {

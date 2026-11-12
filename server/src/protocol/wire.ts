@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
+import { claudeImage, imageType } from './attachments.js';
 
 export type AgentKind = 'claude' | 'codex';
 export type WireEvent = { type: string; [key: string]: unknown };
@@ -38,7 +39,7 @@ export class WireAgent {
     const { kind, cwd, home, homeEnv, model, effort, command, args, agentSocket, card, token } = this.launch;
     const executable = command || kind;
     const argv = args || (kind === 'claude'
-      ? ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'bypassPermissions', '--permission-prompt-tool', 'stdio', '--permission-prompts', 'host', '--model', model, ...(effort ? ['--effort', effort] : []), ...(this.resuming ? ['--resume', this.nativeId] : ['--session-id', this.nativeId])]
+      ? ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--forward-subagent-text', '--include-hook-events', '--permission-mode', 'bypassPermissions', '--permission-prompt-tool', 'stdio', '--permission-prompts', 'host', '--model', model, ...(effort ? ['--effort', effort] : []), ...(this.resuming ? ['--resume', this.nativeId] : ['--session-id', this.nativeId])]
       : ['-c', 'check_for_update_on_startup=false', 'app-server', '--listen', 'stdio://']);
     const env = { ...process.env, [homeEnv]: home, FORJA_AGENT_SOCKET: agentSocket || '', FORJA_SESSION: card, FORJA_SESSION_TOKEN: token, FORJA_NATIVE_ID: this.nativeId, FORJA_RESUME: this.resuming ? '1' : '0' };
     delete env.ANTHROPIC_API_KEY; delete env.OPENAI_API_KEY;
@@ -70,10 +71,17 @@ export class WireAgent {
     this.emit({ type: 'status', state: 'busy' });
     if (this.launch.kind === 'claude') {
       const content: any[] = [{ type: 'text', text }];
-      for (const path of files) content.push({ type: 'text', text: path });
+      for (const path of files) {
+        const type = await imageType(path);
+        content.push(type ? await claudeImage(path, type) : { type: 'text', text: `Attached file: ${path}` });
+      }
       this.write({ type: 'user', uuid: randomUUID(), session_id: this.nativeId, parent_tool_use_id: null, message: { role: 'user', content } });
     } else {
-      const input: any[] = [{ type: 'text', text, text_elements: [] }, ...files.map(path => ({ type: 'localImage', path }))];
+      const input: any[] = [{ type: 'text', text, text_elements: [] }];
+      for (const path of files) {
+        if (await imageType(path)) input.push({ type: 'localImage', path });
+        else input.push({ type: 'text', text: `Attached file: ${path}`, text_elements: [] });
+      }
       const result = await this.call('turn/start', { threadId: this.nativeId, input, model: this.launch.model, ...(this.launch.effort ? { reasoning: { effort: this.launch.effort } } : {}) });
       this.turnId = result.turn?.id || this.turnId;
     }
@@ -110,16 +118,21 @@ export class WireAgent {
       if (k === 'text') { this.messageId = eventId; this.lastTextEventId = eventId; this.text += append; }
       this.emit({ type: 'delta', eventId, k, append });
     }
-    if (frame.method === 'item/started' && item.id) this.emit({ type: 'item', phase: 'start', item });
+    if (frame.method === 'item/started' && item.id) this.emit({ type: 'item', phase: 'start', item, threadId: p.threadId });
     if (frame.method === 'item/completed' && item.id) {
       if ((item.type === 'agentMessage' || item.type === 'AgentMessage') && typeof item.text === 'string') this.final(item.id, item.text);
-      else this.emit({ type: 'item', phase: 'end', item });
+      else this.emit({ type: 'item', phase: 'end', item, threadId: p.threadId });
     }
     if (frame.method === 'turn/completed') this.finished(p.turn?.status || 'completed');
     if (frame.method === 'account/rateLimits/updated') this.emit({ type: 'limit', value: p });
     if (frame.method === 'turn/completed' && /(?:usage|rate)[ _-]?limit/i.test(JSON.stringify(p.turn?.error || ''))) this.emit({ type: 'limit', value: { agent: 'codex' } });
   }
   private claude(frame: Record<string, any>) {
+    if (frame.type === 'user' && (frame.parent_tool_use_id || frame.message?.content?.some?.((part: any) => part.type === 'tool_result'))) {
+      this.emit({ type: 'task-result', parentToolUseId: frame.parent_tool_use_id, content: frame.message?.content, result: frame.toolUseResult });
+    }
+    if (frame.type === 'task_notification') this.emit({ type: 'task-notification', taskId: frame.task_id || frame.taskId, status: frame.status, text: frame.summary || frame.result || '' });
+    if (frame.type === 'assistant' && frame.parent_tool_use_id) this.emit({ type: 'task-child', parentToolUseId: frame.parent_tool_use_id, content: frame.message?.content });
     if (frame.type === 'control_request') {
       this.requests.set(String(frame.request_id), frame);
       this.emit({ type: frame.request?.subtype === 'can_use_tool' ? frame.request?.tool_name === 'AskUserQuestion' ? 'question' : 'permission' : 'control', requestId: frame.request_id, method: frame.request?.subtype, params: frame.request }); return;
@@ -137,7 +150,10 @@ export class WireAgent {
       }
       if (event.type === 'content_block_stop' && this.blockTools.has(Number(event.index))) { this.emit({ type: 'item', phase: 'end', item: this.blockTools.get(Number(event.index)) }); this.blockTools.delete(Number(event.index)); }
     }
-    if (frame.type === 'assistant') for (const [index, block] of (frame.message?.content || []).entries()) if (block.type === 'text') this.final(`${frame.message?.id || this.messageId}:${index}`, String(block.text || ''));
+    if (frame.type === 'assistant') for (const [index, block] of (frame.message?.content || []).entries()) {
+      if (block.type === 'text' && !frame.parent_tool_use_id) this.final(`${frame.message?.id || this.messageId}:${index}`, String(block.text || ''));
+      if (block.type === 'tool_use' && block.id) this.emit({ type: 'item', phase: 'detail', item: block });
+    }
     if (frame.type === 'result') { if (frame.is_error && /(?:usage|rate)[ _-]?limit|you.ve hit your limit/i.test(String(frame.result || frame.error || ''))) this.emit({ type: 'limit', value: { agent: 'claude' } }); this.finished(frame.is_error ? 'failed' : 'completed'); }
   }
   async decide(requestId: string, value: 'approve' | 'deny' | 'answer', answers?: unknown) {

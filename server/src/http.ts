@@ -18,6 +18,7 @@ import type { State } from './types.js';
 import { AccountsReader } from './accounts.js';
 import { Dictation } from './dictation.js';
 import { protocolRequest, protocolStatus, subscribeProtocol, wakeProtocol, protocolLog, type ProtocolEvent, type ProtocolStatus } from './protocol/client.js';
+import { protocolTask, protocolTasks } from './protocol/tasks.js';
 
 const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' };
 function json(res: ServerResponse, status: number, value: unknown) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); }
@@ -53,6 +54,10 @@ function sessionMatches(board: BoardService, id: string, given: unknown) { const
 function destructiveMatches(board: BoardService, id: string, input: Record<string, unknown>) {
   const card = board.card(id);
   if (!card || card.kind !== 'session') return;
+  if (card.transport === 'protocol') {
+    if (input.sessionId !== card.sessionId) throw new Error('stale session');
+    return;
+  }
   const pane = board.pane(id);
   if (!card.sessionId && !pane) return;
   if (typeof input.sessionId !== 'string' || typeof input.sessionCreated !== 'string' ||
@@ -176,6 +181,10 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         if (cardId && board.card(cardId)?.transport === 'protocol') {
           const status = await protocolStatus(board.store, cardId);
           write(`event: conversation-status\ndata: ${JSON.stringify(protocolConversationStatus(board, cardId, status))}\n\n`);
+          const initialTasks = await protocolTasks(board.store, cardId);
+          write(`event: conversation-tasks\ndata: ${JSON.stringify(initialTasks)}\n\n`);
+          let taskAfter: string | null = null;
+          if (watchedTask) try { const detail = await protocolTask(board.store, cardId, watchedTask, null, null); taskAfter = detail.after; write(`event: conversation-task\ndata: ${JSON.stringify(detail)}\n\n`); } catch { /* task may have been removed */ }
           const pending = new Map<string, { seq: number; k: string; append: string }>();
           let deltaTimer: NodeJS.Timeout | undefined;
           const flush = () => {
@@ -192,7 +201,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
               else pending.set(eventId, { seq: event.seq, k: String(event.k), append: String(event.append || '') });
               deltaTimer ||= setTimeout(flush, 40);
             } else if (event.type === 'final') { flush(); write(`event: conversation\ndata: ${JSON.stringify({ cardId, events: [{ id: event.eventId, k: event.k, ...(event.k === 'thinking' ? { text: event.text } : { md: event.md }), at: event.at }] })}\n\n`); }
-            else if (event.type === 'item') {
+            else if (event.type === 'item' && event.phase !== 'detail') {
               const item = event.item && typeof event.item === 'object' ? event.item as Record<string, any> : {};
               const name = String(item.name || item.type || 'tool'), status = event.phase === 'start' ? 'running' : item.status === 'failed' || item.error ? 'failed' : 'done';
               const view = /filechange/i.test(String(item.type || '')) ? { id: item.id || `item:${event.seq}`, k: 'edit', tool: name, path: String(item.path || ''), file: String(item.path || ''), add: 0, del: 0, hunks: [], status, at: event.at } : { id: item.id || `item:${event.seq}`, k: 'tool', kind: 'other', name, label: name, status, at: event.at };
@@ -202,6 +211,8 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
             else if (event.type === 'permission') write(`event: conversation\ndata: ${JSON.stringify({ cardId, events: [{ id: String(event.requestId), k: 'tool', kind: 'other', name: 'Permission', label: 'Permission', status: 'running', at: event.at }] })}\n\n`);
             else if (event.type === 'resolved' && event.requestType === 'permission') write(`event: conversation\ndata: ${JSON.stringify({ cardId, events: [{ id: String(event.requestId), k: 'tool', kind: 'other', name: 'Permission', label: 'Permission', status: event.decision === 'deny' ? 'failed' : 'done', at: event.at }] })}\n\n`);
             if (['status', 'permission', 'question', 'resolved', 'agent-exit', 'ready'].includes(event.type)) void protocolStatus(board.store, cardId).then(current => write(`event: conversation-status\ndata: ${JSON.stringify(protocolConversationStatus(board, cardId, current))}\n\n`));
+            if (['item', 'task-result', 'task-notification', 'task-child'].includes(event.type)) void protocolTasks(board.store, cardId).then(tasks => write(`event: conversation-tasks\ndata: ${JSON.stringify(tasks)}\n\n`)).catch(() => {});
+            if (watchedTask && ['item', 'task-result', 'task-notification', 'task-child'].includes(event.type)) void protocolTask(board.store, cardId, watchedTask, taskAfter, null).then(detail => { taskAfter = detail.after; write(`event: conversation-task\ndata: ${JSON.stringify(detail)}\n\n`); }).catch(() => {});
           });
           res.on('close', () => { if (deltaTimer) clearTimeout(deltaTimer); pending.clear(); });
         }
@@ -374,7 +385,11 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         const route = parityRoute[2];
         if (board.card(id)?.transport === 'protocol') {
           if (req.method === 'GET' && route === 'status') { json(res, 200, protocolConversationStatus(board, id, await protocolStatus(board.store, id))); return; }
-          if (req.method === 'GET' && route === 'tasks') { json(res, 200, { tasks: [], finishedTotal: 0, nextPage: null, observedAt: new Date().toISOString() }); return; }
+          if (req.method === 'GET' && route === 'tasks') { json(res, 200, await protocolTasks(board.store, id, Number(new URL(req.url || '/', 'http://localhost').searchParams.get('page') || 0))); return; }
+          if (req.method === 'GET' && route.startsWith('tasks/')) {
+            const query = new URL(req.url || '/', 'http://localhost').searchParams;
+            json(res, 200, await protocolTask(board.store, id, decodeURIComponent(route.slice(6)), query.get('after'), query.get('before'), Number(query.get('limitEvents') ?? 60))); return;
+          }
           if (identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; }
           if (req.method === 'POST' && route === 'control') {
             const input = JSON.parse((await body(req)).toString());
@@ -415,22 +430,27 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         const uploadId = chunked[2];
         if (!board.card(id)) await board.refresh();
         if (!board.card(id)) { json(res, 404, { error: 'card not found' }); return; }
+        if (identity.owner.startsWith('service:') && board.card(id)?.transport === 'protocol') { json(res, 403, { error: 'forbidden' }); return; }
         sessionMatches(board, id, req.headers['x-forja-session-id']);
         if (req.method === 'POST' && !uploadId) {
-          const pane = board.pane(id); if (!pane) throw new Error('session not running');
+          const pane = board.pane(id), protocol = board.card(id)?.transport === 'protocol';
+          if (!pane && !protocol) throw new Error('session not running');
           const input = JSON.parse((await body(req)).toString());
           const day = board.now().toISOString().slice(0, 10).replace(/-/g, '');
-          json(res, 201, await uploads.start({ cardId: id, sessionId: pane.sessionId, name: input?.name, size: input?.size, composeOnly: input?.composeOnly }, day)); return;
+          const sessionId = protocol ? (await protocolStatus(board.store, id))?.nativeId || board.store.cards[id]?.resumeId || id : pane!.sessionId;
+          json(res, 201, await uploads.start({ cardId: id, sessionId, name: input?.name, size: input?.size, composeOnly: protocol ? true : input?.composeOnly }, day)); return;
         }
         if (req.method === 'PUT' && uploadId && !chunked[3]) { await uploads.write(uploadId, id, new URL(req.url || '/', 'http://localhost').searchParams.get('offset'), req); json(res, 200, { ok: true }); return; }
         if (req.method === 'DELETE' && uploadId && !chunked[3]) { await uploads.cancel(uploadId, id); res.writeHead(204); res.end(); return; }
         if (req.method === 'POST' && uploadId && chunked[3]) {
-          const pane = board.pane(id); if (!pane) throw new Error('session not running');
+          const pane = board.pane(id), protocol = board.card(id)?.transport === 'protocol';
+          if (!pane && !protocol) throw new Error('session not running');
           const day = board.now().toISOString().slice(0, 10).replace(/-/g, '');
-          const { file, composeOnly } = await uploads.finish(uploadId, id, pane.sessionId, join(uploadsRoot(), day));
-          pendingUploads.set(uploadId, { cardId: id, sessionId: pane.sessionId, path: file, at: Date.now(), composed: !composeOnly });
+          const sessionId = protocol ? (await protocolStatus(board.store, id))?.nativeId || board.store.cards[id]?.resumeId || id : pane!.sessionId;
+          const { file, composeOnly } = await uploads.finish(uploadId, id, sessionId, join(uploadsRoot(), day));
+          pendingUploads.set(uploadId, { cardId: id, sessionId, path: file, at: Date.now(), composed: !composeOnly });
           for (const [key, item] of pendingUploads) if (Date.now() - item.at > 3600000) pendingUploads.delete(key);
-          if (!composeOnly) try { await paste(board.config, pane.id, `${file} `); }
+          if (!composeOnly && pane) try { await paste(board.config, pane.id, `${file} `); }
           catch (error) { pendingUploads.delete(uploadId); await unlink(file).catch(() => {}); throw error; }
           json(res, 200, { path: file, uploadId, composed: !composeOnly }); return;
         }
@@ -474,7 +494,17 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           if (board.card(id)?.transport === 'protocol') {
             if (match[2] === 'send' || match[2] === 'message') {
               if (board.card(id)?.agentState === 'gone') await board.wakeReady(id, `mensaje: ${String(input.text || '').slice(0, 80)}`);
-              json(res, 200, await protocolRequest(board.store, id, { cmd: 'send', text: input.text, files: input.files })); return;
+              if (input.uploadIds !== undefined && (!Array.isArray(input.uploadIds) || input.uploadIds.length > 20 || input.uploadIds.some((value: unknown) => typeof value !== 'string'))) throw new Error('invalid uploadIds');
+              if (input.files !== undefined && (!Array.isArray(input.files) || input.files.length > 20 || input.files.some((value: unknown) => typeof value !== 'string'))) throw new Error('invalid files');
+              const nativeId = (await protocolStatus(board.store, id))?.nativeId || board.store.cards[id]?.resumeId || id;
+              const paths = (input.uploadIds || []).map((uploadId: string) => {
+                const item = pendingUploads.get(uploadId);
+                if (!item || item.composed || item.cardId !== id || item.sessionId !== nativeId || Date.now() - item.at > 3600000) throw new Error('stale upload');
+                return item.path;
+              });
+              const result = await protocolRequest(board.store, id, { cmd: 'send', text: input.text, files: [...(input.files || []), ...paths] });
+              for (const uploadId of input.uploadIds || []) pendingUploads.delete(uploadId);
+              json(res, 200, result); return;
             }
             if (match[2] === 'answer') { const pending = (await protocolStatus(board.store, id))?.pending; json(res, 200, await protocolRequest(board.store, id, { cmd: input.affirm === false ? 'deny' : 'answer', requestId: input.questionId || pending?.requestId, answers: input.text })); return; }
             if (match[2] === 'wake') { await wakeProtocol(board.store, id); await board.refresh(); json(res, 200, board.card(id)); return; }
