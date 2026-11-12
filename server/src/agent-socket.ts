@@ -23,7 +23,7 @@ async function sessionName(board: BoardService, raw: unknown, pane?: unknown): P
   return (await tmux(board.config, ['display-message', '-p', '-t', target, '#{session_name}'])).trim();
 }
 const starting = new WeakMap<BoardService, Set<string>>();
-async function runRoutine(board: BoardService, id: unknown, context: unknown) {
+export async function runRoutine(board: BoardService, id: unknown, context: unknown) {
   const routine = typeof id === 'string' ? board.config.routines?.find(item => item.id === id) : undefined;
   if (!routine) throw new Error('routine not found');
   if (!routine.session) throw new Error('routine has no session');
@@ -80,7 +80,7 @@ async function startNote(board: BoardService, request: { session?: string; pane?
   }
   return { ok: true, card: await createSession(board, { name, agent: agentEntry[0], model, account: 'auto', fromNote: note.id, transport: args.transport }, undefined, starter) };
 }
-export async function handleAgentRequest(board: BoardService, request: { cmd?: string; args?: Record<string, unknown>; session?: string; pane?: string }): Promise<{ ok: boolean; card?: import('./types.js').Card; state?: import('./types.js').State | 'open' | 'answered' | 'closed'; cardId?: string; deletedId?: string; questionId?: string; questions?: unknown[]; action?: string; hint?: string; url?: string; updated?: boolean; answer?: string | null; saved?: unknown; answeredAt?: string | null; }> {
+export async function handleAgentRequest(board: BoardService, request: { cmd?: string; args?: Record<string, unknown>; session?: string; pane?: string }): Promise<{ ok: boolean; data?: unknown; card?: import('./types.js').Card; state?: import('./types.js').State | 'open' | 'answered' | 'closed'; cardId?: string; deletedId?: string; questionId?: string; questions?: unknown[]; action?: string; hint?: string; url?: string; updated?: boolean; answer?: string | null; saved?: unknown; answeredAt?: string | null; }> {
   const args = request.args || {};
   const threadCommands = new Set(['card-pin', 'card-rename', 'card-archive', 'card-reopen', 'card-delete', 'card-harness']);
   if (request.session && (args.card !== undefined || args.session !== undefined) && !threadCommands.has(request.cmd || '') && !(request.cmd === 'done' && typeof args.card === 'string' && board.card(args.card)?.kind === 'note')) throw new Error('explicit card or session only outside tmux');
@@ -143,12 +143,40 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
   }
   if (request.cmd === 'routine') {
     let id = args.id;
-    if (id === undefined && args.action === 'done') {
+    if (id === undefined && ['start', 'run', 'done'].includes(String(args.action))) {
       const session = await sessionName(board, request.session, request.pane);
       id = board.config.routines?.find(item => item.session === session)?.id;
     }
+    if (typeof id === 'string' && board.automations.has(id)) {
+      if (args.action === 'run') { await board.automations.run(id, 'agent', null, args.context as string | undefined); return { ok: true, card: board.card(`routine-${id}`) }; }
+      if (args.action === 'start') { await board.automations.start(id); return { ok: true, card: board.card(`routine-${id}`) }; }
+      if (args.action === 'done') { await board.automations.done(id, args.status as 'ok' | 'needs' | 'failed' | undefined, args.summary as string | undefined, args.result as string | undefined); return { ok: true, card: board.card(`routine-${id}`) }; }
+    }
     if (args.action === 'run') return { ok: true, card: await runRoutine(board, id, args.context) };
     return { ok: true, card: await board.routine(args.action, id, args.status, args.summary, args.result) };
+  }
+  if (request.cmd === 'automation') {
+    const action = args.action;
+    const caller = request.session ? await sessionName(board, request.session, request.pane) : '';
+    let id = args.id;
+    if (id === undefined && action !== 'list' && action !== 'create') id = Object.values(board.store.automations).find(item => item.session === caller)?.id;
+    if (action === 'list') return { ok: true, data: await board.automations.list() };
+    if (action === 'create') {
+      if (Object.values(board.store.automations).some(item => item.session === caller)) throw new Error('an automation session cannot create another automation');
+      return { ok: true, data: await board.automations.create(args.input as Record<string, unknown>, caller || 'agent') };
+    }
+    if (typeof id !== 'string') throw new Error('automation id required');
+    if (action === 'show') return { ok: true, data: await board.automations.detail(id) };
+    if (action === 'dir') return { ok: true, data: board.automations.directory(id) };
+    if (action === 'runs') return { ok: true, data: { runs: board.automations.runs(id, args.before === undefined ? undefined : Number(args.before)) } };
+    if (action === 'edit') return { ok: true, data: await board.automations.edit(id, args.input as Record<string, unknown>) };
+    if (action === 'pause') return { ok: true, data: await board.automations.pause(id) };
+    if (action === 'resume') return { ok: true, data: await board.automations.resume(id) };
+    if (action === 'run') return { ok: true, data: await board.automations.run(id, 'agent') };
+    if (action === 'start') return { ok: true, data: await board.automations.start(id) };
+    if (action === 'done') return { ok: true, data: await board.automations.done(id, args.status as 'ok' | 'needs' | 'failed' | undefined, args.summary as string | undefined, args.result as string | undefined) };
+    if (action === 'delete') { if (args.yes !== true) throw new Error('automation delete needs --yes'); await board.automations.remove(id); return { ok: true, data: { deletedId: id } }; }
+    throw new Error('invalid automation action');
   }
   if (request.cmd === 'note-add') {
     const card = await board.addRoutineNote(args.title, args.work ?? '', args.board, args.from, args.from === undefined ? await sessionName(board, request.session, request.pane).catch(() => undefined) || undefined : undefined);

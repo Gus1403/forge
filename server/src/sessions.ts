@@ -54,7 +54,7 @@ export async function createSession(board: BoardService, input: Record<string, u
     home = await pickHome(board.config, kind);
   } else { const available = await homes(agent.homesGlob); home = available.find(path => basename(path) === account); if (!home) throw new Error('invalid account'); }
   if (!home) throw new Error('no account home');
-  const cwd = expand(board.config.sessionCwd || homedir());
+  const cwd = expand(typeof input.dir === 'string' ? input.dir : board.config.sessionCwd || homedir());
   if (input.transport !== undefined && input.transport !== 'terminal' && input.transport !== 'protocol') throw new Error('invalid transport');
   if (input.transport === 'protocol') {
     if (routineCardId || !['claude', 'codex'].includes(kind)) throw new Error('invalid protocol session');

@@ -2,6 +2,7 @@
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { readFileSync } from 'node:fs';
 
 function fail(message, code = 1) { console.error(String(message).replace(/\s+/g, ' ').trim()); process.exitCode = code; }
 const argv = process.argv.slice(2);
@@ -64,6 +65,29 @@ else if (head === 'wake') {
   cmd = 'wake'; args.target = action;
 }
 else if (head === 'routine' && ['start', 'done', 'run'].includes(action)) { cmd = 'routine'; args.action = action; args.id = value; }
+else if (head === 'automation' && ['list', 'show', 'create', 'edit', 'pause', 'resume', 'run', 'runs', 'delete', 'start', 'done', 'dir'].includes(action)) {
+  cmd = 'automation'; args.action = action; args.id = value;
+  if (action === 'delete' && flags.yes !== true) { fail('automation delete needs --yes'); process.exit(); }
+  if (['create', 'edit'].includes(action)) {
+    const input = {};
+    if (flags.name !== undefined) input.name = flags.name;
+    if (flags.schedule !== undefined) {
+      if (flags.schedule === 'manual') input.schedule = { kind: 'manual' };
+      else if (flags.schedule.startsWith('once:')) input.schedule = { kind: 'once', at: flags.schedule.slice(5) };
+      else input.schedule = { kind: 'cron', cron: flags.schedule, timezone: flags.timezone || 'UTC' };
+    }
+    if (flags.agent !== undefined) input.agent = flags.agent;
+    if (flags.model !== undefined) input.model = flags.model;
+    if (flags.thread !== undefined) input.threadMode = flags.thread;
+    if (flags['max-run-minutes'] !== undefined) input.maxRunMinutes = Number(flags['max-run-minutes']);
+    if (flags['instructions-file'] !== undefined && flags.instructions !== undefined) { fail('use --instructions-file or --instructions'); process.exit(); }
+    if (flags['instructions-file'] !== undefined) {
+      try { input.instructions = readFileSync(flags['instructions-file'], 'utf8'); } catch (error) { fail(error.message); process.exit(); }
+    } else if (flags.instructions !== undefined) input.instructions = flags.instructions;
+    if (action === 'create' && (!input.name || !input.schedule || input.instructions === undefined)) { fail('automation create needs --name, --schedule and instructions'); process.exit(); }
+    args.input = input;
+  }
+}
 else if (head === 'note' && action === 'add') { cmd = 'note-add'; }
 else if (head === 'note' && action === 'start') {
   if (!value || positionals.length !== 3) { fail('note start needs a note id'); process.exit(); }
@@ -73,7 +97,7 @@ else if (head === 'note' && action === 'close') {
   if (!value || positionals.length !== 3 || !flags.reason) { fail('note close needs a note id and --reason'); process.exit(); }
   cmd = 'note-close'; args.noteId = value; args.givenTo = args.to; delete args.to;
 }
-else { fail('usage: forja card pin|rename|archive|reopen|delete --yes|harness <agent>|note|clear|done|link|line, ask, questions [--json] [--close-stale <id> --reason r], page publish|answers|close, answer, board, whoami, wake, routine start|run|done, note add|start'); process.exit(); }
+else { fail('usage: forja card…, automation list|show|create|edit|pause|resume|run|runs|delete|start|done|dir, routine start|run|done, note add|start'); process.exit(); }
 
 const socketPath = process.env.FORJA_AGENT_SOCKET || path.join(os.homedir(), '.local/state/forja/agent.sock');
 const socket = net.createConnection(socketPath);
@@ -86,9 +110,15 @@ socket.on('end', () => {
   finished = true;
   try {
     const response = JSON.parse(output.trim());
-    if (!response.ok) { fail(response.error || 'server error', ['routine not found', 'routine has no session'].includes(response.error) ? 2 : response.error === 'routine already running' ? 3 : 1); return; }
+    if (!response.ok) { fail(response.error || 'server error', ['routine not found', 'routine has no session', 'automation not found'].includes(response.error) ? 2 : ['routine already running', 'automation already running'].includes(response.error) ? 3 : 1); return; }
     // the hint first on stderr, the id last on stdout: a caller reading stdout, or the last line of both, gets the id
-    if (cmd === 'ask') { if (response.hint) console.error(response.hint); console.log(response.questionId); }
+    if (cmd === 'automation') {
+      if (action === 'dir') console.log(response.data);
+      else if (action === 'list' && !flags.json) for (const item of response.data.automations) console.log([item.id, item.name, item.enabled ? 'activa' : 'pausada', item.nextRunAt || '-', item.lastRun?.status || '-'].join('\t'));
+      else if (action === 'runs' && !flags.json) for (const run of response.data.runs) console.log([run.n, run.startedAt, run.status, run.summary].join('\t'));
+      else console.log(JSON.stringify(response.data));
+    }
+    else if (cmd === 'ask') { if (response.hint) console.error(response.hint); console.log(response.questionId); }
     else if (cmd === 'questions') {
       if (flags.json) console.log(JSON.stringify(response.questions));
       else for (const q of response.questions) console.log([q.id, `${q.ageDays}d`, q.asker, q.workedSinceAsked ? 'trabajó' : 'quieta', q.saysShipped ? 'dice-en-prod' : '-', String(q.label || q.text).replace(/[\t\r\n\u2028\u2029]+/g, ' ')].join('\t'));
@@ -118,6 +148,6 @@ socket.on('end', () => {
 });
 socket.on('error', error => {
   finished = true;
-  if (error.code === 'ENOENT' && process.env.FORJA_STRICT !== '1' && !(cmd === 'routine' && action === 'run') && !['wake', 'questions', 'close-stale'].includes(cmd) && !cmd?.startsWith('card-')) return;
+  if (error.code === 'ENOENT' && process.env.FORJA_STRICT !== '1' && cmd !== 'automation' && !(cmd === 'routine' && action === 'run') && !['wake', 'questions', 'close-stale'].includes(cmd) && !cmd?.startsWith('card-')) return;
   fail(error.message);
 });
