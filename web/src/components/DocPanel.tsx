@@ -13,6 +13,7 @@ import type { Card, InboxItem, Question } from '../types';
 import { Ago } from './Ago';
 import { RoutineLine } from './RoutineLine';
 import { RunDoc } from './Automations';
+import { Splitter } from './Splitter';
 import { PagePreview, subjectFromCard, subjectFromItem, type Acts, type Subject } from './TeToca';
 
 interface Props {
@@ -44,6 +45,7 @@ export function DocPanel({ cards, inbox, acts, phone }: Props) {
   if (doc.kind === 'task' || doc.kind === 'background')
     return (
       <aside className="dp d-task" aria-label={doc.title} data-doc={doc.kind}>
+        {!phone && <Splitter pane="doc" kind={doc.kind} />}
         <div className="dslot" ref={docs.setSlot} />
       </aside>
     );
@@ -60,6 +62,7 @@ export function DocPanel({ cards, inbox, acts, phone }: Props) {
   return (
     <aside className={cx('dp', `d-${doc.kind}`)} aria-label={doc.title} data-doc={doc.kind} role={phone ? 'dialog' : undefined} aria-modal={phone ? true : undefined}>
       {phone && <span className="trap" tabIndex={0} onFocus={(e) => inside(e.currentTarget).at(-1)?.focus()} />}
+      {!phone && <Splitter pane="doc" kind={doc.kind} />}
       <div className="dh">
         {phone && (
           <button ref={closer} className="ib" onClick={docs.close} title={m.back} aria-label={m.back}>

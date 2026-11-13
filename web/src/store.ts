@@ -558,8 +558,26 @@ export function useSidebarClosed(): boolean {
     () => sidebarClosed,
   );
 }
+let sidebarMoving = false;
+let sidebarMoveTimer = 0;
+/** The toggle's change is under way (the width slides for 150 ms only then). */
+export function useSidebarMoving(): boolean {
+  return useSyncExternalStore(
+    (fn) => {
+      sidebarListeners.add(fn);
+      return () => sidebarListeners.delete(fn);
+    },
+    () => sidebarMoving,
+  );
+}
 export function toggleSidebar() {
   sidebarClosed = !sidebarClosed;
+  sidebarMoving = true;
+  window.clearTimeout(sidebarMoveTimer);
+  sidebarMoveTimer = window.setTimeout(() => {
+    sidebarMoving = false;
+    for (const fn of sidebarListeners) fn();
+  }, 200);
   try {
     if (sidebarClosed) localStorage.setItem(SIDEBAR_KEY, '1');
     else localStorage.removeItem(SIDEBAR_KEY);

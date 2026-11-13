@@ -5,6 +5,7 @@ import { m } from '../messages';
 import { sessionIdFor } from '../api';
 import { isAwake, onAwakeChange } from '../store';
 import { pastedName } from '../paste';
+import { RESIZE_END } from './Splitter';
 import { writeClipboard } from '../clipboard';
 
 const FONT = '"Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
@@ -242,10 +243,22 @@ export function TerminalView({ cardId, title, touch, fontSize, claimRef, onFiles
       size = { cols: next.cols, rows: next.rows };
       term.resize(next.cols, next.rows);
     };
+    // while a divider is dragged the box changes every frame: it asks once, when the drag ends (RESIZE_END)
+    let afterDrag = false;
     const refitSoon = () => {
       window.clearTimeout(resizeTimer);
+      if (document.documentElement.classList.contains('resizing')) {
+        afterDrag = true;
+        return;
+      }
       resizeTimer = window.setTimeout(refit, RESIZE_MS);
     };
+    const onDragEnd = () => {
+      if (!afterDrag) return;
+      afterDrag = false;
+      refitSoon();
+    };
+    window.addEventListener(RESIZE_END, onDragEnd);
 
     const fit = () => {
       if (!term) return;
@@ -530,6 +543,7 @@ export function TerminalView({ cardId, title, touch, fontSize, claimRef, onFiles
       if (claimRef) claimRef.current = null;
       wrap.removeEventListener('pointerdown', onTap);
       window.removeEventListener('orientationchange', onWindow);
+      window.removeEventListener(RESIZE_END, onDragEnd);
       window.removeEventListener('resize', onWindow);
       ro.disconnect();
       wrap.removeEventListener('scroll', onScroll);

@@ -8,7 +8,7 @@ import { api } from './api';
 import { cx } from './format';
 import { m } from './messages';
 import { ThreadsContext } from './chat/mention';
-import { docs, go, href, IS_MAC, paraTiCount, openCardOf, parseRoute, sidebarKeys, toggleSidebar, useDoc, useForja, useMedia, useNeedNotifications, useRoute, useSidebarClosed, useToast, useVisibleHeight } from './store';
+import { docs, go, href, IS_MAC, paraTiCount, openCardOf, parseRoute, sidebarKeys, toggleSidebar, useDoc, useForja, useMedia, useNeedNotifications, useRoute, useSidebarClosed, useSidebarMoving, useToast, useVisibleHeight } from './store';
 import type { AccountsView } from './types';
 import { Sidebar, visibleIds } from './components/Sidebar';
 import { Thread } from './components/Thread';
@@ -52,6 +52,8 @@ export function App() {
   // the desk's sidebar toggle (owner 2026-11-13): ⇧⌘S / Ctrl+Shift+S from anywhere (the composer and the terminal too,
   // which never get the key), never while a dialog, a menu or ⌘K is open; the phone keeps its own list and thread
   const sideClosed = useSidebarClosed() && !phone;
+  // the width slides only for the toggle's own change (a divider or a panel opening never animates)
+  const sideMoving = useSidebarMoving();
   useEffect(() => {
     if (phone) return;
     const onKey = (e: KeyboardEvent) => {
@@ -213,7 +215,7 @@ export function App() {
     else if (!listScreen) main = <ParaTi inbox={inbox} cards={cards} boards={state.boards} stuck={state.stuck ?? 0} touch={touch} item={route.name === 'inbox' ? route.item : null} toast={show} upsert={forja.upsert} />;
     const tabbar = phone && (home || route.name === 'inbox' || route.name === 'config');
     body = (
-      <div className={cx('shell', listScreen && 'listing', !!doc && 'doc', tabbar && 'withbar', sideClosed && 'noside')}>
+      <div className={cx('shell', listScreen && 'listing', !!doc && 'doc', tabbar && 'withbar', sideClosed && 'noside', sideMoving && 'sidemove')}>
         {/* one button in one place: in the sidebar's header row while it shows, at the top left of the content's header
             when it is closed */}
         {!phone && (

@@ -12,6 +12,7 @@ import { docs, folderAskDone, go, href, isHiddenQuestion, rename, stored, useFol
 import type { AgentOption, Board, Card, ListMode, Lists, State } from '../types';
 import type { Task } from '../chat/types';
 import { taskTitle } from '../chat/Controls';
+import { Splitter } from './Splitter';
 import { CardMenu, lifecycle } from './CardMenu';
 import { CrossFade, Glyph, Logo, Spinner } from './Glyph';
 import { endCard, isArchiving, isGone, patchCard, useMoves, withPatch } from './actions';
@@ -422,6 +423,7 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
 
   return (
     <aside className="side" id="forge-sidebar" aria-label={m.forge.sidebar} {...(closed2 ? { inert: '' as unknown as boolean } : {})}>
+      {!phone && <Splitter pane="side" />}
       <div className="brand">
         <Logo />
         <b>{tool}</b>

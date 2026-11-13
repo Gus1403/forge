@@ -418,6 +418,9 @@ export const m = {
     sidebarToggle: 'Mostrar u ocultar la barra lateral',
     sidebarHide: 'Ocultar la barra lateral',
     sidebarShow: 'Mostrar la barra lateral',
+    // the dividers (owner 2026-11-13)
+    resizeSidebar: 'Ancho de la barra lateral',
+    resizePanel: 'Ancho del panel',
     customersFolder: 'Clientes y leads',
     folderWorking: (n: number) => (n === 1 ? '1 trabajando' : `${n} trabajando`),
     folderYours: (n: number) => (n === 1 ? '1 te necesita' : `${n} te necesitan`),
