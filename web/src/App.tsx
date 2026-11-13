@@ -11,6 +11,7 @@ import { ThreadsContext } from './chat/mention';
 import { docs, go, href, IS_MAC, paraTiCount, openCardOf, parseRoute, sidebarKeys, toggleSidebar, useDoc, useForja, useMedia, useNeedNotifications, useRoute, useSidebarClosed, useSidebarMoving, useToast, useVisibleHeight } from './store';
 import type { AccountsView } from './types';
 import { Sidebar, visibleIds } from './components/Sidebar';
+import { Brand } from './components/Glyph';
 import { Thread } from './components/Thread';
 import { ParaTi } from './components/ParaTi';
 import { Settings } from './components/Settings';
@@ -169,6 +170,7 @@ export function App() {
     body = (
       <div className="full">
         <div className="bx">
+          <Brand />
           <h1>{m.expiredTitle}</h1>
           <p>{m.expiredBody}</p>
           <button className="btn p" onClick={() => window.location.reload()}>
@@ -181,6 +183,7 @@ export function App() {
     body = (
       <div className="full">
         <div className="bx">
+          <Brand />
           <h1>{m.errorTitle}</h1>
           <p>{m.errorBody}</p>
         </div>

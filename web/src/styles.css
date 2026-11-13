@@ -287,7 +287,10 @@ a { color: inherit; text-decoration: none; }
 .xfw > .xi { animation: xfin .15s ease both; }
 @keyframes xfout { to { opacity: 0; } }
 @keyframes xfin { from { opacity: 0; } }
-.flogo { width: 22px; height: 22px; border-radius: 6px; background: linear-gradient(135deg, #4c8dff, #8b5cf6); display: grid; place-items: center; flex: none; }
+/* the mark (owner 2026-11-13): the anvil in the text's colour, near-black on light and white on dark */
+.flogo { flex: none; display: block; color: var(--tx); }
+.fbrand { display: flex; align-items: center; justify-content: center; gap: 9px; margin: 0 0 18px; color: var(--tx); }
+.fbrand b { font-size: 19px; font-weight: 650; letter-spacing: -.02em; }
 
 /* ---------- the sidebar ---------- */
 .side { grid-column: 1; grid-row: 1; background: var(--side); border-right: 1px solid var(--bd); display: flex; flex-direction: column; min-height: 0; min-width: 0; position: relative; }
@@ -723,8 +726,7 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 
 /* ---------- round 4: a new session is an empty conversation ---------- */
 .chatv.newv .nsempty { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 24px 20px; text-align: center; }
-.chatv.newv .nsg .flogo { width: 34px; height: 34px; border-radius: 10px; opacity: .85; }
-.chatv.newv .nsg .flogo svg { width: 18px; height: 18px; }
+.chatv.newv .nsg .flogo { width: 44px; height: 44px; color: var(--tx3); }
 .nsq { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -.01em; color: var(--tx); line-height: 1.3; }
 .nsq .nsin { position: relative; display: inline-flex; }
 .nsfold { display: inline-flex; align-items: center; gap: 2px; border: 0; background: transparent; padding: 0 2px; font: inherit; color: var(--pri-h); border-radius: 6px; }
@@ -746,6 +748,7 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 .sidetog { position: absolute; z-index: 35; top: calc(13px + var(--sat)); left: calc(var(--side-w) - 42px); width: 30px; height: 30px; border-radius: 8px; color: var(--tx2); }
 .sidetog:hover, .sidetog:focus-visible { color: var(--tx); background: var(--hov); }
 .side .brand { padding-top: calc(17px + var(--sat)); padding-bottom: 3px; padding-right: 48px; }
+.phone .side .brand { padding-right: 8px; }
 .shell.noside .main .oh { padding-left: 52px; }
 .shell.noside .sidetog { left: 10px; }
 .shell.sidemove .sidetog { transition: left .15s ease; }

@@ -5,6 +5,7 @@ import { createElement, useLayoutEffect, useRef, useState } from 'react';
 import { Clock, Moon, TriangleAlert } from 'lucide-react';
 import { m } from '../messages';
 import type { ThreadStatus } from '../format';
+import { ANVIL_D } from '../anvil';
 
 /** The one spinner (the owner's ask 2026-11-13, like the Codex app): a thin ring, a quarter of it open, turning
  * smoothly; every place that says "it works" draws this one. */
@@ -37,13 +38,22 @@ export function Glyph({ status }: { status: ThreadStatus }) {
 }
 
 /** The brand mark: an anvil on a blue tile. */
-export function Logo() {
+/** Forge's mark (owner 2026-11-13): the anvil alone, in the text's colour (no tile). */
+export function Logo({ size = 22 }: { size?: number }) {
   return (
-    <span className="flogo" aria-hidden="true">
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M4 20h16M6 20l2-9h8l2 9M9 11V7a3 3 0 0 1 6 0v4" />
-      </svg>
-    </span>
+    <svg className="flogo" width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+      <path d={ANVIL_D} fill="currentColor" />
+    </svg>
+  );
+}
+
+/** The mark and the wordmark, for the screens without the sidebar (signed out, an error). */
+export function Brand() {
+  return (
+    <div className="fbrand" aria-hidden="true">
+      <Logo size={28} />
+      <b>Forge</b>
+    </div>
   );
 }
 
