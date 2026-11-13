@@ -22,6 +22,15 @@ export class Partials {
   private all = new Set<() => void>();
   private idList: string[] = [];
   private thinkingNow = false;
+  // what a (re)connection's first frames carry is text written before this view looked: it shows at once
+  private openedAt = 0;
+  private before = new Set<string>();
+  /** The stream (re)opened: the partials that arrive right now were written before. */
+  opened() {
+    this.openedAt = performance.now();
+  }
+  /** Written before this view was watching (its first delta came with the stream's opening). */
+  wasBefore = (id: string) => this.before.has(id);
   private bump(id?: string) {
     if (id) for (const fn of this.each.get(id) ?? []) fn();
     for (const fn of this.all) fn();
@@ -32,6 +41,7 @@ export class Partials {
     const k = d.k === 'thinking' ? 'thinking' : 'text';
     const was = this.byId.get(d.eventId);
     if (was && d.seq <= was.seq) return;
+    if (!was && performance.now() - this.openedAt < 250) this.before.add(d.eventId);
     this.byId.set(d.eventId, { k, text: (was?.text ?? '') + d.append, seq: d.seq });
     const ids = [...this.byId].filter(([, p]) => p.k === 'text').map(([id]) => id);
     if (ids.join() !== this.idList.join()) this.idList = ids;
@@ -97,6 +107,7 @@ const FADE_MS = 280;
 
 /** Words (with the spaces after them) in order. */
 const split = (text: string) => text.match(/\S+\s*|\s+/g) ?? [];
+export const wordCount = (text: string) => split(text).length;
 
 /** The text up to `upto` split into finished markdown (the head) and the block still being written (the tail). */
 function cut(text: string): { head: string; tail: string; code: boolean } {
@@ -124,22 +135,20 @@ function cut(text: string): { head: string; tail: string; code: boolean } {
  * Text that is (or was just) being written: `streaming` while partial text still comes, `animate` when it arrived live
  * (the first page and older pages show at once). The final text renders exactly as a finished message does.
  */
-export function StreamText({ text, streaming, animate, className }: { text: string; streaming: boolean; animate: boolean; className?: string }) {
+export function StreamText({ text, streaming, animate, from = 0, className }: { text: string; streaming: boolean; animate: boolean; /** Words already shown elsewhere (a block it takes over, text written before this view watched): shown at once. */ from?: number; className?: string }) {
   const words = useMemo(() => split(text), [text]);
-  const [shown, setShown] = useState(() => {
-    if (reduced() || !animate) return words.length;
-    // opened mid-turn: what was already written shows at once, what comes next is revealed
-    return streaming && words.length > 8 ? words.length : 0;
-  });
+  const [shown, setShown] = useState(() => (reduced() || !animate ? words.length : Math.min(from, words.length)));
   const shownRef = useRef(shown);
   shownRef.current = shown;
   const wasStreaming = useRef(streaming);
   const marks = useRef<{ at: number; from: number }[]>([]);
   const target = useRef(words.length);
   target.current = words.length;
-  // the final text arrived while it streamed: what is left shows at once
+  // the final text arrived while it streamed: what is left keeps flowing at the catch-up pace (a fast model's whole
+  // answer can arrive within a second; it still reads word by word), finishing within about 0.8 s; at once only
+  // under reduced motion
   useLayoutEffect(() => {
-    if (wasStreaming.current && !streaming) setShown(words.length);
+    if (wasStreaming.current && !streaming && reduced()) setShown(words.length);
     wasStreaming.current = streaming;
   }, [streaming, words.length]);
   const behind = shown < words.length;

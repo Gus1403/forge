@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, conversationEvents } from '../api';
 import { useAwake } from '../store';
 import type { ChatEvent, ConversationPage, ConversationStatus, Task, TaskChunk, TasksPayload } from './types';
-import { Partials } from './stream';
+import { Partials, wordCount } from './stream';
 
 /** Human turns in the first page: a huge session opens on its newest part at once. */
 export const FIRST_TURNS = 20;
@@ -41,8 +41,9 @@ export interface Feed {
   retry: () => void;
   /** Protocol sessions: the text each event is writing now (only its own block re-renders as it grows). */
   partials: Partials;
-  /** Text events whose words were already streamed under another id: drawn whole, never revealed again. */
-  streamed: Set<string>;
+  /** Text events whose words were streamed under another id, with how many words that stream had: the reveal goes on
+   * from there instead of starting again. */
+  streamed: Map<string, number>;
 }
 
 // Routes of the parity contract a server answered 404 to: asked once per page load, then left alone.
@@ -136,7 +137,7 @@ export function useConversationFeed(cardId: string, readable = true): Feed {
   // numbers the stream's block and the message's content differently, and may also close the turn with the streamed id).
   // The final takes the streamed block over: the partial ends, the final is drawn whole, and the same text arriving
   // again under the other id is the same message, not a second one.
-  const streamed = useRef(new Set<string>()).current;
+  const streamed = useRef(new Map<string, number>()).current;
   const aliases = useRef(new Map<string, string>()).current;
   const fromStream = useRef(new Map<string, string>()).current;
   const takeOver = useCallback(
@@ -157,15 +158,13 @@ export function useConversationFeed(cardId: string, readable = true): Feed {
           aliases.set(e.id, twin[0]);
           continue;
         }
-        if (partials.text(e.id) !== null) {
-          streamed.add(e.id);
-          fromStream.set(e.id, said);
-        } else
+        if (partials.text(e.id) !== null) fromStream.set(e.id, said);
+        else
           for (const id of partials.ids()) {
             const so = norm(partials.text(id) ?? '');
             if (id === e.id || !so || !said.startsWith(so)) continue;
             aliases.set(id, e.id);
-            streamed.add(e.id);
+            streamed.set(e.id, wordCount(partials.text(id) ?? ''));
             fromStream.set(e.id, said);
             partials.finish([id]);
           }
@@ -258,6 +257,7 @@ export function useConversationFeed(cardId: string, readable = true): Feed {
           open: () => {
             // a reconnection's first delta carries the whole partial text so far
             partials.clear();
+            partials.opened();
             readNewest(false);
             // the status line and the background tasks, when this server has them
             if (supported('status'))

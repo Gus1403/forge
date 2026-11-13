@@ -23,7 +23,7 @@ import { ChildDrawer } from './Child';
 import { pickerArg, slashOf } from './slash';
 import type { AskQuestion, ChatEvent, ControlOp, ControlResult, ConversationStatus, Hunk, ScreenKind, Task } from './types';
 import { highlight, langOfFile, Markdown } from './Markdown';
-import { Partials, StreamText, usePartialIds, usePartialText, usePartialThinking } from './stream';
+import { Partials, StreamText, usePartialIds, usePartialText, usePartialThinking, wordCount } from './stream';
 
 const t = m.chat;
 const WINDOW = 70;
@@ -188,18 +188,23 @@ interface Ctx {
   /** Live text: the partial text a protocol session is writing, and which text events arrived while he looked. */
   partials: Partials | null;
   fresh: (eventId: string) => boolean;
+  /** Words of a text already on screen before this block shows it (streamed under another id): its reveal goes on from there. */
+  shownBefore: (eventId: string) => number;
   /** The background tasks are not read yet: a subagent in a live turn keeps the room of its "Ver progreso". */
   tasksPending?: boolean;
 }
-const ChatCtx = createContext<Ctx>({ cardId: '', expand: true, taskOf: () => undefined, openTask: () => {}, screen: null, answer: () => {}, onTerminal: () => {}, partials: null, fresh: () => false });
+const ChatCtx = createContext<Ctx>({ cardId: '', expand: true, taskOf: () => undefined, openTask: () => {}, screen: null, answer: () => {}, onTerminal: () => {}, partials: null, fresh: () => false, shownBefore: () => 0 });
 
 /** A message of the session: revealed word by word while it is written or when it just arrived; else as it is. */
 function TextBlock({ ev }: { ev: Ev<'text'> }) {
   const ctx = useContext(ChatCtx);
   const partial = usePartialText(ctx.partials, ev.id);
   // decided once, when the block appears: a message already there when the thread opened shows at once
-  const [animate] = useState(() => partial !== null || ctx.fresh(ev.id));
-  return <StreamText text={partial ?? ev.md} streaming={partial !== null} animate={animate} className="md ctext" />;
+  const [animate] = useState(() => partial !== null || ctx.fresh(ev.id) || ctx.shownBefore(ev.id) > 0);
+  // text written before this view watched (a reconnection's first frames) shows at once; a block taking over a streamed
+  // one goes on from where that one was
+  const [from] = useState(() => (partial !== null && ctx.partials?.wasBefore(ev.id) ? wordCount(partial) : ctx.shownBefore(ev.id)));
+  return <StreamText text={partial ?? ev.md} streaming={partial !== null} animate={animate} from={from} className="md ctext" />;
 }
 
 /** "Ver progreso": the background task a tool call started (its output, or a subagent's or Codex agent's steps). */
@@ -885,8 +890,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       const e = events[i];
       if (seenIds.current.has(e.id)) continue;
       seenIds.current.add(e.id);
-      // (a text whose words were already streamed here is not revealed a second time)
-      if (from >= 0 && i > from && e.k === 'text' && Date.now() - writingAt.current > 3000 && !feed.streamed.has(e.id)) freshIds.current.add(e.id);
+      if (from >= 0 && i > from && e.k === 'text' && Date.now() - writingAt.current > 3000) freshIds.current.add(e.id);
     }
     lastKnown.current = events.at(-1)?.id ?? lastKnown.current;
   }
@@ -1416,6 +1420,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       onTerminal: () => latest.current.onTerminal(),
       partials: feed.partials,
       fresh: (id) => freshIds.current.has(id),
+      shownBefore: (id) => feed.streamed.get(id) ?? 0,
       tasksPending: tasks === null && supported('tasks'),
     }),
     // events: a Codex agent's row finds its unit in the command's own output
