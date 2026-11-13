@@ -196,7 +196,7 @@ export class BoardService {
     return note;
   }
   /** Every supported session card has one native conversation source. */
-  hasConversation(card: Pick<Card, 'kind' | 'agent' | 'segments'>) { return !!this.config.conversation?.enabled && (card.kind === 'session' || card.kind === 'routine' && !!card.segments?.length) && (card.agent === 'claude' || card.agent === 'codex'); }
+  hasConversation(card: Pick<Card, 'kind' | 'agent' | 'segments'>) { return !!this.config.conversation?.enabled && (card.kind === 'session' || card.kind === 'routine') && (card.agent === 'claude' || card.agent === 'codex'); }
   conversationSource(id: string) {
     const agent = this.conversationAgents.get(id);
     const saved = this.store.cards[id];
@@ -1809,7 +1809,7 @@ export class BoardService {
     }
     const session = this.resolveSession(q.session);
     const id = q.cardId || this.cardForSession(session);
-    if (this.card(id)) { await this.messageToSession(id, line); return; }
+    if (this.card(id)) { await this.messageToSession(id, line, 0, true); return; }
     const pane = this.livePanes.get(session);
     if (pane) { await this.sendToUnboundPane(pane, line); return; }
     if (this.config.hooks?.messageSession) { await runHook(this.config.hooks.messageSession, [session, line], 20000); return; }
@@ -1841,21 +1841,21 @@ export class BoardService {
     if (['sh', 'bash', 'zsh', 'fish', 'dash', 'ksh', 'nu', 'pwsh', 'powershell'].includes(pane.command)) await send(this.config, pane.id, line);
     else await automaticSend(this.config, pane.id, line);
   }
-  private async sendMessageToPane(id: string, line: string, waitMs = 0) {
+  private async sendMessageToPane(id: string, line: string, waitMs = 0, replace = false) {
     const pane = this.pane(id)!;
-    if (this.card(id)?.agent === 'claude') await automaticSend(this.config, pane.id, line, this.conversationSource(id), waitMs);
+    if (this.card(id)?.agent === 'claude') await automaticSend(this.config, pane.id, line, this.conversationSource(id), waitMs, replace);
     else await send(this.config, pane.id, line);
   }
-  private async messageToSession(id: string, line: string, waitMs = 0) {
+  private async messageToSession(id: string, line: string, waitMs = 0, replace = false) {
     const card = this.card(id); if (!card) throw new Error('card not found');
     if (card.transport === 'protocol') {
       if (card.agentState === 'gone') await this.wakeReady(id, `mensaje: ${line.slice(0, 80)}`);
       await protocolRequest(this.store, id, { cmd: 'send', text: line }); return;
     }
     const route = this.messageRoute(card);
-    if (route === 'pane') { await this.sendMessageToPane(id, line, waitMs); return; }
+    if (route === 'pane') { await this.sendMessageToPane(id, line, waitMs, replace); return; }
     if (route === 'hook') { await runHook(this.config.hooks!.messageSession!, [card.session || card.id, line], 20000); return; }
-    if (route === 'wake') { await this.wakeReady(id, `mensaje: ${line.slice(0, 80)}`); await this.sendMessageToPane(id, line, waitMs); return; }
+    if (route === 'wake') { await this.wakeReady(id, `mensaje: ${line.slice(0, 80)}`); await this.sendMessageToPane(id, line, waitMs, replace); return; }
     if (route === 'routine') { await this.startRoutineSession(id.slice('routine-'.length), line); return; }
     throw new Error('session not running');
   }
@@ -2117,7 +2117,7 @@ export class BoardService {
   }
   async message(id: string, value: unknown) {
     if (typeof value !== 'string' || !value.trim() || value.length > 10000) throw new Error('text required');
-    const text = value.trim(); await this.messageToSession(id, `[OWNER] ${text}`);
+    const text = value.trim(); await this.messageToSession(id, `[OWNER] ${text}`, 0, true);
     await this.recordOwnerMessage(id, text, text);
     await this.refresh(); return this.card(id)!;
   }

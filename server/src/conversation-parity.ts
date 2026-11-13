@@ -69,16 +69,26 @@ async function readScreen(config: Config, pane: string, source?: { home: string;
 const squash = (value: string) => value.replace(/\s+/g, '');
 /** Forja's own text in the box: all of it, or the tail a short pane shows of a long text (the box keeps its last rows). */
 function ownText(draft: string, text: string) { const shown = squash(draft), sent = squash(text); return shown === sent || shown.length >= 40 && sent.endsWith(shown); }
+/** What Forge typed, as the box shows it: the text itself, or with parts of it folded by the CLI into its own tokens
+ * (an image path becomes `[Image #N]`, a long paste `[Pasted text #N +M lines]`). With a token in the box, the rest of
+ * the box must be the end of what was typed; a box of tokens only is the whole text folded. */
+export function ownTyped(draft: string, text: string) {
+  if (ownText(draft, text)) return true;
+  const tokens = new RegExp(PASTE_TOKEN.source, 'g');
+  if (!tokens.test(draft)) return false;
+  return squash(text).endsWith(squash(draft.replace(tokens, '')));
+}
 async function confirmTyped(config: Config, pane: string, source: { home: string; pid?: number } | null | undefined, text: string, prior: string, kinds = SENDABLE, exact = false) {
-  const landed = (screen: ClaudeScreen) => !!screen.draft && (exact
-    ? ownText(screen.draft, text) || /^\[(?:Pasted text #\d+(?: \+\d+ lines)?|Image #\d+|\.\.\.Truncated text #\d+ \+\d+ lines\.\.\.)\]$/.test(screen.draft)
-    : PASTE_TOKEN.test(screen.draft) || squash(screen.draft).endsWith(squash(text)));
+  const landed = (screen: ClaudeScreen) => !!screen.draft && (exact ? ownTyped(screen.draft, text) : PASTE_TOKEN.test(screen.draft) || squash(screen.draft).endsWith(squash(text)));
   const deadline = Date.now() + PASTE_SHOW_MS;
   let screen = await readScreen(config, pane, source);
   while (kinds.includes(screen.screen.kind) && !landed(screen) && Date.now() < deadline) { await wait(50); screen = await readScreen(config, pane, source); }
   if (!kinds.includes(screen.screen.kind)) throw new Error('screen blocked');
   if (landed(screen)) return;
-  // A human may have started typing after the empty-box check. Never clear their text or submit the paste.
+  // The box was empty before this paste (checked inside the same queued step), so what it shows now is this message even
+  // when the CLI draws it in a way not recognized here: it is submitted, and the mismatch is logged to be counted. Only
+  // a box that stayed empty (the paste never landed) refuses.
+  if (exact && screen.draft) { console.warn(`send: box differs from typed text (shown ${squash(screen.draft).length} chars, typed ${squash(text).length}); submitted`); return; }
   if (exact) throw new Error('draft in composer');
   if (prior === '') await clearBox(config, pane, source, screen, kinds);
   throw new Error('screen blocked');
@@ -1054,9 +1064,9 @@ export function sendGuard(config: Config, pane: string, input: Row, text: string
       let screen = await readScreen(config, pane, source);
       if (typeof input.expectedScreenNonce === 'string' && screen.screen.nonce !== input.expectedScreenNonce) throw new Error('stale screen');
       if (!SENDABLE.includes(screen.screen.kind)) throw new Error('screen blocked');
-      // Forge: text already in the terminal's box is the owner's too: refused with what it says, unless he asked to
-      // replace it (`replaceDraft`), then emptied with Ctrl+U before his message goes in
-      if (screen.draft && input.replaceDraft === true) screen = await clearBox(config, pane, source, screen);
+      // The message written in the conversation is the one that is sent (owner, 2026-11-13: "the thing on the terminal
+      // doesn't matter"): text already in the terminal's box is emptied with Ctrl+U first; refused only if it stays
+      if (screen.draft) screen = await clearBox(config, pane, source, screen);
       if (screen.draft) throw Object.assign(new Error('draft in composer'), { draft: screen.draft.slice(0, 200) });
     },
     beforeEnter: () => confirmTyped(config, pane, source, text, '', SENDABLE, true),
@@ -1072,12 +1082,14 @@ export function routineDraftWait() {
 }
 /** `waitMs` 0 (anything the owner did by hand) refuses at once with 'draft in composer' or 'screen blocked'; only an
  * automatic line (a routine run, a delivery notice) waits (routineDraftWait). */
-export async function automaticSend(config: Config, pane: string, text: string, source?: { home: string; pid?: number } | null, waitMs = 0) {
+/** `replace` (the owner's own answer or board message): text another hand left in the box is emptied first, as the
+ * conversation's composer does; automatic lines never replace. */
+export async function automaticSend(config: Config, pane: string, text: string, source?: { home: string; pid?: number } | null, waitMs = 0, replace = false) {
   const deadline = Date.now() + waitMs;
   const check = async () => {
     const screen = await readScreen(config, pane, source);
     if (!SENDABLE.includes(screen.screen.kind)) return 'screen blocked';
-    if (screen.draft) return ownText(screen.draft, text) ? 'own text' : 'draft in composer';
+    if (screen.draft) return ownTyped(screen.draft, text) ? 'own text' : 'draft in composer';
     return null;
   };
   // After Enter the box no longer holds this text (it is empty, or the CLI took it and shows something else).
@@ -1085,7 +1097,7 @@ export async function automaticSend(config: Config, pane: string, text: string, 
     const end = Date.now() + SUBMIT_SHOW_MS;
     for (;;) {
       const screen = await readScreen(config, pane, source);
-      if (!screen.draft || !ownText(screen.draft, text)) return true;
+      if (!screen.draft || !ownTyped(screen.draft, text)) return true;
       if (Date.now() >= end) return false;
       await wait(100);
     }
@@ -1099,9 +1111,13 @@ export async function automaticSend(config: Config, pane: string, text: string, 
     await guardedEnter(config, pane, { before: async () => { const reason = await check(); if (reason !== 'own text') throw new Error(reason || 'screen blocked'); }, submitted });
     return;
   }
-  if (blocked) throw new Error(blocked);
+  if (blocked && !(replace && blocked === 'draft in composer')) throw new Error(blocked);
   await guardedSend(config, pane, text, {
-    before: async () => { const reason = await check(); if (reason) throw new Error(reason === 'own text' ? 'draft in composer' : reason); },
+    before: async () => {
+      let reason = await check();
+      if (replace && reason === 'draft in composer') { await clearBox(config, pane, source, await readScreen(config, pane, source)); reason = await check(); }
+      if (reason) throw new Error(reason === 'own text' ? 'draft in composer' : reason);
+    },
     beforeEnter: () => confirmTyped(config, pane, source, text, '', SENDABLE, true),
     submitted,
   });
