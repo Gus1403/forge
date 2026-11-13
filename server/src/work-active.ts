@@ -101,7 +101,7 @@ async function activeUnit(unit: string): Promise<number | null> {
 export async function laneUnitEvidence(unit: string) {
   if (!/^cx-[A-Za-z0-9][A-Za-z0-9_-]*$/.test(unit)) return null;
   try {
-    const { stdout } = await execFileAsync(process.env.FORJA_SYSTEMCTL_BIN || 'systemctl', ['--user', 'show', `${unit}.service`, '-p', 'ActiveState', '-p', 'MainPID', '-p', 'ControlGroup', '-p', 'ActiveEnterTimestamp', '-p', 'ExecMainStartTimestamp', '-p', 'Result', '--timestamp=unix'], { timeout: 1200, maxBuffer: 4096 });
+    const { stdout } = await execFileAsync(process.env.FORJA_SYSTEMCTL_BIN || 'systemctl', ['--user', 'show', `${unit}.service`, '-p', 'ActiveState', '-p', 'MainPID', '-p', 'ControlGroup', '-p', 'ActiveEnterTimestamp', '-p', 'ExecMainStartTimestamp', '-p', 'ExecMainExitTimestamp', '-p', 'Result', '--timestamp=unix'], { timeout: 1200, maxBuffer: 4096 });
     const values = Object.fromEntries(stdout.trim().split('\n').map(line => line.split('=', 2)));
     const startedAt = Number(/^@(\d+)$/.exec(values.ExecMainStartTimestamp || values.ActiveEnterTimestamp || '')?.[1]) * 1000;
     if (!startedAt) return null;
@@ -119,7 +119,8 @@ export async function laneUnitEvidence(unit: string) {
       const target = await readlink(`/proc/${codex.pid}/fd/${fd}`).catch(() => '');
       if (/\/rollout-[^/]+\.jsonl$/.test(target)) { rollout = target; break; }
     }
-    return { startedAt, active: values.ActiveState === 'active', codexPid: codex?.pid || null, rollout,
+    const endedAt = Number(/^@(\d+)$/.exec(values.ExecMainExitTimestamp || '')?.[1]) * 1000 || null;
+    return { startedAt, endedAt, active: values.ActiveState === 'active', codexPid: codex?.pid || null, rollout,
       failed: values.Result !== 'success' && values.Result !== '' };
   } catch { return null; }
 }
