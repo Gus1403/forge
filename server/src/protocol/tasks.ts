@@ -1,13 +1,14 @@
-import { readFile, stat } from 'node:fs/promises';
+import { open, readFile, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
 import { join } from 'node:path';
 import type { Store } from '../store.js';
 import { protocolDir, protocolLaunchKind, protocolRequest } from './client.js';
 import { processes } from '../agents.js';
 
 type Event = { seq: number; at?: string; type: string; phase?: string; item?: Record<string, any>; parentToolUseId?: string; taskId?: string; status?: string; text?: string; result?: Record<string, any>; content?: any[]; threadId?: string };
-type Task = { id: string; kind: 'shell' | 'monitor' | 'agent' | 'lane'; toolEventId: string | null; label: string; status: 'running' | 'done' | 'failed' | 'stopped' | 'ended'; startedAt: string | null; endedAt: string | null; durationMs: number | null; elapsedMs: number | null; outputBytes: number | null; childId: string | null; header: string; result: string; updates: { seq: number; text: string }[]; childThreads: string[]; truncatedRuns: number; startedSeq: number };
+type Task = { id: string; kind: 'shell' | 'monitor' | 'agent' | 'lane'; toolEventId: string | null; label: string; status: 'running' | 'done' | 'failed' | 'stopped' | 'ended'; startedAt: string | null; endedAt: string | null; durationMs: number | null; elapsedMs: number | null; outputBytes: number | null; childId: string | null; outputPath?: string; header: string; result: string; updates: { seq: number; text: string }[]; childThreads: string[]; truncatedRuns: number; startedSeq: number };
 const valid = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(value);
-const title = (item: Record<string, any>) => [item.input?.description, item.description, item.input?.command, item.input?.prompt, item.prompt, item.input?.name, item.agent_name].find(value => typeof value === 'string' && value.trim())?.replace(/\s+/g, ' ').trim().slice(0, 60) || '';
+const title = (item: Record<string, any>) => [item.input?.description, item.description, item.input?.command, item.input?.prompt, item.prompt, item.input?.name, item.agent_name, typeof item.agentPath === 'string' ? item.agentPath.split('/').filter(Boolean).at(-1) : null].find(value => typeof value === 'string' && value.trim())?.replace(/\s+/g, ' ').trim().slice(0, 60) || '';
 const cache = new Map<string, { stamp: string; events: Event[] }>();
 async function journal(store: Store, card: string): Promise<Event[]> {
   const dir = protocolDir(store, card), files = ['events.jsonl.1', 'events.jsonl'].map(name => join(dir, name));
@@ -24,21 +25,36 @@ async function journal(store: Store, card: string): Promise<Event[]> {
   return events;
 }
 async function inventory(store: Store, card: string) {
-  const events = await journal(store, card), kind = await protocolLaunchKind(store, card), tasks = new Map<string, Task>(), aliases = new Map<string, string>();
+  const events = await journal(store, card), kind = await protocolLaunchKind(store, card), tasks = new Map<string, Task>(), aliases = new Map<string, string>(), starts = new Map<string, string>();
   let lastTurnEndSeq = 0;
   const find = (id: unknown) => valid(id) ? tasks.get(aliases.get(id) || id) : undefined;
   for (const event of events) {
     if (event.type === 'turn-end') lastTurnEndSeq = event.seq;
+    if (event.type === 'item' && event.phase === 'end' && event.threadId && event.item && event.item.type !== 'subAgentActivity') {
+      const item = event.item;
+      const step = String(item.aggregatedOutput || item.text || item.command || item.name || item.type || '').trim();
+      if (step) for (const task of tasks.values()) if (task.childThreads.includes(event.threadId)) task.updates.push({ seq: event.seq, text: step.slice(0, 65536) });
+    }
+    if (event.type === 'item' && event.phase === 'start' && valid(event.item?.id) && event.at) starts.set(event.item.id, event.at);
     if (event.type === 'item' && (event.phase === 'start' || event.phase === 'detail') && event.item && valid(event.item.id)) {
       const item = event.item, name = String(item.name || item.type || '');
+      const activity = name === 'subAgentActivity';
+      if (activity && item.kind !== 'started') {
+        if (item.kind === 'completed' && valid(item.agentThreadId)) {
+          const task = [...tasks.values()].find(task => task.childId === item.agentThreadId && task.kind === 'agent');
+          if (task) { task.status = 'done'; task.endedAt = event.at || null; }
+        }
+        continue;
+      }
+      if (activity && event.phase !== 'start') continue;
       const isAgent = /^(Agent|Task)$/i.test(name) || /collab|sub.?agent/i.test(name);
       const isShell = /^(Bash|Shell)$/i.test(name) && !!item.input?.run_in_background;
       const isMonitor = /^Monitor$/i.test(name);
       if (!isAgent && !isShell && !isMonitor) continue;
-      const childThreads = Array.isArray(item.receiverThreadIds) ? item.receiverThreadIds.filter(valid) : [];
+      const childThreads = Array.isArray(item.receiverThreadIds) ? item.receiverThreadIds.filter(valid) : valid(item.agentThreadId) ? [item.agentThreadId] : [];
       const label = title(item); if (!label) continue;
       const prior = event.phase === 'detail' ? tasks.get(item.id) : undefined;
-      tasks.set(item.id, { id: item.id, kind: isAgent ? kind === 'codex' ? 'lane' : 'agent' : isMonitor ? 'monitor' : 'shell', toolEventId: item.id, label, status: prior?.status || 'running', startedAt: prior?.startedAt || event.at || null, endedAt: prior?.endedAt || null, durationMs: null, elapsedMs: null, outputBytes: null, childId: prior?.childId || childThreads[0] || null, header: String(item.input?.prompt || item.prompt || item.input?.command || ''), result: prior?.result || '', updates: prior?.updates || [], childThreads: prior?.childThreads.length ? prior.childThreads : childThreads, truncatedRuns: event.phase === 'start' ? (tasks.get(item.id)?.truncatedRuns || 0) + (tasks.has(item.id) ? 1 : 0) : prior?.truncatedRuns || 0, startedSeq: prior?.startedSeq || event.seq });
+      tasks.set(item.id, { id: item.id, kind: isAgent ? kind === 'codex' && !activity ? 'lane' : 'agent' : isMonitor ? 'monitor' : 'shell', toolEventId: item.id, label, status: prior?.status || 'running', startedAt: prior?.startedAt || starts.get(item.id) || event.at || null, endedAt: prior?.endedAt || null, durationMs: null, elapsedMs: null, outputBytes: null, childId: prior?.childId || childThreads[0] || null, header: String(item.input?.prompt || item.prompt || item.input?.command || ''), result: prior?.result || '', updates: prior?.updates || [], childThreads: prior?.childThreads.length ? prior.childThreads : childThreads, truncatedRuns: event.phase === 'start' ? (tasks.get(item.id)?.truncatedRuns || 0) + (tasks.has(item.id) ? 1 : 0) : prior?.truncatedRuns || 0, startedSeq: prior?.startedSeq || event.seq });
       continue;
     }
     if (event.type === 'task-result') {
@@ -47,6 +63,10 @@ async function inventory(store: Store, card: string) {
       const result = event.result || {}, text = event.content?.map(part => typeof part.content === 'string' ? part.content : '').filter(Boolean).join('\n') || '';
       const nativeId = result.backgroundTaskId || result.agentId || result.taskId || /Command running in background with ID: ([A-Za-z0-9_-]+)/.exec(text)?.[1];
       if (valid(nativeId) && nativeId !== task.id) { aliases.set(nativeId, task.id); task.childId = task.kind === 'agent' ? nativeId : null; }
+      if (task.kind === 'shell' && valid(nativeId)) {
+        const path = /Output is being written to: (\S+)/.exec(text)?.[1]?.replace(/\.$/, '');
+        if (path?.startsWith('/') && path.endsWith(`/tasks/${nativeId}.output`) && !path.split('/').includes('..')) task.outputPath = path;
+      }
       if (result.status === 'completed' || result.status === 'failed' || result.status === 'killed') { task.status = result.status === 'completed' ? 'done' : result.status === 'killed' ? 'stopped' : 'failed'; task.endedAt = event.at || null; }
       if (event.content?.some(part => part?.is_error)) { task.status = 'failed'; task.endedAt = event.at || null; }
       if (text) task.updates.push({ seq: event.seq, text });
@@ -66,21 +86,40 @@ async function inventory(store: Store, card: string) {
       continue;
     }
     if (event.type === 'item' && event.phase === 'end') {
+      if (event.item?.type === 'subAgentActivity') continue;
       const task = find(event.item?.id); if (!task || kind === 'claude') continue;
       task.status = event.item?.status === 'failed' || event.item?.error ? 'failed' : 'done'; task.endedAt = event.at || null;
       task.result = String(event.item?.result || event.item?.summary || '');
       if (task.result) task.updates.push({ seq: event.seq, text: task.result });
       continue;
     }
-    if (event.type === 'item' && event.threadId) for (const task of tasks.values()) if (task.childThreads.includes(event.threadId) && event.item) {
-      task.updates.push({ seq: event.seq, text: String(event.item.text || event.item.name || event.item.type || '') });
-    }
   }
   // A journal is historical. A Codex tool item still open in the current turn can be verified against its live
   // worker and native process. Claude background shells and agents lack a task-specific PID on this transport.
   const live = await protocolRequest(store, card, { cmd: 'status' }, 500).catch(() => null);
   const nativeAlive = live?.state === 'busy' && live?.agentPid > 0 && (await processes([live.agentPid])).some(proc => proc.pid === live.agentPid);
-  for (const task of tasks.values()) if (task.status === 'running' && !(task.kind === 'lane' && nativeAlive && task.startedSeq > lastTurnEndSeq)) task.status = 'ended';
+  for (const task of tasks.values()) if (task.kind === 'shell' && task.outputPath) {
+    let handle;
+    try {
+      handle = await open(task.outputPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+      const info = await handle.stat(); task.outputBytes = info.size;
+      const start = Math.max(0, info.size - 65536), bytes = Buffer.alloc(info.size - start);
+      await handle.read(bytes, 0, bytes.length, start);
+      const output = bytes.toString('utf8');
+      const exit = /\[exited with code (-?\d+)\]\s*$/.exec(output);
+      if (exit && task.status === 'running') {
+        task.status = Number(exit[1]) === 0 ? 'done' : 'failed'; task.endedAt = info.mtime.toISOString();
+        task.result = output.slice(0, exit.index).trim();
+        if (task.result) task.updates.push({ seq: (events.at(-1)?.seq || 0) + 1, text: task.result });
+      }
+    } catch { /* The native task may not have written its output yet. */ }
+    finally { await handle?.close(); }
+  }
+  for (const task of tasks.values()) if (task.status === 'running') {
+    const exit = events.find(event => event.seq > task.startedSeq && event.type === 'agent-exit');
+    if (exit) { task.status = 'ended'; task.endedAt = exit.at || null; }
+  }
+  for (const task of tasks.values()) if (task.status === 'running' && !(task.kind === 'agent' && task.childId || task.kind === 'shell' && [...aliases.values()].includes(task.id) || task.kind === 'lane' && nativeAlive && task.startedSeq > lastTurnEndSeq)) task.status = 'ended';
   for (const task of tasks.values()) task.durationMs = task.startedAt && task.endedAt ? Math.max(0, Date.parse(task.endedAt) - Date.parse(task.startedAt)) : null;
   return [...tasks.values()];
 }
@@ -89,7 +128,7 @@ export async function protocolTasks(store: Store, card: string, page = 0) {
   const all = await inventory(store, card), running = all.filter(task => task.status === 'running').reverse(), finished = all.filter(task => task.status !== 'running').reverse();
   const shown = [...(page === 0 ? running : []), ...finished.slice(page * 50, (page + 1) * 50)];
   const now = Date.now();
-  return { tasks: shown.map(({ header, result, updates, childThreads, truncatedRuns, startedSeq, ...task }) => ({ ...task, elapsedMs: task.status === 'running' && task.startedAt ? Math.max(0, now - Date.parse(task.startedAt)) : task.durationMs })), running: running.length, finishedTotal: finished.length, nextPage: (page + 1) * 50 < finished.length ? page + 1 : null, observedAt: new Date().toISOString() };
+  return { tasks: shown.map(({ header, result, updates, childThreads, truncatedRuns, startedSeq, outputPath, ...task }) => ({ ...task, elapsedMs: task.status === 'running' && task.startedAt ? Math.max(0, now - Date.parse(task.startedAt)) : task.durationMs })), running: running.length, finishedTotal: finished.length, nextPage: (page + 1) * 50 < finished.length ? page + 1 : null, observedAt: new Date().toISOString() };
 }
 export async function protocolTask(store: Store, card: string, id: string, after: string | null, before: string | null, limitEvents = 60) {
   if (!valid(id)) throw new Error('task not found');

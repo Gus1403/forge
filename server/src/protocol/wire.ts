@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { basename } from 'node:path';
 import { createInterface } from 'node:readline';
 import { claudeImage, imageType } from './attachments.js';
 
@@ -69,23 +70,24 @@ export class WireAgent {
     if (this.busy) { this.queue.push({ text, files }); this.emit({ type: 'queued', text }); return { queued: true }; }
     this.busy = true; this.text = ''; this.messageId = ''; this.lastTextEventId = ''; this.finalized.clear(); this.block = 0; this.blockTools.clear();
     this.emit({ type: 'status', state: 'busy' });
+    const kinds = await Promise.all(files.map(imageType));
     if (this.launch.kind === 'claude') {
       const content: any[] = [{ type: 'text', text }];
-      for (const path of files) {
-        const type = await imageType(path);
+      for (const [index, path] of files.entries()) {
+        const type = kinds[index];
         content.push(type ? await claudeImage(path, type) : { type: 'text', text: `Attached file: ${path}` });
       }
       this.write({ type: 'user', uuid: randomUUID(), session_id: this.nativeId, parent_tool_use_id: null, message: { role: 'user', content } });
     } else {
       const input: any[] = [{ type: 'text', text, text_elements: [] }];
-      for (const path of files) {
-        if (await imageType(path)) input.push({ type: 'localImage', path });
+      for (const [index, path] of files.entries()) {
+        if (kinds[index]) input.push({ type: 'localImage', path });
         else input.push({ type: 'text', text: `Attached file: ${path}`, text_elements: [] });
       }
       const result = await this.call('turn/start', { threadId: this.nativeId, input, model: this.launch.model, ...(this.launch.effort ? { reasoning: { effort: this.launch.effort } } : {}) });
       this.turnId = result.turn?.id || this.turnId;
     }
-    this.emit({ type: 'user', text });
+    this.emit({ type: 'user', text: [text, ...files.filter((_, index) => !kinds[index]).map(path => `Attached file: ${basename(path).replace(/^[0-9a-f-]{36}-/i, '')}`)].filter(Boolean).join('\n'), images: kinds.filter(Boolean).length });
     return { queued: false };
   }
   private final(eventId: string, md: string) { if (!this.finalized.has(eventId)) { this.finalized.add(eventId); this.emit({ type: 'final', eventId, k: 'text', md }); } }
@@ -128,6 +130,13 @@ export class WireAgent {
     if (frame.method === 'turn/completed' && /(?:usage|rate)[ _-]?limit/i.test(JSON.stringify(p.turn?.error || ''))) this.emit({ type: 'limit', value: { agent: 'codex' } });
   }
   private claude(frame: Record<string, any>) {
+    if (frame.type === 'user') {
+      const notice = (frame.message?.content || []).map((part: any) => typeof part === 'string' ? part : part?.type === 'text' ? part.text : '').join('\n');
+      if (notice.includes('<task-notification>')) {
+        const field = (name: string) => new RegExp(`<${name}>([\\s\\S]*?)<\\/${name}>`).exec(notice)?.[1]?.trim();
+        this.emit({ type: 'task-notification', taskId: field('task-id'), status: field('status'), text: field('result') || field('summary') || '' });
+      }
+    }
     if (frame.type === 'user' && (frame.parent_tool_use_id || frame.message?.content?.some?.((part: any) => part.type === 'tool_result'))) {
       this.emit({ type: 'task-result', parentToolUseId: frame.parent_tool_use_id, content: frame.message?.content, result: frame.toolUseResult });
     }

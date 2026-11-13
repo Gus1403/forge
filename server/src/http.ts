@@ -17,7 +17,7 @@ import { Uploads } from './uploads.js';
 import type { State } from './types.js';
 import { AccountsReader } from './accounts.js';
 import { Dictation } from './dictation.js';
-import { protocolRequest, protocolStatus, subscribeProtocol, wakeProtocol, protocolLog, type ProtocolEvent, type ProtocolStatus } from './protocol/client.js';
+import { protocolRequest, protocolStatus, subscribeProtocol, wakeProtocol, protocolLog, protocolLogLine, type ProtocolEvent, type ProtocolStatus } from './protocol/client.js';
 import { protocolTask, protocolTasks } from './protocol/tasks.js';
 
 const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' };
@@ -36,7 +36,7 @@ async function body(req: IncomingMessage, max = 64 * 1024): Promise<Buffer> {
   for await (const chunk of req) { length += chunk.length; if (length > max) throw new Error('body too large'); chunks.push(chunk); }
   return Buffer.concat(chunks);
 }
-function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /task gone/.test(message) ? 410 : /upload quota/.test(message) ? 507 : /body too large|file too large/.test(message) ? 413 : /not found|not running|not a note|cannot wake/.test(message) ? 404 : /exists|already answered|stale session|stale upload|incomplete upload|stale screen|screen blocked|draft in composer|stale cursor|session running|automation running|automation already running|session not created by Forge|conversation unavailable|working|has open questions|different column|different folder|cannot place|invalid column|invalid move|only the session decides it is working|cannot archive|cannot delete|cannot reopen|same agent|no pane|not a session|dialog open|switch in progress|agent working|cannot resume previous agent|agent did not stop/.test(message) ? 409 : /hook unavailable|did not start|hook failed/.test(message) ? 502 : 400; }
+function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /task gone/.test(message) ? 410 : /upload quota/.test(message) ? 507 : /body too large|file too large/.test(message) ? 413 : /not found|not running|not a note|cannot wake/.test(message) ? 404 : /exists|already answered|stale session|stale upload|incomplete upload|stale screen|screen blocked|draft in composer|stale cursor|session running|automation running|automation already running|session not created by Forge|conversation unavailable|working|has open questions|different column|different folder|cannot place|invalid column|invalid move|only the session decides it is working|cannot archive|cannot delete|cannot reopen|same agent|no pane|not a session|dialog open|switch in progress|agent working|cannot resume previous agent|agent did not stop/.test(message) ? 409 : /hook unavailable|did not start|agent startup blocked|first message not delivered|hook failed/.test(message) ? 502 : 400; }
 function originAllowed(req: IncomingMessage, websocket = false, publicOrigin?: string) {
   try {
     if (!req.headers.origin) return !websocket && (!req.headers['sec-fetch-site'] || ['same-origin', 'none'].includes(String(req.headers['sec-fetch-site'])));
@@ -183,8 +183,20 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           write(`event: conversation-status\ndata: ${JSON.stringify(protocolConversationStatus(board, cardId, status))}\n\n`);
           const initialTasks = await protocolTasks(board.store, cardId);
           write(`event: conversation-tasks\ndata: ${JSON.stringify(initialTasks)}\n\n`);
-          let taskAfter: string | null = null;
-          if (watchedTask) try { const detail = await protocolTask(board.store, cardId, watchedTask, null, null); taskAfter = detail.after; write(`event: conversation-task\ndata: ${JSON.stringify(detail)}\n\n`); } catch { /* task may have been removed */ }
+          let taskAfter: string | null = null, lastTaskStatus = '';
+          if (watchedTask) try { const detail = await protocolTask(board.store, cardId, watchedTask, null, null); taskAfter = detail.after; lastTaskStatus = detail.status; write(`event: conversation-task\ndata: ${JSON.stringify(detail)}\n\n`); } catch { /* task may have been removed */ }
+          let taskStable = JSON.stringify({ running: initialTasks.running, tasks: initialTasks.tasks.map(task => ({ ...task, elapsedMs: undefined })) });
+          let taskTimer: NodeJS.Timeout | undefined;
+          const refreshTasks = async () => {
+            if (closed) return;
+            const tasks = await protocolTasks(board.store, cardId);
+            const stable = JSON.stringify({ running: tasks.running, tasks: tasks.tasks.map(task => ({ ...task, elapsedMs: undefined })) });
+            if (stable !== taskStable) { taskStable = stable; write(`event: conversation-tasks\ndata: ${JSON.stringify(tasks)}\n\n`); }
+            if (tasks.running && !taskTimer) taskTimer = setInterval(() => void refreshTasks().catch(() => {}), 2000);
+            if (!tasks.running && taskTimer) { clearInterval(taskTimer); taskTimer = undefined; }
+            if (watchedTask) try { const detail = await protocolTask(board.store, cardId, watchedTask, taskAfter, null); if (detail.after !== taskAfter || detail.status !== lastTaskStatus) { taskAfter = detail.after; lastTaskStatus = detail.status; write(`event: conversation-task\ndata: ${JSON.stringify(detail)}\n\n`); } } catch { /* task may have been removed */ }
+          };
+          if (initialTasks.running) taskTimer = setInterval(() => void refreshTasks().catch(() => {}), 2000);
           const pending = new Map<string, { seq: number; k: string; append: string }>();
           let deltaTimer: NodeJS.Timeout | undefined;
           const flush = () => {
@@ -200,7 +212,8 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
               if (prior) { prior.append += String(event.append || ''); prior.seq = event.seq; }
               else pending.set(eventId, { seq: event.seq, k: String(event.k), append: String(event.append || '') });
               deltaTimer ||= setTimeout(flush, 40);
-            } else if (event.type === 'final') { flush(); write(`event: conversation\ndata: ${JSON.stringify({ cardId, events: [{ id: event.eventId, k: event.k, ...(event.k === 'thinking' ? { text: event.text } : { md: event.md }), at: event.at }] })}\n\n`); }
+            } else if (event.type === 'user') { flush(); write(`event: conversation\ndata: ${JSON.stringify({ cardId, events: [{ id: `user:${event.seq}`, k: 'user', text: event.text, at: event.at, ...(event.images ? { images: event.images } : {}) }] })}\n\n`); }
+            else if (event.type === 'final') { flush(); write(`event: conversation\ndata: ${JSON.stringify({ cardId, events: [{ id: event.eventId, k: event.k, ...(event.k === 'thinking' ? { text: event.text } : { md: event.md }), at: event.at }] })}\n\n`); }
             else if (event.type === 'item' && event.phase !== 'detail') {
               const item = event.item && typeof event.item === 'object' ? event.item as Record<string, any> : {};
               const name = String(item.name || item.type || 'tool'), status = event.phase === 'start' ? 'running' : item.status === 'failed' || item.error ? 'failed' : 'done';
@@ -211,10 +224,9 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
             else if (event.type === 'permission') write(`event: conversation\ndata: ${JSON.stringify({ cardId, events: [{ id: String(event.requestId), k: 'tool', kind: 'other', name: 'Permission', label: 'Permission', status: 'running', at: event.at }] })}\n\n`);
             else if (event.type === 'resolved' && event.requestType === 'permission') write(`event: conversation\ndata: ${JSON.stringify({ cardId, events: [{ id: String(event.requestId), k: 'tool', kind: 'other', name: 'Permission', label: 'Permission', status: event.decision === 'deny' ? 'failed' : 'done', at: event.at }] })}\n\n`);
             if (['status', 'permission', 'question', 'resolved', 'agent-exit', 'ready'].includes(event.type)) void protocolStatus(board.store, cardId).then(current => write(`event: conversation-status\ndata: ${JSON.stringify(protocolConversationStatus(board, cardId, current))}\n\n`));
-            if (['item', 'task-result', 'task-notification', 'task-child'].includes(event.type)) void protocolTasks(board.store, cardId).then(tasks => write(`event: conversation-tasks\ndata: ${JSON.stringify(tasks)}\n\n`)).catch(() => {});
-            if (watchedTask && ['item', 'task-result', 'task-notification', 'task-child'].includes(event.type)) void protocolTask(board.store, cardId, watchedTask, taskAfter, null).then(detail => { taskAfter = detail.after; write(`event: conversation-task\ndata: ${JSON.stringify(detail)}\n\n`); }).catch(() => {});
+            if (['item', 'task-result', 'task-notification', 'task-child', 'final', 'turn-end', 'status', 'agent-exit'].includes(event.type)) void refreshTasks().catch(() => {});
           });
-          res.on('close', () => { if (deltaTimer) clearTimeout(deltaTimer); pending.clear(); });
+          res.on('close', () => { if (deltaTimer) clearTimeout(deltaTimer); if (taskTimer) clearInterval(taskTimer); pending.clear(); });
         }
         if (closed || res.destroyed) { unwatch?.(); return; }
         let parityTimer: NodeJS.Timeout | undefined;
@@ -402,7 +414,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
             }
             const command = input.op === 'model' ? { cmd: 'setModel', model: input.value } : input.op === 'effort' ? { cmd: 'setEffort', effort: input.value } : input.op === 'interrupt' ? { cmd: 'interrupt' } : input.op === 'answer' ? { cmd: 'answer', requestId, answers: answer } : input.op === 'permission' ? { cmd: input.value === 'yes' ? 'approve' : 'deny', requestId } : null;
             if (!command) throw new Error('invalid control');
-            json(res, 200, await protocolRequest(board.store, id, command)); return;
+            json(res, 200, { ...(await protocolRequest(board.store, id, command)), accepted: true }); return;
           }
         }
         if (identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; }
@@ -581,7 +593,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       catch { file = resolve(dist, 'index.html'); }
       try { const content = await readFile(file); res.writeHead(200, { 'Content-Type': mime[extname(file)] || 'application/octet-stream', 'Cache-Control': /[\\/]assets[\\/]/.test(file) ? 'public, max-age=31536000, immutable' : 'no-cache', 'X-Content-Type-Options': 'nosniff' }); res.end(req.method === 'HEAD' ? undefined : content); }
       catch { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(req.method === 'HEAD' ? undefined : 'Forge server running'); }
-    } catch (error) { if (!res.headersSent) { const reason = error instanceof Error ? error.message : ''; json(res, badRequest(error), { error: path.endsWith('/harness') || reason === 'page not found' || reason.startsWith('invalid uploads:') || ['derived board', 'working', 'has open questions', 'different column', 'invalid column', 'invalid move', 'only the session decides it is working', 'cannot archive', 'cannot delete', 'stale session', 'draft in composer', 'screen blocked', 'different folder'].includes(reason) ? reason : 'request failed', ...(reason === 'draft in composer' && typeof (error as { draft?: unknown }).draft === 'string' ? { draft: (error as { draft: string }).draft } : {}) }); } else res.end(); }
+    } catch (error) { if (!res.headersSent) { const reason = error instanceof Error ? error.message : ''; json(res, badRequest(error), { error: path.endsWith('/harness') || reason === 'page not found' || reason.startsWith('invalid uploads:') || reason.startsWith('agent startup blocked:') || reason.startsWith('first message not delivered:') || ['derived board', 'working', 'has open questions', 'different column', 'invalid column', 'invalid move', 'only the session decides it is working', 'cannot archive', 'cannot delete', 'stale session', 'draft in composer', 'screen blocked', 'different folder'].includes(reason) ? reason : 'request failed', ...(reason === 'draft in composer' && typeof (error as { draft?: unknown }).draft === 'string' ? { draft: (error as { draft: string }).draft } : {}) }); } else res.end(); }
   });
   server.on('upgrade', async (req, socket, head) => {
     try {
@@ -612,11 +624,11 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
             const status = await protocolStatus(board.store, id);
             const log = await protocolLog(board.store, id);
             if (ws.readyState !== ws.OPEN) return;
-            ws.send(log);
+            ws.send(Buffer.from(log));
             const unsubscribe = await subscribeProtocol(board.store, id, status?.seq || 0, event => {
               if (ws.readyState !== ws.OPEN) return;
-              const line = event.type === 'user' ? `> ${event.text}\r\n` : event.type === 'final' ? `${event.md}\r\n` : event.type === 'item' && event.phase === 'start' ? `[tool] ${(event.item as any)?.name || (event.item as any)?.type || 'tool'}\r\n` : '';
-              if (line) ws.send(line);
+              const line = protocolLogLine(event);
+              if (line) ws.send(Buffer.from(line));
             });
             ws.on('close', unsubscribe);
           })().catch(() => ws.close(1011, 'protocol log failed'));

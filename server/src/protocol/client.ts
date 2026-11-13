@@ -106,6 +106,18 @@ export async function subscribeProtocol(store: Store, card: string, from: number
   return () => socket.destroy();
 }
 
+export function protocolLogLine(event: Record<string, any>): string {
+  if (event.type === 'user') return `> ${String(event.text || '')}\r\n`;
+  if (event.type === 'final') return `${String(event.md || '')}\r\n`;
+  if (event.type === 'item' && event.phase === 'start' && !/^(?:userMessage|agentMessage)$/i.test(String(event.item?.type || ''))) return `[tool] ${event.item?.name || event.item?.type || 'tool'}\r\n`;
+  if (event.type === 'status') return `[state] ${event.state || 'unknown'}\r\n`;
+  if (event.type === 'turn-end') return `[turn] ${event.status || 'ended'}\r\n`;
+  if (event.type === 'task-notification') return `[task] ${event.status || 'updated'}${event.text ? `: ${event.text}` : ''}\r\n`;
+  if (event.type === 'question' || event.type === 'permission') return `[${event.type}] waiting\r\n`;
+  if (event.type === 'agent-exit') return `[state] exited\r\n`;
+  return '';
+}
+
 export async function protocolLog(store: Store, card: string): Promise<string> {
   const dir = protocolDir(store, card);
   const lines: string[] = [];
@@ -114,9 +126,7 @@ export async function protocolLog(store: Store, card: string): Promise<string> {
     for (const line of raw.split('\n')) if (line) {
       try {
         const event = JSON.parse(line);
-        if (event.type === 'user') lines.push(`> ${event.text}`);
-        if (event.type === 'final') lines.push(String(event.md || ''));
-        if (event.type === 'item' && event.phase === 'start') lines.push(`[tool] ${event.item?.name || event.item?.type || 'tool'}`);
+        const text = protocolLogLine(event).trimEnd(); if (text) lines.push(text);
       } catch { /* ignore */ }
     }
   }
