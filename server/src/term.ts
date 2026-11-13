@@ -46,7 +46,9 @@ export async function bridge(board: BoardService, id: string, ws: WebSocket, fit
     try {
       const frame = JSON.parse(data);
       if (frame.type === 'input' && typeof frame.data === 'string' && board.pane(id)?.sessionId === sessionId) void enqueuePane(pane.id, async () => {
+        const interrupted = frame.data === '\x1b' && board.card(id)?.activity.state === 'turn';
         attached.write(frame.data);
+        if (interrupted) await board.recordStopped(id);
         // Typing here takes the window back, but only real input (not the terminal's automatic replies or focus
         // reports) and only when another screen holds it: no tmux call per keystroke otherwise.
         if (fit && !TERMINAL_REPLY.test(frame.data) && !holds()) { ask(); await claimFitClient(board.config, pane.id, attached.pid); }

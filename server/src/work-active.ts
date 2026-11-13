@@ -163,3 +163,42 @@ export async function liveChildren(agentPid: number): Promise<Process[]> {
   while (queue.length) { const proc = queue.shift()!; found.push(proc); queue.push(...(children.get(proc.pid) || [])); }
   return found;
 }
+
+/** Stop one task whose output descriptor is held by a descendant of this exact agent process. */
+export async function stopVerifiedOutput(agentPid: number, outputPath: string): Promise<'stopped'> {
+  const descendants = (await processes([agentPid])).filter(item => item.pid !== agentPid);
+  const matching: Process[] = [];
+  for (const child of descendants) for (const fd of ['1', '2']) {
+    if (await readlink(`/proc/${child.pid}/fd/${fd}`).catch(() => '') === outputPath) { matching.push(child); break; }
+  }
+  if (!matching.length) throw new Error('task not running');
+  const groupOf = async (pid: number) => {
+    const raw = await readFile(`/proc/${pid}/stat`, 'utf8');
+    return Number(raw.slice(raw.lastIndexOf(')') + 2).split(' ')[2]);
+  };
+  const group = await groupOf(matching[0].pid).catch(() => 0);
+  const agentGroup = await groupOf(agentPid).catch(() => 0);
+  if (!group || group === agentGroup || matching.some(child => child.pid === group && child.pid === agentPid)) throw new Error('task group not isolated');
+  for (const child of descendants) if (await groupOf(child.pid).catch(() => 0) === group && !matching.some(item => item.pid === child.pid)) {
+    const links = await Promise.all(['1', '2'].map(fd => readlink(`/proc/${child.pid}/fd/${fd}`).catch(() => '')));
+    if (!links.includes(outputPath)) throw new Error('task group not isolated');
+  }
+  // Recheck immediately before the signal so a PID recycled during discovery cannot turn into a different group.
+  if (await groupOf(matching[0].pid).catch(() => 0) !== group || !(await processes([agentPid])).some(item => item.pid === matching[0].pid)) throw new Error('task not running');
+  process.kill(-group, 'SIGTERM');
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline) {
+    if (!(await processes([agentPid])).some(item => item.pid !== agentPid && matching.some(match => match.pid === item.pid))) return 'stopped';
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  if ((await processes([agentPid])).some(item => item.pid !== agentPid && matching.some(match => match.pid === item.pid))) process.kill(-group, 'SIGKILL');
+  return 'stopped';
+}
+
+export async function liveOutputOwner(agentPid: number, outputPath: string): Promise<boolean> {
+  for (const child of await processes([agentPid])) {
+    if (child.pid === agentPid) continue;
+    for (const fd of ['1', '2']) if (await readlink(`/proc/${child.pid}/fd/${fd}`).catch(() => '') === outputPath) return true;
+  }
+  return false;
+}

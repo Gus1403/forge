@@ -7,7 +7,7 @@ import type { BoardService } from './cards.js';
 import type { Config } from './config.js';
 import { conversationFiles, transcriptLaunchedUnits, type Launch } from './links.js';
 import { laneUnitEvidence } from './work-active.js';
-import { openCodexTurn } from './work-active.js';
+import { openCodexTurn, stopVerifiedOutput } from './work-active.js';
 import { codexRollout } from './rollouts.js';
 import { guardedKey, guardedKeys, guardedEnter, guardedSend, paneScreen, paneStep, tmux, type PaneIo } from './tmux.js';
 import { claudeRegistry, claudeRegistryActivity, processes } from './agents.js';
@@ -166,7 +166,7 @@ function toolsIn(row: Row): { part: Row; eventId: string | null }[] {
 }
 const remember = <K, V>(map: Map<K, V>, key: K, value: V) => { map.delete(key); map.set(key, value); if (map.size > INDEXED) map.delete(map.keys().next().value as K); };
 
-type Task = { id: string; kind: 'shell' | 'monitor' | 'agent' | 'lane'; toolEventId: string | null; label: string; status: 'running' | 'done' | 'failed' | 'stopped' | 'ended'; startedAt: string | null; endedAt?: string | null; durationMs?: number | null; elapsedMs: number | null; outputBytes: number | null; childId: string | null; outputFile?: string; result?: string; lane?: LaneFile };
+type Task = { id: string; kind: 'shell' | 'monitor' | 'agent' | 'lane'; toolEventId: string | null; label: string; status: 'running' | 'done' | 'failed' | 'stopped' | 'ended'; startedAt: string | null; endedAt?: string | null; durationMs?: number | null; elapsedMs: number | null; outputBytes: number | null; quietMs?: number | null; childId: string | null; outputFile?: string; result?: string; lane?: LaneFile };
 function taskTitle(part: Row) {
   const input = part.input || {};
   const value = [input.description, part.description, input.command, input.prompt, part.prompt, input.name, part.agent_name]
@@ -621,8 +621,6 @@ class TranscriptIndex {
     for (const part of root.split('/').filter(Boolean)) { cursor += '/' + part; if ((await lstat(cursor).catch(() => null))?.isSymbolicLink()) return new Map(); }
     const entries = new Map<string, Entry>();
     for (const name of await readdir(root).catch(() => [] as string[])) {
-      const known = cached?.entries.get(name);
-      if (known) { entries.set(name, known); continue; }
       const item = await lstat(join(root, name)).catch(() => null);
       if (item?.isFile() && !item.isSymbolicLink()) entries.set(name, { mtimeMs: item.mtimeMs, size: item.size });
     }
@@ -745,7 +743,7 @@ async function inventory(file: Bound, config: Config) {
       }
     }
     const durationMs = endedAt && Number.isFinite(taskStart) ? Math.max(0, Date.parse(endedAt) - taskStart) : null;
-    all.push({ ...task, status, endedAt, durationMs, outputBytes: entry ? entry.size : null, recency: taskStart || entry?.mtimeMs || 0 });
+    all.push({ ...task, status, endedAt, durationMs, outputBytes: entry ? entry.size : null, quietMs: entry ? Math.max(0, Date.now() - entry.mtimeMs) : null, recency: taskStart || entry?.mtimeMs || 0 });
   }
   if (file.pid) {
     const launches = await transcriptLaunchedUnits(config, file.home, file.pid, true);
@@ -763,7 +761,7 @@ async function inventory(file: Bound, config: Config) {
     for (const { launch, info } of lanes) if (info && !all.some(item => item.id === launch.unit)) all.push({
       id: launch.unit, kind: 'lane', toolEventId: null, label: clean(`${launch.unit}${launch.name ? ` · ${launch.name}` : ''}`, 140),
       status: info.status, startedAt: new Date(info.startedAt).toISOString(), endedAt: info.endedAt ? new Date(info.endedAt).toISOString() : null, elapsedMs: null, outputBytes: null,
-      childId: null, lane: info.file, recency: info.startedAt,
+      childId: null, lane: info.file, quietMs: info.file.launch.log ? await lstat(info.file.launch.log).then(file => Math.max(0, Date.now() - file.mtimeMs), () => null) : null, recency: info.startedAt,
     });
   }
   return { index, all };
@@ -849,6 +847,17 @@ export class ConversationParity {
       task.elapsedMs = task.status === 'running' && task.startedAt ? Math.max(0, now - Date.parse(task.startedAt)) : task.durationMs ?? null;
     }
     return { tasks: shown.map(({ outputFile, recency, lane, result, ...task }) => task), running: running.length, finishedTotal: finished.length, nextPage: (page + 1) * TASK_PAGE < finished.length ? page + 1 : null, observedAt: new Date().toISOString() };
+  }
+
+  async stopTask(id: string, taskId: string) {
+    if (!validId(taskId)) throw new Error('task not found');
+    const file = await bound(this.board, id);
+    const task = (await inventory(file, this.config)).all.find(item => item.id === taskId);
+    if (!task) throw new Error('task not found');
+    if (!file.pid || !['shell', 'monitor'].includes(task.kind) || task.status !== 'running') throw new Error('task not running');
+    const root = taskRoot(file);
+    const output = task.outputFile && dirname(task.outputFile) === root ? task.outputFile : join(root, `${task.id}.output`);
+    return stopVerifiedOutput(file.pid, output);
   }
 
   async task(id: string, taskId: string, after: string | null, requested: number, before: string | null = null, limitEvents = DETAIL_EVENTS) {

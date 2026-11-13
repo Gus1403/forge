@@ -381,7 +381,13 @@ export class ConversationService {
     }
     const pane = this.board.pane(id);
     const live = pane ? liveText(await paneText(this.board.config, pane.id).catch(() => '')) : null;
-    return { events: parts.flat(), before: next, after, live };
+    const events = parts.flat();
+    if (!before) {
+      const notices = this.board.store.cards[id]?.stoppedNotices || [];
+      for (const notice of notices) if (!events.some(event => event.k === 'notice' && event.id === notice.id)) events.push(notice);
+      events.sort((a, b) => Date.parse(a.at || '') - Date.parse(b.at || ''));
+    }
+    return { events, before: next, after, live };
   }
   private boundary(card: import('./types.js').Card, older: number): PublicEvent {
     const from = card.segments?.[older]?.agent || '';

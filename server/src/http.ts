@@ -18,7 +18,8 @@ import type { State } from './types.js';
 import { AccountsReader } from './accounts.js';
 import { Dictation } from './dictation.js';
 import { protocolRequest, protocolStatus, subscribeProtocol, wakeProtocol, protocolLog, protocolLogLine, type ProtocolEvent, type ProtocolStatus } from './protocol/client.js';
-import { protocolTask, protocolTasks } from './protocol/tasks.js';
+import { protocolTask, protocolTasks, stopProtocolTask } from './protocol/tasks.js';
+import { AutoNamer } from './naming.js';
 
 const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' };
 function json(res: ServerResponse, status: number, value: unknown) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); }
@@ -36,7 +37,7 @@ async function body(req: IncomingMessage, max = 64 * 1024): Promise<Buffer> {
   for await (const chunk of req) { length += chunk.length; if (length > max) throw new Error('body too large'); chunks.push(chunk); }
   return Buffer.concat(chunks);
 }
-function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /task gone/.test(message) ? 410 : /upload quota/.test(message) ? 507 : /body too large|file too large/.test(message) ? 413 : /not found|not running|not a note|cannot wake/.test(message) ? 404 : /exists|already answered|stale session|stale upload|incomplete upload|stale screen|screen blocked|draft in composer|stale cursor|session running|automation running|automation already running|session not created by Forge|conversation unavailable|working|has open questions|different column|different folder|cannot place|invalid column|invalid move|only the session decides it is working|cannot archive|cannot delete|cannot reopen|same agent|no pane|not a session|dialog open|switch in progress|agent working|cannot resume previous agent|agent did not stop/.test(message) ? 409 : /hook unavailable|did not start|agent startup blocked|first message not delivered|hook failed/.test(message) ? 502 : 400; }
+function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /task gone/.test(message) ? 410 : /task not running|task group not isolated/.test(message) ? 409 : /upload quota/.test(message) ? 507 : /body too large|file too large/.test(message) ? 413 : /not found|not running|not a note|cannot wake/.test(message) ? 404 : /exists|already answered|stale session|stale upload|incomplete upload|stale screen|screen blocked|draft in composer|stale cursor|session running|automation running|automation already running|session not created by Forge|conversation unavailable|working|has open questions|different column|different folder|cannot place|invalid column|invalid move|only the session decides it is working|cannot archive|cannot delete|cannot reopen|same agent|no pane|not a session|dialog open|switch in progress|agent working|cannot resume previous agent|agent did not stop/.test(message) ? 409 : /hook unavailable|did not start|agent startup blocked|first message not delivered|hook failed/.test(message) ? 502 : 400; }
 function originAllowed(req: IncomingMessage, websocket = false, publicOrigin?: string) {
   try {
     if (!req.headers.origin) return !websocket && (!req.headers['sec-fetch-site'] || ['same-origin', 'none'].includes(String(req.headers['sec-fetch-site'])));
@@ -82,12 +83,13 @@ function sendUpgradeError(socket: import('node:stream').Duplex, status: number) 
 // the next real change, or go out on their own at most every STAMPS_MS, so a page does not read and draw the whole board
 // every second for times it shows in minutes.
 export const STAMPS_MS = 15000;
-export const stateChangeKey = (state: State) => JSON.stringify({ ...state, now: undefined, cards: state.cards.map(card => ({ ...card, activityAt: undefined, since: undefined, workedAt: undefined })) });
-const stampsKey = (state: State) => JSON.stringify(state.cards.map(card => [card.id, card.activityAt, card.since, card.workedAt ?? null]));
+export const stateChangeKey = (state: State) => JSON.stringify({ ...state, now: undefined, cards: state.cards.map(card => ({ ...card, activityAt: undefined, since: undefined, workedAt: undefined, activity: card.activity ? { ...card.activity, job: card.activity.job && { ...card.activity.job, quietMs: undefined } } : undefined })) });
+const stampsKey = (state: State) => JSON.stringify(state.cards.map(card => [card.id, card.activityAt, card.since, card.workedAt ?? null, card.activity?.job?.quietMs == null ? null : Math.floor(card.activity.job.quietMs / 30000)]));
 export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, push?: PushService) {
   const auth = new Auth(board.config, keySource);
   const conversation = new ConversationService(board);
   const parity = new ConversationParity(board);
+  const namer = new AutoNamer(board);
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
   const clients = new Map<ServerResponse, { stable: string; stamps: string; sentAt: number; timer?: { timer?: NodeJS.Timeout }; only?: boolean; cleanup?: () => void }>();
   let opening = 0;
@@ -391,10 +393,17 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         json(res, 200, { ok: true }); return;
       }
       if (req.method === 'POST' && path === '/api/inbox/dismiss') { await board.dismissExternal(JSON.parse((await body(req)).toString()).ids); json(res, 200, { ok: true }); return; }
-      const parityRoute = path.match(/^\/api\/cards\/([^/]+)\/conversation\/(status|tasks|tasks\/[^/]+|control|[^/]+\/expand)$/);
+      const parityRoute = path.match(/^\/api\/cards\/([^/]+)\/conversation\/(status|tasks|tasks\/[^/]+(?:\/stop)?|control|[^/]+\/expand)$/);
       if (parityRoute) {
         const id = decodeURIComponent(parityRoute[1]);
         const route = parityRoute[2];
+        if (req.method === 'POST' && route.startsWith('tasks/') && route.endsWith('/stop')) {
+          if (identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; }
+          if (!board.card(id)) { json(res, 404, { error: 'card not found' }); return; }
+          const taskId = decodeURIComponent(route.slice(6, -5));
+          const status = board.card(id)?.transport === 'protocol' ? await stopProtocolTask(board.store, id, taskId) : await parity.stopTask(id, taskId);
+          json(res, 200, { ok: true, status }); return;
+        }
         if (board.card(id)?.transport === 'protocol') {
           if (req.method === 'GET' && route === 'status') { json(res, 200, protocolConversationStatus(board, id, await protocolStatus(board.store, id))); return; }
           if (req.method === 'GET' && route === 'tasks') { json(res, 200, await protocolTasks(board.store, id, Number(new URL(req.url || '/', 'http://localhost').searchParams.get('page') || 0))); return; }
@@ -414,7 +423,9 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
             }
             const command = input.op === 'model' ? { cmd: 'setModel', model: input.value } : input.op === 'effort' ? { cmd: 'setEffort', effort: input.value } : input.op === 'interrupt' ? { cmd: 'interrupt' } : input.op === 'answer' ? { cmd: 'answer', requestId, answers: answer } : input.op === 'permission' ? { cmd: input.value === 'yes' ? 'approve' : 'deny', requestId } : null;
             if (!command) throw new Error('invalid control');
-            json(res, 200, { ...(await protocolRequest(board.store, id, command)), accepted: true }); return;
+            const result = await protocolRequest(board.store, id, command);
+            if (input.op === 'interrupt' && input.sendNow !== true) await board.recordStopped(id);
+            json(res, 200, { ...result, accepted: true }); return;
           }
         }
         if (identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; }
@@ -425,7 +436,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           json(res, 200, await parity.task(id, decodeURIComponent(route.slice(6)), query.get('after'), Number(query.get('limitBytes') ?? 32768), query.get('before'), Number(query.get('limitEvents') ?? 60))); return;
         }
         if (req.method === 'GET' && route.endsWith('/expand')) { json(res, 200, await parity.expand(id, decodeURIComponent(route.slice(0, -7)))); return; }
-        if (req.method === 'POST' && route === 'control') { json(res, 200, await parity.control(id, JSON.parse((await body(req)).toString()))); return; }
+        if (req.method === 'POST' && route === 'control') { const input = JSON.parse((await body(req)).toString()); const result = await parity.control(id, input); if (input.op === 'interrupt' && input.sendNow !== true) await board.recordStopped(id); json(res, 200, result); return; }
       }
       const inbox = path.match(/^\/api\/inbox\/(x(?::|%3[Aa])[^/]+)\/(answer|dismiss)$/);
       if (req.method === 'POST' && inbox) {
@@ -584,7 +595,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
             if (kind === 'claude' || kind === 'codex') await board.assertLiveTerminal(id);
             if (input.uploadIds) for (const uploadId of input.uploadIds) pendingUploads.delete(uploadId);
           }
-          else { if (typeof input.key !== 'string') throw new Error('key required'); await key(board.config, pane.id, input.key); }
+          else { if (typeof input.key !== 'string') throw new Error('key required'); const wasTurn = board.card(id)?.activity.state === 'turn'; await key(board.config, pane.id, input.key); if (input.key === 'Escape' && wasTurn && input.sendNow !== true) await board.recordStopped(id); }
           json(res, 200, { ok: true }); return;
         }
       }
@@ -681,6 +692,6 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
   const runAudit = () => { void board.audit().catch(() => console.error('audit failed')); };
   const firstAudit = setTimeout(runAudit, 60000);
   const audit = setInterval(runAudit, 5 * 60000);
-  server.on('close', () => { clearInterval(heartbeat); clearInterval(poll); clearInterval(questions); clearInterval(audit); clearTimeout(firstAudit); unsubscribe(); conversation.close(); push?.close(); wss.close(); });
+  server.on('close', () => { clearInterval(heartbeat); clearInterval(poll); clearInterval(questions); clearInterval(audit); clearTimeout(firstAudit); unsubscribe(); conversation.close(); namer.close(); push?.close(); wss.close(); });
   return server;
 }
