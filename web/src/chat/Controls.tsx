@@ -4,10 +4,11 @@
 // CLI's queue, the background tasks), the background tasks with their live output, the "/" menu and the card for a
 // prompt the pane is showing. Every control goes to the same session through the server.
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Bot, Check, ChevronDown, CircleAlert, Cpu, Eye, Layers, LoaderCircle, Radio, Shield, ShieldQuestion, SquareTerminal, X } from 'lucide-react';
+import { Spinner } from '../components/Glyph';
+import { Bot, Check, ChevronDown, CircleAlert, Cpu, Eye, Radio, Shield, ShieldQuestion, SquareTerminal, X } from 'lucide-react';
 import { Menu } from './Menu';
 import { api, ApiError } from '../api';
-import { cx, modelName } from '../format';
+import { cx, modelName, relative } from '../format';
 import { m } from '../messages';
 import { supported, unsupported } from './feed';
 import type { Slash } from './slash';
@@ -55,6 +56,8 @@ export interface StripProps {
   onMenu?: (menu: 'model' | 'mode' | null) => void;
   /** The box already lists what he queued: the CLI's own count shows only when it holds what the box does not list. */
   ownQueued?: number;
+  /** What a task's tool call did, for a task the server does not name. */
+  describe?: (toolEventId: string) => string | null;
 }
 
 /** The model the next turn uses: the status line's configured one; the last response's, then the card's, when it says none.
@@ -183,7 +186,7 @@ function Ring({ pct }: { pct: number }) {
  * effort slider and the switch to the other agent), the permissions shield, the context ring only from 80 %, what waits
  * in the CLI's queue and the background tasks.
  */
-export function ComposerControls({ status, fallback, models, tasks, tasksOpen, onTasks, onControl, busy, claude = true, protocol = false, agentLabel, harness, onSwitch, menu: shown, onMenu, ownQueued = 0 }: StripProps) {
+export function ComposerControls({ status, fallback, models, tasks, tasksOpen, onTasks, onControl, busy, claude = true, protocol = false, agentLabel, harness, onSwitch, menu: shown, onMenu, ownQueued = 0, describe }: StripProps) {
   const [own, setOwn] = useState<'model' | 'mode' | null>(null);
   const menu = onMenu ? (shown ?? null) : own;
   const setMenu = onMenu ?? setOwn;
@@ -195,7 +198,7 @@ export function ComposerControls({ status, fallback, models, tasks, tasksOpen, o
   const ctx = pctOf(status?.context?.usedPercent ?? fallback.contextPct);
   const mode = status?.permissionMode ?? null;
   const queued = status?.queuedCount ?? 0;
-  const running = tasks?.filter((x) => x.status === 'running').length ?? 0;
+  const running = tasks?.filter((x) => x.status === 'running' && taskTitle(x, describe)).length ?? 0;
   const close = () => setMenu(null);
   // the status line names a model by its label ("Opus 5.5"), the transcript by its id: compare what is shown
   const same = (id: string, other: string | null | undefined) => !!other && modelName(id) === modelName(other);
@@ -281,10 +284,13 @@ export function ComposerControls({ status, fallback, models, tasks, tasksOpen, o
           {t.queued(queued)}
         </span>
       )}
-      {!!tasks?.length && (
-        <button className={cx('cchip pill', running > 0 && 'run')} aria-expanded={tasksOpen} data-slot="tasks" onClick={onTasks} title={running > 0 ? t.tasksRunning(running) : t.tasksAll(tasks.length)}>
-          {running > 0 ? <LoaderCircle size={14} className="spin" aria-hidden="true" /> : <Layers size={14} aria-hidden="true" />}
-          <span className="v">{running > 0 ? <TaskCount n={running} text={t.tasksRunning(running)} /> : <TaskCount n={tasks.length} text={t.tasksAll(tasks.length)} />}</span>
+      {/* what runs now, by its count (the panel lists exactly these); nothing at zero */}
+      {(running > 0 || tasksOpen) && (
+        <button className="cchip pill run" aria-expanded={tasksOpen} data-slot="tasks" onClick={onTasks} title={t.tasksRunning(running)}>
+          <Spinner size={14} />
+          <span className="v">
+            <TaskCount n={running} text={t.tasksRunning(running)} />
+          </span>
         </button>
       )}
     </span>
@@ -318,10 +324,30 @@ export function taskName(task: Task): string {
   return at >= 0 ? task.label.slice(at + 3) : task.label;
 }
 
-/** The session's background commands, monitors, subagents and Codex agents: every running one, then the newest
- * finished ones, a page at a time (the server lists 50 finished per page). */
-export function TasksPanel({ cardId, tasks, nextPage, onOpen, onClose }: { cardId: string; tasks: Task[]; nextPage: number | null; onOpen: (task: Task) => void; onClose: () => void }) {
+/** What a task is called for him: its own name, or what it did (the description or the first words of its command), never
+ * a bare tool name; null when nothing says it (such a row is not shown). */
+const BARE = /^(background shell|shell|bash|command|comando|task|monitor|agent|subagent)$/i;
+export function taskTitle(task: Task, describe?: (toolEventId: string) => string | null): string | null {
+  const own = taskName(task).trim();
+  if (own && !BARE.test(own)) return own;
+  const said = task.toolEventId ? describe?.(task.toolEventId) : null;
+  return said?.trim() ? said.trim() : null;
+}
+
+/** "Terminó · hace 3 min · duró 12 s": a finished task says when it ended and how long it ran, never a growing time. */
+function endedLine(task: Task, now: number): string {
+  const start = Date.parse(task.startedAt ?? '');
+  const ended = Number.isFinite(start) && task.elapsedMs != null ? new Date(start + task.elapsedMs).toISOString() : null;
+  return t.taskEnded(t.taskStatus[task.status] ?? task.status, ended ? relative(ended, now) : '', task.elapsedMs != null && task.elapsedMs >= 1000 ? fmtElapsed(task.elapsedMs) : '');
+}
+
+/**
+ * En segundo plano (the owner's report 2026-11-13): what runs now, each with its name and a live time; what finished is
+ * one quiet line at the foot, "Terminados · N", that opens it. A task nothing names is not shown.
+ */
+export function TasksPanel({ cardId, tasks, nextPage, onOpen, onClose, describe }: { cardId: string; tasks: Task[]; nextPage: number | null; onOpen: (task: Task) => void; onClose: () => void; describe?: (toolEventId: string) => string | null }) {
   const [more, setMore] = useState<{ tasks: Task[]; next: number | null; busy: boolean }>({ tasks: [], next: null, busy: false });
+  const [doneOpen, setDoneOpen] = useState(false);
   const next = more.tasks.length ? more.next : nextPage;
   const loadMore = async () => {
     if (next == null || more.busy) return;
@@ -333,9 +359,25 @@ export function TasksPanel({ cardId, tasks, nextPage, onOpen, onClose }: { cardI
       setMore((m0) => ({ ...m0, busy: false }));
     }
   };
-  const order = { running: 0, unknown: 1, failed: 2, stopped: 3, done: 4 } as const;
   const live = new Set(tasks.map((x) => x.id));
-  const sorted = [...tasks, ...more.tasks.filter((x) => !live.has(x.id))].sort((a, b) => (a.status === 'running' ? 0 : 1) - (b.status === 'running' ? 0 : 1) || order[a.status] - order[b.status] || Date.parse(b.startedAt ?? '') - Date.parse(a.startedAt ?? ''));
+  const named = [...tasks, ...more.tasks.filter((x) => !live.has(x.id))].map((task) => ({ task, title: taskTitle(task, describe) })).filter((x) => x.title);
+  const running = named.filter((x) => x.task.status === 'running').sort((a, b) => Date.parse(a.task.startedAt ?? '') - Date.parse(b.task.startedAt ?? ''));
+  const done = named.filter((x) => x.task.status !== 'running').sort((a, b) => Date.parse(b.task.startedAt ?? '') - Date.parse(a.task.startedAt ?? ''));
+  const row = ({ task, title }: { task: Task; title: string | null }) => {
+    const Icon = TASK_ICON[task.kind] ?? SquareTerminal;
+    return (
+      <li key={task.id}>
+        <button onClick={() => onOpen(task)} data-task={task.id} data-kind={task.kind}>
+          {task.status === 'running' ? <Spinner size={15} /> : <Icon size={15} aria-hidden="true" />}
+          <span className="l">
+            <span className="k">{t.taskKind[task.kind] ?? task.kind}</span>
+            <span className="n" title={title ?? ''}>{title}</span>
+          </span>
+          <TaskState task={task} />
+        </button>
+      </li>
+    );
+  };
   return (
     <div className="ctasks" role="dialog" aria-label={t.tasksTitle}>
       <div className="ctk-h">
@@ -344,27 +386,24 @@ export function TasksPanel({ cardId, tasks, nextPage, onOpen, onClose }: { cardI
           <X size={15} />
         </button>
       </div>
-      <ul>
-        {sorted.map((task) => {
-          const Icon = TASK_ICON[task.kind] ?? SquareTerminal;
-          return (
-            <li key={task.id}>
-              <button onClick={() => onOpen(task)} data-task={task.id} data-kind={task.kind}>
-                <Icon size={15} aria-hidden="true" />
-                <span className="l">
-                  <span className="k">{t.taskKind[task.kind] ?? task.kind}</span>
-                  <span className="n" title={task.label}>{taskName(task)}</span>
-                </span>
-                <TaskState task={task} />
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-      {next != null && (
-        <button className="btn quiet sm ctk-more" onClick={() => void loadMore()} disabled={more.busy}>
-          {more.busy ? m.loading : t.tasksMore}
-        </button>
+      <ul>{running.length ? running.map(row) : <li className="ctk-none">{t.tasksNone}</li>}</ul>
+      {(done.length > 0 || next != null) && (
+        <div className="ctk-done">
+          <button className="ctk-dt" aria-expanded={doneOpen} onClick={() => setDoneOpen((o) => !o)}>
+            <ChevronDown size={14} className={cx('chev', !doneOpen && 'shut')} aria-hidden="true" />
+            {t.tasksDone(done.length)}
+          </button>
+          {doneOpen && (
+            <>
+              <ul>{done.map(row)}</ul>
+              {next != null && (
+                <button className="btn quiet sm ctk-more" onClick={() => void loadMore()} disabled={more.busy}>
+                  {more.busy ? m.loading : t.tasksMore}
+                </button>
+              )}
+            </>
+          )}
+        </div>
       )}
     </div>
   );
@@ -372,13 +411,11 @@ export function TasksPanel({ cardId, tasks, nextPage, onOpen, onClose }: { cardI
 
 export function TaskState({ task }: { task: Task }) {
   const live = useTicking(task.status === 'running' ? task : null);
+  const [now] = useState(() => Date.now());
   return (
     <span className={cx('cts', task.status)}>
-      {task.status === 'running' && <LoaderCircle size={13} className="spin" aria-hidden="true" />}
       {task.status === 'failed' && <CircleAlert size={13} aria-hidden="true" />}
-      {t.taskStatus[task.status]}
-      {live != null && live >= 1000 && ` · ${fmtElapsed(live)}`}
-      {task.status !== 'running' && task.elapsedMs != null && task.elapsedMs >= 1000 && ` · ${fmtElapsed(task.elapsedMs)}`}
+      {task.status === 'running' ? `${t.taskStatus.running}${live != null && live >= 1000 ? ` · ${fmtElapsed(live)}` : ''}` : endedLine(task, now)}
     </span>
   );
 }
@@ -402,7 +439,16 @@ const TAIL_MAX = 200_000;
  * A background command's or monitor's live output as it grows. Read by page with its cursor while it runs (a pushed
  * chunk only asks for the next page sooner, so no text is applied twice). Subagents and Codex agents open ChildDrawer.
  */
-export function TaskDrawer({ cardId, task, onClose, onTerminal, subscribe, watch }: { cardId: string; task: Task; onClose: () => void; onTerminal: () => void; subscribe: (fn: ((chunk: TaskChunk) => void) | null) => void; watch: (taskId: string | null) => void }) {
+/** A command's output file may hold several runs (each ends with the CLI's "[exited with code N]"): the panel shows the
+ * last one only, and says so. */
+export function lastRun(text: string): { text: string; cut: boolean } {
+  const ends = [...text.matchAll(/\[exited with code -?\d+\][^\n]*\n?/g)];
+  if (ends.length < 2) return { text, cut: false };
+  const prev = ends[ends.length - 2];
+  return { text: text.slice((prev.index ?? 0) + prev[0].length), cut: true };
+}
+
+export function TaskDrawer({ cardId, task, onClose, onTerminal, subscribe, watch, title }: { cardId: string; task: Task; onClose: () => void; onTerminal: () => void; subscribe: (fn: ((chunk: TaskChunk) => void) | null) => void; watch: (taskId: string | null) => void; /** What it did (taskTitle). */ title?: string | null }) {
   const [text, setText] = useState('');
   const [state, setState] = useState<{ status: Task['status']; eof: boolean; truncated: boolean; gone: boolean; failed: boolean }>({ status: task.status, eof: false, truncated: false, gone: false, failed: false });
   const body = useRef<HTMLDivElement>(null);
@@ -449,6 +495,7 @@ export function TaskDrawer({ cardId, task, onClose, onTerminal, subscribe, watch
     const el = body.current;
     if (el && follow.current) el.scrollTop = el.scrollHeight;
   }, [text]);
+  const run = lastRun(text);
   const Icon = TASK_ICON[task.kind] ?? SquareTerminal;
   return (
     <div className="cdraw" role="dialog" aria-label={task.label}>
@@ -456,7 +503,7 @@ export function TaskDrawer({ cardId, task, onClose, onTerminal, subscribe, watch
         <Icon size={16} aria-hidden="true" />
         <span className="l">
           <span className="k">{t.taskKind[task.kind] ?? task.kind}</span>
-          <span className="n">{taskName(task)}</span>
+          <span className="n">{title || taskName(task)}</span>
         </span>
         <TaskState task={{ ...task, status: state.status }} />
         <button className="cmc" aria-label={m.close} onClick={onClose}>
@@ -472,7 +519,8 @@ export function TaskDrawer({ cardId, task, onClose, onTerminal, subscribe, watch
         }}
       >
         {state.truncated && <p className="cenone">{t.taskTruncated}</p>}
-        {text ? <pre className="out tail">{text}</pre> : <p className="cenone">{state.gone ? t.taskGone : state.failed ? t.taskFailedRead : state.eof && state.status !== 'running' ? t.taskNoOutput : m.loading}</p>}
+        {run.cut && <p className="cenone">{t.taskLastRun}</p>}
+        {text ? <pre className="out tail">{run.text}</pre> : <p className="cenone">{state.gone ? t.taskGone : state.failed ? t.taskFailedRead : state.eof && state.status !== 'running' ? t.taskNoOutput : m.loading}</p>}
       </div>
       <div className="cdf">
         <button className="btn quiet sm" onClick={onTerminal}>
