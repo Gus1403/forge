@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, CircleHelp, ExternalLink, FileText, Gauge, SendHorizontal } from 'lucide-react';
 import { api, ApiError, linkHref } from '../api';
 import { linkAttrs } from '../links';
-import { agentLabel, backAt, cardName, cx, openQuestions, statusOf, waitLine } from '../format';
+import { agentLabel, backAt, cardName, cx, openQuestions, sideJob, statusOf, waitLine } from '../format';
 import { m } from '../messages';
 import { docs, href, isHiddenQuestion, openedFromInbox, rename, stored, useHiddenVersion, useMedia, useNow, useRenaming } from '../store';
 import type { AgentOption, Board, Card, KeyName, Question } from '../types';
@@ -176,7 +176,7 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
             {m.forge.harness.switching(switching.label)}
           </span>
         ) : (
-          (status === 'wait' || status === 'lost') && <WaitHead card={c} />
+          (status === 'wait' || status === 'lost' || (status === 'work' && !!sideJob(c))) && <WaitHead card={c} />
         )}
         {resultLink ? (
           <a className="chipb p" data-chip="result" {...linkAttrs(resultLink)}>
@@ -272,7 +272,8 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
   );
 }
 
-/** The 10 points, 9: "Esperando a <label> · 3 h" beside the name while it only waits on its own background job. */
+/** Beside the name, what it works or waits on besides a turn: its agents, its command, its background job (owner
+ * 2026-11-13); the glyph before the name says which (the ring, or the clock). */
 function WaitHead({ card: c }: { card: Card }) {
   const now = useNow();
   const text = waitLine(c, now);

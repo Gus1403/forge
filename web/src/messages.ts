@@ -520,6 +520,8 @@ const es = {
     /** The 10 points, 9: what a session that only waits on its own background job says (row title, thread header). */
     wait: {
       on: (label: string) => `Esperando a ${label}`,
+      agents: (label: string, more: number) => `Sus agentes trabajan · ${label}${more ? ` y ${more} más` : ''}`,
+      command: (label: string) => `Corriendo · ${label}`,
       lost: (label: string) => `Se cayó ${label}`,
       quiet: (d: string) => `sin salida hace ${d}`,
     },
@@ -1350,6 +1352,8 @@ const en: Messages = {
     glyph: { ask: 'Needs you', work: 'Working', done: 'Done, unread', sleep: 'Asleep', wait: 'Waiting on its background job', lost: 'Its background job died' },
     wait: {
       on: (label: string) => `Waiting on ${label}`,
+      agents: (label: string, more: number) => `Its agents are working · ${label}${more ? ` and ${more} more` : ''}`,
+      command: (label: string) => `Running · ${label}`,
       lost: (label: string) => `${label} died`,
       quiet: (d: string) => `no output for ${d}`,
     },

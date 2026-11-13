@@ -6,7 +6,7 @@
 // the pointer is over the list; rows are memoized, so a state frame re-renders only the rows whose card changed.
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Archive, Bot, CalendarClock, Check, ChevronRight, CircleAlert, Cpu, Folder, FolderOpen, Inbox, MoreHorizontal, Pin, PinOff, Radio, Search, Settings, SquarePen, SquareTerminal } from 'lucide-react';
-import { cardName, compareThreads, cx, isArchived, shortAgo, statusOf, STATUS_RANK, waitLine, type ThreadStatus } from '../format';
+import { cardName, compareThreads, cx, isArchived, shortAgo, sideJob, statusOf, STATUS_RANK, waitLine, type ThreadStatus } from '../format';
 import { m } from '../messages';
 import { docs, folderAskDone, go, href, IS_MAC, isHiddenQuestion, rename, stored, useFolderAsk, useHiddenVersion, useNow, useRenaming, useSidebarClosed, type ToastAction } from '../store';
 import type { AgentOption, Board, Card, ListMode, Lists, State } from '../types';
@@ -712,7 +712,7 @@ const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, ki
             draggable={false}
             title={name}
             // a session that waits on its own background job says on what, and for how long, when pointed at
-            onPointerEnter={status === 'wait' || status === 'lost' ? (e) => (e.currentTarget.title = [name, waitLine(c, Date.now())].filter(Boolean).join(' · ')) : undefined}
+            onPointerEnter={status === 'wait' || status === 'lost' || (status === 'work' && sideJob(c)) ? (e) => (e.currentTarget.title = [name, waitLine(c, Date.now())].filter(Boolean).join(' · ')) : undefined}
           >
             {/* the name truncates in its own box: the link's ::after (the whole row's hit area) stays out of it */}
             <CrossFade className="tn" text={name} fade={c.nameSource === 'auto'} />

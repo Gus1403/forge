@@ -845,15 +845,16 @@ function AliveLine({ task, state, onEnd }: { task: Task; state: 'ending' | 'ok' 
   );
 }
 
-/** "Esperando a npm test · 3 h" (the clock; "Se cayó …" with a warning when the job is gone), and Terminarlo while a
- * command of its own that Forge can end still runs. */
+/** One calm line under the last turn (owner 2026-11-13): the ring and "Sus agentes trabajan …" / "Corriendo …", or the
+ * clock and "Esperando a …" ("Se cayó …" with a warning when the job is gone), and Terminarlo while Forge can end it. */
 function WaitBodyLine({ card, task, state, onEnd }: { card: Card; task: Task | null; state: 'ending' | 'ok' | 'gone' | null; onEnd: (task: Task) => void }) {
   const now = useNow();
   const lost = card.activity?.job?.alive === false;
+  const busy = card.activity?.state === 'agents' || card.activity?.state === 'command';
   return (
-    <div className="cbk k-wait" data-alive={lost ? '0' : '1'}>
+    <div className="cbk k-wait" data-alive={lost ? '0' : '1'} data-state={card.activity?.state}>
       <div className="calive cwait">
-        {lost ? <TriangleAlert size={14} className="fwarn" aria-hidden="true" /> : <Clock size={14} aria-hidden="true" />}
+        {lost ? <TriangleAlert size={14} className="fwarn" aria-hidden="true" /> : busy ? <Spinner size={14} /> : <Clock size={14} aria-hidden="true" />}
         <span className="l">{waitLine(card, now)}</span>
         {!lost && task && (state === 'ok' ? <span className="r">{t.ended}</span> : state === 'gone' ? <span className="r">{t.alreadyEnded}</span> : (
           <button className="lnk" data-act="end-task" disabled={state === 'ending'} onClick={() => onEnd(task)}>
@@ -1848,10 +1849,10 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
             })}
             {/* the 10 points, 9: no turn runs, but the session waits on its own background job: one calm line, never a
                 spinner head or Detener (its last turn reads as ended) */}
-            {!working && card.activity?.state === 'background' && card.activity.job && (
+            {!working && !!card.activity && ['agents', 'command', 'background'].includes(card.activity.state) && card.activity.job && (
               <WaitBodyLine
                 card={card}
-                task={tasks?.find((x) => (x.kind === 'shell' || x.kind === 'monitor') && (x.status === 'running' || ended.has(x.id)) && x.label === card.activity?.job?.label) ?? null}
+                task={tasks?.find((x) => (x.status === 'running' || ended.has(x.id)) && x.label === card.activity?.job?.label) ?? null}
                 state={(() => {
                   const x = tasks?.find((y) => y.label === card.activity?.job?.label);
                   return x ? (ended.get(x.id)?.state ?? null) : null;

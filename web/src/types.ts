@@ -177,9 +177,13 @@ export interface Card {
 
 /** `turn`: the agent is in a turn now; `background`: no turn, but a verified-live background job it owns (`job`, the
  * oldest; `alive: false` when the one it waited on is gone without a result); `none`: neither. */
+/** Owner 2026-11-13 (final): `turn` (its turn runs), `agents` (its turn is over but its own subagents or lanes work),
+ * `command` (a command of its own runs in the foreground of its work) are WORKING; `background` (only shells or
+ * monitors alive) is WAITING; `none`, nothing. `job` is what it works or waits on; `count`, how many agents. */
 export interface Activity {
-  state: 'turn' | 'background' | 'none';
-  job?: { label: string; since: string; kind: 'shell' | 'monitor' | 'agent' | 'lane'; alive: boolean; quietMs: number | null };
+  state: 'turn' | 'agents' | 'command' | 'background' | 'none';
+  job?: { label: string; since: string; kind: 'shell' | 'monitor' | 'agent' | 'lane'; alive: boolean; quietMs: number | null; cpuPct?: number | null };
+  count?: number;
 }
 
 export interface AccountWindow { kind: string; usedPercent: number | null; resetsAt: string | null }
