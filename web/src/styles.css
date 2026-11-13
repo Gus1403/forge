@@ -733,3 +733,20 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 .cstarting { display: flex; align-items: center; gap: 8px; margin: 14px 0 0; color: var(--tx3); font-size: 13px; }
 @media (hover: none) { .fold .sortb, .fold .newf { opacity: 1; } }
 .phone .nsq { font-size: 20px; }
+
+/* ---------- the sidebar toggle (owner 2026-11-13, like the Codex app): one button in one place ---------- */
+.shell { transition: grid-template-columns .15s ease; }
+.shell.noside { grid-template-columns: 0 minmax(0, 1fr); }
+.shell.noside.doc { grid-template-columns: 0 minmax(0, 1fr) minmax(340px, 42%); }
+.shell .side { transition: visibility 0s; }
+.shell.noside .side { overflow: hidden; border-right-color: transparent; visibility: hidden; transition: visibility 0s .15s; }
+.sidetog { position: absolute; z-index: 35; top: calc(13px + var(--sat)); left: 10px; width: 30px; height: 30px; border-radius: 8px; color: var(--tx2); }
+.sidetog:hover, .sidetog:focus-visible { color: var(--tx); background: var(--hov); }
+.side .brand { padding-left: 48px; padding-top: calc(14px + var(--sat)); padding-bottom: 4px; }
+.shell.noside .main .oh { padding-left: 52px; }
+.sidetog .tip { position: absolute; top: calc(100% + 6px); left: 0; z-index: 40; padding: 5px 8px; border-radius: 7px; background: var(--tx); color: var(--on-tx); font-size: 12px; font-weight: 500; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .1s; }
+.sidetog .tip kbd { margin-left: 6px; font: inherit; opacity: .7; }
+.sidetog:hover .tip { opacity: 1; transition-delay: .4s; }
+.sidetog:focus-visible .tip { opacity: 1; }
+.phone .sidetog { display: none; }
+@media (prefers-reduced-motion: reduce) { .shell { transition: none; } .shell.noside .side { transition: none; } }

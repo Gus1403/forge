@@ -1345,8 +1345,16 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     const el = scroller.current;
     const body = el?.firstElementChild;
     if (!el || !body) return;
+    let width = el.clientWidth;
     const ro = new ResizeObserver(() => {
       if (placed.current && !placeBack.current && atBottom.current && el.clientHeight) el.scrollTop = el.scrollHeight;
+      // narrower or wider (the sidebar toggled, the window): the text reflows; what he reads above stays where it was
+      else if (el.clientWidth !== width && placed.current && !placeBack.current && reading.current?.id) {
+        const r = reading.current;
+        const node = el.querySelector<HTMLElement>(`.cbk[data-id="${CSS.escape(r.id!)}"]`);
+        if (node) el.scrollTop += node.getBoundingClientRect().top - el.getBoundingClientRect().top - r.offset;
+      }
+      width = el.clientWidth;
     });
     ro.observe(body);
     // the composer grows (a waiting message, chips, more lines): the end stays in view too

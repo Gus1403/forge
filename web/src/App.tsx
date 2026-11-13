@@ -3,12 +3,12 @@
 // screen, a thread takes the whole screen with a back arrow, and a bar at the bottom reaches Sesiones, Para ti, Nueva
 // and Cuenta.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Inbox, List, Plus, UserRound } from 'lucide-react';
+import { Inbox, List, PanelLeft, Plus, UserRound } from 'lucide-react';
 import { api } from './api';
 import { cx } from './format';
 import { m } from './messages';
 import { ThreadsContext } from './chat/mention';
-import { docs, go, href, paraTiCount, openCardOf, parseRoute, useDoc, useForja, useMedia, useNeedNotifications, useRoute, useToast, useVisibleHeight } from './store';
+import { docs, go, href, IS_MAC, paraTiCount, openCardOf, parseRoute, sidebarKeys, toggleSidebar, useDoc, useForja, useMedia, useNeedNotifications, useRoute, useSidebarClosed, useToast, useVisibleHeight } from './store';
 import type { AccountsView } from './types';
 import { Sidebar, visibleIds } from './components/Sidebar';
 import { Thread } from './components/Thread';
@@ -49,6 +49,21 @@ export function App() {
   useVisibleHeight();
   const doc = useDoc();
   const palette = usePaletteOpen();
+  // the desk's sidebar toggle (owner 2026-11-13): ⇧⌘S / Ctrl+Shift+S from anywhere (the composer and the terminal too,
+  // which never get the key), never while a dialog, a menu or ⌘K is open; the phone keeps its own list and thread
+  const sideClosed = useSidebarClosed() && !phone;
+  useEffect(() => {
+    if (phone) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== 's' || !e.shiftKey || e.altKey || !(IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)) return;
+      if (document.querySelector('[aria-modal="true"], [role="menu"], [role="listbox"], .cmpop, .sortm, .cslash')) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      toggleSidebar();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [phone]);
 
   // The card this route showed last and the address it left in the bar, so a card renamed while open stays open.
   const shown = useRef<{ key: string; id: string; hash: string } | null>(null);
@@ -198,7 +213,25 @@ export function App() {
     else if (!listScreen) main = <ParaTi inbox={inbox} cards={cards} boards={state.boards} stuck={state.stuck ?? 0} touch={touch} item={route.name === 'inbox' ? route.item : null} toast={show} upsert={forja.upsert} />;
     const tabbar = phone && (home || route.name === 'inbox' || route.name === 'config');
     body = (
-      <div className={cx('shell', listScreen && 'listing', !!doc && 'doc', tabbar && 'withbar')}>
+      <div className={cx('shell', listScreen && 'listing', !!doc && 'doc', tabbar && 'withbar', sideClosed && 'noside')}>
+        {/* one button in one place: in the sidebar's header row while it shows, at the top left of the content's header
+            when it is closed */}
+        {!phone && (
+          <button
+            className="ib sidetog"
+            onClick={toggleSidebar}
+            aria-expanded={!sideClosed}
+            aria-controls="forge-sidebar"
+            aria-label={m.forge.sidebarToggle}
+            aria-keyshortcuts={IS_MAC ? 'Shift+Meta+S' : 'Control+Shift+S'}
+            data-tip={`${m.forge.sidebarToggle} ${sidebarKeys}`}
+          >
+            <PanelLeft size={17} aria-hidden="true" />
+            <span className="tip" role="tooltip">
+              {m.forge.sidebarToggle} <kbd>{sidebarKeys}</kbd>
+            </span>
+          </button>
+        )}
         <Sidebar state={state} cards={cards} waiting={waiting} selected={openId} current={route.name === 'inbox' || (home && !phone) ? 'inbox' : route.name === 'automations' || route.name === 'automation' ? 'automations' : route.name === 'config' ? 'config' : null} phone={phone} touch={touch} owner={owner} toast={show} upsert={forja.upsert} agents={options?.agents ?? []} />
         {main && <main className="main">{main}</main>}
         <DocPanel cards={cards} inbox={inbox} acts={pageActs} phone={phone} />

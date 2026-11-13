@@ -414,6 +414,10 @@ export const m = {
     search: 'Buscar o ir a…',
     searchKey: '⌘K',
     pinned: 'Fijados',
+    // the sidebar toggle (owner 2026-11-13)
+    sidebarToggle: 'Mostrar u ocultar la barra lateral',
+    sidebarHide: 'Ocultar la barra lateral',
+    sidebarShow: 'Mostrar la barra lateral',
     customersFolder: 'Clientes y leads',
     folderWorking: (n: number) => (n === 1 ? '1 trabajando' : `${n} trabajando`),
     folderYours: (n: number) => (n === 1 ? '1 te necesita' : `${n} te necesitan`),

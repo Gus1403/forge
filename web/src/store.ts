@@ -538,6 +538,40 @@ export const folderAskDone = () => {
 /** Threads opened from Para ti since the last look (a thread consumes its id once, on opening). */
 export const openedFromInbox = new Set<string>();
 
+// ---------- the sidebar toggle (owner 2026-11-13, like the Codex app) ----------
+const SIDEBAR_KEY = 'forge.sidebar.closed';
+let sidebarClosed = (() => {
+  try {
+    return localStorage.getItem(SIDEBAR_KEY) === '1';
+  } catch {
+    return false;
+  }
+})();
+const sidebarListeners = new Set<() => void>();
+/** The desk's sidebar is closed (this device; a reload keeps it; only the toggle changes it). */
+export function useSidebarClosed(): boolean {
+  return useSyncExternalStore(
+    (fn) => {
+      sidebarListeners.add(fn);
+      return () => sidebarListeners.delete(fn);
+    },
+    () => sidebarClosed,
+  );
+}
+export function toggleSidebar() {
+  sidebarClosed = !sidebarClosed;
+  try {
+    if (sidebarClosed) localStorage.setItem(SIDEBAR_KEY, '1');
+    else localStorage.removeItem(SIDEBAR_KEY);
+  } catch {
+    /* this tab only */
+  }
+  for (const fn of sidebarListeners) fn();
+}
+/** ⇧⌘S on a Mac, Ctrl+Shift+S elsewhere, in the platform's own words. */
+export const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+export const sidebarKeys = IS_MAC ? '⇧⌘S' : 'Ctrl+Shift+S';
+
 export const stored = {
   get: (key: string): string | null => {
     try {

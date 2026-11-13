@@ -8,7 +8,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { Archive, Bot, CalendarClock, Check, ChevronRight, CircleAlert, Cpu, Folder, FolderOpen, Inbox, MoreHorizontal, Pin, PinOff, Radio, Search, Settings, SquarePen, SquareTerminal } from 'lucide-react';
 import { cardName, compareThreads, cx, isArchived, shortAgo, statusOf, STATUS_RANK, waitLine, type ThreadStatus } from '../format';
 import { m } from '../messages';
-import { docs, folderAskDone, go, href, isHiddenQuestion, rename, stored, useFolderAsk, useHiddenVersion, useNow, useRenaming, type ToastAction } from '../store';
+import { docs, folderAskDone, go, href, isHiddenQuestion, rename, stored, useFolderAsk, useHiddenVersion, useNow, useRenaming, useSidebarClosed, type ToastAction } from '../store';
 import type { AgentOption, Board, Card, ListMode, Lists, State } from '../types';
 import type { Task } from '../chat/types';
 import { taskTitle } from '../chat/Controls';
@@ -267,6 +267,8 @@ function useRowDrag(list: React.RefObject<HTMLDivElement | null>, byId: Map<stri
 }
 
 export function Sidebar({ state, cards, waiting, selected, current, phone, touch, owner, toast, upsert, agents }: Props) {
+  // closed on a desk (the toggle): out of the tab order and the reading order while it slides away
+  const closed2 = useSidebarClosed() && !phone;
   useHiddenVersion();
   const autos = useAutomations();
   useAutomationSync(cards);
@@ -419,7 +421,7 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
   const dragged = drag ? byId.get(drag.id) : undefined;
 
   return (
-    <aside className="side" aria-label={m.forge.sidebar}>
+    <aside className="side" id="forge-sidebar" aria-label={m.forge.sidebar} {...(closed2 ? { inert: '' as unknown as boolean } : {})}>
       <div className="brand">
         <Logo />
         <b>{tool}</b>
