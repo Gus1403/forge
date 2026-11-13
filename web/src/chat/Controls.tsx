@@ -13,7 +13,7 @@ import { m } from '../messages';
 import { supported, unsupported } from './feed';
 import type { Slash } from './slash';
 import { markMatch, skillLabel } from './skills';
-import { switchReason, type SwitchTarget } from '../components/harness';
+import { switchBlocked, switchReason, type SwitchTarget } from '../components/harness';
 import type { Card } from '../types';
 import type { ConversationStatus, ScreenKind, Skill, Task, TaskChunk } from './types';
 
@@ -221,10 +221,10 @@ export function ComposerControls({ status, fallback, models, tasks, tasksOpen, o
           <Menu label={t.changeModel} onClose={close} anchor={modelWrap} className="cmodel">
             <div className="cph2">{agentLabel || t.model}</div>
             {lastUsed && <div className="cpnote">{lastUsed}</div>}
-            {busy && changes && <div className="cpnote" data-note="busy">{t.controlWhenIdle}</div>}
             {/* Claude changes its model in place; another agent's model is shown, its own choice is in its terminal */}
             {choices.map((id) => {
-              const locked = (!changes && !same(id, model)) || (busy && !same(id, model));
+              // owner 2026-11-13: a model changes while it works too (from now or from its next turn)
+              const locked = !changes && !same(id, model);
               return (
                 <button key={id} role="menuitemradio" aria-checked={same(id, model)} disabled={locked} title={!changes && !same(id, model) ? m.forge.harness.modelInTerminal : undefined} onClick={() => (close(), changes && !same(id, model) && onControl('model', id))}>
                   <span>{modelName(id)}</span>
@@ -232,17 +232,17 @@ export function ComposerControls({ status, fallback, models, tasks, tasksOpen, o
                 </button>
               );
             })}
-            {effortOk && <EffortSlider value={status?.effort ?? null} disabled={busy} onChange={(e) => onControl('effort', e)} />}
+            {effortOk && <EffortSlider value={status?.effort ?? null} disabled={false} onChange={(e) => onControl('effort', e)} />}
             {/* Increment 5: the same thread on the other agent; asks once, then keeps the whole conversation */}
             {onSwitch &&
               harness?.targets.map((tg) => (
                 <Fragment key={tg.agent}>
                   <div className="csep" role="separator" />
                   <div className="cph2">{m.forge.harness.switchThread(tg.label)}</div>
-                  {!harness.canSwitch && <div className="cpnote" data-reason={harness.reason ?? ''}>{switchReason(harness.reason)}</div>}
+                  {switchBlocked(harness) && <div className="cpnote" data-reason={harness.reason ?? ''}>{switchReason(harness.reason)}</div>}
                   <div className="csw" role="group" aria-label={m.forge.harness.switchThread(tg.label)}>
                     {tg.models.map((id, i) => (
-                      <button key={id} role="menuitem" data-switch={`${tg.agent}:${id}`} disabled={!harness.canSwitch} onClick={() => (close(), onSwitch({ agent: tg.agent, label: tg.label, model: id }))}>
+                      <button key={id} role="menuitem" data-switch={`${tg.agent}:${id}`} disabled={switchBlocked(harness)} onClick={() => (close(), onSwitch({ agent: tg.agent, label: tg.label, model: id }))}>
                         <span>{modelName(id)}</span>
                         {i === 0 && <small>{m.forge.harness.sameThread}</small>}
                       </button>

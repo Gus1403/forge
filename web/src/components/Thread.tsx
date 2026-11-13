@@ -19,7 +19,7 @@ import { RoutineLine } from './RoutineLine';
 import { hasSessionView, noSessionText, SessionView, showsConversation, WhyLine } from './SessionView';
 import { TerminalView } from './TerminalView';
 import { UploadBar, uploadError, type UploadProgress } from './UploadBar';
-import { askSwitch, switchReason, useSwitching } from './harness';
+import { askSwitch, switchBlocked, switchReason, useSwitching } from './harness';
 
 interface Props {
   card: Card;
@@ -143,7 +143,7 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
     ) : null;
 
   // Increment 5: while it switches agents the thread says so (the only words beside its name)
-  const switching = useSwitching(c.id);
+  const switching = useSwitching(c.id, c);
   const status = switching ? 'work' : statusOf(c, isHiddenQuestion);
   const wall = <LimitWall card={c} agents={agents} />;
   const board = boards.find((b) => b.id === c.board);
@@ -172,8 +172,8 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
           )}
         </div>
         {switching ? (
-          <span className="sw" role="status">
-            {m.forge.harness.switching(switching.label)}
+          <span className="sw" role="status" data-phase={switching.phase ?? undefined}>
+            {[m.forge.harness.switching(switching.label), switching.phase ? m.forge.harness.phases[switching.phase] : ''].filter(Boolean).join(' · ')}
           </span>
         ) : (
           (status === 'wait' || status === 'lost' || (status === 'work' && !!sideJob(c))) && <WaitHead card={c} />
@@ -310,12 +310,12 @@ function Bottom({ card: c, pinned, acts, touch, answerWith, placeholder }: { car
  */
 function LimitWall({ card: c, agents }: { card: Card; agents: AgentOption[] }) {
   const now = useNow();
-  const switching = useSwitching(c.id);
+  const switching = useSwitching(c.id, c);
   const lim = c.limit;
   if (!lim) return null;
   const target = c.harness?.targets[0];
   const when = lim.resetsAt ? backAt(lim.resetsAt, now) : '';
-  const can = !!c.harness?.canSwitch && !switching;
+  const can = !switchBlocked(c.harness) && !switching;
   return (
     <div className="lim" role="status" data-limit={lim.agent}>
       <Gauge size={16} aria-hidden="true" />

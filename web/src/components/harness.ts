@@ -15,6 +15,8 @@ export interface SwitchTarget {
 }
 interface Ask extends SwitchTarget {
   card: Card;
+  /** What switching now stops (from the preflight), when it stops something. */
+  body?: string;
   /** Where the focus goes back when the confirm is cancelled. */
   back?: HTMLElement | null;
 }
@@ -57,9 +59,26 @@ export function switchReason(reason: string | undefined): string {
   return (reason && known[reason]) || m.forge.harness.reasons.failed;
 }
 
-/** Asks once before switching (the confirm is drawn by SwitchConfirm). */
-export function askSwitch(card: Card, target: SwitchTarget, back?: HTMLElement | null) {
-  ask = { card, ...target, back };
+/**
+ * Owner 2026-11-13: a thread switches at any time. Only these stop it (nothing to switch, or a switch already runs);
+ * a turn, a dialog or a draft does not: the preflight says what the switch would stop and the confirm says it.
+ */
+const BLOCKING = new Set(['no account home', 'no pane', 'not a session', 'switch in progress']);
+export const switchBlocked = (h: Card['harness']) => !h || (!h.canSwitch && BLOCKING.has(h.reason ?? '')) || !!h.switching;
+
+/** Asks once before switching (the confirm is drawn by SwitchConfirm), saying what stops when something would. */
+export async function askSwitch(card: Card, target: SwitchTarget, back?: HTMLElement | null) {
+  let body: string | undefined;
+  try {
+    const pre = await api.switchPreflight(card.id, target.agent, target.model);
+    if (pre?.interrupts) {
+      const ends = (pre.jobs ?? []).filter((j) => !j.survives).map((j) => j.label);
+      body = [m.forge.harness.interrupts(target.label), ends.length ? m.forge.harness.ends(ends.join(', ')) : ''].filter(Boolean).join(' ');
+    }
+  } catch {
+    /* a server without the preflight: the plain confirm */
+  }
+  ask = { card, ...target, back, body };
   bump();
 }
 export function useSwitchAsk(): Ask | null {
@@ -73,10 +92,16 @@ export function cancelSwitch() {
   back?.focus();
 }
 
-/** The target a thread is switching to right now, or null. */
-export function useSwitching(cardId: string): SwitchTarget | null {
+/** The target a thread is switching to right now (asked here, or the server's operation state, which survives a
+ * reload), or null. */
+export function useSwitching(cardId: string, card?: Card | null): (SwitchTarget & { phase?: string | null }) | null {
   useVersion();
-  return running.get(cardId) ?? null;
+  const own = running.get(cardId);
+  if (own) return own;
+  const op = card?.harness?.switching;
+  if (!op) return null;
+  const tg = card?.harness?.targets.find((x) => x.agent === op.to);
+  return { agent: op.to, label: tg?.label ?? op.to, model: op.model ?? '', phase: op.phase };
 }
 
 /** POST /harness for the confirmed ask; the card the server answers replaces the shown one. */

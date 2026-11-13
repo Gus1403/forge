@@ -33,7 +33,7 @@ export type ChatEvent =
   | (Base & { k: 'question'; questions: AskQuestion[]; answers?: Record<string, string> })
   | (Base & { k: 'agent'; description: string; subagent: string; model?: string; prompt?: string; result?: string; status: ToolStatus; background?: boolean; ms?: number; summary?: string })
   | (Base & { k: 'compact'; trigger: 'auto' | 'manual'; tokens?: number; summary?: string })
-  | (Base & { k: 'notice'; text: string; error?: boolean; /** Increment 5: the thread switched agents here. */ from?: string; to?: string; model?: string; /** The 10 points, 4: the owner stopped the turn from Forge (`by: 'owner'`). */ kind?: 'stopped'; by?: string })
+  | (Base & { k: 'notice'; text: string; error?: boolean; /** Increment 5: the thread switched agents here. */ from?: string; to?: string; model?: string; /** The 10 points, 4: the owner stopped the turn from Forge (`by: 'owner'`). */ kind?: 'stopped' | 'switched'; by?: string; /** Owner 2026-11-13: a switch that stopped a running turn. */ interrupted?: boolean })
   | (Base & { k: 'command'; text: string })
   | (Base & { k: 'error'; text: string })
   | (Base & { k: 'turn'; ms: number });
@@ -165,6 +165,8 @@ export interface ControlResult {
   ok?: boolean;
   observed?: { model?: string | null; effort?: string | null; permissionMode?: string | null; screenKind?: ScreenKind | null };
   pending?: boolean;
+  /** Owner 2026-11-13: a model or effort change while it works takes effect now or from its next turn. */
+  applied?: 'now' | 'next-turn';
 }
 
 /** docs/ref-api.md: one skill the session can run, as the "/" menu lists it. `insert` is the exact text placed in the

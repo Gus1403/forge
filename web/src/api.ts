@@ -1,4 +1,4 @@
-import type { AccountsView, Card, ClosedQuestion, GiveOption, HealthView, KeyName, ListMode, Lists, Options, Place, State } from './types';
+import type { AccountsView, Card, ClosedQuestion, GiveOption, HealthView, KeyName, ListMode, Lists, Options, Place, State, SwitchPreflight } from './types';
 import type { ControlOp, ControlResult, ConversationFrame, ConversationPage, ConversationStatus, Expanded, SkillsPayload, TaskChunk, TasksPayload } from './chat/types';
 import { boardRoute, setPublicUrl, type Link } from './links';
 
@@ -245,6 +245,8 @@ export const api = {
   listMode: (list: string, mode: ListMode, shown?: string[]) => request<Lists>('POST', `/api/lists/${encodeURIComponent(list)}/mode`, { mode, ...(shown ? { shown } : {}) }),
   /** Increment 5: the same thread on another agent (409/502 with a plain reason when it cannot now). */
   harness: (id: string, agent: string, model: string) => request<Card>('POST', `${card(id)}/harness`, { agent, model }),
+  /** Owner 2026-11-13: what a switch would stop before it is asked (its turn, which background jobs end). */
+  switchPreflight: (id: string, to: string, model: string) => request<SwitchPreflight>('GET', `${card(id)}/switch/preflight?to=${encodeURIComponent(to)}&model=${encodeURIComponent(model)}`),
   /** Iteration 10: Cerrar ends the session's CLI and archives the card; 409 `working` unless `force`. */
   end: (c: Card, force = false) => request<Card>('POST', `${card(c.id)}/end`, { sessionId: c.sessionId, sessionCreated: c.sessionCreated, force }),
   /** Iteration 10: Borrar removes the card for good (the transcript stays on disk). */

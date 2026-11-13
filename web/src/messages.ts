@@ -426,6 +426,8 @@ const es = {
     blockedQuestion: 'Contesta arriba para seguir escribiendo.',
     blockedMenu: 'La sesión espera una respuesta en la terminal; lo que escribas iría a ese menú.',
     controlWhenIdle: 'Se cambia cuando la sesión no está trabajando.',
+    modelNextTurn: (name: string) => `Modelo: ${name}. Se aplica en el siguiente turno.`,
+    effortNextTurn: (e: string) => `Esfuerzo: ${e}. Se aplica en el siguiente turno.`,
     nothingToStop: 'Ya había terminado; no había nada que detener.',
     slashLabel: 'Comandos',
     // the "/" menu's skills (owner 2026-11-13, like the Codex app)
@@ -622,6 +624,11 @@ const es = {
       back: (when: string) => `vuelve ${when}`,
       continueWith: (label: string) => `Continuar con ${label}`,
       changed: (from: string, to: string) => `Cambió de ${from} a ${to}`,
+      // owner 2026-11-13: switching at any time; the confirm says what stops and what continues
+      interrupts: (target: string) => `Se interrumpe su turno y ${target} sigue con la misma tarea.`,
+      ends: (labels: string) => `Se terminan: ${labels}.`,
+      interruptedTurn: 'interrumpió su turno',
+      phases: { stopping: 'deteniendo su turno', starting: 'abriendo la sesión', handing: 'pasándole la conversación' } as Record<string, string>,
       reasons: {
         working: 'Está trabajando. Se puede cambiar cuando termine su turno.',
         dialog: 'Tiene una pregunta abierta en la Terminal. Contéstala primero.',
@@ -1265,6 +1272,8 @@ const en: Messages = {
     blockedQuestion: 'Answer above to keep writing.',
     blockedMenu: 'The session is waiting for an answer in the terminal; what you type would go to that menu.',
     controlWhenIdle: "It changes when the session isn't working.",
+    modelNextTurn: (name: string) => `Model: ${name}. Applies from its next turn.`,
+    effortNextTurn: (e: string) => `Effort: ${e}. Applies from its next turn.`,
     nothingToStop: 'It had already finished; nothing to stop.',
     slashLabel: 'Commands',
     skillsLabel: 'Skills',
@@ -1451,6 +1460,10 @@ const en: Messages = {
       back: (when: string) => `back ${when}`,
       continueWith: (label: string) => `Continue with ${label}`,
       changed: (from: string, to: string) => `Switched from ${from} to ${to}`,
+      interrupts: (target: string) => `Its turn stops and ${target} continues the same task.`,
+      ends: (labels: string) => `These end: ${labels}.`,
+      interruptedTurn: 'interrupted its turn',
+      phases: { stopping: 'stopping its turn', starting: 'opening the session', handing: 'handing over the conversation' } as Record<string, string>,
       reasons: {
         working: "It's working. You can switch when its turn ends.",
         dialog: 'It has an open question in the Terminal. Answer it first.',

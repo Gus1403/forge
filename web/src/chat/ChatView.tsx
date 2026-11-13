@@ -12,7 +12,7 @@ import { api, ApiError } from '../api';
 import { agentLabel, chatTime, cx, modelName, waitLine } from '../format';
 import { m } from '../messages';
 import type { AgentOption, Card } from '../types';
-import { askSwitch, modelMenuAsked, useModelMenuAsk, useSwitching } from '../components/harness';
+import { askSwitch, modelMenuAsked, useModelMenuAsk } from '../components/harness';
 import { takeFirstBubble } from '../components/newSession';
 import { type UploadProgress } from '../components/UploadBar';
 import { supported, unsupported, type Feed } from './feed';
@@ -756,7 +756,7 @@ const BlockView = memo(function BlockView({ b, open, toggle, pendingQ, live, onT
 function SwitchLine({ ev }: { ev: Ev<'notice'> }) {
   const agents = useContext(AgentsContext);
   const time = ev.at ? chatTime(ev.at, Date.now()) : '';
-  const text = [m.forge.harness.changed(agentLabel(ev.from ?? null, agents), agentLabel(ev.to ?? null, agents)), modelName(ev.model ?? null), time].filter(Boolean).join(' · ');
+  const text = [m.forge.harness.changed(agentLabel(ev.from ?? null, agents), agentLabel(ev.to ?? null, agents)), modelName(ev.model ?? null), ev.interrupted ? m.forge.harness.interruptedTurn : '', time].filter(Boolean).join(' · ');
   return (
     <div className="cx cswitch" role="separator" aria-label={text}>
       <span>{text}</span>
@@ -1487,7 +1487,6 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   });
   const [composerKey, setComposerKey] = useState(0);
   // Increment 5: the thread's ⋯ "Cambiar a …" opens this menu; while a switch runs the composer waits
-  const switching = useSwitching(card.id);
   const takeMenuAsk = useModelMenuAsk(card.id);
   const asked = modelMenuAsked(card.id);
   useEffect(() => {
@@ -1597,8 +1596,10 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
    * slash commands on a server without it. `accepted` only means typed: the status line confirms. */
   /** `sendNow`: Enviar ya, which interrupts so the queued message is read now: it says so, never "Detenido". */
   const control = async (op: ControlOp, value?: string, sendNow = false) => {
-    // the CLI takes /model and Shift+Tab from its input box only; a running turn is stopped first
-    if (op !== 'interrupt' && line && screen !== 'composer') {
+    // the CLI takes Shift+Tab from its input box only; a model or an effort changes while it works too (owner
+    // 2026-11-13: the server applies it now or from the next turn)
+    const anytime = op === 'model' || op === 'effort';
+    if (op !== 'interrupt' && !anytime && line && screen !== 'composer') {
       toast(t.controlWhenIdle);
       return;
     }
@@ -1615,12 +1616,13 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
             if (fresh.sessionId !== line.sessionId) return toast(stale);
             // (a turn that already ended reads the queued message by itself: nothing to say for Enviar ya)
             if (op === 'interrupt' && fresh.screen?.kind !== 'running') return sendNow ? undefined : toast(t.nothingToStop);
-            if (op !== 'interrupt' && fresh.screen?.kind !== 'composer') return toast(t.controlWhenIdle);
+            if (op !== 'interrupt' && !anytime && fresh.screen?.kind !== 'composer') return toast(t.controlWhenIdle);
             at = fresh;
           }
         }
         const r = await api.control(card.id, { op, value, expectedSessionId: at?.sessionId ?? null, expectedScreenNonce: at?.screen?.nonce ?? null, ...(sendNow ? { sendNow: true } : {}) });
-        toast(took(r) ? done : refused);
+        const next = r.applied === 'next-turn' ? (op === 'model' ? t.modelNextTurn(modelName(value ?? '')) : op === 'effort' ? t.effortNextTurn(value ?? '') : null) : null;
+        toast(took(r) ? (next ?? done) : refused);
         // Detener: the server adds its `stopped` notice to the conversation's pages, not to the stream; the newest page is
         // read again once the turn has ended, so the turn's head says "Lo detuviste" without a reload
         if (took(r) && op === 'interrupt' && !sendNow) for (const ms of [1200, 4000]) window.setTimeout(feed.refresh, ms);
@@ -1920,7 +1922,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         name={name}
         files={files}
         setFiles={setFiles}
-        disabled={!canWrite || !!switching}
+        disabled={!canWrite}
         blocked={dialog ? (screen === 'question' || screen === 'permission' ? t.blockedQuestion : t.blockedMenu) : null}
         onTerminal={onTerminal}
         working={working}

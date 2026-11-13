@@ -96,7 +96,13 @@ export interface Card {
   agent: AgentKind | null;
   model: string | null;
   /** Increment 5: current harness choices and pane-observed limit wall. */
-  harness?: { canSwitch: boolean; reason?: string; targets: { agent: string; label: string; models: string[] }[] };
+  harness?: {
+    canSwitch: boolean;
+    reason?: string;
+    targets: { agent: string; label: string; models: string[] }[];
+    /** Owner 2026-11-13: a switch under way (it survives a reload): to which agent and model, and where it is. */
+    switching?: { to: string; model: string | null; phase: string | null; startedAt: string } | null;
+  };
   limit?: { agent: string; resetsAt?: string } | null;
   segments?: { agent: string; home: string; id: string; startedAt: string; endedAt: string; model?: string }[];
   account: string | null;
@@ -323,3 +329,11 @@ export interface Options {
 }
 
 export type KeyName = 'Escape' | 'Up' | 'Down' | 'Left' | 'Right' | 'Enter' | 'Tab' | 'C-c' | 'BSpace';
+
+/** Owner 2026-11-13: `GET /api/cards/:id/switch/preflight`: what switching now would stop. */
+export interface SwitchPreflight {
+  state: 'idle' | 'turn' | 'dialog' | 'asleep';
+  interrupts: boolean;
+  jobs: { label: string; kind: string; survives: boolean }[];
+  queued: number;
+}
