@@ -79,6 +79,16 @@ async function readScreen(config: Config, pane: string, source?: { home: string;
   return kind === 'codex' ? parseCodexScreen(text) : parseClaudeScreen(text, { busy: state === 'busy' });
 }
 
+/** Pasting a Codex $skill mention opens its completion popup. Escape keeps the
+ * exact draft in the composer; confirmTyped then verifies it before Enter sends. */
+async function closeCodexSkillCompletion(config: Config, pane: string, text: string, kind: 'claude' | 'codex') {
+  if (kind !== 'codex' || !/(?:^|\s)\$[\w:-]+/.test(text)) return;
+  const screen = (await paneScreen(config, pane)).replace(/\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g, '');
+  if (!/enter insert\s*·\s*esc close/i.test(screen) || (screen.match(/\[Skill\]/g) || []).length !== 1 || !screen.includes(text.slice(-80))) return;
+  await tmux(config, ['send-keys', '-t', pane, 'Escape']);
+  await wait(100);
+}
+
 /** Run right before the Enter that submits a pasted text: the screen must still be one that takes a message and show
  * what was pasted at the end of the input box. A dialog that opened meanwhile gets no key at all (any key would answer
  * it); a box that shows something else is cleared with the CLI's own Ctrl+U (delete to line start, then the newline)
@@ -1185,7 +1195,7 @@ export function sendGuard(config: Config, pane: string, input: Row, text: string
       if (screen.draft) screen = await clearBox(config, pane, source, screen, SENDABLE, kind);
       if (screen.draft) throw Object.assign(new Error('draft in composer'), { draft: screen.draft.slice(0, 200) });
     },
-    beforeEnter: () => confirmTyped(config, pane, source, text, '', SENDABLE, true, kind),
+    beforeEnter: async () => { await closeCodexSkillCompletion(config, pane, text, kind); await confirmTyped(config, pane, source, text, '', SENDABLE, true, kind); },
   };
 }
 
@@ -1234,7 +1244,7 @@ export async function automaticSend(config: Config, pane: string, text: string, 
       if (replace && reason === 'draft in composer') { await clearBox(config, pane, source, await readScreen(config, pane, source, kind), SENDABLE, kind); reason = await check(); }
       if (reason) throw new Error(reason === 'own text' ? 'draft in composer' : reason);
     },
-    beforeEnter: () => confirmTyped(config, pane, source, text, '', SENDABLE, true, kind),
+    beforeEnter: async () => { await closeCodexSkillCompletion(config, pane, text, kind); await confirmTyped(config, pane, source, text, '', SENDABLE, true, kind); },
     submitted,
   });
 }
