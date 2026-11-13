@@ -314,7 +314,7 @@ function Notice({ item, card, acts }: { item: InboxItem; card: Card | undefined;
           <time dateTime={item.since}>{since(item.since, now)}</time>
         </div>
         {said.text && <p>{said.text}</p>}
-        {said.quote && <p className="q">«{said.quote}»</p>}
+        {said.quote && <p className="q">{m.quote(said.quote)}</p>}
         <div className="btns">
           {link && (
             <a className="b sm p" {...linkAttrs(link)}>

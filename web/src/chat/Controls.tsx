@@ -29,7 +29,7 @@ export const modeName = (mode: string | null | undefined) => (mode ? (t.modes[mo
 export const effortName = (effort: string | null | undefined) => (effort ? (t.effort[effort] ?? effort) : '');
 
 const pctOf = (n: number | null | undefined) => (typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : null);
-const kTokens = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)} mil` : String(n));
+const kTokens = (n: number) => (n >= 1000 ? m.dur.k((n / 1000).toLocaleString(m.locale, { maximumFractionDigits: n >= 10000 ? 0 : 1, minimumFractionDigits: n >= 10000 ? 0 : 1 })) : String(n));
 
 export interface StripProps {
   status: ConversationStatus | null;
@@ -319,10 +319,11 @@ function TaskCount({ n, text }: { n: number; text: string }) {
 
 export function fmtElapsed(ms: number): string {
   const s = Math.floor(ms / 1000);
-  if (s < 60) return `${s} s`;
+  const u = m.dur;
+  if (s < 60) return u.s(s);
   const min = Math.floor(s / 60);
-  if (min < 60) return `${min} min ${s % 60} s`;
-  return `${Math.floor(min / 60)} h ${min % 60} min`;
+  if (min < 60) return `${u.min(min)} ${u.s(s % 60)}`;
+  return `${u.h(Math.floor(min / 60))} ${u.min(min % 60)}`;
 }
 
 export const TASK_ICON = { shell: SquareTerminal, monitor: Radio, agent: Bot, lane: Cpu } as const;

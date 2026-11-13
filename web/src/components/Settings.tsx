@@ -4,7 +4,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { cx, relative } from '../format';
-import { m } from '../messages';
+import { currentLang, m, setLang } from '../messages';
 import { href, notifications, push, stored, useNow, usePushState } from '../store';
 import type { AccountsView, AccountView, Card, HealthView, ListMode, State } from '../types';
 import { setFolderMode } from './listOrder';
@@ -68,8 +68,8 @@ const day = (iso: string | null) => {
   const t = iso ? Date.parse(iso) : NaN;
   if (Number.isNaN(t)) return '';
   const d = new Date(t);
-  const part = (o: Intl.DateTimeFormatOptions) => d.toLocaleDateString('es-MX', o).replace(/\./g, '');
-  return `${part({ weekday: 'short' })} ${d.getDate()} ${part({ month: 'short' })}`;
+  const part = (o: Intl.DateTimeFormatOptions) => d.toLocaleDateString(m.locale, o).replace(/\./g, '');
+  return m.dates.wdDayMonth(part({ weekday: 'short' }), d.getDate(), part({ month: 'short' }));
 };
 
 function Accounts({ data, cards }: { data: AccountsView | null; cards: Card[] }) {
@@ -270,6 +270,13 @@ function Appearance({ state, toast }: { state: State; toast: (text: string) => v
   const o = m.forge.order;
   return (
     <>
+      <div className="setr" data-row="language">
+        <div>
+          {c.language}
+          <small>{c.languageHint}</small>
+        </div>
+        <Segmented label={c.language} value={currentLang()} options={c.languages} onChange={(v) => setLang(v === 'es' ? 'es' : 'en')} />
+      </div>
       <div className="setr">
         <div>
           {c.theme}

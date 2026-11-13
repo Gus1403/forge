@@ -158,7 +158,7 @@ export function WhyLine({ card: c }: { card: Card }) {
   return (
     <p className="small whyl">
       {why.text}
-      {why.quote && <span className="q"> «{why.quote}»</span>}
+      {why.quote && <span className="q"> {m.quote(why.quote)}</span>}
     </p>
   );
 }

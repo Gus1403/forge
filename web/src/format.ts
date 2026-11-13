@@ -31,7 +31,8 @@ export function cx(...parts: (string | false | null | undefined)[]): string {
 }
 
 // ---------- time ----------
-const clockTime = (d: Date) => d.toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+// the chosen language's clock: "14:05" in Spanish, "2:05 PM" in English
+const clockTime = (d: Date) => (m.clock24 ? d.toLocaleTimeString(m.locale, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) : d.toLocaleTimeString(m.locale, { hour: 'numeric', minute: '2-digit' }));
 
 /** "ahora", "hace 2 min", "hace 31 h" (hours for two days: "ayer" would hide how long), "hace 4 días". */
 export function relative(iso: string | null | undefined, now: number): string {
@@ -54,7 +55,7 @@ export function since(iso: string | null | undefined, now: number): string {
 
 function shortDate(d: Date, now: number): string {
   const sameYear = d.getFullYear() === new Date(now).getFullYear();
-  return d.toLocaleDateString('es-MX', { day: 'numeric', month: 'short', ...(sameYear ? {} : { year: 'numeric' }) }).replace('.', '');
+  return d.toLocaleDateString(m.locale, { day: 'numeric', month: 'short', ...(sameYear ? {} : { year: 'numeric' }) }).replace('.', '');
 }
 
 /** When a chat message arrived: "10:42" today, "ayer 18:20", then the date. */
@@ -72,11 +73,11 @@ export function backAt(iso: string, now: number): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
   const day = (t: number) => new Date(t).toDateString();
-  const at = `a las ${clockTime(d)}`;
+  const at = m.dates.at(clockTime(d));
   if (day(d.getTime()) === day(now)) return at;
-  if (day(d.getTime()) === day(now + 86400000)) return `mañana ${at}`;
-  const part = (o: Intl.DateTimeFormatOptions) => d.toLocaleDateString('es-MX', o).replace('.', '');
-  return `el ${part({ weekday: 'short' })} ${d.getDate()} ${part({ month: 'short' })} ${at}`;
+  if (day(d.getTime()) === day(now + 86400000)) return m.dates.tomorrowAt(at);
+  const part = (o: Intl.DateTimeFormatOptions) => d.toLocaleDateString(m.locale, o).replace('.', '');
+  return m.dates.onDayAt(m.dates.wdDayMonth(part({ weekday: 'short' }), d.getDate(), part({ month: 'short' })), at);
 }
 
 /** A routine's local day ("2026-10-15") as "Hoy", "Ayer" or "lun 13 oct". */
@@ -87,14 +88,14 @@ export function dayLabel(date: string, now: number): string {
   const day = (t: number) => new Date(t).toDateString();
   if (day(d.getTime()) === day(now)) return m.today;
   if (day(d.getTime()) === day(now - 86400000)) return m.yesterday;
-  const part = (o: Intl.DateTimeFormatOptions) => d.toLocaleDateString('es-MX', o).replace('.', '');
-  return `${part({ weekday: 'short' })} ${d.getDate()} ${part({ month: 'short' })}`;
+  const part = (o: Intl.DateTimeFormatOptions) => d.toLocaleDateString(m.locale, o).replace('.', '');
+  return m.dates.wdDayMonth(part({ weekday: 'short' }), d.getDate(), part({ month: 'short' }));
 }
 
 export function absolute(iso: string | null | undefined): string {
   const t = iso ? Date.parse(iso) : NaN;
   if (Number.isNaN(t)) return '';
-  return new Date(t).toLocaleString('es-MX', { dateStyle: 'medium', timeStyle: 'short' });
+  return new Date(t).toLocaleString(m.locale, { dateStyle: 'medium', timeStyle: 'short' });
 }
 
 // ---------- card state, order, search ----------
@@ -176,7 +177,7 @@ export function waitLine(c: Pick<Card, 'activity'>, now: number): string {
   if (!job) return '';
   const w = m.forge.wait;
   const head = job.alive === false ? w.lost(job.label) : [w.on(job.label), shortAgo(job.since, now)].filter(Boolean).join(' · ');
-  const quiet = job.alive !== false && job.quietMs != null && job.quietMs > 30 * 60000 ? w.quiet(job.quietMs < 3600000 ? `${Math.round(job.quietMs / 60000)} min` : `${Math.round(job.quietMs / 3600000)} h`) : '';
+  const quiet = job.alive !== false && job.quietMs != null && job.quietMs > 30 * 60000 ? w.quiet(job.quietMs < 3600000 ? m.dur.min(Math.round(job.quietMs / 60000)) : m.dur.h(Math.round(job.quietMs / 3600000))) : '';
   return [head, quiet].filter(Boolean).join(' · ');
 }
 const ms = (iso: string | null | undefined) => (iso ? Date.parse(iso) || 0 : 0);
@@ -195,9 +196,9 @@ export function shortAgo(iso: string | null | undefined, now: number): string {
   if (!t) return '';
   const min = Math.max(0, (now - t) / 60000);
   if (min < 1) return m.ago.now;
-  if (min < 60) return `${Math.round(min)} min`;
-  if (min < 1440) return `${Math.round(min / 60)} h`;
-  return `${Math.round(min / 1440)} d`;
+  if (min < 60) return m.dur.min(Math.round(min));
+  if (min < 1440) return m.dur.h(Math.round(min / 60));
+  return m.dur.d(Math.round(min / 1440));
 }
 
 /** The thread's status in plain words: the header's sentence and the hover preview's. */
@@ -312,7 +313,7 @@ export function dayTime(iso: string, now: number): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
   const day = (t: number) => new Date(t).toDateString();
-  const when = day(d.getTime()) === day(now) ? m.today : day(d.getTime()) === day(now - 86400000) ? m.yesterday : d.toLocaleDateString('es-MX', { day: 'numeric', month: 'short' }).replace('.', '');
+  const when = day(d.getTime()) === day(now) ? m.today : day(d.getTime()) === day(now - 86400000) ? m.yesterday : d.toLocaleDateString(m.locale, { day: 'numeric', month: 'short' }).replace('.', '');
   return `${when} ${clockTime(d)}`;
 }
 

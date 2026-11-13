@@ -6,6 +6,8 @@
 // `/effort <x>` are never typed into the pane (the CLI saves them as the default of every new session of that home).
 // Typed bare by hand, /model and /effort open the CLI's own picker in the Terminal tab. Commands the report keeps
 // terminal-only (credentials, removed ones) are not listed.
+import { m } from '../messages';
+
 export interface Slash {
   cmd: string;
   desc: string;
@@ -14,44 +16,51 @@ export interface Slash {
   picker?: boolean;
 }
 
-export const SLASH: Slash[] = [
-  { cmd: '/model', desc: 'Cambiar el modelo', picker: true, pane: true },
-  { cmd: '/effort', desc: 'Cambiar el esfuerzo', picker: true, pane: true },
-  { cmd: '/compact', desc: 'Compactar el contexto ahora' },
-  { cmd: '/context', desc: 'Ver en qué se usa el contexto', pane: true },
-  { cmd: '/status', desc: 'Estado: cuenta, modelo, contexto', pane: true },
-  { cmd: '/usage', desc: 'Uso del plan (5 h y 7 días)', pane: true },
-  { cmd: '/plan', desc: 'Pasar a modo plan' },
-  { cmd: '/permissions', desc: 'Reglas de permisos', pane: true },
-  { cmd: '/tasks', desc: 'Tareas en segundo plano', pane: true },
-  { cmd: '/agents', desc: 'Subagentes', pane: true },
-  { cmd: '/btw', desc: 'Pregunta al margen (no entra al historial)', arg: true, pane: true },
-  { cmd: '/recap', desc: 'Resumen de lo que lleva' },
-  { cmd: '/goal', desc: 'Fijar el objetivo de la sesión', arg: true },
-  { cmd: '/diff', desc: 'Ver los cambios', pane: true },
-  { cmd: '/review', desc: 'Revisar el código' },
-  { cmd: '/security-review', desc: 'Revisión de seguridad' },
-  { cmd: '/simplify', desc: 'Simplificar lo cambiado' },
-  { cmd: '/rewind', desc: 'Regresar a un punto anterior', pane: true },
-  { cmd: '/resume', desc: 'Retomar otra conversación', pane: true },
-  { cmd: '/clear', desc: 'Conversación nueva (borra el contexto)' },
-  { cmd: '/background', desc: 'Mandar a segundo plano', pane: true },
-  { cmd: '/fork', desc: 'Bifurcar la conversación', pane: true },
-  { cmd: '/rename', desc: 'Renombrar la sesión', arg: true },
-  { cmd: '/add-dir', desc: 'Agregar una carpeta de trabajo', arg: true },
-  { cmd: '/memory', desc: 'Editar la memoria', pane: true },
-  { cmd: '/mcp', desc: 'Conexiones MCP', pane: true },
-  { cmd: '/hooks', desc: 'Hooks', pane: true },
-  { cmd: '/skills', desc: 'Skills disponibles', pane: true },
-  { cmd: '/plugin', desc: 'Plugins', pane: true },
-  { cmd: '/config', desc: 'Configuración', pane: true },
-  { cmd: '/output-style', desc: 'Estilo de respuesta', pane: true },
-  { cmd: '/init', desc: 'Crear CLAUDE.md para este proyecto' },
-  { cmd: '/doctor', desc: 'Diagnóstico de la instalación', pane: true },
-  { cmd: '/release-notes', desc: 'Novedades de la versión', pane: true },
-  { cmd: '/help', desc: 'Ayuda y atajos', pane: true },
-  { cmd: '/exit', desc: 'Salir de la sesión' },
+// what each command does is in the catalogue (`m.chat.slash`), read when the menu draws
+const RAW: Omit<Slash, 'desc'>[] = [
+  { cmd: '/model', picker: true, pane: true },
+  { cmd: '/effort', picker: true, pane: true },
+  { cmd: '/compact' },
+  { cmd: '/context', pane: true },
+  { cmd: '/status', pane: true },
+  { cmd: '/usage', pane: true },
+  { cmd: '/plan' },
+  { cmd: '/permissions', pane: true },
+  { cmd: '/tasks', pane: true },
+  { cmd: '/agents', pane: true },
+  { cmd: '/btw', arg: true, pane: true },
+  { cmd: '/recap' },
+  { cmd: '/goal', arg: true },
+  { cmd: '/diff', pane: true },
+  { cmd: '/review' },
+  { cmd: '/security-review' },
+  { cmd: '/simplify' },
+  { cmd: '/rewind', pane: true },
+  { cmd: '/resume', pane: true },
+  { cmd: '/clear' },
+  { cmd: '/background', pane: true },
+  { cmd: '/fork', pane: true },
+  { cmd: '/rename', arg: true },
+  { cmd: '/add-dir', arg: true },
+  { cmd: '/memory', pane: true },
+  { cmd: '/mcp', pane: true },
+  { cmd: '/hooks', pane: true },
+  { cmd: '/skills', pane: true },
+  { cmd: '/plugin', pane: true },
+  { cmd: '/config', pane: true },
+  { cmd: '/output-style', pane: true },
+  { cmd: '/init' },
+  { cmd: '/doctor', pane: true },
+  { cmd: '/release-notes', pane: true },
+  { cmd: '/help', pane: true },
+  { cmd: '/exit' },
 ];
+export const SLASH: Slash[] = RAW.map((s) => ({
+  ...s,
+  get desc() {
+    return m.chat.slash[s.cmd] ?? '';
+  },
+}));
 
 /** Commands whose name starts with what is typed after "/" (and then those that contain it). */
 export function matchSlash(text: string): Slash[] {

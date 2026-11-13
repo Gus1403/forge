@@ -248,9 +248,10 @@ export function scheduleOf(p: Pick, timezone: string): Schedule {
   }
 }
 
-export const clock = (h: number, mi: number) => `${h}:${String(mi).padStart(2, '0')}`;
+/** "9:00" (Spanish), "9:00 AM" (English). */
+export const clock = (h: number, mi: number) => (m.clock24 ? `${h}:${String(mi).padStart(2, '0')}` : new Date(2000, 0, 1, h, mi).toLocaleTimeString(m.locale, { hour: 'numeric', minute: '2-digit' }));
 const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
-const listWords = (words: string[]) => (words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} y ${words.at(-1)}`);
+const listWords = (words: string[]) => new Intl.ListFormat(m.locale, { type: 'conjunction' }).format(words);
 export const browserZone = () => {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
@@ -319,7 +320,7 @@ function dayWords(iso: string, tz: string | null, now: number, full = false) {
     if (d === -1) return w.yesterday;
     if (Math.abs(d) < 7) return w.wd[p.wd];
   }
-  return full ? `${w.wd[p.wd]} ${p.date} ${w.month[p.month]}` : `${p.date} ${w.month[p.month]}`;
+  return full ? m.dates.wdDayMonth(w.wd[p.wd], p.date, w.month[p.month]) : m.dates.dayMonth(p.date, w.month[p.month]);
 }
 /** When something runs or ran, in words: "hoy 16:00", "mañana 9:00", "lun 9:00", "14 nov 9:00". */
 export const whenWords = (iso: string, tz: string | null, now: number) => `${dayWords(iso, tz, now)} ${timeIn(iso, tz)}`;
@@ -330,8 +331,8 @@ export function duration(from: string, to: string | null, now: number): string {
   const ms = (to ? Date.parse(to) : now) - Date.parse(from);
   const mins = Math.floor(ms / 60000);
   if (!Number.isFinite(mins) || mins < 1) return m.auto.lessThanMin;
-  if (mins < 60) return `${mins} min`;
-  return `${Math.floor(mins / 60)} h${mins % 60 ? ` ${mins % 60} min` : ''}`;
+  if (mins < 60) return m.dur.min(mins);
+  return `${m.dur.h(Math.floor(mins / 60))}${mins % 60 ? ` ${m.dur.min(mins % 60)}` : ''}`;
 }
 /** The local "YYYY-MM-DDTHH:MM" a datetime-local field shows, and back to ISO. */
 export const toLocalInput = (iso: string) => {

@@ -397,11 +397,12 @@ export function dur(ms: number | undefined): string {
   if (ms == null || !Number.isFinite(ms) || ms < 0) return '';
   const s = Math.round(ms / 1000);
   if (s < 1) return '';
-  if (s < 60) return `${s} s`;
+  const u = m.dur;
+  if (s < 60) return u.s(s);
   const min = Math.floor(s / 60);
-  if (min < 60) return s % 60 ? `${min} min ${s % 60} s` : `${min} min`;
+  if (min < 60) return s % 60 ? `${u.min(min)} ${u.s(s % 60)}` : u.min(min);
   const h = Math.floor(min / 60);
-  return min % 60 ? `${h} h ${min % 60} min` : `${h} h`;
+  return min % 60 ? `${u.h(h)} ${u.min(min % 60)}` : u.h(h);
 }
 
 const span = (evs: ActEv[]) => {

@@ -111,7 +111,7 @@ function Fact({ item, card, words }: { item: Automation; card?: Card; words?: bo
 export function AutomationsIndex({ cards, phone }: { cards: Card[]; phone: boolean }) {
   const { list, loaded, failed, readOnly } = useAutomations();
   useEffect(() => void refreshAutomations(), []);
-  const rows = [...list].sort((x, y) => x.name.localeCompare(y.name, 'es'));
+  const rows = [...list].sort((x, y) => x.name.localeCompare(y.name, m.locale));
   const sections = [
     { id: 'active', label: a.activeSection, items: rows.filter((x) => x.enabled) },
     { id: 'paused', label: a.pausedSection, items: rows.filter((x) => !x.enabled) },
