@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
 import { createInterface } from 'node:readline';
 import { claudeImage, imageType } from './attachments.js';
+import { queuedText } from '../../../shared/transcript.mjs';
 
 export type AgentKind = 'claude' | 'codex';
 export type WireEvent = { type: string; [key: string]: unknown };
@@ -31,6 +32,7 @@ export class WireAgent {
   get running() { return !!this.child && this.child.exitCode === null; }
   get pid() { return this.child?.pid; }
   get working() { return this.busy; }
+  get queued() { return this.queue.map(item => queuedText([item.text, ...(item.files || []).map(path => `Attached file: ${basename(path).replace(/^[0-9a-f-]{36}-/i, '')}`)].join('\n'))).filter(Boolean); }
   private write(value: unknown) { if (!this.child?.stdin.writable) throw new Error('agent gone'); this.child.stdin.write(JSON.stringify(value) + '\n'); }
   private call(method: string, params: unknown): Promise<any> {
     const id = ++this.nextId;

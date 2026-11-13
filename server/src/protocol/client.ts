@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import type { Store } from '../store.js';
 import type { Launch } from './wire.js';
 
-export type ProtocolStatus = { seq: number; nativeId?: string; nativePath?: string; state: 'busy' | 'waiting' | 'idle' | 'gone'; model: string; effort?: string; lastSaid: string; partials: Record<string, string>; partialKinds?: Record<string, 'text' | 'thinking'>; pending?: { requestId: string; type: 'permission' | 'question'; params: unknown }; uncertain?: boolean; stopped?: boolean; pid?: number; agentPid?: number; background?: number; limit?: unknown };
+export type ProtocolStatus = { seq: number; nativeId?: string; nativePath?: string; state: 'busy' | 'waiting' | 'idle' | 'gone'; model: string; effort?: string; lastSaid: string; partials: Record<string, string>; partialKinds?: Record<string, 'text' | 'thinking'>; queued?: string[] | null; pending?: { requestId: string; type: 'permission' | 'question'; params: unknown }; uncertain?: boolean; stopped?: boolean; pid?: number; agentPid?: number; background?: number; limit?: unknown };
 export type ProtocolEvent = { seq: number; type: string; [key: string]: unknown };
 const workerFile = fileURLToPath(new URL('./worker.ts', import.meta.url));
 const socketOf = (store: Store, card: string) => join(dirname(store.path), 'protocol', card, 'control.sock');

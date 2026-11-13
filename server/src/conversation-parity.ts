@@ -11,7 +11,7 @@ import { openCodexTurn } from './work-active.js';
 import { codexRollout } from './rollouts.js';
 import { guardedKey, guardedKeys, guardedEnter, guardedSend, paneScreen, paneStep, tmux, type PaneIo } from './tmux.js';
 import { claudeRegistry, claudeRegistryActivity, processes } from './agents.js';
-import { ClaudeNormalizer, normalizeClaude, normalizeCodex, claudeTaskNotice, clip, redact } from '../../shared/transcript.mjs';
+import { ClaudeNormalizer, normalizeClaude, normalizeCodex, claudeTaskNotice, clip, redact, queuedText } from '../../shared/transcript.mjs';
 import { parseClaudeScreen, type ClaudeScreen, type PermissionMode } from './claude-screen.js';
 
 export { parseClaudeScreen } from './claude-screen.js';
@@ -37,6 +37,22 @@ const validId = (value: string) => /^[A-Za-z0-9_-]{1,100}$/.test(value);
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 // eslint-disable-next-line no-control-regex
 const ANSI = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g;
+/** Codex's live queue is drawn above its composer; the rollout records these prompts only after delivery. */
+function codexScreenQueue(screen: string, working: boolean): string[] | null {
+  const lines = screen.replace(ANSI, '').split('\n');
+  const heading = lines.findIndex(line => /Messages to be submitted after next tool call/.test(line));
+  if (heading < 0) return working ? null : [];
+  const queue: string[] = [];
+  for (const line of lines.slice(heading + 1)) {
+    const entry = /^\s*↳\s*(.*)$/.exec(line);
+    if (entry) { queue.push(entry[1]); continue; }
+    if (!queue.length && line.trim()) continue; // the heading can wrap on an 80-column pane
+    if (!line.trim()) break;
+    if (queue.length && /^\s{4,}\S/.test(line)) queue[queue.length - 1] += ` ${line.trim()}`;
+    else break;
+  }
+  return queue.length ? queue.map(queuedText).filter(Boolean) : working ? null : [];
+}
 const DIALOGS = ['menu', 'permission', 'question', 'planApproval'];
 /** The only screens a message may be typed into: the input box idle, or while a turn runs (the CLI queues it). */
 const SENDABLE = ['composer', 'running'];
@@ -473,7 +489,7 @@ async function laneDetail(task: Task, after: string | null, before: string | nul
  */
 class TranscriptIndex {
   dev = -1; ino = -1; start = 0; offset = 0;
-  model: string | null = null; effort: string | null = null; queue = 0;
+  model: string | null = null; effort: string | null = null; queue: { raw: string; text: string }[] = [];
   tasks = new Map<string, Task>();
   calls = new Map<string, { id: string; eventId: string; label: string; startedAt: string | null }>();
   stops = new Map<string, string>();
@@ -486,7 +502,7 @@ class TranscriptIndex {
   update() { if (!this.busy) this.busy = this.read().finally(() => { this.busy = null; }); return this.busy; }
 
   private reset(dev: number, ino: number, size: number) {
-    Object.assign(this, { dev, ino, start: Math.max(0, size - TAIL), model: null, effort: null, queue: 0 });
+    Object.assign(this, { dev, ino, start: Math.max(0, size - TAIL), model: null, effort: null, queue: [] });
     this.offset = this.start;
     this.tasks.clear(); this.calls.clear(); this.stops.clear(); this.events.clear(); this.results.clear();
   }
@@ -539,7 +555,14 @@ class TranscriptIndex {
     if (!row || typeof row !== 'object') return;
     const spot = { offset, length: bytes.length };
     if (typeof row.effort === 'string') this.effort = row.effort;
-    if (row.type === 'queue-operation') this.queue = row.operation === 'enqueue' ? this.queue + 1 : row.operation === 'dequeue' || row.operation === 'remove' ? Math.max(0, this.queue - 1) : this.queue;
+    if (row.type === 'queue-operation') {
+      if (row.operation === 'enqueue' && typeof row.content === 'string') this.queue.push({ raw: row.content, text: queuedText(row.content) });
+      if (row.operation === 'dequeue') this.queue.shift();
+      if (row.operation === 'remove' && typeof row.content === 'string') {
+        const at = this.queue.findIndex(item => item.raw === row.content);
+        if (at >= 0) this.queue.splice(at, 1);
+      }
+    }
     if (row.type === 'assistant') {
       const model = row.message?.model;
       if (typeof model === 'string' && model !== '<synthetic>') this.model = model;
@@ -791,14 +814,17 @@ export class ConversationParity {
       const working = !!source.pid && await openCodexTurn(source.pid);
       const kind = pane && source.pid ? working ? 'running' : 'composer' : 'unknown';
       const nonce = createHash('sha1').update(`${file.id}:${kind}`).digest('base64url');
-      return { cardId: id, sessionId: file.id, agent: 'codex', model: { configured: card.model, actual: null }, effort: null, context: { usedTokens: null, sizeTokens: null, usedPercent: null }, usage: { fiveHourPercent: null, sevenDayPercent: null }, permissionMode: null, phase: working ? 'working' : 'idle', working: working ? { verb: null, elapsedMs: null, tokens: null } : null, branch: null, cwd: pane?.path || null, queuedCount: null, screen: { kind, nonce }, observedAt: new Date().toISOString() };
+      const screenText = pane ? await paneScreen(this.config, pane.id).catch(() => null) : null;
+      const queued = screenText === null ? null : codexScreenQueue(screenText, working);
+      return { cardId: id, sessionId: file.id, agent: 'codex', model: { configured: card.model, actual: null }, effort: null, context: { usedTokens: null, sizeTokens: null, usedPercent: null }, usage: { fiveHourPercent: null, sevenDayPercent: null }, permissionMode: null, phase: working ? 'working' : 'idle', working: working ? { verb: null, elapsedMs: null, tokens: null } : null, branch: null, cwd: pane?.path || null, queuedCount: queued?.length ?? null, queued, screen: { kind, nonce }, observedAt: new Date().toISOString() };
     }
     const file = await bound(this.board, id);
     const pane = this.board.pane(id);
     const parsed = pane ? await readScreen(this.config, pane.id, file).catch(() => parseClaudeScreen('')) : parseClaudeScreen('');
     const index = await indexed(file.path);
     // The mode comes from the screen only: the transcript's last permission-mode row can be stale.
-    return { cardId: id, sessionId: file.sessionId, agent: 'claude', model: { configured: parsed.model, actual: index.model }, effort: index.effort, context: parsed.context, usage: parsed.usage, permissionMode: parsed.permissionMode, phase: parsed.phase, working: parsed.working, branch: parsed.branch, cwd: pane?.path || null, queuedCount: index.start === 0 ? index.queue : null, screen: parsed.screen, observedAt: new Date().toISOString() };
+    const queued = index.start === 0 ? index.queue.map(item => item.text).filter(Boolean) : null;
+    return { cardId: id, sessionId: file.sessionId, agent: 'claude', model: { configured: parsed.model, actual: index.model }, effort: index.effort, context: parsed.context, usage: parsed.usage, permissionMode: parsed.permissionMode, phase: parsed.phase, working: parsed.working, branch: parsed.branch, cwd: pane?.path || null, queuedCount: queued?.length ?? null, queued, screen: parsed.screen, observedAt: new Date().toISOString() };
   }
 
   /** Running tasks and one page of finished ones (newest first). */

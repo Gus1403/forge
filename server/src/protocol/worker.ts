@@ -122,7 +122,7 @@ export async function runWorker(dir: string) {
           const ids = (await readFile(`/proc/${agent.pid}/task/${agent.pid}/children`, 'utf8').catch(() => '')).trim().split(/\s+/).map(Number).filter(Boolean);
           for (const id of ids) if (/^(?:sh|bash|zsh|fish|dash|ksh)$/.test((await readFile(`/proc/${id}/comm`, 'utf8').catch(() => '')).trim())) background++;
         }
-        reply(socket, command.id, { ...state, agentPid: agent?.pid, background }); return;
+        reply(socket, command.id, { ...state, agentPid: agent?.pid, background, queued: agent.queued }); return;
       }
       case 'subscribe': {
         const from = Number(command.from || 0);

@@ -283,6 +283,12 @@ function humanText(content) {
   text = text.replace(CMUX_DROP, ' ').replace(IMAGE_REF, ' ').replace(/[ \t]{2,}/g, ' ').trim();
   return { text, images: Math.max(images, drops, refs), pasted };
 }
+/** The same owner-facing text used for a user event, while its CLI queue still owns the message. */
+export function queuedText(content) {
+  if (/^(?:<task-notification>|<local-command|<command-name>|\[FORGE_HARNESS_HANDOFF\])/i.test(content.trimStart())) return '';
+  const human = humanText(content);
+  return [redact(human.text.slice(0, TEXT_CHARS)), ...human.pasted.map(block => block.text)].filter(Boolean).join('\n');
+}
 const PASTED = /<pasted_content\b[^>]*>([\s\S]*?)<\/pasted_content\b[^>]*>/g;
 
 /** The text a human record or a queued command carries, used only to recognise the same prompt recorded twice. */
