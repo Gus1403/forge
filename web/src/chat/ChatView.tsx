@@ -7,9 +7,9 @@ import { createPortal } from 'react-dom';
 import { attach, Composer, draft, nextKey, type Attachment, type SendOpts } from './Composer';
 import { useThreads } from './mention';
 import { useSaveNote } from '../components/saveNote';
-import { Activity as ActivityIcon, ArrowDown, ArrowUp, Bell, Brain, Check, ChevronDown, ChevronRight, CircleAlert, Clock, Copy, FileText, Globe, Moon, Pencil, Search, SquareTerminal, Upload, Wrench, X } from 'lucide-react';
+import { Activity as ActivityIcon, ArrowDown, ArrowUp, Bell, Brain, TriangleAlert, Check, ChevronDown, ChevronRight, CircleAlert, Clock, Copy, FileText, Globe, Moon, Pencil, Search, SquareTerminal, Upload, Wrench, X } from 'lucide-react';
 import { api, ApiError } from '../api';
-import { agentLabel, chatTime, cx, modelName } from '../format';
+import { agentLabel, chatTime, cx, modelName, waitLine } from '../format';
 import { m } from '../messages';
 import type { AgentOption, Card } from '../types';
 import { askSwitch, modelMenuAsked, useModelMenuAsk, useSwitching } from '../components/harness';
@@ -17,7 +17,7 @@ import { takeFirstBubble } from '../components/newSession';
 import { type UploadProgress } from '../components/UploadBar';
 import { supported, unsupported, type Feed } from './feed';
 import { BackgroundPanel, TaskDot, CLAUDE_MODELS, ComposerControls, EFFORTS, fmtElapsed, PromptCard, TaskDrawer, taskName, taskTitle, useExpand, useTicking } from './Controls';
-import { docs, useDoc, useDocSlot } from '../store';
+import { docs, useDoc, useDocSlot, useNow } from '../store';
 import { taskStore } from '../components/tasks';
 import { ChildDrawer } from './Child';
 import { pickerArg, slashOf } from './slash';
@@ -840,6 +840,26 @@ function AliveLine({ task, state, onEnd }: { task: Task; state: 'ending' | 'ok' 
           {state === 'ending' ? t.ending : t.endIt}
         </button>
       )}
+    </div>
+  );
+}
+
+/** "Esperando a npm test · 3 h" (the clock; "Se cayó …" with a warning when the job is gone), and Terminarlo while a
+ * command of its own that Forge can end still runs. */
+function WaitBodyLine({ card, task, state, onEnd }: { card: Card; task: Task | null; state: 'ending' | 'ok' | 'gone' | null; onEnd: (task: Task) => void }) {
+  const now = useNow();
+  const lost = card.activity?.job?.alive === false;
+  return (
+    <div className="cbk k-wait" data-alive={lost ? '0' : '1'}>
+      <div className="calive cwait">
+        {lost ? <TriangleAlert size={14} className="fwarn" aria-hidden="true" /> : <Clock size={14} aria-hidden="true" />}
+        <span className="l">{waitLine(card, now)}</span>
+        {!lost && task && (state === 'ok' ? <span className="r">{t.ended}</span> : state === 'gone' ? <span className="r">{t.alreadyEnded}</span> : (
+          <button className="lnk" data-act="end-task" disabled={state === 'ending'} onClick={() => onEnd(task)}>
+            {state === 'ending' ? t.ending : t.endIt}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
@@ -1817,6 +1837,19 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
                 </div>
               );
             })}
+            {/* the 10 points, 9: no turn runs, but the session waits on its own background job: one calm line, never a
+                spinner head or Detener (its last turn reads as ended) */}
+            {!working && card.activity?.state === 'background' && card.activity.job && (
+              <WaitBodyLine
+                card={card}
+                task={tasks?.find((x) => (x.kind === 'shell' || x.kind === 'monitor') && (x.status === 'running' || ended.has(x.id)) && x.label === card.activity?.job?.label) ?? null}
+                state={(() => {
+                  const x = tasks?.find((y) => y.label === card.activity?.job?.label);
+                  return x ? (ended.get(x.id)?.state ?? null) : null;
+                })()}
+                onEnd={(task) => void endTask(task)}
+              />
+            )}
             {(screen === 'permission' || screen === 'menu' || screen === 'planApproval') && !(screen === 'menu' && pendingQ) && (
               <div className="cbk">
                 <PromptCard

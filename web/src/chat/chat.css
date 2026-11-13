@@ -229,6 +229,8 @@ button.cwork:focus-visible { outline: 2px solid var(--pri); outline-offset: 2px;
 .calive .lnk { flex: none; height: 28px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--pri-h); font-size: 12.5px; font-weight: 550; }
 .calive .lnk:hover:not(:disabled) { background: var(--pri-s); }
 .phone .calive .lnk { height: 40px; }
+/* the 10 points, 9: no turn runs but it waits on its own background job: one calm line with the clock */
+.cbk.k-wait { margin-top: -2px; }
 /* the answer's quiet row: Copiar (and how long it took when no head says it) */
 .cmeta { height: 28px; }
 .phone .cmeta .cmc { width: 40px; height: 40px; }
