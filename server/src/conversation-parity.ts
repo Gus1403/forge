@@ -712,7 +712,9 @@ async function inventory(file: Bound, config: Config) {
     if (shellLive) { status = 'running'; endedAt = null; }
     if (status === 'running') {
       const live = task.kind === 'shell' || task.kind === 'monitor' ? shellLive
-        : !!activity && activity.status === 'busy' && activity.statusUpdatedAt > 0 && !!entry && Number.isFinite(taskStart) && taskStart >= Math.max(activity.startedAt, activity.statusUpdatedAt - 5000);
+        // a subagent or lane call with no completion record is running while the Claude process that launched it lives
+        // (the parent may sit idle waiting for it); one launched by an earlier process of this session cannot be
+        : !!activity && Number.isFinite(taskStart) && taskStart >= activity.startedAt - 5000;
       if (!live) {
         const info = entry ? await lstat(path).catch(() => null) : null;
         const exit = (task.kind === 'shell' || task.kind === 'monitor') && info?.isFile() && info.mtimeMs + 1000 >= taskStart ? await shellExit(path, taskRoot(file)) : null;
