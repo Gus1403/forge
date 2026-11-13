@@ -268,6 +268,8 @@ function humanText(content) {
     }
   }
   text = text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '');
+  // Uploads are delivered to the CLI by absolute path. The conversation is owner-facing and must retain only the name.
+  text = text.split('\n').map(line => line.replace(/(^|Attached file:\s*)\/[^\n]*\/uploads\/\d{8}\/[0-9a-f-]{36}-([^\n/\\]+)$/i, '$1$2')).join('\n');
   // Forge: text the owner pasted is kept by Claude Code as <pasted_content …>…</pasted_content>: his own words are the
   // message, each pasted block its own part (never the tags)
   const pasted = [];
@@ -578,7 +580,7 @@ export function normalizeCodex(records) {
         let text = '';
         for (const b of it.content ?? []) {
           if (b?.type === 'text') text += (text ? '\n' : '') + b.text;
-          else if (/image/.test(b?.type ?? '')) images++;
+          else if (/image/i.test(b?.type ?? '')) images++;
         }
         const human = humanText(text);
         text = human.text;
