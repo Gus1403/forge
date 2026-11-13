@@ -544,11 +544,11 @@ function Pinned({ item, index, total, acts, composer, free, onFree, onNext, keys
         <div className="btns">
           {yesNo && (
             <>
-              <button className="b p yn" aria-keyshortcuts={keys ? 'S' : undefined} onClick={() => void acts.answer(subject, q, m.yes, true)}>
+              <button className="b p yn" aria-label={m.yes} aria-keyshortcuts={keys ? 'S' : undefined} onClick={() => void acts.answer(subject, q, m.yes, true)}>
                 {m.yes}
                 {keys && <kbd>S</kbd>}
               </button>
-              <button className="b yn" aria-keyshortcuts={keys ? 'N' : undefined} onClick={() => void acts.answer(subject, q, m.no)}>
+              <button className="b yn" aria-label={m.no} aria-keyshortcuts={keys ? 'N' : undefined} onClick={() => void acts.answer(subject, q, m.no)}>
                 {m.no}
                 {keys && <kbd>N</kbd>}
               </button>
@@ -567,7 +567,7 @@ function Pinned({ item, index, total, acts, composer, free, onFree, onNext, keys
             </button>
           )}
           <span className="sp" />
-          <button className="b quiet" aria-keyshortcuts={keys ? 'Escape' : undefined} onClick={() => void acts.dismiss(subject, q)}>
+          <button className="b quiet" aria-label={m.notApplicable} aria-keyshortcuts={keys ? 'Escape' : undefined} onClick={() => void acts.dismiss(subject, q)}>
             {m.notApplicable}
             {keys && <kbd>Esc</kbd>}
           </button>
