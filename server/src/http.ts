@@ -17,6 +17,8 @@ import { Uploads } from './uploads.js';
 import type { State } from './types.js';
 import { AccountsReader } from './accounts.js';
 import { Dictation } from './dictation.js';
+import { discoverSkills, primeCodexPlugins } from './skills.js';
+import { homes } from './config.js';
 import { protocolRequest, protocolStatus, subscribeProtocol, wakeProtocol, protocolLog, protocolLogLine, type ProtocolEvent, type ProtocolStatus } from './protocol/client.js';
 import { protocolTask, protocolTasks, stopProtocolTask } from './protocol/tasks.js';
 import { AutoNamer } from './naming.js';
@@ -88,6 +90,14 @@ const stampsKey = (state: State) => JSON.stringify(state.cards.map(card => [card
 export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, push?: PushService) {
   const auth = new Auth(board.config, keySource);
   const conversation = new ConversationService(board);
+  const refreshCodexPlugins = () => {
+    if (board.config.agents.codex?.process === 'codex') void homes(board.config.agents.codex.homesGlob).then(paths => {
+      const stored = Object.values(board.store.cards).filter(card => card.agent === 'codex').map(card => card.resumeHome).filter((path): path is string => !!path);
+      for (const path of new Set([...paths, ...stored])) primeCodexPlugins(path, true);
+    });
+  };
+  refreshCodexPlugins();
+  const pluginsTimer = setInterval(refreshCodexPlugins, 60_000); pluginsTimer.unref();
   const parity = new ConversationParity(board);
   const namer = new AutoNamer(board);
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
@@ -393,6 +403,18 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         json(res, 200, { ok: true }); return;
       }
       if (req.method === 'POST' && path === '/api/inbox/dismiss') { await board.dismissExternal(JSON.parse((await body(req)).toString()).ids); json(res, 200, { ok: true }); return; }
+      const skillsRoute = path.match(/^\/api\/cards\/([^/]+)\/conversation\/skills$/);
+      if (req.method === 'GET' && skillsRoute) {
+        const id = decodeURIComponent(skillsRoute[1]);
+        if (!board.card(id)) await board.refresh().catch(() => {});
+        const card = board.card(id);
+        if (!card) { json(res, 404, { error: 'card not found' }); return; }
+        if (card.agent !== 'claude' && card.agent !== 'codex') { json(res, 200, { skills: [], commands: [] }); return; }
+        const saved = board.store.cards[id];
+        const home = board.conversationSource(id)?.home || saved?.resumeHome;
+        const cwd = board.pane(id)?.path || saved?.resumeCwd;
+        json(res, 200, home && cwd ? await discoverSkills(card.agent, home, cwd) : { skills: [], commands: [] }); return;
+      }
       const parityRoute = path.match(/^\/api\/cards\/([^/]+)\/conversation\/(status|tasks|tasks\/[^/]+(?:\/stop)?|control|[^/]+\/expand)$/);
       if (parityRoute) {
         const id = decodeURIComponent(parityRoute[1]);
@@ -692,6 +714,6 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
   const runAudit = () => { void board.audit().catch(() => console.error('audit failed')); };
   const firstAudit = setTimeout(runAudit, 60000);
   const audit = setInterval(runAudit, 5 * 60000);
-  server.on('close', () => { clearInterval(heartbeat); clearInterval(poll); clearInterval(questions); clearInterval(audit); clearTimeout(firstAudit); unsubscribe(); conversation.close(); namer.close(); push?.close(); wss.close(); });
+  server.on('close', () => { clearInterval(heartbeat); clearInterval(poll); clearInterval(questions); clearInterval(audit); clearInterval(pluginsTimer); clearTimeout(firstAudit); unsubscribe(); conversation.close(); namer.close(); push?.close(); wss.close(); });
   return server;
 }

@@ -2,6 +2,8 @@
   "name": "forge",
   "private": true,
   "scripts": {
+    "check": "node ops/check.mjs",
+    "publish:dry": "bash ops/publish.sh --dry-run",
     "test": "npm --prefix server test",
     "build": "npm --prefix web run build",
     "e2e": "npm --prefix e2e run e2e",
