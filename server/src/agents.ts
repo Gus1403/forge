@@ -90,6 +90,12 @@ export async function claudeRegistryStartedAt(home: string, pid: number, paneId:
   const startedAt = Number(entry?.startedAt);
   return Number.isSafeInteger(startedAt) && startedAt > 0 ? startedAt : null;
 }
+/** Verified process and current turn, used to avoid treating an old child as live work. */
+export async function claudeRegistryActivity(home: string, pid: number, paneId: string) {
+  const entry = await validatedClaudeRegistry(home, pid, { id: paneId });
+  if (!entry) return null;
+  return { startedAt: Number(entry.startedAt) || 0, status: String(entry.status || '').toLowerCase(), statusUpdatedAt: Number(entry.statusUpdatedAt) || 0 };
+}
 export async function detectAgents(config: Config, paneRoots: { pid: number; command: string; session?: string; id?: string }[], all: Process[]): Promise<Map<number, Detected>> {
   const children = new Map<number, Process[]>();
   const byPid = new Map(all.map(proc => [proc.pid, proc]));
