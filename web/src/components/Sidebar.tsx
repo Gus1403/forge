@@ -8,7 +8,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { Archive, Bot, Check, ChevronDown, ChevronRight, CircleAlert, Cpu, Inbox, MoreHorizontal, Pin, PinOff, Radio, Search, Settings, SquarePen, SquareTerminal } from 'lucide-react';
 import { cardName, compareThreads, cx, isArchived, shortAgo, statusOf, STATUS_RANK, type ThreadStatus } from '../format';
 import { m } from '../messages';
-import { docs, go, href, isHiddenQuestion, rename, stored, useHiddenVersion, useNow, useRenaming, type ToastAction } from '../store';
+import { docs, folderAskDone, go, href, isHiddenQuestion, rename, stored, useFolderAsk, useHiddenVersion, useNow, useRenaming, type ToastAction } from '../store';
 import type { AgentOption, Board, Card, ListMode, Lists, State } from '../types';
 import type { Task } from '../chat/types';
 import { taskTitle } from '../chat/Controls';
@@ -358,6 +358,28 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
       return next;
     });
   const toggleKids = useCallback((id: string) => setKids((s) => flip(s, id)), []);
+  // ⌘K chose a folder: open it and bring it to the top of the list, once (after it is drawn open: closed, the list may
+  // be too short to scroll at all)
+  const ask = useFolderAsk();
+  const scrollTo = useRef<string | null>(null);
+  useEffect(() => {
+    if (!ask) return;
+    folderAskDone();
+    scrollTo.current = ask.id;
+    setClosed((s) => {
+      if (!s.has(ask.id)) return new Set(s);
+      const next = new Set(s);
+      next.delete(ask.id);
+      stored.set(CLOSED_KEY, JSON.stringify([...next]));
+      return next;
+    });
+  }, [ask]);
+  useLayoutEffect(() => {
+    const id = scrollTo.current;
+    if (!id || closed.has(id)) return;
+    scrollTo.current = null;
+    list.current?.querySelector(`.fold[data-folder="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'start' });
+  }, [closed]);
 
   // FLIP: a row that changed place slides from where it was. Positions are read once per commit (one layout), then
   // the animations are started; nothing moves while the order is the same or the owner asked for less motion.

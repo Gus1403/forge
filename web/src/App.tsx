@@ -224,7 +224,7 @@ export function App() {
           </nav>
         )}
         {listScreen && <InstallHint name={toolName} />}
-        <Palette cards={cards} boards={state.boards} />
+        <Palette cards={cards} boards={state.boards} phone={phone} />
       </div>
     );
   }

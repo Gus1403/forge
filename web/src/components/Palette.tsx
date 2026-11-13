@@ -1,10 +1,11 @@
 // Forge's ⌘K: one box to go anywhere. Sessions of every folder (archived ones too) and a few actions; the arrows move,
 // Enter opens, Esc or a click outside closes.
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Inbox, Plus, Search, Settings } from 'lucide-react';
+import { Folder, Inbox, Plus, Search, Settings, Workflow } from 'lucide-react';
 import { cardName, compareThreads, cx, isArchived, matchCard, statusOf } from '../format';
 import { m } from '../messages';
-import { go, href, isHiddenQuestion } from '../store';
+import { go, href, isHiddenQuestion, revealFolder } from '../store';
+import { useAutomations } from '../automations';
 import type { Board, Card } from '../types';
 import { Glyph } from './Glyph';
 
@@ -33,13 +34,14 @@ interface Item {
   go: () => void;
 }
 
-export function Palette({ cards, boards }: { cards: Card[]; boards: Board[] }) {
+export function Palette({ cards, boards, phone }: { cards: Card[]; boards: Board[]; phone: boolean }) {
   const shown = usePaletteOpen();
   if (!shown) return null;
-  return <PaletteBox cards={cards} boards={boards} />;
+  return <PaletteBox cards={cards} boards={boards} phone={phone} />;
 }
 
-function PaletteBox({ cards, boards }: { cards: Card[]; boards: Board[] }) {
+function PaletteBox({ cards, boards, phone }: { cards: Card[]; boards: Board[]; phone: boolean }) {
+  const autos = useAutomations();
   const [q, setQ] = useState('');
   const [at, setAt] = useState(0);
   const input = useRef<HTMLInputElement>(null);
@@ -63,6 +65,24 @@ function PaletteBox({ cards, boards }: { cards: Card[]; boards: Board[] }) {
       { key: 'a:inbox', label: m.forge.goParaTi, sub: m.forge.action, icon: <Inbox size={15} />, go: () => go(href.inbox) },
       { key: 'a:config', label: m.forge.goAccounts, sub: m.forge.action, icon: <Settings size={15} />, go: () => go(href.config('cuentas')) },
     ].filter((a) => !text || a.label.toLowerCase().includes(text));
+    const has = (label: string) => !text || label.toLowerCase().includes(text);
+    // the list's folders (Fijados, each board, Automatizaciones): choosing one opens it in the list and scrolls to it
+    const folders: Item[] = [
+      { id: 'pin', label: m.forge.pinned },
+      ...boards.map((b) => ({ id: b.id, label: b.customers ? m.forge.customersFolder : b.routines ? m.auto.title : b.name })),
+    ]
+      .filter((f) => has(f.label))
+      .map((f) => ({
+        key: `f:${f.id}`,
+        label: f.label,
+        sub: m.forge.paletteFolder,
+        icon: <Folder size={15} />,
+        go: () => {
+          if (phone) go(href.home);
+          revealFolder(f.id);
+        },
+      }));
+    const automations: Item[] = text ? autos.list.filter((a) => has(a.name)).slice(0, 20).map((a) => ({ key: `auto:${a.id}`, label: a.name, sub: m.forge.paletteAutomation, icon: <Workflow size={15} />, go: () => go(href.automation(a.id)) })) : [];
     const found = cards
       .filter((c) => c.kind !== 'note' && matchCard(c, q))
       .map((c) => {
@@ -72,8 +92,8 @@ function PaletteBox({ cards, boards }: { cards: Card[]; boards: Board[] }) {
       .sort((a, b) => Number(a.archived) - Number(b.archived) || compareThreads(a.c, b.c, a.status, b.status))
       .slice(0, 50)
       .map(({ c, archived, status }) => ({ key: c.id, label: cardName(c), sub: archived ? `${folder(c)} · ${m.forge.archivedTag}` : folder(c), icon: <span className="pgy">{status === 'rest' ? <span className="pgdot" /> : <Glyph status={status} />}</span>, go: () => go(href.card(c.id)) }));
-    return [...actions, ...found];
-  }, [q, cards, boards]);
+    return [...actions, ...folders.filter(() => !!text), ...automations, ...found];
+  }, [q, cards, boards, autos.list, phone]);
   const index = Math.min(at, Math.max(0, items.length - 1));
   useEffect(() => {
     listRef.current?.querySelector('.pi.on')?.scrollIntoView({ block: 'nearest' });

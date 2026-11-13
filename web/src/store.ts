@@ -510,6 +510,28 @@ export function registerWorker() {
 }
 
 /** localStorage is a convenience here: private windows and blocked site data must not break the page. */
+// ---------- a folder asked for (⌘K) ----------
+// The list opens that folder and scrolls to it once; on a phone the palette first goes to the list.
+let folderAsk: { id: string; seq: number } | null = null;
+const folderListeners = new Set<() => void>();
+export function revealFolder(id: string) {
+  folderAsk = { id, seq: (folderAsk?.seq ?? 0) + 1 };
+  for (const fn of folderListeners) fn();
+}
+export function useFolderAsk() {
+  return useSyncExternalStore(
+    (fn) => {
+      folderListeners.add(fn);
+      return () => folderListeners.delete(fn);
+    },
+    () => folderAsk,
+  );
+}
+/** The list took the ask: it is not repeated when the list mounts again. */
+export const folderAskDone = () => {
+  folderAsk = null;
+};
+
 /** Threads opened from Para ti since the last look (a thread consumes its id once, on opening). */
 export const openedFromInbox = new Set<string>();
 
