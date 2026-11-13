@@ -956,13 +956,12 @@ export class BoardService {
       if (card.activity.state === 'turn') { this.activityCache.delete(card.id); return; }
       if (!card.conversation || !card.session || card.agentState === 'gone') { card.activity = { state: 'none' }; this.lastJobs.delete(card.id); return; }
       if (this.store.cards[card.id]?.activityJob && !this.lastJobs.has(card.id)) this.lastJobs.set(card.id, this.store.cards[card.id].activityJob);
-      if (card.transport !== 'protocol' && !card.workActive && !this.lastJobs.has(card.id) && card.background === 0) { card.activity = { state: 'none' }; return; }
       const cached = this.activityCache.get(card.id);
       if (cached && Date.now() - cached.at < 2000) { card.activity = cached.value; return; }
       try {
         const listing = card.transport === 'protocol' ? await protocolTasks(this.store, card.id) : await parity.tasks(card.id);
         card.activity = classifyActivity(false, listing.tasks, this.lastJobs.get(card.id));
-        if (card.activity.state === 'background' && card.activity.job?.alive) {
+        if ((card.activity.state === 'agents' || card.activity.state === 'background') && card.activity.job?.alive) {
           const job = card.activity.job;
           this.lastJobs.set(card.id, job); this.activityCache.set(card.id, { at: Date.now(), value: card.activity });
           const saved = this.store.cards[card.id];
@@ -974,7 +973,7 @@ export class BoardService {
       card.activity = { state: 'none' }; this.lastJobs.delete(card.id); this.activityCache.set(card.id, { at: Date.now(), value: card.activity });
       if (this.store.cards[card.id]?.activityJob) { delete this.store.cards[card.id].activityJob; changed = true; }
     }));
-    this.state.activityCounts = { turn: this.state.cards.filter(card => card.activity.state === 'turn').length, background: this.state.cards.filter(card => card.activity.state === 'background').length };
+    this.state.activityCounts = { turn: this.state.cards.filter(card => card.activity.state === 'turn').length, agents: this.state.cards.filter(card => card.activity.state === 'agents').length, background: this.state.cards.filter(card => card.activity.state === 'background').length };
     for (const card of this.state.cards) if (card.activity.state !== 'turn' && this.store.cards[card.id]?.stoppedLatched) { this.store.cards[card.id].stoppedLatched = false; changed = true; }
     if (changed) await this.store.save();
   }

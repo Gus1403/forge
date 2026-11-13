@@ -1,7 +1,7 @@
 export type Need = 'ask' | 'stuck' | null;
 export type AgentState = 'busy' | 'idle' | 'waiting' | 'gone' | null;
 export type Turn = 'working' | 'you' | 'rest';
-export type Activity = { state: 'turn' | 'background' | 'none'; job?: { label: string; since: string; kind: 'shell' | 'monitor' | 'agent' | 'lane'; alive: boolean; quietMs: number | null } };
+export type Activity = { state: 'turn' | 'agents' | 'background' | 'none'; job?: { label: string; since: string; kind: 'shell' | 'monitor' | 'agent' | 'lane'; alive: boolean; quietMs: number | null }; count?: number };
 export type NameSource = 'first-words' | 'auto' | 'owner';
 export type Why = 'question' | 'replied' | 'finished' | 'stopped' | 'closed' | 'customer' | 'failed' | 'missed' | 'done' | 'note' | null;
 /** Iteration 13: who waits for an open question's answer and since when; `rank` orders Decisiones (0 a customer, 1 another
@@ -55,7 +55,7 @@ export interface Card {
   turn: Turn; dot: boolean; why: Why; line: string; since: string | null; lastSaid: string; asleep: boolean; canWake: boolean; canMessage: boolean; seenAt: string | null;
   workedAt?: string | null; createdBy?: string; createdAt?: string; brief?: string; givenTo?: string; repliedAt?: string; replyWorkSeen?: boolean; replyBaselineHash?: string; replyKey?: string; replyBaselineKey?: string; replyEchoText?: string;
 }
-export interface State { boards: { id: string; name: string; columns: string[]; groups: string[]; customers?: boolean; routines?: boolean }[]; cards: Card[]; inbox: InboxItem[]; others: { session: string }[]; tool: { name: string }; features: { conversation: boolean }; stuck: number; sleepy: number; now: string; lists?: ListsView; activityCounts?: { turn: number; background: number } }
+export interface State { boards: { id: string; name: string; columns: string[]; groups: string[]; customers?: boolean; routines?: boolean }[]; cards: Card[]; inbox: InboxItem[]; others: { session: string }[]; tool: { name: string }; features: { conversation: boolean }; stuck: number; sleepy: number; now: string; lists?: ListsView; activityCounts?: { turn: number; agents: number; background: number } }
 /** Iteración 16: the owner's order of the thread list. `pinned` is Fijados top to bottom; a folder (board id) in
  * `manual` lists every live row in the owner's order, in `priority` its `ids` is empty (the client sorts it). */
 export interface ListsView { pinned: string[]; folders: Record<string, { mode: 'priority' | 'manual'; ids: string[] }> }
