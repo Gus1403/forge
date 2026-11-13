@@ -47,6 +47,9 @@ export interface Feed {
   streamed: Map<string, number>;
   /** A final text's id → the id its words streamed under: its block keeps that key, so the same element stays. */
   streamKeys: Map<string, string>;
+  /** Reads the newest page again and merges it (what the server adds to its pages but not to its stream: the owner's
+   * `stopped` notice after Detener). */
+  refresh: () => void;
 }
 
 // Routes of the parity contract a server answered 404 to: asked once per page load, then left alone.
@@ -194,6 +197,7 @@ export function useConversationFeed(cardId: string, readable = true): Feed {
   const generation = useRef(0);
   // a tab hidden for a while closes the stream; shown again, it reconnects and reads the newest page like any reconnection
   const awake = useAwake();
+  const refreshNow = useRef<(() => void) | null>(null);
 
   const commit = useCallback((all: ChatEvent[]) => {
     // a Codex protocol session's own message items (its prompt, its answer, its reasoning) are not steps: the server
@@ -258,6 +262,9 @@ export function useConversationFeed(cardId: string, readable = true): Feed {
               mine.abort();
             },
           );
+        };
+        refreshNow.current = () => {
+          if (!closed && stream === mine) readNewest(false);
         };
         await conversationEvents(cardId, mine.signal, {
           open: () => {
@@ -386,5 +393,6 @@ export function useConversationFeed(cardId: string, readable = true): Feed {
 
   const watchTask = useCallback((taskId: string | null) => setWatched(taskId), []);
 
-  return { events, live, phase, status, tasks, tasksNext, taskCounts, onTask, watchTask, reconnecting, hasOlder: !!before, loadingOlder, loadOlder, retry, partials, streamed, streamKeys };
+  const refresh = useCallback(() => refreshNow.current?.(), []);
+  return { events, live, phase, status, tasks, tasksNext, taskCounts, onTask, watchTask, reconnecting, hasOlder: !!before, loadingOlder, loadOlder, retry, partials, streamed, streamKeys, refresh };
 }

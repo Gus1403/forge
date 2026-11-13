@@ -1591,6 +1591,9 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         }
         const r = await api.control(card.id, { op, value, expectedSessionId: at?.sessionId ?? null, expectedScreenNonce: at?.screen?.nonce ?? null, ...(sendNow ? { sendNow: true } : {}) });
         toast(took(r) ? done : refused);
+        // Detener: the server adds its `stopped` notice to the conversation's pages, not to the stream; the newest page is
+        // read again once the turn has ended, so the turn's head says "Lo detuviste" without a reload
+        if (took(r) && op === 'interrupt' && !sendNow) for (const ms of [1200, 4000]) window.setTimeout(feed.refresh, ms);
         return;
       } catch (err) {
         const status = err instanceof ApiError ? err.status : 0;
@@ -1609,7 +1612,10 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     try {
       // a Codex session, or a server without the control route: only Escape is a plain key; /model <x> or /effort <x> would change the
       // home's default for every new session, so model, effort and mode are changed in the terminal
-      if (op === 'interrupt') await api.key(card.id, 'Escape', sendNow);
+      if (op === 'interrupt') {
+        await api.key(card.id, 'Escape', sendNow);
+        if (!sendNow) for (const ms of [1200, 4000]) window.setTimeout(feed.refresh, ms);
+      }
       else if (protocol) {
         toast(t.controlFailed);
         return;
