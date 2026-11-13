@@ -1017,8 +1017,18 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     const r = reading.current;
     if (!el || !back || !r || !placed.current) return;
     atBottom.current = r.bottom;
-    if (r.bottom) el.scrollTop = el.scrollHeight;
-    else {
+    if (r.bottom) {
+      el.scrollTop = el.scrollHeight;
+      // shown again, the view lays out what arrived while it was hidden over the next frames (text revealed while hidden
+      // has no size until shown): it keeps following the end until that settles, unless he scrolls away
+      const until = performance.now() + 600;
+      const follow = () => {
+        if (!atBottom.current || !el.clientHeight) return;
+        el.scrollTop = el.scrollHeight;
+        if (performance.now() < until) requestAnimationFrame(follow);
+      };
+      requestAnimationFrame(follow);
+    } else {
       const node = r.id ? el.querySelector<HTMLElement>(`.cbk[data-id="${CSS.escape(r.id)}"]`) : null;
       el.scrollTop = node ? el.scrollTop + node.getBoundingClientRect().top - el.getBoundingClientRect().top - r.offset : r.top;
     }
