@@ -1,5 +1,5 @@
 import type { AccountsView, Card, ClosedQuestion, GiveOption, HealthView, KeyName, ListMode, Lists, Options, Place, State } from './types';
-import type { ControlOp, ControlResult, ConversationFrame, ConversationPage, ConversationStatus, Expanded, TaskChunk, TasksPayload } from './chat/types';
+import type { ControlOp, ControlResult, ConversationFrame, ConversationPage, ConversationStatus, Expanded, SkillsPayload, TaskChunk, TasksPayload } from './chat/types';
 import { boardRoute, setPublicUrl, type Link } from './links';
 
 export class ApiError extends Error {
@@ -312,6 +312,8 @@ export const api = {
     request<ConversationPage>('GET', `${card(id)}/conversation?limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ''}`, undefined, undefined, signal),
   // Parity contract (parity/report.md §3): what the terminal shows around the conversation.
   conversationStatus: (id: string, signal?: AbortSignal) => request<ConversationStatus>('GET', `${card(id)}/conversation/status`, undefined, undefined, signal),
+  /** The session's real skills for the composer's "/" menu (`insert` is the exact text for that agent). */
+  conversationSkills: (id: string, signal?: AbortSignal) => request<SkillsPayload>('GET', `${card(id)}/conversation/skills`, undefined, undefined, signal),
   conversationTasks: (id: string, signal?: AbortSignal, page = 0) => request<TasksPayload>('GET', `${card(id)}/conversation/tasks${page ? `?page=${page}` : ''}`, undefined, undefined, signal),
   /** One task's detail: `after` for what is new since that cursor, `before` for the page of older events. */
   conversationTask: (id: string, taskId: string, after: string | null, signal?: AbortSignal, before?: string | null) =>

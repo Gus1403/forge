@@ -404,6 +404,11 @@ export const m = {
     controlWhenIdle: 'Se cambia cuando la sesión no está trabajando.',
     nothingToStop: 'Ya había terminado; no había nada que detener.',
     slashLabel: 'Comandos',
+    // the "/" menu's skills (owner 2026-11-13, like the Codex app)
+    skillsLabel: 'Skills',
+    slashMenu: 'Skills y comandos',
+    skillPersonal: 'Personal',
+    skillFrom: (plugin: string) => `Personal · De ${plugin}`,
     slashPane: 'Se ve en la terminal',
   },
 

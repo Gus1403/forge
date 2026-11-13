@@ -4,7 +4,7 @@
 // "/" offers the CLI's commands), and a bar with "+", the pills its owner gives it, the microphone and one round button
 // that sends, or stops the turn while the box is empty and the session works. Enter sends (Shift+Enter is a new line);
 // on a touch screen Enter is a new line and the button sends. What is written and not sent stays per thread.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Spinner } from '../components/Glyph';
 import { ArrowUp, Check, FileText, Mic, Paperclip, Plus, SquareTerminal, X } from 'lucide-react';
 import { cx, cardName } from '../format';
@@ -17,6 +17,8 @@ import { isHiddenQuestion } from '../store';
 import { SlashMenu } from './Controls';
 import { Menu } from './Menu';
 import { matchSlash, type Slash } from './slash';
+import { rankSkills, skillToken, useSkills } from './skills';
+import type { Skill } from './types';
 import { clock, DICTATION_WARN_S, useDictation, useDictationReady } from './dictation';
 import { expandMentions, mentionAt, mentionCandidates, useThreads, type Mention } from './mention';
 
@@ -110,6 +112,10 @@ export interface ComposerProps {
   above?: React.ReactNode;
   placeholder?: string;
   slashes: boolean;
+  /** The card whose skills the "/" menu lists (a session's thread; none for a new session). */
+  skillsCard?: string | null;
+  /** What opens it: "/" (and "$" on a Codex card, its own form). */
+  skillMarks?: string;
   onSend: (text: string, opts?: SendOpts) => boolean;
   onPicker: () => void;
   restore: { text: string; seq: number } | null;
@@ -140,6 +146,9 @@ export function Composer(p: ComposerProps) {
   const [slashOff, setSlashOff] = useState(false);
   const [caret, setCaret] = useState(0);
   const [mentionOff, setMentionOff] = useState<number | null>(null);
+  // the "/" menu's skills: Esc closes it for that token (where its "/" is) until the token goes away
+  const [skillOff, setSkillOff] = useState<number | null>(null);
+  const menuId = useId();
   const box = useRef<HTMLTextAreaElement>(null);
   const mirror = useRef<HTMLDivElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -227,9 +236,23 @@ export function Composer(p: ComposerProps) {
   };
 
   const slash = slashOff || !slashes ? [] : matchSlash(text);
+  const { skills, refresh: refreshSkills } = useSkills(p.skillsCard ?? null);
+  const token = p.skillsCard ? skillToken(text, caret, p.skillMarks) : null;
+  const tokenOpen = !!token && skillOff !== token.start;
+  const skillHits = useMemo(() => (tokenOpen && token ? rankSkills(skills, token.query) : []), [tokenOpen, token?.query, skills]);
+  // no "/token" any more (sent, emptied, typed past): the next one opens the menu again
+  useEffect(() => {
+    if (!token && skillOff !== null) setSkillOff(null);
+  }, [!!token]);
+  // the menu opened: the list is read again in the background (the last one shows meanwhile)
+  useEffect(() => {
+    if (tokenOpen) refreshSkills();
+  }, [tokenOpen, refreshSkills]);
+  const rows = skillHits.length + slash.length;
+  const sel = rows ? Math.min(pick, rows - 1) : 0;
   const threads = useThreads();
   const at = mentionAt(text, caret);
-  const mentionOpen = !!at && mentionOff !== at.start && !slash.length;
+  const mentionOpen = !!at && mentionOff !== at.start && !rows;
   const found = mentionOpen ? mentionCandidates(threads.cards, threads.boards, at.query, cardId) : [];
   const add = (list: File[]) => !blocked && list.length && setFiles((f) => [...f, ...list.map(attach)]);
   const remove = (a: Attachment) => {
@@ -259,6 +282,14 @@ export function Composer(p: ComposerProps) {
     setText(s.arg ? `${s.cmd} ` : s.cmd);
     setSlashOff(!s.arg);
     box.current?.focus();
+  };
+  const chooseSkill = (sk: Skill) => {
+    if (!token) return;
+    const before = text.slice(0, token.start);
+    const after = text.slice(token.end).replace(/^\s/, '');
+    nextCaret.current = before.length + sk.insert.length + 1;
+    setText(`${before}${sk.insert} ${after}`);
+    setPick(0);
   };
   const chooseMention = (c: (typeof found)[number]['card']) => {
     if (!at) return;
@@ -302,7 +333,7 @@ export function Composer(p: ComposerProps) {
         )}
         {above && <div className="cabove">{above}</div>}
         <div className={cx('ccb', blocked && 'off', recording && 'rec')}>
-          {slash.length > 0 && <SlashMenu items={slash} index={Math.min(pick, slash.length - 1)} onPick={choose} onHover={setPick} />}
+          {rows > 0 && <SlashMenu id={menuId} skills={skillHits} cmds={slash} query={token?.query ?? ''} index={sel} onPickSkill={chooseSkill} onPick={choose} onHover={setPick} />}
           {mentionOpen && (
             <ul className="cslash cment" role="listbox" aria-label={t.mentionLabel}>
               {found.length ? (
@@ -386,6 +417,11 @@ export function Composer(p: ComposerProps) {
               disabled={!!blocked || disabled}
               placeholder={placeholder}
               aria-label={t.placeholder(name)}
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded={rows > 0}
+              aria-controls={rows > 0 ? menuId : undefined}
+              aria-activedescendant={rows > 0 ? `${menuId}-${sel}` : undefined}
               enterKeyHint={touch ? 'enter' : 'send'}
               onScroll={(e) => mirror.current && (mirror.current.scrollTop = e.currentTarget.scrollTop)}
               onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
@@ -411,17 +447,26 @@ export function Composer(p: ComposerProps) {
                 }
               }}
               onKeyDown={(e) => {
-                const list = slash.length ? slash.length : mentionOpen ? found.length : 0;
+                const list = rows ? rows : mentionOpen ? found.length : 0;
                 if (list) {
                   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
                     e.preventDefault();
                     setPick((i) => (Math.min(i, list - 1) + (e.key === 'ArrowDown' ? 1 : list - 1)) % list);
                     return;
                   }
-                  if (slash.length && (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && slash[Math.min(pick, slash.length - 1)].cmd !== text))) {
-                    e.preventDefault();
-                    choose(slash[Math.min(pick, slash.length - 1)]);
-                    return;
+                  if (rows && !e.nativeEvent.isComposing && (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey))) {
+                    if (sel < skillHits.length) {
+                      e.preventDefault();
+                      chooseSkill(skillHits[sel]);
+                      return;
+                    }
+                    // a command already typed whole: Enter sends it (as before)
+                    const cmd = slash[sel - skillHits.length];
+                    if (e.key === 'Tab' || cmd.cmd !== text) {
+                      e.preventDefault();
+                      choose(cmd);
+                      return;
+                    }
                   }
                   if (mentionOpen && (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey))) {
                     e.preventDefault();
@@ -429,9 +474,12 @@ export function Composer(p: ComposerProps) {
                     return;
                   }
                 }
-                if (e.key === 'Escape' && (slash.length || mentionOpen)) {
+                if (e.key === 'Escape' && (rows || mentionOpen)) {
                   e.preventDefault();
-                  if (slash.length) setSlashOff(true);
+                  if (rows) {
+                    if (slash.length) setSlashOff(true);
+                    if (token) setSkillOff(token.start);
+                  }
                   else if (at) setMentionOff(at.start);
                   return;
                 }

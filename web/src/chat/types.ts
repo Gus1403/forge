@@ -166,3 +166,19 @@ export interface ControlResult {
   observed?: { model?: string | null; effort?: string | null; permissionMode?: string | null; screenKind?: ScreenKind | null };
   pending?: boolean;
 }
+
+/** docs/ref-api.md: one skill the session can run, as the "/" menu lists it. `insert` is the exact text placed in the
+ * box for that agent ("/yolo", "$yolo"); the web never builds it. `leadingOnly`: offered only at the very start. */
+export interface Skill {
+  name: string;
+  title: string;
+  description: string;
+  scope: 'personal' | 'project' | 'plugin';
+  origin: string | null;
+  insert: string;
+  leadingOnly?: boolean;
+}
+export interface SkillsPayload {
+  skills: Skill[];
+  commands: unknown[];
+}

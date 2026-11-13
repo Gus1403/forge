@@ -5,16 +5,17 @@
 // prompt the pane is showing. Every control goes to the same session through the server.
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Spinner } from '../components/Glyph';
-import { Bot, Check, ChevronDown, ChevronLeft, CircleAlert, Cpu, Eye, Radio, Shield, ShieldQuestion, SquareTerminal, X } from 'lucide-react';
+import { Bot, Box, Check, ChevronDown, ChevronLeft, CircleAlert, Cpu, Eye, Radio, Shield, ShieldQuestion, SquareTerminal, X } from 'lucide-react';
 import { Menu } from './Menu';
 import { api, ApiError } from '../api';
 import { cx, modelName, relative } from '../format';
 import { m } from '../messages';
 import { supported, unsupported } from './feed';
 import type { Slash } from './slash';
+import { markMatch, skillLabel } from './skills';
 import { switchReason, type SwitchTarget } from '../components/harness';
 import type { Card } from '../types';
-import type { ConversationStatus, ScreenKind, Task, TaskChunk } from './types';
+import type { ConversationStatus, ScreenKind, Skill, Task, TaskChunk } from './types';
 
 const t = m.chat;
 
@@ -566,21 +567,59 @@ export function TaskDrawer({ cardId, task, onClose, onBack, onTerminal, subscrib
   );
 }
 
-/** The "/" menu: what the CLI offers, filtered by what is typed. */
-export function SlashMenu({ items, index, onPick, onHover }: { items: Slash[]; index: number; onPick: (s: Slash) => void; onHover: (i: number) => void }) {
+/** The "/" menu (owner 2026-11-13, like the Codex app): the session's skills, then the CLI's commands (only for a
+ * message that is just the command), one listbox with a group each; the composer keeps the focus and points at the
+ * selected row (`aria-activedescendant`). */
+export function SlashMenu({ id, skills, cmds, query, index, onPickSkill, onPick, onHover }: { id: string; skills: Skill[]; cmds: Slash[]; query: string; index: number; onPickSkill: (s: Skill) => void; onPick: (s: Slash) => void; onHover: (i: number) => void }) {
   const list = useRef<HTMLUListElement>(null);
   useLayoutEffect(() => {
     list.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
-  }, [index]);
+  }, [index, skills, cmds]);
+  const origin = (s: Skill) => (s.scope === 'plugin' ? t.skillFrom(s.origin ?? '') : s.scope === 'personal' || !s.origin ? t.skillPersonal : s.origin);
   return (
-    <ul className="cslash" role="listbox" aria-label={t.slashLabel} ref={list}>
-      {items.map((s, i) => (
-        <li key={s.cmd} role="option" aria-selected={i === index} onPointerDown={(e) => (e.preventDefault(), onPick(s))} onPointerEnter={() => onHover(i)}>
-          <span className="c">{s.cmd}</span>
-          <span className="d">{s.desc}</span>
-          {s.pane && <Eye size={13} className="p" aria-label={t.slashPane} />}
+    <ul className={cx('cslash', skills.length > 0 && 'cskills')} role="listbox" id={id} aria-label={skills.length ? t.slashMenu : t.slashLabel} ref={list}>
+      {skills.length > 0 && (
+        <li role="presentation">
+          <div className="sec" id={`${id}-s`} role="presentation">
+            {t.skillsLabel}
+          </div>
+          <ul role="group" aria-labelledby={`${id}-s`}>
+            {skills.map((s, i) => {
+              const label = skillLabel(s);
+              const hit = markMatch(label, query);
+              return (
+                <li key={s.name} id={`${id}-${i}`} role="option" data-kind="skill" data-name={s.name} aria-selected={i === index} onPointerDown={(e) => (e.preventDefault(), onPickSkill(s))} onPointerEnter={() => onHover(i)}>
+                  <Box size={14} className="ic" aria-hidden="true" />
+                  <span className={cx('n', query && 'q')}>{hit ? <>{hit.before}<mark>{hit.hit}</mark>{hit.after}</> : label}</span>
+                  <span className="d">{s.description}</span>
+                  <span className="o">{origin(s)}</span>
+                </li>
+              );
+            })}
+          </ul>
         </li>
-      ))}
+      )}
+      {cmds.length > 0 && (
+        <li role="presentation">
+          {skills.length > 0 && (
+            <div className="sec" id={`${id}-c`} role="presentation">
+              {t.slashLabel}
+            </div>
+          )}
+          <ul role="group" aria-labelledby={skills.length ? `${id}-c` : undefined} aria-label={skills.length ? undefined : t.slashLabel}>
+            {cmds.map((s, k) => {
+              const i = skills.length + k;
+              return (
+                <li key={s.cmd} id={`${id}-${i}`} role="option" data-kind="cmd" aria-selected={i === index} onPointerDown={(e) => (e.preventDefault(), onPick(s))} onPointerEnter={() => onHover(i)}>
+                  <span className="c">{s.cmd}</span>
+                  <span className="d">{s.desc}</span>
+                  {s.pane && <Eye size={13} className="p" aria-label={t.slashPane} />}
+                </li>
+              );
+            })}
+          </ul>
+        </li>
+      )}
     </ul>
   );
 }

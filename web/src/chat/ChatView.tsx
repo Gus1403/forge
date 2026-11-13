@@ -1971,6 +1971,9 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         }
         placeholder={placeholder}
         slashes={claude && !protocol}
+        // the "/" menu's skills are read once the conversation itself answers (never for a thread that has none)
+        skillsCard={status === 'ready' ? card.id : null}
+        skillMarks={card.agent === 'codex' ? '/$' : '/'}
         onSend={send}
         sendRef={sendRef}
         onPicker={() => setStripMenu('model')}
