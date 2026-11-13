@@ -65,7 +65,7 @@ export default function Conversation({ card, terminal, seenAtOpen, models, toast
   // the terminal mounts the first time its tab is shown and stays (hidden) after that
   const [termOn, setTermOn] = useState(tab === 'term');
   if (tab === 'term' && !termOn) setTermOn(true);
-  const feed = useConversationFeed(card.id);
+  const feed = useConversationFeed(card.id, !!card.conversation);
   const toTerminal = useCallback(() => setTab('term'), [setTab]);
   return (
     <div className={cx('chatwrap', tab === 'chat' && 'on-chat')}>

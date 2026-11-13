@@ -2,7 +2,7 @@
 // (live or asleep: a sleeping session shows its saved conversation, and writing to it wakes it), else its live
 // terminal, else its last screen and Despertar.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { LoaderCircle } from 'lucide-react';
+import { Spinner } from './Glyph';
 import { api, ApiError } from '../api';
 import { relative, whyText } from '../format';
 import { m } from '../messages';
@@ -14,6 +14,11 @@ import Conversation from '../chat/Conversation';
 
 /** The card has something for SessionView to show: a running session, a conversation (live or saved), or a way to wake it. */
 export const hasSessionView = (c: Card) => !!c.session || !!c.conversation || !!c.canWake;
+/** A thread shows the conversation view (tabs, composer, the question pinned to it) when it has a conversation, and also
+ * when a Claude or Codex session runs whose transcript is not readable yet: it shows up there once it is (the owner
+ * 2026-11-13: an automation's thread never falls back to the terminal with a box under it). `enabled`: the server's
+ * conversation feature (off, every thread is its terminal). */
+export const showsConversation = (c: Card, enabled = true) => !!c.conversation || (enabled && !!c.session && c.agentState !== 'gone' && (c.agent === 'claude' || c.agent === 'codex'));
 
 interface Props {
   card: Card;
@@ -31,9 +36,11 @@ interface Props {
   /** The composer's placeholder while a question is pinned (answer or message mode). */
   placeholder?: string;
   agents: AgentOption[];
+  /** showsConversation, as the thread decided it. */
+  conv: boolean;
 }
 
-export function SessionView({ card: c, terminal, seenAtOpen, models, touch, toast, upsert, bottom, answerWith, placeholder, agents }: Props) {
+export function SessionView({ card: c, terminal, seenAtOpen, models, touch, toast, upsert, bottom, answerWith, placeholder, agents, conv }: Props) {
   const live = !!c.session;
   // Despertar was pressed: the card keeps saying so until the state stream brings its session.
   const [waking, setWaking] = useState(false);
@@ -41,7 +48,7 @@ export function SessionView({ card: c, terminal, seenAtOpen, models, touch, toas
     if (live) setWaking(false);
   }, [live]);
   const wakeView = <WakeView card={c} waking={waking} setWaking={setWaking} upsert={upsert} />;
-  if (c.conversation)
+  if (conv)
     return (
       <Conversation
         card={c}
@@ -125,7 +132,7 @@ function WakeView({ card: c, waking, setWaking, upsert }: { card: Card; waking: 
         <button className="btn p" disabled={waking} aria-busy={waking} onClick={() => void wake()}>
           {waking ? (
             <>
-              <LoaderCircle size={16} className="spin" aria-hidden="true" />
+              <Spinner size={16} />
               <span role="status">{m.waking}</span>
             </>
           ) : (

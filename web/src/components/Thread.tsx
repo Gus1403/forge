@@ -16,7 +16,7 @@ import { CardMenu } from './CardMenu';
 import { Glyph } from './Glyph';
 import { RenameBox } from './Sidebar';
 import { RoutineLine } from './RoutineLine';
-import { hasSessionView, noSessionText, SessionView, WhyLine } from './SessionView';
+import { hasSessionView, noSessionText, SessionView, showsConversation, WhyLine } from './SessionView';
 import { TerminalView } from './TerminalView';
 import { UploadBar, uploadError, type UploadProgress } from './UploadBar';
 import { askSwitch, switchReason, useSwitching } from './harness';
@@ -32,10 +32,12 @@ interface Props {
   upsert: (card: Card) => void;
   /** After Archivar or Borrar of this thread. */
   onGone: () => void;
+  /** The server's conversation feature (state.features.conversation; absent counts as on). */
+  conversations?: boolean;
 }
 
 
-export function Thread({ card: c, cards, agents, boards, phone, touch, toast, upsert, onGone }: Props) {
+export function Thread({ card: c, cards, agents, boards, phone, touch, toast, upsert, onGone, conversations = true }: Props) {
   useHiddenVersion();
   const acts = useRef<Acts>(makeActs(toast, upsert)).current;
   // Iteration 7: opening a thread is what "seen" means (its dot goes, unless a question or a customer waits); something
@@ -56,7 +58,7 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
   }, [c.id, dot, c.since]);
 
   const [tab, setTab] = useConvTab(c.id);
-  const conv = !!c.conversation;
+  const conv = showsConversation(c, conversations);
   const live = !!c.session;
   // a protocol session (docs/ref-api.md "Protocol sessions") has no terminal to type into: its read-only log instead
   const protocol = c.transport === 'protocol';
@@ -186,6 +188,7 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
           <>
             <SessionView
               card={c}
+              conv={conv}
               terminal={terminal}
               touch={touch}
               seenAtOpen={seenAtOpen.current ?? null}

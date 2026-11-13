@@ -2,11 +2,12 @@
 // chat a0a7bbf, with nothing simulated). Built from the server's normalized events (./types.ts) through
 // ./feed.ts; what the owner writes is typed into the session's pane exactly like the terminal does.
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Spinner } from '../components/Glyph';
 import { createPortal } from 'react-dom';
 import { attach, Composer, draft, nextKey, type Attachment, type SendOpts } from './Composer';
 import { useThreads } from './mention';
 import { useSaveNote } from '../components/saveNote';
-import { Activity as ActivityIcon, ArrowDown, ArrowUp, Bell, Bot, Brain, Check, ChevronDown, ChevronRight, CircleAlert, Clock, Copy, FileText, Globe, LoaderCircle, Moon, Pencil, Search, SquareTerminal, Upload, Wrench, X } from 'lucide-react';
+import { Activity as ActivityIcon, ArrowDown, ArrowUp, Bell, Bot, Brain, Check, ChevronDown, ChevronRight, CircleAlert, Clock, Copy, FileText, Globe, Moon, Pencil, Search, SquareTerminal, Upload, Wrench, X } from 'lucide-react';
 import { api, ApiError } from '../api';
 import { agentLabel, chatTime, cx, modelName } from '../format';
 import { m } from '../messages';
@@ -15,7 +16,7 @@ import { askSwitch, modelMenuAsked, useModelMenuAsk, useSwitching } from '../com
 import { takeFirstBubble } from '../components/newSession';
 import { type UploadProgress } from '../components/UploadBar';
 import { supported, unsupported, type Feed } from './feed';
-import { CLAUDE_MODELS, ComposerControls, EFFORTS, fmtElapsed, PromptCard, TaskDrawer, TasksPanel, taskName, useExpand } from './Controls';
+import { CLAUDE_MODELS, ComposerControls, EFFORTS, fmtElapsed, PromptCard, TaskDrawer, TasksPanel, taskName, taskTitle, useExpand } from './Controls';
 import { docs, useDoc, useDocSlot } from '../store';
 import { taskStore } from '../components/tasks';
 import { ChildDrawer } from './Child';
@@ -187,6 +188,8 @@ interface Ctx {
   /** Live text: the partial text a protocol session is writing, and which text events arrived while he looked. */
   partials: Partials | null;
   fresh: (eventId: string) => boolean;
+  /** The background tasks are not read yet: a subagent in a live turn keeps the room of its "Ver progreso". */
+  tasksPending?: boolean;
 }
 const ChatCtx = createContext<Ctx>({ cardId: '', expand: true, taskOf: () => undefined, openTask: () => {}, screen: null, answer: () => {}, onTerminal: () => {}, partials: null, fresh: () => false });
 
@@ -207,7 +210,7 @@ function Progress({ eventId }: { eventId: string }) {
   const child = task.kind === 'agent' || task.kind === 'lane';
   return (
     <button className="cprog" onClick={() => ctx.openTask(task)} data-task={task.id}>
-      {task.status === 'running' ? <LoaderCircle size={13} className="spin" aria-hidden="true" /> : <ActivityIcon size={13} aria-hidden="true" />}
+      {task.status === 'running' ? <Spinner size={13} /> : <ActivityIcon size={13} aria-hidden="true" />}
       {child && task.status !== 'running' ? t.viewSteps : t.viewProgress}
     </button>
   );
@@ -308,7 +311,7 @@ function Activity({ b, open, toggle, live }: { b: Extract<Block, { t: 'act' }>; 
   return (
     <div className={cx('ca', isOpen && 'open')}>
       <button className="cah" aria-expanded={isOpen} onClick={() => toggle(b.key)}>
-        {running ? <LoaderCircle size={15} className="spin" aria-hidden="true" /> : <Icon size={15} aria-hidden="true" />}
+        {running ? <Spinner size={15} /> : <Icon size={15} aria-hidden="true" />}
         <span className="cat">{s.text}</span>
         {s.errors > 0 && <span className="caerr">{t.withError(s.errors)}</span>}
         {isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
@@ -366,7 +369,7 @@ function ToolItem({ ev, open, toggle, live }: { ev: Ev<'tool'>; open: boolean; t
   return (
     <li className={cx('cai', failed && 'err')} data-status={ev.status}>
       <button className="caib" aria-expanded={open} onClick={toggle} disabled={!has}>
-        {running ? <LoaderCircle size={14} className="spin" aria-hidden="true" /> : <Icon size={14} aria-hidden="true" />}
+        {running ? <Spinner size={14} /> : <Icon size={14} aria-hidden="true" />}
         <span className="l">{ev.label || ev.name}</span>
         {ev.bg && <span className="bgk">{t.background}</span>}
         {failed && <CircleAlert size={13} className="x" aria-label={t.failedTool} />}
@@ -454,6 +457,7 @@ function EditRow({ ev, open, toggle }: { ev: Ev<'edit'>; open: boolean; toggle: 
 }
 
 function AgentBlock({ ev, open, toggle, reserve }: { ev: Ev<'agent'>; open: boolean; toggle: () => void; reserve?: boolean }) {
+  const { tasksPending } = useContext(ChatCtx);
   return (
     <div className={cx('cg', open && 'open')}>
       <button className="cgh" aria-expanded={open} onClick={toggle}>
@@ -467,7 +471,7 @@ function AgentBlock({ ev, open, toggle, reserve }: { ev: Ev<'agent'>; open: bool
         <span className={cx('cgs', ev.status)}>
           {ev.status === 'running' ? (
             <>
-              <LoaderCircle size={13} className="spin" aria-hidden="true" />
+              <Spinner size={13} />
               {t.agentRunning}
             </>
           ) : ev.status === 'failed' ? (
@@ -478,7 +482,7 @@ function AgentBlock({ ev, open, toggle, reserve }: { ev: Ev<'agent'>; open: bool
         </span>
         {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
       </button>
-      <div className={cx('cgx', reserve && 'reserve')}>
+      <div className={cx('cgx', reserve && tasksPending && 'reserve')}>
         <Progress eventId={ev.id} />
       </div>
       {open && (
@@ -726,7 +730,7 @@ function TurnHead({ running, status, startedAt, ms, steps }: { running: boolean;
   return (
     <div className="cbk k-work" data-running={running ? '1' : '0'}>
       <div className="cwork" role="status">
-        {running ? <LoaderCircle size={14} className="spin" aria-hidden="true" /> : <Check size={14} aria-hidden="true" />}
+        {running ? <Spinner size={14} /> : <Check size={14} aria-hidden="true" />}
         <span>{running ? t.working(elapsed != null && elapsed >= 1000 ? fmtElapsed(elapsed) : '') : [t.worked(dur(done ?? undefined)), t.steps(Math.max(1, steps))].join(' · ')}</span>
       </div>
     </div>
@@ -1255,13 +1259,16 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     const done = op === 'interrupt' ? t.interrupted : op === 'model' ? t.modelSent(modelName(value ?? '')) : op === 'effort' ? t.effortSent(value ?? '') : t.modeSent(value ?? '');
     if ((claude || protocol) && supported('control')) {
       try {
-        // a setting goes on the screen as it is now: the stream's last status can be a beat behind (a model change just
-        // closed the CLI's picker), so it is read again first; a screen that is no longer the input box takes nothing
+        // the control goes on the screen as it is now: the stream's last status can be a beat behind (a model change just
+        // closed the CLI's picker; a new turn just started, or the one Detener was shown for just ended), so it is read
+        // again first. A setting needs the input box; Detener needs a turn that runs.
         let at = line;
-        if (op !== 'interrupt' && line && supported('status')) {
+        if (line && supported('status')) {
           const fresh = await api.conversationStatus(card.id).catch(() => null);
           if (fresh) {
-            if (fresh.screen?.kind !== 'composer' || fresh.sessionId !== line.sessionId) return toast(t.controlWhenIdle);
+            if (fresh.sessionId !== line.sessionId) return toast(t.controlStale);
+            if (op === 'interrupt' && fresh.screen?.kind !== 'running') return toast(t.nothingToStop);
+            if (op !== 'interrupt' && fresh.screen?.kind !== 'composer') return toast(t.controlWhenIdle);
             at = fresh;
           }
         }
@@ -1351,6 +1358,16 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     // unit names are [A-Za-z0-9_-] (the server validates them): a whole-word match, ".service" or not
     return lanes.find((x) => new RegExp(`(^|[^\\w-])${x.id}(\\.service)?([^\\w-]|$)`).test(said));
   };
+  /** What the tool call that started a task did, in a few words (for a task the server names only by its tool). */
+  const describe = (toolEventId: string): string | null => {
+    const ev = events.find((e) => e.id === toolEventId);
+    if (!ev) return null;
+    if (ev.k === 'agent') return ev.description || null;
+    if (ev.k !== 'tool') return null;
+    if (ev.label && ev.label !== ev.name) return ev.label;
+    const words = (ev.cmd ?? '').split('\n')[0].trim().split(/\s+/).slice(0, 6).join(' ');
+    return words ? (words.length > 60 ? `${words.slice(0, 59)}…` : words) : null;
+  };
   // the rows read these through context: one stable value per change of what they show (not per tick of the view)
   const latest = useRef({ choose, onTerminal, laneOf });
   latest.current = { choose, onTerminal, laneOf };
@@ -1362,13 +1379,14 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       openTask: (task) => {
         setTasksOpen(false);
         known.current = task;
-        docs.open({ kind: 'task', cardId: card.id, taskId: task.id, title: `${t.taskKind[task.kind] ?? task.kind} · ${taskName(task)}` });
+        docs.open({ kind: 'task', cardId: card.id, taskId: task.id, title: `${t.taskKind[task.kind] ?? task.kind} · ${taskTitle(task, describe) ?? taskName(task)}` });
       },
       screen,
       answer: (option) => void latest.current.choose('answer', String(option), [...Array<'Down'>(Math.max(0, option)).fill('Down'), 'Enter'], 'question'),
       onTerminal: () => latest.current.onTerminal(),
       partials: feed.partials,
       fresh: (id) => freshIds.current.has(id),
+      tasksPending: tasks === null && supported('tasks'),
     }),
     // events: a Codex agent's row finds its unit in the command's own output
     [card.id, tasks, screen, feed.partials, events],
@@ -1384,21 +1402,20 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     return null;
   })();
 
-  // loading: a quiet outline of a conversation, never a word in an empty pane
-  if (status === 'loading' && !events.length)
-    return (
-      <div className="chatv empty cskel" role="status" aria-label={t.loading}>
+  // nothing to show yet (loading, or the session has not written its transcript): the same view, its composer ready,
+  // and in place of the messages a quiet outline while it loads, or one line that says why with the terminal a tap away
+  const emptyState =
+    events.length || pending.length ? null : status === 'loading' ? (
+      <div className="cskel" role="status" aria-label={t.loading}>
         <i className="u" />
         <i />
         <i className="s" />
         <i className="u" />
         <i />
       </div>
-    );
-  if ((status === 'failed' || status === 'unavailable') && !events.length)
-    return (
-      <div className="chatv empty">
-        <p>{status === 'unavailable' ? t.unavailable : t.failed}</p>
+    ) : status === 'failed' || status === 'unavailable' ? (
+      <div className="cempty">
+        <p>{status === 'unavailable' ? (card.session ? t.notYet : t.unavailable) : t.failed}</p>
         <div className="cpa">
           {status === 'failed' && (
             <button className="btn sm" onClick={feed.retry}>
@@ -1411,6 +1428,8 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
           </button>
         </div>
       </div>
+    ) : (
+      <p className="cnone">{t.empty}</p>
     );
 
   const name = card.work || card.summary || card.title;
@@ -1464,7 +1483,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         <div className="cscroll" ref={scroller} onScroll={onScroll} aria-busy={feed.loadingOlder}>
           <div className="ccol">
             {(first > 0 || feed.hasOlder) && <div className="cmore">{feed.loadingOlder || first > 0 ? m.loading : t.olderOnScroll}</div>}
-            {!events.length && !pending.length && <p className="cnone">{t.empty}</p>}
+            {emptyState}
             {shown.map((b, j) => {
               const i = first + j;
               const turn = turnOf.of[i];
@@ -1552,7 +1571,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       </div>
       {asleep && (
         <p className="csleep" role="status">
-          {waking ? <LoaderCircle size={13} className="spin" aria-hidden="true" /> : <Moon size={13} aria-hidden="true" />}
+          {waking ? <Spinner size={13} /> : <Moon size={13} aria-hidden="true" />}
           {waking ? m.waking : !canWrite ? t.endedLine : card.closedAt ? t.archivedLine : t.asleepLine}
         </p>
       )}
@@ -1587,9 +1606,10 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
             menu={stripMenu}
             onMenu={setStripMenu}
             ownQueued={inQueue.length}
+            describe={describe}
           />
         }
-        over={tasksOpen && tasks ? <TasksPanel cardId={card.id} tasks={tasks} nextPage={tasksNext} onOpen={ctx.openTask} onClose={() => setTasksOpen(false)} /> : null}
+        over={tasksOpen && tasks ? <TasksPanel cardId={card.id} tasks={tasks} nextPage={tasksNext} onOpen={ctx.openTask} onClose={() => setTasksOpen(false)} describe={describe} /> : null}
         above={
           bottom || termDraft !== null ? (
             <>
@@ -1631,7 +1651,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         slot &&
         createPortal(
           drawer.kind !== 'agent' && drawer.kind !== 'lane' ? (
-            <TaskDrawer key={drawer.id} cardId={card.id} task={drawer} onClose={docs.close} onTerminal={onTerminal} subscribe={feed.onTask} watch={feed.watchTask} />
+            <TaskDrawer key={drawer.id} cardId={card.id} task={drawer} title={taskTitle(drawer, describe)} onClose={docs.close} onTerminal={onTerminal} subscribe={feed.onTask} watch={feed.watchTask} />
           ) : (
             <ChildDrawer key={drawer.id} cardId={card.id} task={drawer} prompt={(() => { const started = drawer.toolEventId ? events.find((e) => e.id === drawer.toolEventId) : undefined; return started?.k === 'agent' ? started.prompt : null; })()} onClose={docs.close} onTerminal={onTerminal} subscribe={feed.onTask} watch={feed.watchTask} renderSteps={(evs, running) => <Steps events={evs} running={running} ctx={ctx} />} />
           ),

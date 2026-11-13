@@ -181,7 +181,7 @@ export function App() {
       main = <StartingThread key={openCard.id} card={openCard} phone={phone} touch={touch} />;
     else if (route.name === 'card')
       main = openCard ? (
-        <Thread key={openCard.id} card={openCard} cards={cards} agents={options?.agents ?? []} boards={state.boards} phone={phone} touch={touch} toast={show} upsert={forja.upsert} onGone={() => leave(openCard.id)} />
+        <Thread key={openCard.id} card={openCard} cards={cards} agents={options?.agents ?? []} boards={state.boards} phone={phone} touch={touch} toast={show} upsert={forja.upsert} onGone={() => leave(openCard.id)} conversations={state.features?.conversation !== false} />
       ) : (
         <div className="empty">
           <p>{m.cardMissing}</p>

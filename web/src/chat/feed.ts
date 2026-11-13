@@ -95,7 +95,9 @@ export function prependOlder(list: ChatEvent[], older: ChatEvent[]): ChatEvent[]
 /** A status read before a pushed one can answer after it: the one observed later wins. */
 const newer = (next: ConversationStatus) => (prev: ConversationStatus | null) => (prev && Date.parse(prev.observedAt) > Date.parse(next.observedAt) ? prev : next);
 
-export function useConversationFeed(cardId: string): Feed {
+/** `readable`: the card says it has a conversation; until then nothing is asked (the server would answer 409) and the
+ * view waits with its composer ready; it connects the moment the card says so. */
+export function useConversationFeed(cardId: string, readable = true): Feed {
   const [events, setEvents] = useState<ChatEvent[]>([]);
   const [live, setLive] = useState<string | null>(null);
   const [phase, setPhase] = useState<FeedStatus>('loading');
@@ -126,6 +128,10 @@ export function useConversationFeed(cardId: string): Feed {
   }, []);
 
   useEffect(() => {
+    if (!readable) {
+      setPhase('unavailable');
+      return;
+    }
     if (!awake) return;
     let closed = false;
     let stream: AbortController | null = null;
@@ -257,7 +263,7 @@ export function useConversationFeed(cardId: string): Feed {
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('online', onOnline);
     };
-  }, [cardId, attempt, watched, commit, awake, partials]);
+  }, [cardId, attempt, watched, commit, awake, partials, readable]);
 
   const loadOlder = useCallback(async () => {
     const from = cursor.current;
