@@ -1,6 +1,8 @@
 export type Need = 'ask' | 'stuck' | null;
 export type AgentState = 'busy' | 'idle' | 'waiting' | 'gone' | null;
 export type Turn = 'working' | 'you' | 'rest';
+export type Activity = { state: 'turn' | 'background' | 'none'; job?: { label: string; since: string; kind: 'shell' | 'monitor' | 'agent' | 'lane'; alive: boolean; quietMs: number | null } };
+export type NameSource = 'first-words' | 'auto' | 'owner';
 export type Why = 'question' | 'replied' | 'finished' | 'stopped' | 'closed' | 'customer' | 'failed' | 'missed' | 'done' | 'note' | null;
 /** Iteration 13: who waits for an open question's answer and since when; `rank` orders Decisiones (0 a customer, 1 another
  * card that gave the work, 2 the asking session stopped on it, 3 the asking session still working). */
@@ -26,7 +28,8 @@ export interface CustomerStatus { name: string; lastFrom: 'customer' | 'us'; las
 export interface Card {
   id: string; kind: 'session' | 'note' | 'routine'; session: string | null; board: string; column: number;
   transport?: 'terminal' | 'protocol';
-  pinned: boolean; name: string | null; workingSince: string | null;
+  pinned: boolean; name: string | null; nameSource: NameSource; workingSince: string | null;
+  activity: Activity;
   conversation: boolean;
   sessionId?: string; sessionCreated?: string;
   title: string; work: string; touches: string[]; crosses: string[]; requestedBy: string | null; startedBy?: string;
@@ -52,7 +55,7 @@ export interface Card {
   turn: Turn; dot: boolean; why: Why; line: string; since: string | null; lastSaid: string; asleep: boolean; canWake: boolean; canMessage: boolean; seenAt: string | null;
   workedAt?: string | null; createdBy?: string; createdAt?: string; brief?: string; givenTo?: string; repliedAt?: string; replyWorkSeen?: boolean; replyBaselineHash?: string; replyKey?: string; replyBaselineKey?: string; replyEchoText?: string;
 }
-export interface State { boards: { id: string; name: string; columns: string[]; groups: string[]; customers?: boolean; routines?: boolean }[]; cards: Card[]; inbox: InboxItem[]; others: { session: string }[]; tool: { name: string }; features: { conversation: boolean }; stuck: number; sleepy: number; now: string; lists?: ListsView }
+export interface State { boards: { id: string; name: string; columns: string[]; groups: string[]; customers?: boolean; routines?: boolean }[]; cards: Card[]; inbox: InboxItem[]; others: { session: string }[]; tool: { name: string }; features: { conversation: boolean }; stuck: number; sleepy: number; now: string; lists?: ListsView; activityCounts?: { turn: number; background: number } }
 /** Iteración 16: the owner's order of the thread list. `pinned` is Fijados top to bottom; a folder (board id) in
  * `manual` lists every live row in the owner's order, in `priority` its `ids` is empty (the client sorts it). */
 export interface ListsView { pinned: string[]; folders: Record<string, { mode: 'priority' | 'manual'; ids: string[] }> }
@@ -60,4 +63,4 @@ export interface AccountWindow { kind: string; usedPercent: number | null; reset
 export interface AccountView { id: string; label: string; email: string | null; active: boolean; usable: boolean; error: string | null; limitObserved: boolean; limitResetsAt: string | null; windows: AccountWindow[]; loginExpiresAt: string | null }
 export interface AccountsView { observedAt: string | null; providers: { id: 'claude' | 'codex'; activeAccountId: string | null; accounts: AccountView[] }[]; autoResumes: number }
 export interface HealthView { state: { checkedAt: string | null; mismatches24h: number }; terminal: { opens7d: number } }
-export type StoredCard = Partial<Card> & { id: string; kind: Card['kind']; updatedAt: string; lastSeenAt?: string; lastStartedAt?: string; goneSince?: string; sleptAt?: string; wokeAt?: string; resumeId?: string; resumeHome?: string; resumeCwd?: string; pendingBriefs?: Record<string, string>; question?: { id: string; text: string; recommendation?: string; askedAt: string } | null; laterQuestions?: { id: string; text: string; recommendation?: string; askedAt: string }[] };
+export type StoredCard = Partial<Card> & { id: string; kind: Card['kind']; updatedAt: string; lastSeenAt?: string; lastStartedAt?: string; goneSince?: string; sleptAt?: string; wokeAt?: string; resumeId?: string; resumeHome?: string; resumeCwd?: string; namingAttempted?: boolean; activityJob?: Activity['job']; stoppedNotices?: { id: string; k: 'notice'; kind: 'stopped'; by: 'owner'; at: string; text: string }[]; stoppedLatched?: boolean; pendingBriefs?: Record<string, string>; question?: { id: string; text: string; recommendation?: string; askedAt: string } | null; laterQuestions?: { id: string; text: string; recommendation?: string; askedAt: string }[] };

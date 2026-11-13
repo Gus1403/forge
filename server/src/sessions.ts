@@ -133,6 +133,7 @@ export async function createSession(board: BoardService, input: Record<string, u
     let card = await waitForSessionReady(board, routineCardId || name, kind, name);
     await send(board.config, board.pane(routineCardId || name)!.id, task);
     if (agent.process === kind) await initialDelivery(board, routineCardId || name, task);
+    if (!routineCardId && board.store.cards[name]) { board.store.cards[name].createdAt ||= board.now().toISOString(); await board.store.save(); }
     if (sourceNote) card = await board.patch(name, { work: sourceNote.work, touches: sourceNote.touches, requestedBy: sourceNote.createdBy || sourceNote.requestedBy });
     if (startedBy) card = await board.recordStartedBy(name, startedBy);
     if (sourceNote) {

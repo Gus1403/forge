@@ -11,6 +11,7 @@ export interface Config {
   auth: { mode: 'none' | 'cloudflare-access'; teamDomain?: string; audience?: string; allowEmails?: string[]; allowServiceTokens?: string[]; certsUrl?: string; publicOrigin?: string };
   push?: { vapidFile?: string; subject?: string };
   conversation?: { enabled?: boolean; shadow?: boolean };
+  naming?: { enabled: boolean; agent?: string; model?: string };
   dictation?: { keyEnv?: string; keyFile?: string; keyVar?: string; model?: string; baseUrl?: string };
   harness?: { handoffBytes?: number };
   accounts?: { stateFile?: string };
@@ -55,6 +56,7 @@ export function validate(config: Config): Config {
   if (config.listen.host !== '127.0.0.1' && config.listen.host !== '::1') throw new Error('Forge only listens on loopback');
   if (config.auth.mode === 'none' && process.env.FORJA_ALLOW_NO_AUTH !== '1') throw new Error('Unauthenticated mode requires FORJA_ALLOW_NO_AUTH=1');
   if (config.conversation !== undefined && (typeof config.conversation !== 'object' || config.conversation === null || ['enabled', 'shadow'].some(key => (config.conversation as Record<string, unknown>)[key] !== undefined && typeof (config.conversation as Record<string, unknown>)[key] !== 'boolean'))) throw new Error('Invalid conversation config');
+  if (config.naming !== undefined && (!config.naming || typeof config.naming !== 'object' || Array.isArray(config.naming) || Object.keys(config.naming).some(key => !['enabled', 'agent', 'model'].includes(key)) || typeof config.naming.enabled !== 'boolean' || config.naming.agent !== undefined && !['claude'].includes(config.naming.agent) || config.naming.model !== undefined && (typeof config.naming.model !== 'string' || !/^[a-zA-Z0-9._-]{1,80}$/.test(config.naming.model)))) throw new Error('Invalid naming config');
   if (config.dictation !== undefined) {
     const value = config.dictation as Record<string, unknown> | null;
     if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !['keyEnv', 'keyFile', 'keyVar', 'model', 'baseUrl'].includes(key))) throw new Error('Invalid dictation config');

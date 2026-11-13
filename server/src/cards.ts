@@ -5,10 +5,12 @@ import type { Config, BoardConfig } from './config.js';
 import { detectAgents, pickHome, processes, type Detected } from './agents.js';
 import { backgroundShells, liveChildren, openCodexTurn, ownedLaneActive, ownedUnitLive, screenWork } from './work-active.js';
 import { panes, paneScreen, paneText, send, tmux } from './tmux.js';
-import { automaticSend, parseClaudeScreen, routineDraftWait } from './conversation-parity.js';
+import { automaticSend, ConversationParity, parseClaudeScreen, routineDraftWait } from './conversation-parity.js';
+import { protocolTasks } from './protocol/tasks.js';
+import { classifyActivity } from './activity.js';
 import { Automations } from './automations.js';
 import type { Pane } from './tmux.js';
-import type { Card, ClosedQuestion, HarnessSegment, ListsView, Question, QuestionCloser, QuestionWaits, State, StoredCard, StoredQuestion, ThreadEntry, WaitingQuestion } from './types.js';
+import type { Activity, Card, ClosedQuestion, HarnessSegment, ListsView, Question, QuestionCloser, QuestionWaits, State, StoredCard, StoredQuestion, ThreadEntry, WaitingQuestion } from './types.js';
 import type { AskFormat } from './ask-format.js';
 import type { ExternalAsk, CustomerStatus, InboxItem, HistoryEntry } from './types.js';
 import { Store } from './store.js';
@@ -83,10 +85,10 @@ function boardFor(config: Config, name: string, customers?: Set<string>): BoardC
 // The owner names a card by its customer, what the session works on, or its title (same rule as the web's cardName).
 const name = (card: Card) => (card.customer?.name || (card.kind === 'session' ? card.work || card.summary : '') || card.title).split('\n')[0].slice(0, 120);
 function baseCard(id: string, kind: Card['kind'], board: BoardConfig, title: string): Card {
-  return { id, kind, ...(kind === 'session' ? { transport: 'terminal' as const } : {}), session: kind === 'session' ? id : null, board: board.id, column: column(board, 'rest'), conversation: false, pinned: false, name: null, workingSince: null, title, work: '', touches: [], crosses: [], requestedBy: null, agent: null, model: null, account: null, agentState: null, background: 0, need: null, needReason: '', questions: [], questionsOpen: 0, thread: [], awaitingReply: false, summary: '', contextPct: null, activityAt: null, size: null, updatedAt: iso(), delivery: null, closedAt: null, customer: null, links: [], turn: 'rest', dot: false, why: null, line: '', since: null, lastSaid: '', asleep: false, canWake: false, canMessage: false, seenAt: null };
+  return { id, kind, ...(kind === 'session' ? { transport: 'terminal' as const } : {}), session: kind === 'session' ? id : null, board: board.id, column: column(board, 'rest'), conversation: false, pinned: false, name: null, nameSource: 'first-words', workingSince: null, activity: { state: 'none' }, title, work: '', touches: [], crosses: [], requestedBy: null, agent: null, model: null, account: null, agentState: null, background: 0, need: null, needReason: '', questions: [], questionsOpen: 0, thread: [], awaitingReply: false, summary: '', contextPct: null, activityAt: null, size: null, updatedAt: iso(), delivery: null, closedAt: null, customer: null, links: [], turn: 'rest', dot: false, why: null, line: '', since: null, lastSaid: '', asleep: false, canWake: false, canMessage: false, seenAt: null };
 }
 // The persisted part of a card, compared to decide whether the store needs a write.
-const STORED = ['board', 'title', 'pinned', 'name', 'workingSince', 'work', 'touches', 'requestedBy', 'startedBy', 'delivery', 'closedAt', 'closeReason', 'customer', 'links', 'republishRequestedWalks', 'workedAt', 'lastSaid', 'replyKey', 'seenAt', 'resumeId', 'resumeHome', 'resumeCwd', 'segments', 'need', 'needReason', 'agent', 'model', 'account', 'sessionId', 'sessionCreated', 'createdBy', 'createdAt', 'thread', 'awaitingReply', 'replyWorkSeen', 'replyBaselineHash', 'replyBaselineKey', 'replyEchoText', 'repliedAt', 'givenTo', 'pending', 'pendingBriefs', 'sleptAt', 'lines', 'transport'] as const;
+const STORED = ['board', 'title', 'pinned', 'name', 'nameSource', 'workingSince', 'work', 'touches', 'requestedBy', 'startedBy', 'delivery', 'closedAt', 'closeReason', 'customer', 'links', 'republishRequestedWalks', 'workedAt', 'lastSaid', 'replyKey', 'seenAt', 'resumeId', 'resumeHome', 'resumeCwd', 'segments', 'need', 'needReason', 'agent', 'model', 'account', 'sessionId', 'sessionCreated', 'createdBy', 'createdAt', 'thread', 'awaitingReply', 'replyWorkSeen', 'replyBaselineHash', 'replyBaselineKey', 'replyEchoText', 'repliedAt', 'givenTo', 'pending', 'pendingBriefs', 'sleptAt', 'lines', 'transport'] as const;
 // A refresh pass awaits tmux and transcripts between reading a stored card and writing it back; meanwhile an action
 // (seen, ask, answer, done, PATCH, wake) may have written. The pass writes only the fields it changed itself, onto the
 // latest stored card; links it found are added to the links already there.
@@ -96,7 +98,7 @@ function mergePass(base: StoredCard | undefined, ours: StoredCard, latest: Store
   const a = base as Record<string, unknown>, b = ours as Record<string, unknown>;
   for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) if (JSON.stringify(b[key]) !== JSON.stringify(a[key])) out[key] = b[key];
   // A harness switch owns these facts even when an older board pass saw the previous process.
-  for (const key of ['agent', 'model', 'transport', 'segments', 'resumeId', 'session', 'sessionId', 'sessionCreated'] as const) {
+  for (const key of ['agent', 'model', 'transport', 'segments', 'resumeId', 'session', 'sessionId', 'sessionCreated', 'name', 'nameSource'] as const) {
     if (JSON.stringify(latest[key]) !== JSON.stringify(base[key])) out[key] = latest[key];
   }
   // An automatic archive decided before the owner opened the card does not apply.
@@ -177,6 +179,8 @@ export class BoardService {
   private switchEpoch = new Map<string, number>();
   private legacyQuestions: Set<string>;
   private refreshPromise: Promise<State> | null = null;
+  private lastJobs = new Map<string, Activity['job']>();
+  private activityCache = new Map<string, { at: number; value: Activity }>();
   constructor(public config: Config, public store: Store, private clock: () => Date = () => new Date(), private pageFetch: typeof fetch = fetch, private apiFetch: typeof fetch = fetch) {
     this.config.boards = config.boards.map(board => ({ ...board, columns: board.columns.filter((_, index) => board.groups[index] !== 'todo'), groups: board.groups.filter(group => group !== 'todo') }));
     this.legacyQuestions = new Set(Object.values(store.questions).filter(q => q.via === 'board' && !q.notifyId && !q.notifyError && !q.notifyAttempts).map(q => q.id));
@@ -710,7 +714,9 @@ export class BoardService {
       // A working line left on screen by an agent that already exited is history, not work.
       const screen = { ...read, working: read.working && !!agent };
       card.background = agent ? backgroundShells(agent.pid, allProcesses).length : 0;
-      const workActive = !!agent && (card.background > 0 || screen.working || agent.state === 'busy' || agent.kind === 'codex' && await openCodexTurn(agent.pid) || await ownedLaneActive(agent.pid, allProcesses, checkedUnits, this.config, agent.home));
+      const inTurn = !!agent && (screen.working || agent.state === 'busy' || agent.kind === 'codex' && await openCodexTurn(agent.pid));
+      card.activity = classifyActivity(inTurn, []);
+      const workActive = !!agent && (card.background > 0 || inTurn || await ownedLaneActive(agent.pid, allProcesses, checkedUnits, this.config, agent.home));
       if (agent?.kind === 'codex') card.agentState = workActive ? 'busy' : 'idle';
       if (screen.captured) capturesRemaining--;
       card.summary = card.work ? '' : titleSummary(pane.title, pane.session) || this.paneHints.get(card.id)?.summary || '';
@@ -811,7 +817,9 @@ export class BoardService {
         card.contextPct = hints?.contextPct ?? null;
         card.background = agent ? backgroundShells(agent.pid, allProcesses).length : 0;
         const routineScreen = agent ? await paneText(this.config, pane.id).catch(() => '') : '';
-        routineWorkActive = !!agent && (card.background > 0 || agent.state === 'busy' || agent.kind === 'codex' && await openCodexTurn(agent.pid) || !!this.config.agents[agent.kind]?.workingPattern && screenWork(routineScreen, this.config.agents[agent.kind]?.workingPattern) || agent.kind === 'claude' && parseClaudeScreen(routineScreen).screen.kind === 'running' || await ownedLaneActive(agent.pid, allProcesses, checkedUnits, this.config, agent.home));
+        const inTurn = !!agent && (agent.state === 'busy' || agent.kind === 'codex' && await openCodexTurn(agent.pid) || !!this.config.agents[agent.kind]?.workingPattern && screenWork(routineScreen, this.config.agents[agent.kind]?.workingPattern) || agent.kind === 'claude' && parseClaudeScreen(routineScreen).screen.kind === 'running');
+        card.activity = classifyActivity(inTurn, []);
+        routineWorkActive = !!agent && (card.background > 0 || inTurn || await ownedLaneActive(agent.pid, allProcesses, checkedUnits, this.config, agent.home));
         if (agent?.home && (!routineResume || this.clock().getTime() - (this.linkAt.get(id) || -Infinity) >= 120000)) {
           this.linkAt.set(id, this.clock().getTime());
           const facts = agent.kind === 'codex' ? await codexTranscriptFacts(agent.home, agent.pid) : await transcriptFacts(this.config, agent.home, agent.pid);
@@ -861,6 +869,7 @@ export class BoardService {
         const kind = await protocolLaunchKind(this.store, saved.id);
         const card = { ...baseCard(saved.id, 'session', board, saved.id), ...saved, board: board.id, session: saved.id, sessionId: status?.nativeId || saved.resumeId, agent: kind || saved.agent, agentState: status?.state || 'gone', model: status?.model || saved.model, lastSaid: status?.lastSaid || saved.lastSaid || '', background: status?.background || 0, limit: status?.limit && typeof (status.limit as any).agent === 'string' ? status.limit : null, size: null, transport: 'protocol' } as Card;
         if (kind && saved.agent !== kind) { saved.agent = kind; dirty = true; }
+        card.activity = classifyActivity(card.agentState === 'busy', []);
         const active = card.agentState === 'busy' || card.agentState === 'waiting' || card.background > 0;
         this.placeCard(card, { running: card.agentState !== 'gone', screenWorking: active, workActive: active, terminalWaiting: card.agentState === 'waiting', goneAt: card.agentState === 'gone' ? saved.goneSince || this.clock().toISOString() : null });
         card.asleep = !!saved.sleptAt;
@@ -918,6 +927,8 @@ export class BoardService {
       const saved = this.store.cards[card.id];
       card.pinned = saved?.pinned ?? false;
       card.name = saved?.name ?? null;
+      card.nameSource = saved?.nameSource || (card.name ? 'owner' : 'first-words');
+      if (!card.session || card.agentState === 'gone' || !card.activity || !['turn', 'background', 'none'].includes(card.activity.state)) card.activity = { state: 'none' };
       const workingSince = card.turn === 'working' ? (saved?.turn === 'working' ? saved.workingSince : null) || this.clock().toISOString() : null;
       card.workingSince = workingSince;
       if (saved && saved.workingSince !== workingSince) { saved.workingSince = workingSince; dirty = true; }
@@ -931,11 +942,50 @@ export class BoardService {
     this.conversationAgents = conversationAgents;
     this.liveAgents = liveAgents;
     const harnessFacts = await Promise.all(ordered.cards.map(card => this.harnessFacts(card)));
-    this.state = { ...this.state, cards: ordered.cards.map((card, index) => { const { pendingBriefs: _private, ...publicCard } = card as StoredCard & Card; return { ...publicCard, ...harnessFacts[index], ...(this.store.cards[card.id]?.lines ? { lines: this.store.cards[card.id].lines } : {}), stuck: this.stuckReason(card), conversation: card.transport === 'protocol' ? this.hasConversation(card) && !!card.sessionId : this.hasConversation(card) && (card.agent === 'codex' ? !!this.conversationSource(card.id) : !!card.session || !!this.conversationSource(card.id)), canMessage: card.transport === 'protocol' || !!this.messageRoute(card), ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}) }; }), inbox: this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString(), lists: lists.view };
+    this.state = { ...this.state, cards: ordered.cards.map((card, index) => { const { pendingBriefs: _private, namingAttempted: _namingAttempted, activityJob: _activityJob, stoppedNotices: _stoppedNotices, stoppedLatched: _stoppedLatched, ...publicCard } = card as StoredCard & Card; return { ...publicCard, ...harnessFacts[index], ...(this.store.cards[card.id]?.lines ? { lines: this.store.cards[card.id].lines } : {}), stuck: this.stuckReason(card), conversation: card.transport === 'protocol' ? this.hasConversation(card) && !!card.sessionId : this.hasConversation(card) && (card.agent === 'codex' ? !!this.conversationSource(card.id) : !!card.session || !!this.conversationSource(card.id)), canMessage: card.transport === 'protocol' || !!this.messageRoute(card), ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}) }; }), inbox: this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString(), lists: lists.view };
     const inboxIds = this.state.inbox.filter(item => item.cardId && !item.old).map(item => item.cardId!);
     inboxIds.forEach((id, index) => this.followers.set(id, inboxIds.slice(index + 1)));
+    await this.enrichActivity();
     this.publish();
     return this.state;
+  }
+  private async enrichActivity() {
+    const parity = new ConversationParity(this);
+    let changed = false;
+    await Promise.all(this.state.cards.map(async card => {
+      if (card.activity.state === 'turn') { this.activityCache.delete(card.id); return; }
+      if (!card.conversation || !card.session || card.agentState === 'gone') { card.activity = { state: 'none' }; this.lastJobs.delete(card.id); return; }
+      if (this.store.cards[card.id]?.activityJob && !this.lastJobs.has(card.id)) this.lastJobs.set(card.id, this.store.cards[card.id].activityJob);
+      if (card.transport !== 'protocol' && !card.workActive && !this.lastJobs.has(card.id) && card.background === 0) { card.activity = { state: 'none' }; return; }
+      const cached = this.activityCache.get(card.id);
+      if (cached && Date.now() - cached.at < 2000) { card.activity = cached.value; return; }
+      try {
+        const listing = card.transport === 'protocol' ? await protocolTasks(this.store, card.id) : await parity.tasks(card.id);
+        card.activity = classifyActivity(false, listing.tasks, this.lastJobs.get(card.id));
+        if (card.activity.state === 'background' && card.activity.job?.alive) {
+          const job = card.activity.job;
+          this.lastJobs.set(card.id, job); this.activityCache.set(card.id, { at: Date.now(), value: card.activity });
+          const saved = this.store.cards[card.id];
+          if (saved && (saved.activityJob?.since !== job.since || saved.activityJob.label !== job.label)) { saved.activityJob = { ...job, quietMs: null }; changed = true; }
+          return;
+        }
+        if (card.activity.state === 'background') { this.activityCache.set(card.id, { at: Date.now(), value: card.activity }); return; }
+      } catch { /* A missing transcript cannot establish ownership. */ }
+      card.activity = { state: 'none' }; this.lastJobs.delete(card.id); this.activityCache.set(card.id, { at: Date.now(), value: card.activity });
+      if (this.store.cards[card.id]?.activityJob) { delete this.store.cards[card.id].activityJob; changed = true; }
+    }));
+    this.state.activityCounts = { turn: this.state.cards.filter(card => card.activity.state === 'turn').length, background: this.state.cards.filter(card => card.activity.state === 'background').length };
+    for (const card of this.state.cards) if (card.activity.state !== 'turn' && this.store.cards[card.id]?.stoppedLatched) { this.store.cards[card.id].stoppedLatched = false; changed = true; }
+    if (changed) await this.store.save();
+  }
+  /** A Forge owner interrupt, once until that turn has been observed to end. */
+  async recordStopped(id: string) {
+    const saved = this.store.cards[id];
+    if (!saved || saved.stoppedLatched || this.card(id)?.activity.state !== 'turn') return;
+    const at = this.clock().toISOString();
+    saved.stoppedLatched = true;
+    saved.stoppedNotices = [...(saved.stoppedNotices || []), { id: `stopped:${randomUUID()}`, k: 'notice' as const, kind: 'stopped' as const, by: 'owner' as const, at, text: 'Interrumpido' }].slice(-50);
+    await this.store.save();
   }
   private dayOf(at: string) { return new Intl.DateTimeFormat('en-CA', { timeZone: this.config.timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(at)); }
   // The screen decides "working": the agent's own working line near the bottom of its pane, whether or not it printed
@@ -1623,6 +1673,7 @@ export class BoardService {
       this.store.order[BoardService.PINNED] = input.pinned ? [...(this.state.lists?.pinned ?? []).filter(other => other !== id && !pins.includes(other)), ...pins, id] : pins;
     }
     const next = { ...current, ...this.store.cards[id], ...input, updatedAt: this.clock().toISOString() } as Card;
+    if (input.name !== undefined) next.nameSource = 'owner';
     await this.store.set({ ...next, need: input.need === undefined ? this.store.cards[id]?.need || null : next.need, needReason: input.needReason === undefined ? this.store.cards[id]?.needReason || '' : next.needReason, crosses: [] }); await this.refresh(); return this.card(id)!;
   }
   async recordStartedBy(id: string, session: string) {

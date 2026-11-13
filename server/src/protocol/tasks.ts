@@ -4,9 +4,10 @@ import { join } from 'node:path';
 import type { Store } from '../store.js';
 import { protocolDir, protocolLaunchKind, protocolRequest } from './client.js';
 import { processes } from '../agents.js';
+import { liveOutputOwner, stopVerifiedOutput } from '../work-active.js';
 
 type Event = { seq: number; at?: string; type: string; phase?: string; item?: Record<string, any>; parentToolUseId?: string; taskId?: string; status?: string; text?: string; result?: Record<string, any>; content?: any[]; threadId?: string };
-type Task = { id: string; kind: 'shell' | 'monitor' | 'agent' | 'lane'; toolEventId: string | null; label: string; status: 'running' | 'done' | 'failed' | 'stopped' | 'ended'; startedAt: string | null; endedAt: string | null; durationMs: number | null; elapsedMs: number | null; outputBytes: number | null; childId: string | null; outputPath?: string; outputText?: string; header: string; result: string; updates: { seq: number; text: string }[]; childThreads: string[]; truncatedRuns: number; startedSeq: number };
+type Task = { id: string; kind: 'shell' | 'monitor' | 'agent' | 'lane'; toolEventId: string | null; label: string; status: 'running' | 'done' | 'failed' | 'stopped' | 'ended'; startedAt: string | null; endedAt: string | null; durationMs: number | null; elapsedMs: number | null; outputBytes: number | null; quietMs?: number | null; alive?: boolean; childId: string | null; outputPath?: string; outputText?: string; header: string; result: string; updates: { seq: number; text: string }[]; childThreads: string[]; truncatedRuns: number; startedSeq: number };
 const valid = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(value);
 const title = (item: Record<string, any>) => [item.input?.description, item.description, item.input?.command, item.input?.prompt, item.prompt, item.input?.name, item.agent_name, typeof item.agentPath === 'string' ? item.agentPath.split('/').filter(Boolean).at(-1) : null].find(value => typeof value === 'string' && value.trim())?.replace(/\s+/g, ' ').trim().slice(0, 60) || '';
 const cache = new Map<string, { stamp: string; events: Event[] }>();
@@ -102,7 +103,7 @@ async function inventory(store: Store, card: string) {
     let handle;
     try {
       handle = await open(task.outputPath, constants.O_RDONLY | constants.O_NOFOLLOW);
-      const info = await handle.stat(); task.outputBytes = info.size;
+      const info = await handle.stat(); task.outputBytes = info.size; task.quietMs = Math.max(0, Date.now() - info.mtimeMs);
       const start = Math.max(0, info.size - 65536), bytes = Buffer.alloc(info.size - start);
       await handle.read(bytes, 0, bytes.length, start);
       const output = bytes.toString('utf8');
@@ -115,6 +116,7 @@ async function inventory(store: Store, card: string) {
     } catch { /* The native task may not have written its output yet. */ }
     finally { await handle?.close(); }
   }
+  for (const task of tasks.values()) if (task.status === 'running' && (task.kind === 'shell' || task.kind === 'monitor') && task.outputPath) task.alive = !!live?.agentPid && await liveOutputOwner(live.agentPid, task.outputPath);
   for (const task of tasks.values()) if (task.status === 'running') {
     const exit = events.find(event => event.seq > task.startedSeq && event.type === 'agent-exit');
     if (exit) { task.status = 'ended'; task.endedAt = exit.at || null; }
@@ -129,6 +131,14 @@ export async function protocolTasks(store: Store, card: string, page = 0) {
   const shown = [...(page === 0 ? running : []), ...finished.slice(page * 50, (page + 1) * 50)];
   const now = Date.now();
   return { tasks: shown.map(({ header, result, updates, childThreads, truncatedRuns, startedSeq, outputPath, outputText, ...task }) => ({ ...task, elapsedMs: task.status === 'running' && task.startedAt ? Math.max(0, now - Date.parse(task.startedAt)) : task.durationMs })), running: running.length, finishedTotal: finished.length, nextPage: (page + 1) * 50 < finished.length ? page + 1 : null, observedAt: new Date().toISOString() };
+}
+export async function stopProtocolTask(store: Store, card: string, id: string) {
+  if (!valid(id)) throw new Error('task not found');
+  const task = (await inventory(store, card)).find(item => item.id === id);
+  if (!task) throw new Error('task not found');
+  const status = await protocolRequest(store, card, { cmd: 'status' }, 500).catch(() => null);
+  if (!status?.agentPid || !['shell', 'monitor'].includes(task.kind) || task.status !== 'running' || !task.outputPath || !await liveOutputOwner(status.agentPid, task.outputPath)) throw new Error('task not running');
+  return stopVerifiedOutput(status.agentPid, task.outputPath);
 }
 export async function protocolTask(store: Store, card: string, id: string, after: string | null, before: string | null, limitEvents = 60) {
   if (!valid(id)) throw new Error('task not found');
