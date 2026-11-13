@@ -1,6 +1,6 @@
 import { constants } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { open, lstat, realpath, readdir } from 'node:fs/promises';
+import { open, lstat, realpath, readdir, readlink } from 'node:fs/promises';
 import { basename, dirname, join, extname, isAbsolute } from 'node:path';
 import { getuid } from 'node:process';
 import type { BoardService } from './cards.js';
@@ -10,7 +10,7 @@ import { laneUnitEvidence } from './work-active.js';
 import { openCodexTurn } from './work-active.js';
 import { codexRollout } from './rollouts.js';
 import { guardedKey, guardedKeys, guardedEnter, guardedSend, paneScreen, paneStep, tmux, type PaneIo } from './tmux.js';
-import { claudeRegistry, claudeRegistryStartedAt } from './agents.js';
+import { claudeRegistry, claudeRegistryActivity, processes } from './agents.js';
 import { ClaudeNormalizer, normalizeClaude, normalizeCodex, claudeTaskNotice, clip, redact } from '../../shared/transcript.mjs';
 import { parseClaudeScreen, type ClaudeScreen, type PermissionMode } from './claude-screen.js';
 
@@ -151,7 +151,13 @@ function toolsIn(row: Row): { part: Row; eventId: string | null }[] {
 }
 const remember = <K, V>(map: Map<K, V>, key: K, value: V) => { map.delete(key); map.set(key, value); if (map.size > INDEXED) map.delete(map.keys().next().value as K); };
 
-type Task = { id: string; kind: 'shell' | 'monitor' | 'agent' | 'lane'; toolEventId: string | null; label: string; status: 'running' | 'done' | 'failed' | 'stopped' | 'unknown'; startedAt: string | null; elapsedMs: number | null; outputBytes: number | null; childId: string | null; outputFile?: string; result?: string; lane?: LaneFile };
+type Task = { id: string; kind: 'shell' | 'monitor' | 'agent' | 'lane'; toolEventId: string | null; label: string; status: 'running' | 'done' | 'failed' | 'stopped' | 'ended'; startedAt: string | null; endedAt?: string | null; durationMs?: number | null; elapsedMs: number | null; outputBytes: number | null; childId: string | null; outputFile?: string; result?: string; lane?: LaneFile };
+function taskTitle(part: Row) {
+  const input = part.input || {};
+  const value = [input.description, part.description, input.command, input.prompt, part.prompt, input.name, part.agent_name]
+    .find(item => typeof item === 'string' && item.trim());
+  return value ? String(value).replace(/\s+/g, ' ').trim().slice(0, 60) : '';
+}
 type Entry = { mtimeMs: number; size: number };
 type LaneFile = { launch: Launch; rollout: string | null; answer: string | null; result: string | null };
 type DetailRow = { row: Row; offset: number };
@@ -240,6 +246,38 @@ function older(value: string | null, size: number) {
 }
 type LiveDetail = { after: number; dev: number; ino: number; mtimeMs: number; kind: 'child' | 'lane'; header: string | null; claude?: InstanceType<typeof ClaudeNormalizer> };
 const liveDetails = new Map<string, LiveDetail>();
+const runWindows = new Map<string, { stamp: string; start: number; truncatedRuns: number }>();
+async function lastShellRun(handle: Awaited<ReturnType<typeof open>>, path: string) {
+  const info = await handle.stat();
+  const stamp = `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}`;
+  const cached = runWindows.get(path);
+  if (cached?.stamp === stamp) return cached;
+  const markers: number[] = [];
+  const buffer = Buffer.alloc(65536);
+  let from = 0, carry = Buffer.alloc(0), carryAt = 0;
+  while (from < info.size) {
+    const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, info.size - from), from);
+    if (!bytesRead) break;
+    const bytes = Buffer.concat([carry, buffer.subarray(0, bytesRead)]);
+    let lineAt = 0;
+    for (let nl = bytes.indexOf(10); nl >= 0; nl = bytes.indexOf(10, lineAt)) {
+      const line = bytes.subarray(lineAt, nl).toString('utf8');
+      if (/^\[exited with code -?\d+\]$/.test(line)) markers.push(carryAt + nl + 1);
+      lineAt = nl + 1;
+    }
+    carry = bytes.subarray(lineAt);
+    carryAt += lineAt;
+    if (carry.length > 128) { carryAt += carry.length - 128; carry = carry.subarray(-128); }
+    from += bytesRead;
+  }
+  const latestIsLast = markers.at(-1) === info.size;
+  const truncatedRuns = Math.max(0, markers.length - (latestIsLast ? 1 : 0));
+  const start = truncatedRuns ? markers[truncatedRuns - 1] : 0;
+  const value = { stamp, start, truncatedRuns };
+  runWindows.set(path, value);
+  if (runWindows.size > 64) runWindows.delete(runWindows.keys().next().value as string);
+  return value;
+}
 function rememberLive(path: string, state: LiveDetail) {
   liveDetails.delete(path); liveDetails.set(path, state);
   if (liveDetails.size > 16) liveDetails.delete(liveDetails.keys().next().value as string);
@@ -334,7 +372,7 @@ async function laneRollout(home: string, launch: Launch, session: string | null,
   }
   return null;
 }
-type LaneInfo = { status: Task['status']; file: LaneFile; startedAt: number; active: boolean };
+type LaneInfo = { status: Task['status']; file: LaneFile; startedAt: number; endedAt: number | null; active: boolean };
 const laneChecks = new Map<string, { at: number; active: boolean; value: LaneInfo | null; final: boolean; pending?: Promise<LaneInfo | null> }>();
 const lanePassCursor = new Map<string, number>();
 const lanePassAt = new Map<string, number>();
@@ -354,7 +392,7 @@ async function checkedLane(launch: Launch): Promise<LaneInfo | null> {
   })();
   laneChecks.set(key, { at: Date.now(), active: true, value: prior?.value || null, final: false, pending });
   const value = await pending;
-  laneChecks.set(key, { at: Date.now(), active: value?.active ?? true, value, final: value?.status === 'done' || value?.status === 'failed' });
+  laneChecks.set(key, { at: Date.now(), active: value?.active ?? true, value, final: value?.status === 'done' || value?.status === 'failed' || value?.status === 'ended' && !value.active });
   if (laneChecks.size > 2048) laneChecks.delete(laneChecks.keys().next().value as string);
   return value;
 }
@@ -377,8 +415,8 @@ async function laneFile(launch: Launch): Promise<LaneInfo | null> {
     if (handle) { await handle.close(); laneRollouts.set(rolloutKey, rollout); }
     else rollout = null;
   }
-  const status = unit.active && unit.codexPid ? 'running' : marker ? Number(marker[1]) === 0 ? 'done' : 'failed' : answerText?.trim() ? 'done' : unit.failed ? 'failed' : 'unknown';
-  return { status, file: { launch, rollout, answer, result: status === 'running' ? null : answerText?.trim() ? clean(answerText, MAX_DETAIL) : null }, startedAt: unit.startedAt, active: unit.active };
+  const status = unit.active && unit.codexPid ? 'running' : marker ? Number(marker[1]) === 0 ? 'done' : 'failed' : answerText?.trim() ? 'done' : unit.failed ? 'failed' : 'ended';
+  return { status, file: { launch, rollout, answer, result: status === 'running' ? null : answerText?.trim() ? clean(answerText, MAX_DETAIL) : null }, startedAt: unit.startedAt, endedAt: unit.endedAt, active: unit.active };
 }
 async function rolloutPrompt(handle: Awaited<ReturnType<typeof open>>) {
   const size = (await handle.stat()).size;
@@ -437,7 +475,7 @@ class TranscriptIndex {
   dev = -1; ino = -1; start = 0; offset = 0;
   model: string | null = null; effort: string | null = null; queue = 0;
   tasks = new Map<string, Task>();
-  calls = new Map<string, { id: string; eventId: string }>();
+  calls = new Map<string, { id: string; eventId: string; label: string; startedAt: string | null }>();
   stops = new Map<string, string>();
   events = new Map<string, Spot>();
   results = new Map<string, Spot>();
@@ -516,9 +554,10 @@ class TranscriptIndex {
         }
         if (!['Bash', 'Monitor', 'Agent', 'Task'].includes(part.name)) continue;
         const id = taskIdFrom(part.id); if (!id) continue;
-        remember(this.calls, id, { id, eventId });
+        const label = taskTitle(part);
+        remember(this.calls, id, { id, eventId, label, startedAt: row.timestamp || null });
         // a Monitor always runs in the background (its input has no run_in_background flag)
-        if (part.name === 'Agent' || part.name === 'Task' || part.name === 'Monitor' || part.input?.run_in_background) this.tasks.set(id, { id, kind: part.name === 'Agent' || part.name === 'Task' ? 'agent' : part.name === 'Monitor' ? 'monitor' : 'shell', toolEventId: eventId, label: clean(part.input?.description || part.name, 140), status: 'running', startedAt: row.timestamp || null, elapsedMs: null, outputBytes: null, childId: null });
+        if (label && (part.name === 'Agent' || part.name === 'Task' || part.name === 'Monitor' || part.input?.run_in_background)) this.tasks.set(id, { id, kind: part.name === 'Agent' || part.name === 'Task' ? 'agent' : part.name === 'Monitor' ? 'monitor' : 'shell', toolEventId: eventId, label, status: 'running', startedAt: row.timestamp || null, elapsedMs: null, outputBytes: null, childId: null });
       }
     }
     if (row.type === 'user') for (const part of Array.isArray(row.message?.content) ? row.message.content : []) if (part?.type === 'tool_result') {
@@ -526,23 +565,24 @@ class TranscriptIndex {
       const stopped = this.stops.get(part.tool_use_id);
       if (stopped && !part.is_error) {
         const target = this.tasks.get(stopped);
-        if (target) target.status = 'stopped';
+        if (target) { target.status = 'stopped'; target.endedAt = row.timestamp || null; }
       }
       const call = this.calls.get(part.tool_use_id); if (!call) continue;
       const result = row.toolUseResult || {};
       const bg = taskIdFrom(result.backgroundTaskId || result.agentId || result.taskId); // Monitor results carry taskId
       let task = this.tasks.get(call.id);
-      if (bg && !task) { task = { id: bg, kind: 'shell', toolEventId: call.eventId, label: 'Bash', status: 'running', startedAt: row.timestamp || null, elapsedMs: null, outputBytes: null, childId: null }; this.tasks.set(bg, task); }
+      if (bg && !task && call.label) { task = { id: bg, kind: 'shell', toolEventId: call.eventId, label: call.label, status: 'running', startedAt: call.startedAt, elapsedMs: null, outputBytes: null, childId: null }; this.tasks.set(bg, task); }
       if (bg && task) { this.tasks.delete(call.id); task.id = bg; task.childId = task.kind === 'agent' ? bg : null; this.tasks.set(bg, task); }
       const item = bg ? this.tasks.get(bg) : task;
       if (item && typeof result.outputFile === 'string') item.outputFile = result.outputFile;
-      if (item && (part.is_error || result.status === 'completed' || result.status === 'failed' || result.status === 'killed')) item.status = part.is_error || result.status === 'failed' ? 'failed' : result.status === 'killed' ? 'stopped' : 'done';
+      if (item && (part.is_error || result.status === 'completed' || result.status === 'failed' || result.status === 'killed')) { item.status = part.is_error || result.status === 'failed' ? 'failed' : result.status === 'killed' ? 'stopped' : 'done'; item.endedAt = row.timestamp || null; }
     }
     const notice = claudeTaskNotice(row);
     if (notice) {
       const item = this.tasks.get(notice.id || '') || [...this.tasks.values()].find(task => task.toolEventId === this.calls.get(notice.tool || '')?.eventId);
       if (item) {
         item.status = notice.status === 'completed' ? 'done' : notice.status === 'failed' ? 'failed' : notice.status === 'killed' || notice.status === 'stopped' ? 'stopped' : item.status;
+        if (item.status !== 'running') item.endedAt = row.timestamp || null;
         if (notice.result) item.result = clean(notice.result, MAX_DETAIL);
       }
     }
@@ -629,10 +669,36 @@ async function indexed(path: string) {
   return index;
 }
 
+async function liveShellFiles(pid?: number) {
+  const active = new Set<string>();
+  if (!pid) return active;
+  for (const child of await processes([pid])) {
+    if (child.pid === pid) continue;
+    for (const fd of ['1', '2']) {
+      const path = await readlink(`/proc/${child.pid}/fd/${fd}`).catch(() => '');
+      if (path.endsWith('.output')) active.add(path);
+    }
+  }
+  return active;
+}
+
+async function shellExit(path: string, root: string): Promise<0 | 1 | null> {
+  const handle = await safeFile(path, root);
+  if (!handle) return null;
+  try {
+    const size = (await handle.stat()).size;
+    const bytes = Buffer.alloc(Math.min(size, 512));
+    await handle.read(bytes, 0, bytes.length, size - bytes.length);
+    const marker = /(?:^|\n)\[exited with code (-?\d+)\]\s*$/.exec(bytes.toString('utf8'));
+    return marker ? Number(marker[1]) === 0 ? 0 : 1 : null;
+  } finally { await handle.close(); }
+}
+
 /** Every task of the session, the transcript's first; finished ones newest first. */
 async function inventory(file: Bound, config: Config) {
   const index = await indexed(file.path);
-  const processStart = file.pid && file.paneId ? await claudeRegistryStartedAt(file.home, file.pid, file.paneId) : null;
+  const activity = file.pid && file.paneId ? await claudeRegistryActivity(file.home, file.pid, file.paneId) : null;
+  const activeShells = await liveShellFiles(activity ? file.pid : undefined);
   const shells = await index.entries(taskRoot(file));
   const agents = await index.entries(childRoot(file));
   const fileOf = (task: Task) => task.kind === 'agent' ? agents.get(`agent-${task.childId || task.id}.jsonl`) : shells.get(`${task.id}.output`) || (task.outputFile && dirname(task.outputFile) === taskRoot(file) ? shells.get(basename(task.outputFile)) : undefined);
@@ -640,14 +706,24 @@ async function inventory(file: Bound, config: Config) {
   for (const task of index.tasks.values()) {
     const entry = fileOf(task);
     const taskStart = Date.parse(task.startedAt || '');
-    const live = !!entry && processStart !== null && Number.isFinite(taskStart) && taskStart >= processStart;
-    all.push({ ...task, status: task.status === 'running' && !live ? 'unknown' : task.status, outputBytes: entry ? entry.size : null, recency: taskStart || entry?.mtimeMs || 0 });
-  }
-  for (const [entries, pattern, kind] of [[shells, /^([A-Za-z0-9_-]{1,100})\.output$/, 'shell'], [agents, /^agent-([A-Za-z0-9_-]{1,100})\.jsonl$/, 'agent']] as const) {
-    for (const [name, entry] of entries) {
-      const id = pattern.exec(name)?.[1];
-      if (id && !index.tasks.has(id)) all.push({ id, kind, toolEventId: null, label: kind === 'agent' ? 'Agent' : 'Background shell', status: 'unknown', startedAt: null, elapsedMs: null, outputBytes: entry.size, childId: kind === 'agent' ? id : null, recency: entry.mtimeMs });
+    let status = task.status, endedAt = task.endedAt || null;
+    const path = task.kind === 'agent' ? join(childRoot(file), `agent-${task.childId || task.id}.jsonl`) : task.outputFile && dirname(task.outputFile) === taskRoot(file) ? task.outputFile : join(taskRoot(file), `${task.id}.output`);
+    const shellLive = (task.kind === 'shell' || task.kind === 'monitor') && activeShells.has(path);
+    if (shellLive) { status = 'running'; endedAt = null; }
+    if (status === 'running') {
+      const live = task.kind === 'shell' || task.kind === 'monitor' ? shellLive
+        // a subagent or lane call with no completion record is running while the Claude process that launched it lives
+        // (the parent may sit idle waiting for it); one launched by an earlier process of this session cannot be
+        : !!activity && Number.isFinite(taskStart) && taskStart >= activity.startedAt - 5000;
+      if (!live) {
+        const info = entry ? await lstat(path).catch(() => null) : null;
+        const exit = (task.kind === 'shell' || task.kind === 'monitor') && info?.isFile() && info.mtimeMs + 1000 >= taskStart ? await shellExit(path, taskRoot(file)) : null;
+        status = exit === 0 ? 'done' : exit === 1 ? 'failed' : 'ended';
+        endedAt = exit !== null && info?.isFile() ? new Date(info.mtimeMs).toISOString() : null;
+      }
     }
+    const durationMs = endedAt && Number.isFinite(taskStart) ? Math.max(0, Date.parse(endedAt) - taskStart) : null;
+    all.push({ ...task, status, endedAt, durationMs, outputBytes: entry ? entry.size : null, recency: taskStart || entry?.mtimeMs || 0 });
   }
   if (file.pid) {
     const launches = await transcriptLaunchedUnits(config, file.home, file.pid, true);
@@ -664,7 +740,7 @@ async function inventory(file: Bound, config: Config) {
     const lanes = launches.map(launch => ({ launch, info: laneChecks.get(`${launch.unit}:${launch.calledAt}`)?.value || null }));
     for (const { launch, info } of lanes) if (info && !all.some(item => item.id === launch.unit)) all.push({
       id: launch.unit, kind: 'lane', toolEventId: null, label: clean(`${launch.unit}${launch.name ? ` · ${launch.name}` : ''}`, 140),
-      status: info.status, startedAt: new Date(info.startedAt).toISOString(), elapsedMs: null, outputBytes: null,
+      status: info.status, startedAt: new Date(info.startedAt).toISOString(), endedAt: info.endedAt ? new Date(info.endedAt).toISOString() : null, elapsedMs: null, outputBytes: null,
       childId: null, lane: info.file, recency: info.startedAt,
     });
   }
@@ -729,8 +805,8 @@ export class ConversationParity {
   async tasks(id: string, page = 0) {
     if (!Number.isInteger(page) || page < 0 || page > 10000) throw new Error('invalid page');
     const card = this.board.card(id);
-    if (card?.conversation && card.agent === 'codex') return { tasks: [], finishedTotal: 0, nextPage: null, observedAt: new Date().toISOString() };
-    if (card?.conversation && card.agent === 'claude' && !this.board.conversationSource(id)) return { tasks: [], finishedTotal: 0, nextPage: null, observedAt: new Date().toISOString() };
+    if (card?.conversation && card.agent === 'codex') return { tasks: [], running: 0, finishedTotal: 0, nextPage: null, observedAt: new Date().toISOString() };
+    if (card?.conversation && card.agent === 'claude' && !this.board.conversationSource(id)) return { tasks: [], running: 0, finishedTotal: 0, nextPage: null, observedAt: new Date().toISOString() };
     const file = await bound(this.board, id);
     const { all } = await inventory(file, this.config);
     const running = all.filter(task => task.status === 'running').sort((a, b) => b.recency - a.recency);
@@ -744,9 +820,10 @@ export class ConversationParity {
         const info = await lstat(path).catch(() => null);
         if (info?.isFile() && !info.isSymbolicLink()) task.outputBytes = info.size;
       }
-      task.elapsedMs = task.startedAt ? Math.max(0, now - Date.parse(task.startedAt)) : null;
+      task.durationMs = task.status === 'running' ? null : task.endedAt && task.startedAt ? Math.max(0, Date.parse(task.endedAt) - Date.parse(task.startedAt)) : null;
+      task.elapsedMs = task.status === 'running' && task.startedAt ? Math.max(0, now - Date.parse(task.startedAt)) : task.durationMs ?? null;
     }
-    return { tasks: shown.map(({ outputFile, recency, lane, result, ...task }) => task), finishedTotal: finished.length, nextPage: (page + 1) * TASK_PAGE < finished.length ? page + 1 : null, observedAt: new Date().toISOString() };
+    return { tasks: shown.map(({ outputFile, recency, lane, result, ...task }) => task), running: running.length, finishedTotal: finished.length, nextPage: (page + 1) * TASK_PAGE < finished.length ? page + 1 : null, observedAt: new Date().toISOString() };
   }
 
   async task(id: string, taskId: string, after: string | null, requested: number, before: string | null = null, limitEvents = DETAIL_EVENTS) {
@@ -805,14 +882,19 @@ export class ConversationParity {
           before: typeof first === 'number' ? olderCursor(first, events[0].id) : null, after: cursor(window.consumed), hasMore: eligible.length > events.length || window.start > 0,
           eof: task.status !== 'running' && window.consumed >= size, truncated: window.start > 0, status: task.status, observedAt: new Date().toISOString() };
       }
-      let start = after ? Number(Buffer.from(after, 'base64url').toString()) : Math.max(0, size - requested);
+      const outputPath = task.outputFile && dirname(task.outputFile) === taskRoot(file) ? task.outputFile : join(taskRoot(file), `${task.id}.output`);
+      const priorRuns = await lastShellRun(handle, outputPath);
+      const currentStart = Date.parse(task.startedAt || '');
+      const run = Number.isFinite(currentStart) && (await handle.stat()).mtimeMs + 1000 < currentStart
+        ? { start: size, truncatedRuns: priorRuns.truncatedRuns + (size > priorRuns.start ? 1 : 0) } : priorRuns;
+      let start = after ? Math.max(run.start, Number(Buffer.from(after, 'base64url').toString())) : Math.max(run.start, size - requested);
       if (!Number.isSafeInteger(start) || start < 0 || start > size) throw new Error('invalid after');
       const read = async (from: number, length: number) => { const buffer = Buffer.alloc(Math.max(0, length)); const { bytesRead } = await handle.read(buffer, 0, buffer.length, from); return buffer.subarray(0, bytesRead); };
       // the first page of a tail starts at a whole line
       if (!after && start > 0) { const nl = await lineEnd(handle, start - 1, size, LONG_LINE); start = nl < 0 ? size : nl + 1; }
       const bytes = await read(start, Math.min(requested, size - start));
       const status = task.status;
-      const base = { taskId, after: '', eof: false, truncated: size > requested && !after, status, observedAt: new Date().toISOString() };
+      const base = { taskId, after: '', eof: false, truncated: size - run.start > requested && !after, truncatedRuns: run.truncatedRuns, status, observedAt: new Date().toISOString() };
       // Pages end on a newline, so a secret is never split between two pages (each page is redacted on its own); an
       // unfinished last line waits for its newline while the task runs. One line longer than a page is redacted as a
       // whole up to LONG_LINE and the rest of it is skipped.
