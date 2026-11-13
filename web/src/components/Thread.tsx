@@ -486,12 +486,11 @@ function TermQuestion({ cardId, item, index, total, acts, side, openByDefault, o
 
 /** The question pinned above the composer: what it asks, the recommendation, Sí / No (a page opens in the panel). */
 /** A key that answers the pinned question may be taken here: no menu, dialog or panel open, and the focus is on no
- * text field (the composer counts only while it is empty). */
+ * text field: a focused composer always keeps its keys, so a message that starts with S or N is never an answer. */
 const freeForKeys = (e: KeyboardEvent) => {
   if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return false;
   if (document.querySelector('.cmpop, .cdlg, .pal, .cpop, .cslash, .dp, .sortm')) return false;
   const el = e.target instanceof Element ? e.target : null;
-  if (el?.matches('.ccb textarea')) return !(el as HTMLTextAreaElement).value;
   return !el?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), .xterm, [role="dialog"], [role="menu"], [role="listbox"]');
 };
 
