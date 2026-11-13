@@ -782,8 +782,10 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   const [anchor, setAnchor] = useState<string | null>(null);
   const [unreadId, setUnreadId] = useState<string | null>(null);
-  const [nav, setNav] = useState({ next: false, end: false, above: 0, news: false });
+  const [nav, setNav] = useState({ next: false, end: false, above: 0, news: false, fresh: 0 });
   const newsRef = useRef(false);
+  // messages (his, from any device, and the session's) that arrived while he read above: their count and the first one
+  const newSince = useRef<{ count: number; first: string | null }>({ count: 0, first: null });
   const [files, setFiles] = useState<Attachment[]>([]);
   // round 4: a session he just started shows his first message until its transcript has it
   const [pending, setPending] = useState<Pending[]>(() => {
@@ -883,7 +885,8 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       const e = events[i];
       if (seenIds.current.has(e.id)) continue;
       seenIds.current.add(e.id);
-      if (from >= 0 && i > from && e.k === 'text' && Date.now() - writingAt.current > 3000) freshIds.current.add(e.id);
+      // (a text whose words were already streamed here is not revealed a second time)
+      if (from >= 0 && i > from && e.k === 'text' && Date.now() - writingAt.current > 3000 && !feed.streamed.has(e.id)) freshIds.current.add(e.id);
     }
     lastKnown.current = events.at(-1)?.id ?? lastKnown.current;
   }
@@ -937,9 +940,13 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     const next = unread.some((n) => n.getBoundingClientRect().top > view.bottom - 24);
     const div = el.querySelector<HTMLElement>('#unread');
     const above = div && div.getBoundingClientRect().bottom < view.top ? unread.filter((n) => n.getBoundingClientRect().bottom < view.top).length : 0;
-    if (atBottom.current) newsRef.current = false;
+    if (atBottom.current) {
+      newsRef.current = false;
+      newSince.current = { count: 0, first: null };
+    }
     const news = newsRef.current;
-    setNav((p) => (p.next === next && p.end === bottom > 400 && p.above === above && p.news === news ? p : { next, end: bottom > 400, above, news }));
+    const fresh = newSince.current.count;
+    setNav((p) => (p.next === next && p.end === bottom > 400 && p.above === above && p.news === news && p.fresh === fresh ? p : { next, end: bottom > 400, above, news, fresh }));
   }, [card.id]);
 
   // first paint (round 4): at the end, always, unless the owner scrolled up in this thread earlier in this browser
@@ -1057,8 +1064,13 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     if (end !== lastSeenEnd.current) {
       const before = lastSeenEnd.current;
       lastSeenEnd.current = end;
-      // read above: "Ir a lo último" offers the end
-      if (!atBottom.current && before) newsRef.current = true;
+      // read above: "Ir a lo último" offers the end, and "N nuevos" counts the messages that arrived since
+      if (!atBottom.current && before) {
+        newsRef.current = true;
+        const at = events.findIndex((e) => e.id === before);
+        const said = (at >= 0 ? events.slice(at + 1) : []).filter((e) => e.k === 'user' || e.k === 'text');
+        newSince.current = { count: newSince.current.count + said.length, first: newSince.current.first ?? said[0]?.id ?? null };
+      }
       if (!atBottom.current && !unreadId && before) {
         const i = events.findIndex((e) => e.id === before);
         const next = events.slice(i + 1).find((e) => e.k !== 'user');
@@ -1090,6 +1102,14 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     if (target) el.scrollTo({ top: el.scrollTop + target.getBoundingClientRect().top - view.top - 16, behavior: 'smooth' });
   };
   const toEnd = () => scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: 'smooth' });
+  // "N nuevos": to the first message that arrived while he read above
+  const toFirstNew = () => {
+    const el = scroller.current;
+    const id = newSince.current.first;
+    const node = el && id ? el.querySelector<HTMLElement>(`.cbk[data-id="${CSS.escape(id)}"]`) : null;
+    if (!el || !node) return toEnd();
+    el.scrollTo({ top: el.scrollTop + node.getBoundingClientRect().top - el.getBoundingClientRect().top - 16, behavior: 'smooth' });
+  };
   const toDivider = () => {
     const el = scroller.current;
     const div = el?.querySelector<HTMLElement>('#unread');
@@ -1265,13 +1285,14 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   const stale = protocol ? t.controlStaleLog : t.controlStale;
   /** One change through the guarded control route (it refuses on a changed screen); the report's plain keys and
    * slash commands on a server without it. `accepted` only means typed: the status line confirms. */
-  const control = async (op: ControlOp, value?: string) => {
+  /** `sendNow`: Enviar ya, which interrupts so the queued message is read now: it says so, never "Detenido". */
+  const control = async (op: ControlOp, value?: string, sendNow = false) => {
     // the CLI takes /model and Shift+Tab from its input box only; a running turn is stopped first
     if (op !== 'interrupt' && line && screen !== 'composer') {
       toast(t.controlWhenIdle);
       return;
     }
-    const done = op === 'interrupt' ? t.interrupted : op === 'model' ? t.modelSent(modelName(value ?? '')) : op === 'effort' ? t.effortSent(value ?? '') : t.modeSent(value ?? '');
+    const done = op === 'interrupt' ? (sendNow ? t.sentNow : t.interrupted) : op === 'model' ? t.modelSent(modelName(value ?? '')) : op === 'effort' ? t.effortSent(value ?? '') : t.modeSent(value ?? '');
     if ((claude || protocol) && supported('control')) {
       try {
         // the control goes on the screen as it is now: the stream's last status can be a beat behind (a model change just
@@ -1282,7 +1303,8 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
           const fresh = await api.conversationStatus(card.id).catch(() => null);
           if (fresh) {
             if (fresh.sessionId !== line.sessionId) return toast(stale);
-            if (op === 'interrupt' && fresh.screen?.kind !== 'running') return toast(t.nothingToStop);
+            // (a turn that already ended reads the queued message by itself: nothing to say for Enviar ya)
+            if (op === 'interrupt' && fresh.screen?.kind !== 'running') return sendNow ? undefined : toast(t.nothingToStop);
             if (op !== 'interrupt' && fresh.screen?.kind !== 'composer') return toast(t.controlWhenIdle);
             at = fresh;
           }
@@ -1568,11 +1590,18 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
             <ArrowUp size={14} aria-hidden="true" />
           </button>
         )}
-        {(nav.end || nav.news) && (
-          <button className="cjump" onClick={toEnd}>
+        {nav.fresh > 0 ? (
+          <button className="cjump cnewb" data-new={nav.fresh} onClick={toFirstNew}>
             <ArrowDown size={14} aria-hidden="true" />
-            {t.jumpEnd}
+            {t.newAbove(nav.fresh)}
           </button>
+        ) : (
+          (nav.end || nav.news) && (
+            <button className="cjump" onClick={toEnd}>
+              <ArrowDown size={14} aria-hidden="true" />
+              {t.jumpEnd}
+            </button>
+          )
         )}
         <div className="cnav">
           <span className="sp" />
@@ -1607,7 +1636,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         working={working}
         onStop={() => void control('interrupt')}
         queued={inQueue}
-        onSendNow={() => void control('interrupt')}
+        onSendNow={() => void control('interrupt', undefined, true)}
         controls={
           <ComposerControls
             status={line}

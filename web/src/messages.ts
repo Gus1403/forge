@@ -363,6 +363,7 @@ export const m = {
     outputCut: 'Salida recortada.',
     interrupt: 'Detener (Esc)',
     interrupted: 'Detenido: se mandó Esc',
+    sentNow: 'Enviado ahora',
     modelSent: (name: string) => `Modelo: ${name}. Se confirma en la línea de estado.`,
     effortSent: (e: string) => `Esfuerzo: ${e}. Se confirma en la línea de estado.`,
     modeSent: (mode: string) => `Permisos: ${mode}. Se confirma en la línea de estado.`,

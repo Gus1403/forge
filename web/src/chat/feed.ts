@@ -41,6 +41,8 @@ export interface Feed {
   retry: () => void;
   /** Protocol sessions: the text each event is writing now (only its own block re-renders as it grows). */
   partials: Partials;
+  /** Text events whose words were already streamed under another id: drawn whole, never revealed again. */
+  streamed: Set<string>;
 }
 
 // Routes of the parity contract a server answered 404 to: asked once per page load, then left alone.
@@ -100,6 +102,8 @@ export function mergeNewest(list: ChatEvent[], page: ChatEvent[], fresher: Map<s
   return { events: [...head, ...page.map(take), ...tail], replaced: false };
 }
 
+const notAStep = (e: ChatEvent) => e.k === 'tool' && e.kind === 'other' && /^(?:userMessage|agentMessage|reasoning)$/i.test(e.name ?? '');
+
 /** An older page before the list: only events not already there. */
 export function prependOlder(list: ChatEvent[], older: ChatEvent[]): ChatEvent[] {
   const have = new Set(list.map((e) => e.id));
@@ -128,6 +132,49 @@ export function useConversationFeed(cardId: string, readable = true): Feed {
   }, []);
   const taskListener = useRef<((chunk: TaskChunk) => void) | null>(null);
   const partials = useRef(new Partials()).current;
+  // A protocol session may stream a text under one id and send its final event under another (the real Claude journal
+  // numbers the stream's block and the message's content differently, and may also close the turn with the streamed id).
+  // The final takes the streamed block over: the partial ends, the final is drawn whole, and the same text arriving
+  // again under the other id is the same message, not a second one.
+  const streamed = useRef(new Set<string>()).current;
+  const aliases = useRef(new Map<string, string>()).current;
+  const fromStream = useRef(new Map<string, string>()).current;
+  const takeOver = useCallback(
+    (incoming: ChatEvent[]): ChatEvent[] => {
+      const norm = (x: string) => x.replace(/\s+/g, ' ').trim();
+      const have = new Set(list.current.map((e) => e.id));
+      const out: ChatEvent[] = [];
+      for (const e of incoming) {
+        if (e.k !== 'text' || have.has(e.id)) {
+          out.push(e);
+          continue;
+        }
+        const said = norm(e.md ?? '');
+        if (aliases.has(e.id)) continue;
+        // the same words already final under the id they streamed with
+        const twin = [...fromStream].find(([id, text]) => id !== e.id && have.has(id) && text === said);
+        if (said && twin) {
+          aliases.set(e.id, twin[0]);
+          continue;
+        }
+        if (partials.text(e.id) !== null) {
+          streamed.add(e.id);
+          fromStream.set(e.id, said);
+        } else
+          for (const id of partials.ids()) {
+            const so = norm(partials.text(id) ?? '');
+            if (id === e.id || !so || !said.startsWith(so)) continue;
+            aliases.set(id, e.id);
+            streamed.add(e.id);
+            fromStream.set(e.id, said);
+            partials.finish([id]);
+          }
+        out.push(e);
+      }
+      return out;
+    },
+    [partials, streamed, aliases, fromStream],
+  );
   const [reconnecting, setReconnecting] = useState(false);
   const [before, setBefore] = useState<string | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -143,7 +190,10 @@ export function useConversationFeed(cardId: string, readable = true): Feed {
   // a tab hidden for a while closes the stream; shown again, it reconnects and reads the newest page like any reconnection
   const awake = useAwake();
 
-  const commit = useCallback((next: ChatEvent[]) => {
+  const commit = useCallback((all: ChatEvent[]) => {
+    // a Codex protocol session's own message items (its prompt, its answer, its reasoning) are not steps: the server
+    // sends them as generic tool rows today, and each one pushed the thread up by a row while it worked (acceptance N04)
+    const next = all.some(notAStep) ? all.filter((e) => !notAStep(e)) : all;
     if (next === list.current) return;
     list.current = next;
     setEvents(next);
@@ -225,8 +275,9 @@ export function useConversationFeed(cardId: string, readable = true): Feed {
           // newest turns, so it replaces what is shown of them and appends what is new
           frame: (frame) => {
             if (closed || stream !== mine) return;
-            if (fresher) for (const ev of frame.events) fresher.set(ev.id, ev);
-            commit(upsert(list.current, frame.events));
+            const events = takeOver(frame.events);
+            if (fresher) for (const ev of events) fresher.set(ev.id, ev);
+            commit(upsert(list.current, events));
             setLive(frame.live);
             // the final event replaces its partial in the same block
             partials.finish(frame.events.map((e) => e.id));
@@ -285,7 +336,7 @@ export function useConversationFeed(cardId: string, readable = true): Feed {
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('online', onOnline);
     };
-  }, [cardId, attempt, watched, commit, awake, partials, readable, takeTasks]);
+  }, [cardId, attempt, watched, commit, awake, partials, readable, takeTasks, takeOver]);
 
   const loadOlder = useCallback(async () => {
     const from = cursor.current;
@@ -322,5 +373,5 @@ export function useConversationFeed(cardId: string, readable = true): Feed {
 
   const watchTask = useCallback((taskId: string | null) => setWatched(taskId), []);
 
-  return { events, live, phase, status, tasks, tasksNext, taskCounts, onTask, watchTask, reconnecting, hasOlder: !!before, loadingOlder, loadOlder, retry, partials };
+  return { events, live, phase, status, tasks, tasksNext, taskCounts, onTask, watchTask, reconnecting, hasOlder: !!before, loadingOlder, loadOlder, retry, partials, streamed };
 }
