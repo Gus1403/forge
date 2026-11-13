@@ -45,7 +45,9 @@ function inputBox(lines: string[], raw: string[]) {
     // a dialog's own hint line under a box-like shape means it is not the input box
     if (footer.some(line => /^\s*(?:Enter to select|Esc to cancel)\b/.test(line))) continue;
     const typed = [strip((raw[i] ?? '').replace(DIM, '')).replace(/^❯ ?/, ''), ...lines.slice(i + 1, bottom)].map(line => line.trim()).filter(Boolean).join('\n');
-    return { top: i - 1, prompt: i, bottom, footer, draft: typed };
+    // tmux can return Claude's empty placeholder without its dim SGR attribute after a redraw.
+    const draft = /^(?:Try "[^"\n]+"|Press up to edit queued messages)$/.test(typed) ? '' : typed;
+    return { top: i - 1, prompt: i, bottom, footer, draft };
   }
   return null;
 }
