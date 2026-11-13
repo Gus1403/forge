@@ -234,7 +234,7 @@ export function App() {
             </span>
           </button>
         )}
-        <Sidebar state={state} cards={cards} waiting={waiting} selected={openId} current={route.name === 'inbox' || (home && !phone) ? 'inbox' : route.name === 'automations' || route.name === 'automation' ? 'automations' : route.name === 'config' ? 'config' : null} phone={phone} touch={touch} owner={owner} toast={show} upsert={forja.upsert} agents={options?.agents ?? []} />
+        <Sidebar state={state} cards={cards} waiting={waiting} selected={openId} current={route.name === 'inbox' || (home && !phone) ? 'inbox' : route.name === 'automations' || route.name === 'automation' ? 'automations' : route.name === 'config' ? 'config' : route.name === 'new' ? 'new' : null} phone={phone} touch={touch} owner={owner} toast={show} upsert={forja.upsert} agents={options?.agents ?? []} />
         {main && <main className="main">{main}</main>}
         <DocPanel cards={cards} inbox={inbox} acts={pageActs} phone={phone} />
         {tabbar && (

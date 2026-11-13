@@ -8,7 +8,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { Archive, Bot, CalendarClock, Check, ChevronRight, CircleAlert, Cpu, Folder, FolderOpen, Inbox, MoreHorizontal, Pin, PinOff, Radio, Search, Settings, SquarePen, SquareTerminal } from 'lucide-react';
 import { cardName, compareThreads, cx, isArchived, shortAgo, statusOf, STATUS_RANK, waitLine, type ThreadStatus } from '../format';
 import { m } from '../messages';
-import { docs, folderAskDone, go, href, isHiddenQuestion, rename, stored, useFolderAsk, useHiddenVersion, useNow, useRenaming, useSidebarClosed, type ToastAction } from '../store';
+import { docs, folderAskDone, go, href, IS_MAC, isHiddenQuestion, rename, stored, useFolderAsk, useHiddenVersion, useNow, useRenaming, useSidebarClosed, type ToastAction } from '../store';
 import type { AgentOption, Board, Card, ListMode, Lists, State } from '../types';
 import type { Task } from '../chat/types';
 import { taskTitle } from '../chat/Controls';
@@ -28,7 +28,7 @@ interface Props {
   waiting: number;
   selected: string | null;
   /** Para ti, Automatizaciones or Configuración is what the main area shows (their row is marked). */
-  current: 'inbox' | 'automations' | 'config' | null;
+  current: 'inbox' | 'automations' | 'config' | 'new' | null;
   phone: boolean;
   touch: boolean;
   owner: { name: string; warn: boolean };
@@ -432,21 +432,25 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
             <Search size={17} />
           </button>
         )}
-        <a className="ib" href={href.create()} title={m.forge.newSession} aria-label={m.forge.newSession}>
-          <SquarePen size={16} />
-        </a>
       </div>
       {/* (the phone reaches Para ti from its bar at the bottom; Automatizaciones from here, at the top of the list) */}
       <nav className="nav" aria-label={m.forge.sidebar}>
+        {/* owner 2026-11-13, like the Codex app: a new chat is the first entry (the header keeps the mark and, on a desk,
+            the sidebar toggle at its right) */}
+        <a className={cx('navrow', current === 'new' && 'on')} href={href.create()} aria-current={current === 'new' ? 'page' : undefined} data-nav="new">
+          <SquarePen size={15} aria-hidden="true" />
+          {m.forge.newChat}
+          {!phone && <kbd>{IS_MAC ? '⌘N' : 'Ctrl+N'}</kbd>}
+        </a>
         {!phone && (
           <a className={cx('navrow', current === 'inbox' && 'on')} href={href.inbox} aria-current={current === 'inbox' ? 'page' : undefined} data-nav="inbox">
-            <Inbox size={16} aria-hidden="true" />
+            <Inbox size={15} aria-hidden="true" />
             {m.forge.paraTi}
             {waiting > 0 && <span className="cnt">{waiting}</span>}
           </a>
         )}
         <a className={cx('navrow', current === 'automations' && 'on')} href={href.automations} aria-current={current === 'automations' ? 'page' : undefined} data-nav="automations">
-          <CalendarClock size={16} aria-hidden="true" />
+          <CalendarClock size={15} aria-hidden="true" />
           {m.auto.title}
           {need.length > 0 && (
             <span className={cx('cnt', needBad(need) && 'bad')} title={m.auto.needN(need.length)} aria-label={m.auto.needN(need.length)}>
@@ -456,7 +460,7 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
         </a>
         {!phone && (
           <button className="navrow" onClick={openPalette} data-nav="search">
-            <Search size={16} aria-hidden="true" />
+            <Search size={15} aria-hidden="true" />
             {m.forge.search}
             <kbd>{m.forge.searchKey}</kbd>
           </button>

@@ -483,6 +483,8 @@ const es = {
     search: 'Buscar o ir a…',
     searchKey: '⌘K',
     pinned: 'Fijados',
+    // owner 2026-11-13: the list's first entry, above Para ti
+    newChat: 'Nueva conversación',
     // the sidebar toggle (owner 2026-11-13)
     sidebarToggle: 'Mostrar u ocultar la barra lateral',
     sidebarHide: 'Ocultar la barra lateral',
@@ -1315,6 +1317,7 @@ const en: Messages = {
     search: 'Search or jump to…',
     searchKey: '⌘K',
     pinned: 'Pinned',
+    newChat: 'New chat',
     sidebarToggle: 'Toggle sidebar',
     sidebarHide: 'Hide sidebar',
     sidebarShow: 'Show sidebar',
