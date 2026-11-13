@@ -2,6 +2,7 @@
 // before it answers), then the newest page is read and merged by event id, so nothing written in between is lost
 // or shown twice. Every reconnection reads the newest page again the same way; older pages come on demand.
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { api, ApiError, conversationEvents } from '../api';
 import { useAwake } from '../store';
 import type { ChatEvent, ConversationPage, ConversationStatus, Task, TaskChunk, TasksPayload } from './types';
@@ -44,6 +45,8 @@ export interface Feed {
   /** Text events whose words were streamed under another id, with how many words that stream had: the reveal goes on
    * from there instead of starting again. */
   streamed: Map<string, number>;
+  /** A final text's id → the id its words streamed under: its block keeps that key, so the same element stays. */
+  streamKeys: Map<string, string>;
 }
 
 // Routes of the parity contract a server answered 404 to: asked once per page load, then left alone.
@@ -140,8 +143,9 @@ export function useConversationFeed(cardId: string, readable = true): Feed {
   const streamed = useRef(new Map<string, number>()).current;
   const aliases = useRef(new Map<string, string>()).current;
   const fromStream = useRef(new Map<string, string>()).current;
+  const streamKeys = useRef(new Map<string, string>()).current;
   const takeOver = useCallback(
-    (incoming: ChatEvent[]): ChatEvent[] => {
+    (incoming: ChatEvent[], ending: string[]): ChatEvent[] => {
       const norm = (x: string) => x.replace(/\s+/g, ' ').trim();
       const have = new Set(list.current.map((e) => e.id));
       const out: ChatEvent[] = [];
@@ -164,15 +168,17 @@ export function useConversationFeed(cardId: string, readable = true): Feed {
             const so = norm(partials.text(id) ?? '');
             if (id === e.id || !so || !said.startsWith(so)) continue;
             aliases.set(id, e.id);
+            streamKeys.set(e.id, id);
             streamed.set(e.id, wordCount(partials.text(id) ?? ''));
             fromStream.set(e.id, said);
-            partials.finish([id]);
+            // (ended once the final is on screen, below: never a frame with neither)
+            ending.push(id);
           }
         out.push(e);
       }
       return out;
     },
-    [partials, streamed, aliases, fromStream],
+    [partials, streamed, aliases, fromStream, streamKeys],
   );
   const [reconnecting, setReconnecting] = useState(false);
   const [before, setBefore] = useState<string | null>(null);
@@ -275,12 +281,19 @@ export function useConversationFeed(cardId: string, readable = true): Feed {
           // newest turns, so it replaces what is shown of them and appends what is new
           frame: (frame) => {
             if (closed || stream !== mine) return;
-            const events = takeOver(frame.events);
+            const ending: string[] = [];
+            const events = takeOver(frame.events, ending);
             if (fresher) for (const ev of events) fresher.set(ev.id, ev);
-            commit(upsert(list.current, events));
-            setLive(frame.live);
-            // the final event replaces its partial in the same block
-            partials.finish(frame.events.map((e) => e.id));
+            for (const e of frame.events) if (partials.has(e.id)) ending.push(e.id);
+            // the final event replaces its partial in the same block: drawn first, then the partial ends (a partial
+            // store's change renders at once, and alone it would take the block away for one frame)
+            const apply = () => {
+              commit(upsert(list.current, events));
+              setLive(frame.live);
+            };
+            if (ending.length) flushSync(apply);
+            else apply();
+            partials.finish(ending);
           },
           delta: (d) => !closed && stream === mine && partials.apply(d),
           // the session moved to another transcript (/clear, /resume) or the cursor fell out of the server's window:
@@ -373,5 +386,5 @@ export function useConversationFeed(cardId: string, readable = true): Feed {
 
   const watchTask = useCallback((taskId: string | null) => setWatched(taskId), []);
 
-  return { events, live, phase, status, tasks, tasksNext, taskCounts, onTask, watchTask, reconnecting, hasOlder: !!before, loadingOlder, loadOlder, retry, partials, streamed };
+  return { events, live, phase, status, tasks, tasksNext, taskCounts, onTask, watchTask, reconnecting, hasOlder: !!before, loadingOlder, loadOlder, retry, partials, streamed, streamKeys };
 }

@@ -33,7 +33,7 @@ export type ChatEvent =
   | (Base & { k: 'question'; questions: AskQuestion[]; answers?: Record<string, string> })
   | (Base & { k: 'agent'; description: string; subagent: string; model?: string; prompt?: string; result?: string; status: ToolStatus; background?: boolean; ms?: number; summary?: string })
   | (Base & { k: 'compact'; trigger: 'auto' | 'manual'; tokens?: number; summary?: string })
-  | (Base & { k: 'notice'; text: string; error?: boolean; /** Increment 5: the thread switched agents here. */ from?: string; to?: string; model?: string })
+  | (Base & { k: 'notice'; text: string; error?: boolean; /** Increment 5: the thread switched agents here. */ from?: string; to?: string; model?: string; /** The 10 points, 4: the owner stopped the turn from Forge (`by: 'owner'`). */ kind?: 'stopped'; by?: string })
   | (Base & { k: 'command'; text: string })
   | (Base & { k: 'error'; text: string })
   | (Base & { k: 'turn'; ms: number });

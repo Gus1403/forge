@@ -5,7 +5,7 @@
 // prompt the pane is showing. Every control goes to the same session through the server.
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Spinner } from '../components/Glyph';
-import { Bot, Check, ChevronDown, CircleAlert, Cpu, Eye, Radio, Shield, ShieldQuestion, SquareTerminal, X } from 'lucide-react';
+import { Bot, Check, ChevronDown, ChevronLeft, CircleAlert, Cpu, Eye, Radio, Shield, ShieldQuestion, SquareTerminal, X } from 'lucide-react';
 import { Menu } from './Menu';
 import { api, ApiError } from '../api';
 import { cx, modelName, relative } from '../format';
@@ -346,13 +346,13 @@ function endedLine(task: Task, now: number): string {
 }
 
 /**
- * En segundo plano (the owner's report 2026-11-13): what runs now, each with its name and a live time; what finished is
- * one quiet line at the foot, "Terminados · N", that opens it. A task nothing names is not shown.
+ * The 10 points, 6 (the Codex app's Subagents panel): En segundo plano, the thread's background work in the side panel
+ * (a full-screen sheet on a phone): "En curso · N" then "Terminados · N", subagents, commands, monitors and Codex agents
+ * together, each with its mark, its name, its kind and state, and its time (elapsed while it runs, "hace N min" once it
+ * finished). A row opens its live text or output in the same panel, with a back arrow to this list.
  */
-export function TasksPanel({ cardId, tasks, nextPage, finished, onOpen, onClose }: { cardId: string; tasks: Task[]; nextPage: number | null; /** Finished tasks in all (finishedTotal). */ finished: number; onOpen: (task: Task) => void; onClose: () => void }) {
+export function BackgroundPanel({ cardId, tasks, nextPage, running, finished, onOpen, onClose, phone }: { cardId: string; tasks: Task[] | null; nextPage: number | null; /** Running tasks (the page's count). */ running: number; /** Finished tasks in all (finishedTotal). */ finished: number; onOpen: (task: Task) => void; onClose: () => void; phone: boolean }) {
   const [more, setMore] = useState<{ tasks: Task[]; next: number | null; busy: boolean }>({ tasks: [], next: null, busy: false });
-  // with nothing running it opens on what finished
-  const [doneOpen, setDoneOpen] = useState(() => !tasks.some((x) => x.status === 'running'));
   const next = more.tasks.length ? more.next : nextPage;
   const loadMore = async () => {
     if (next == null || more.busy) return;
@@ -364,54 +364,82 @@ export function TasksPanel({ cardId, tasks, nextPage, finished, onOpen, onClose 
       setMore((m0) => ({ ...m0, busy: false }));
     }
   };
-  const live = new Set(tasks.map((x) => x.id));
-  const named = [...tasks, ...more.tasks.filter((x) => !live.has(x.id))].map((task) => ({ task, title: taskTitle(task) })).filter((x) => x.title);
-  const running = named.filter((x) => x.task.status === 'running').sort((a, b) => Date.parse(a.task.startedAt ?? '') - Date.parse(b.task.startedAt ?? ''));
-  const done = named.filter((x) => x.task.status !== 'running').sort((a, b) => Date.parse(b.task.startedAt ?? '') - Date.parse(a.task.startedAt ?? ''));
-  const row = ({ task, title }: { task: Task; title: string | null }) => {
-    const Icon = TASK_ICON[task.kind] ?? SquareTerminal;
-    return (
-      <li key={task.id}>
-        <button onClick={() => onOpen(task)} data-task={task.id} data-kind={task.kind}>
-          {task.status === 'running' ? <Spinner size={15} /> : <Icon size={15} aria-hidden="true" />}
-          <span className="l">
-            <span className="k">{t.taskKind[task.kind] ?? task.kind}</span>
-            <span className="n" title={title ?? ''}>{title}</span>
+  const live = new Set((tasks ?? []).map((x) => x.id));
+  const named = [...(tasks ?? []), ...more.tasks.filter((x) => !live.has(x.id))].map((task) => ({ task, title: taskTitle(task) })).filter((x): x is { task: Task; title: string } => !!x.title);
+  const now = named.filter((x) => x.task.status === 'running').sort((a, b) => Date.parse(a.task.startedAt ?? '') - Date.parse(b.task.startedAt ?? ''));
+  const done = named.filter((x) => x.task.status !== 'running').sort((a, b) => Date.parse(b.task.endedAt ?? b.task.startedAt ?? '') - Date.parse(a.task.endedAt ?? a.task.startedAt ?? ''));
+  const row = ({ task, title }: { task: Task; title: string }) => (
+    <li key={task.id}>
+      <button onClick={() => onOpen(task)} data-task={task.id} data-kind={task.kind}>
+        <span className="dot">
+          <TaskDot status={task.status} />
+        </span>
+        <span className="l">
+          <span className="n" title={title}>
+            {title}
           </span>
-          <TaskState task={task} />
-        </button>
-      </li>
-    );
-  };
+          <span className="k">{task.status === 'running' ? t.bgWorking(t.taskKind[task.kind] ?? task.kind) : [t.taskKind[task.kind] ?? task.kind, t.taskStatus[task.status] || t.taskStatus.ended].join(' · ')}</span>
+        </span>
+        <BgTime task={task} />
+      </button>
+    </li>
+  );
   return (
-    <div className="ctasks" role="dialog" aria-label={t.tasksTitle}>
-      <div className="ctk-h">
-        <span>{t.tasksTitle}</span>
-        <button className="cmc" aria-label={m.close} onClick={onClose}>
-          <X size={15} />
-        </button>
-      </div>
-      <ul>{running.length ? running.map(row) : <li className="ctk-none">{t.tasksNone}</li>}</ul>
-      {finished > 0 && (
-        <div className="ctk-done">
-          <button className="ctk-dt" aria-expanded={doneOpen} onClick={() => setDoneOpen((o) => !o)}>
-            <ChevronDown size={14} className={cx('chev', !doneOpen && 'shut')} aria-hidden="true" />
-            {t.tasksDone(finished)}
+    <div className="cdraw cbg" role="dialog" aria-label={t.tasksTitle} data-panel="background">
+      <div className="cdh">
+        {phone && (
+          <button className="cmc back" aria-label={m.back} onClick={onClose}>
+            <ChevronLeft size={18} />
           </button>
-          {doneOpen && (
-            <>
-              <ul>{done.map(row)}</ul>
-              {next != null && (
-                <button className="btn quiet sm ctk-more" onClick={() => void loadMore()} disabled={more.busy}>
-                  {more.busy ? m.loading : t.tasksMore}
-                </button>
-              )}
-            </>
-          )}
-        </div>
-      )}
+        )}
+        <span className="l">
+          <span className="n">{t.tasksTitle}</span>
+        </span>
+        {!phone && (
+          <button className="cmc" aria-label={m.close} onClick={onClose}>
+            <X size={16} />
+          </button>
+        )}
+      </div>
+      <div className="cdb">
+        {tasks === null ? (
+          <p className="cenone">{m.loading}</p>
+        ) : (
+          <>
+            <h3 className="cbgh" data-section="running">{t.bgRunning(Math.max(running, now.length))}</h3>
+            <ul>{now.length ? now.map(row) : <li className="ctk-none">{t.tasksNone}</li>}</ul>
+            {finished > 0 && (
+              <>
+                <h3 className="cbgh" data-section="done">{t.tasksDone(finished)}</h3>
+                <ul>{done.map(row)}</ul>
+                {next != null && (
+                  <button className="btn quiet sm ctk-more" onClick={() => void loadMore()} disabled={more.busy}>
+                    {more.busy ? m.loading : t.tasksMore}
+                  </button>
+                )}
+              </>
+            )}
+          </>
+        )}
+      </div>
     </div>
   );
+}
+
+/** A task's mark (the panel's rows, a subagent in its turn's line): the ring while it works, a check when done, a mark
+ * when it failed. */
+export function TaskDot({ status, size = 14 }: { status: Task['status']; size?: number }) {
+  if (status === 'running') return <Spinner size={size} className="tdot run" label={t.taskStatus.running} />;
+  if (status === 'failed') return <CircleAlert size={size} className="tdot bad" role="img" aria-label={t.taskStatus.failed} />;
+  return <Check size={size} className="tdot ok" role="img" aria-label={t.taskStatus[status] || t.taskStatus.ended} />;
+}
+
+/** Elapsed while it runs ("2 min 4 s"), "hace 3 min" once it finished (never a growing time for what ended). */
+function BgTime({ task }: { task: Task }) {
+  const live = useTicking(task.status === 'running' ? task : null);
+  const [now] = useState(() => Date.now());
+  const text = task.status === 'running' ? (live != null && live >= 1000 ? fmtElapsed(live) : '') : task.endedAt ? relative(task.endedAt, now) : '';
+  return <span className={cx('cts', task.status)}>{text}</span>;
 }
 
 export function TaskState({ task }: { task: Task }) {
@@ -426,7 +454,7 @@ export function TaskState({ task }: { task: Task }) {
 }
 
 /** A running task's elapsed time, ticking each second from when it started. */
-function useTicking(task: Task | null): number | null {
+export function useTicking(task: Task | null): number | null {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!task) return;
@@ -444,7 +472,7 @@ const TAIL_MAX = 200_000;
  * A background command's or monitor's live output as it grows. Read by page with its cursor while it runs (a pushed
  * chunk only asks for the next page sooner, so no text is applied twice). Subagents and Codex agents open ChildDrawer.
  */
-export function TaskDrawer({ cardId, task, onClose, onTerminal, subscribe, watch, title }: { cardId: string; task: Task; onClose: () => void; onTerminal: () => void; subscribe: (fn: ((chunk: TaskChunk) => void) | null) => void; watch: (taskId: string | null) => void; /** What it did (taskTitle). */ title?: string | null }) {
+export function TaskDrawer({ cardId, task, onClose, onBack, onTerminal, subscribe, watch, title }: { cardId: string; task: Task; onClose: () => void; /** Back to En segundo plano (opened from it). */ onBack?: () => void; onTerminal: () => void; subscribe: (fn: ((chunk: TaskChunk) => void) | null) => void; watch: (taskId: string | null) => void; /** What it did (taskTitle). */ title?: string | null }) {
   const [text, setText] = useState('');
   const [state, setState] = useState<{ status: Task['status']; eof: boolean; truncated: boolean; gone: boolean; failed: boolean; runs: number }>({ status: task.status, eof: false, truncated: false, gone: false, failed: false, runs: 0 });
   const body = useRef<HTMLDivElement>(null);
@@ -501,6 +529,11 @@ export function TaskDrawer({ cardId, task, onClose, onTerminal, subscribe, watch
   return (
     <div className="cdraw" role="dialog" aria-label={task.label}>
       <div className="cdh">
+        {onBack && (
+          <button className="cmc back" aria-label={t.tasksTitle} title={t.tasksTitle} onClick={onBack} data-act="back-to-background">
+            <ChevronLeft size={18} />
+          </button>
+        )}
         <Icon size={16} aria-hidden="true" />
         <span className="l">
           <span className="k">{t.taskKind[task.kind] ?? task.kind}</span>

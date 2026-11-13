@@ -35,7 +35,8 @@ export function withPatch(c: Card): Card {
   const p = patched.get(c.id);
   if (!p) return c;
   if ((p.pinned === undefined || p.pinned === c.pinned) && (p.name === undefined || p.name === c.name)) return c;
-  return { ...c, ...p };
+  // (a name he gives is his: it changes at once, never with the cross-fade of a name the server gave)
+  return { ...c, ...p, ...(p.name !== undefined ? { nameSource: 'owner' as const } : {}) };
 }
 
 const quiet = (err: unknown) => err instanceof ApiError && err.status === 401;

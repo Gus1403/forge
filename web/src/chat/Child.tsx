@@ -4,7 +4,7 @@
 // the `after` cursor; frames pushed on the `&task=` stream are merged by event id too, so a step is never shown twice
 // and a reconnection loses nothing (the drawer's own cursor reads whatever the stream missed).
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ChevronRight, CircleAlert, SquareTerminal, X } from 'lucide-react';
+import { ArrowDown, ChevronLeft, ChevronRight, CircleAlert, SquareTerminal, X } from 'lucide-react';
 import { api, ApiError } from '../api';
 import { cx } from '../format';
 import { m } from '../messages';
@@ -49,7 +49,7 @@ function Asked({ text }: { text: string }) {
   );
 }
 
-export function ChildDrawer({ cardId, task, prompt, onClose, onTerminal, subscribe, watch, renderSteps }: { cardId: string; task: Task; prompt?: string | null; onClose: () => void; onTerminal: () => void; subscribe: (fn: ((chunk: TaskChunk) => void) | null) => void; watch: (taskId: string | null) => void; renderSteps: (events: ChatEvent[], running: boolean) => React.ReactNode }) {
+export function ChildDrawer({ cardId, task, prompt, onClose, onBack, onTerminal, subscribe, watch, renderSteps }: { cardId: string; task: Task; prompt?: string | null; onClose: () => void; /** Back to En segundo plano (opened from it). */ onBack?: () => void; onTerminal: () => void; subscribe: (fn: ((chunk: TaskChunk) => void) | null) => void; watch: (taskId: string | null) => void; renderSteps: (events: ChatEvent[], running: boolean) => React.ReactNode }) {
   const [d, setD] = useState<Detail>({ events: [], header: null, result: null, status: task.status, hasMore: false, phase: 'loading' });
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [unseen, setUnseen] = useState<string[]>([]);
@@ -228,6 +228,11 @@ export function ChildDrawer({ cardId, task, prompt, onClose, onTerminal, subscri
   return (
     <div className="cdraw child" role="dialog" aria-label={`${t.taskKind[task.kind]}: ${taskName(task)}`} data-task={task.id}>
       <div className="cdh">
+        {onBack && (
+          <button className="cmc back" aria-label={t.tasksTitle} title={t.tasksTitle} onClick={onBack} data-act="back-to-background">
+            <ChevronLeft size={18} />
+          </button>
+        )}
         <Icon size={16} aria-hidden="true" />
         <span className="l">
           <span className="k">{t.taskKind[task.kind]}</span>

@@ -31,7 +31,7 @@
 .cbk { margin: 0 0 14px; min-width: 0; }
 .cbk.k-act, .cbk.k-edit { margin-bottom: 6px; }
 .cbk.k-act + .cbk.k-text, .cbk.k-edit + .cbk.k-text, .cbk.k-agent + .cbk.k-text { margin-top: 12px; }
-.cbk.k-meta { margin-top: -6px; }
+.cbk.k-copy { margin-top: -6px; }
 .cmore { text-align: center; color: var(--txq); font-size: 12.5px; padding: 4px 0 16px; }
 
 /* ---------- the owner's messages ---------- */
@@ -115,7 +115,7 @@
 .caib .d { flex: none; font-size: 12px; color: var(--txq); font-variant-numeric: tabular-nums; }
 .cai.err .caib .l { color: var(--tx); }
 .caio { margin: 2px 0 8px 30px; display: flex; flex-direction: column; gap: 6px; }
-.chatv pre.cmd, .chatv pre.out, .cgp { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--c-code); border: 1px solid var(--bd); font: 12.5px/1.55 "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--tx); max-height: 260px; overflow-y: auto; scrollbar-width: thin; }
+.chatv pre.cmd, .chatv pre.out { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--c-code); border: 1px solid var(--bd); font: 12.5px/1.55 "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--tx); max-height: 260px; overflow-y: auto; scrollbar-width: thin; }
 .chatv pre.out { color: var(--tx2); }
 .cathink { margin: 4px 0 8px 2px; padding: 2px 0 2px 14px; border-left: 2px solid var(--bd); color: var(--txq); font-size: 13.5px; line-height: 1.6; white-space: pre-wrap; font-style: italic; }
 .ce .cebody { margin: 4px 0 8px; border: 1px solid var(--bd); border-radius: 10px; overflow: hidden; background: var(--sf); }
@@ -135,20 +135,16 @@
 .df tr.r .sg { color: var(--c-del-tx); }
 .df tr.dfh td { background: var(--pri-s); color: var(--txq); padding: 3px 10px; font-size: 11.5px; }
 
-/* ---------- subagent ---------- */
-.cg { border: 1px solid var(--bd); border-radius: 12px; background: var(--sf); overflow: hidden; }
-.cgh { width: 100%; display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 8px 12px; border: 0; background: transparent; text-align: left; color: var(--tx); }
-.cgh:hover { background: var(--bg2); }
-.cgh > svg { flex: none; color: var(--txq); }
-.cgi { flex: none; width: 28px; height: 28px; border-radius: 8px; background: var(--bg3); color: var(--tx2); display: grid; place-items: center; }
-.cgt { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }
-.cgt .k { font-size: 11.5px; color: var(--txq); font-weight: 500; }
-.cgt .n { font-size: 14px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cgs { flex: none; display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--tx2); }
-.cgs.failed { color: var(--red); }
-.cgb { padding: 4px 14px 14px; border-top: 1px solid var(--bd); }
-.cgb .lab { margin: 12px 0 6px; }
-.phone .cgs { display: none; }
+/* ---------- subagents (the 10 points, 6): one line per group in the turn, each with its mark ---------- */
+.cag { display: inline-flex; align-items: center; gap: 10px; max-width: 100%; min-height: 30px; padding: 4px 8px; margin-left: -8px; border: 0; border-radius: 8px; background: transparent; color: var(--tx2); font-size: 13.5px; line-height: 1.4; text-align: left; }
+.cag:hover { background: var(--bg3); color: var(--tx); }
+.cag .dots { flex: none; display: inline-flex; gap: 3px; }
+.cag .l { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phone .cag { min-height: 40px; }
+.tdot { flex: none; display: block; }
+.tdot.run { color: var(--pri); }
+.tdot.ok { color: var(--c-add-tx); }
+.tdot.bad { color: var(--red); }
 
 /* ---------- questions and permissions ---------- */
 .cq, .cp { border: 1px solid var(--bd); border-radius: 14px; padding: 14px 16px; background: var(--sf); }
@@ -193,26 +189,49 @@
 .cmc { width: 26px; height: 26px; border: 0; border-radius: 6px; background: transparent; color: var(--txq); display: grid; place-items: center; }
 .cmc:hover { background: var(--bg3); color: var(--tx); }
 
-/* ---------- live: the turn that runs, its steps, Pensando, the text being written ---------- */
+/* ---------- the turn (the 10 points, 1 and 2): its head, its folded middle, its foot ---------- */
 .cbk.k-work { margin-bottom: 10px; }
-.cwork { display: flex; align-items: center; gap: 8px; padding-bottom: 9px; border-bottom: 1px solid var(--bd); color: var(--tx2); font-size: 13.5px; font-variant-numeric: tabular-nums; }
+/* the head: one line over a hairline, the same height running ("Trabajando · 41 s") and done ("Trabajó 25 s ›") */
+.cwork { box-sizing: border-box; height: 31px; display: flex; align-items: center; gap: 8px; padding: 0 0 9px; border-bottom: 1px solid var(--bd); color: var(--tx2); font-size: 13.5px; font-variant-numeric: tabular-nums; }
 .cwork svg { flex: none; color: var(--tx3); }
+button.cwork { width: 100%; margin: 0; border: 0; border-bottom: 1px solid var(--bd); border-radius: 0; background: transparent; text-align: left; font: inherit; font-size: 13.5px; line-height: 1.4; color: var(--tx2); cursor: pointer; }
+button.cwork:hover { color: var(--tx); }
+button.cwork:hover svg { color: var(--tx2); }
+button.cwork:focus-visible { outline: 2px solid var(--pri); outline-offset: 2px; border-radius: 4px; }
+.cworkb .chev { transition: transform .15s; }
+.cworkb[aria-expanded="true"] .chev { transform: rotate(90deg); }
+.phone .cwork { height: 40px; }
+/* what a finished turn folds, opened: in order, under a quiet line on its left */
+/* (no margin between them, whatever kinds they are: the line on their left is one) */
+.ccol > .cbk.mid[class] { margin: 0 0 0 7px; padding: 0 0 12px 14px; border-left: 1px solid var(--bd); }
 .cal.live { margin: 0; padding: 0; border: 0; }
 .cal.live .cai { animation: cin .28s ease both; }
 .cal.live .caib { min-height: 26px; padding: 2px 6px; margin-left: -6px; width: calc(100% + 6px); font-size: 13px; color: var(--tx3); }
 .cal.live .caib > svg { opacity: .8; }
 .cal.live .caio { margin-left: 24px; }
-/* an edit in the turn that runs: one line like the other steps */
-.cbk.run.k-edit .ce .cah { min-height: 26px; padding: 2px 6px; margin-left: -6px; font-size: 13px; color: var(--tx3); }
-.cbk.run.k-edit .ce .cah > svg { color: var(--tx3); opacity: .8; }
-.cbk.run.k-edit { margin-bottom: 4px; }
-.cbk.run.k-act { margin-bottom: 4px; }
 .cthink { display: flex; align-items: center; font-size: 13.5px; }
-/* the live turn's foot: one line of fixed height that changes its words in place (never removed while it runs) */
+/* the live turn's foot: "N pasos ›" over one line of fixed height that changes its words in place (never removed
+   while it runs); everything above it stays where it is */
 .cbk.k-foot { margin: 0 0 10px; }
+.cbk.k-foot .csteps { margin: 0 0 2px; }
+.cbk.k-foot .csteps .cal.live { margin: 2px 0 4px 6px; padding-left: 12px; border-left: 1px solid var(--bd); }
+.phone .cbk.k-foot .cstb { height: 40px; }
 .cturnf { height: 28px; display: flex; align-items: center; min-width: 0; overflow: hidden; color: var(--tx3); font-size: 13.5px; }
-.cturnf .lbl { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cturnf .cmeta { height: 28px; }
+.cturnf .lbl { flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 8px; }
+.cturnf .lbl > svg { flex: none; color: var(--tx3); }
+.cturnf .lbl > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* the 10 points, 4: a stopped turn's background command that still runs, and Terminarlo */
+.cbk.k-alive { margin-top: -4px; }
+.calive { display: flex; align-items: center; gap: 8px; min-height: 30px; color: var(--tx2); font-size: 13px; }
+.calive > svg { flex: none; color: var(--tx3); }
+.calive .l { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.calive .r { flex: none; color: var(--tx3); }
+.calive .lnk { flex: none; height: 28px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--pri-h); font-size: 12.5px; font-weight: 550; }
+.calive .lnk:hover:not(:disabled) { background: var(--pri-s); }
+.phone .calive .lnk { height: 40px; }
+/* the answer's quiet row: Copiar (and how long it took when no head says it) */
+.cmeta { height: 28px; }
+.phone .cmeta .cmc { width: 40px; height: 40px; }
 .shim { background: linear-gradient(90deg, var(--tx3) 0%, var(--tx3) 35%, var(--tx) 50%, var(--tx3) 65%, var(--tx3) 100%); background-size: 220% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: cshim 1.6s linear infinite; }
 @keyframes cshim { from { background-position: 120% 0; } to { background-position: -100% 0; } }
 /* text being written: finished blocks formatted, the open one plain, each new word fading in, a soft caret */
@@ -223,6 +242,11 @@
 @keyframes cin { from { opacity: 0; filter: blur(2px); } to { opacity: 1; filter: none; } }
 .caret { display: inline-block; width: 7px; height: 15px; margin-left: 2px; vertical-align: -2px; border-radius: 2px; background: var(--tx); opacity: .7; animation: cblink 1s steps(2) infinite; }
 @keyframes cblink { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .shim { animation: none; background: none; color: var(--tx3); }
+  .w, .cal.live .cai { animation: none; }
+  .cworkb .chev { transition: none; }
+}
 .cw .cwt { color: var(--tx); }
 
 /* ---------- Siguiente sin leer, Ir al final ---------- */
@@ -270,14 +294,6 @@
 .ccth .th .dn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ccth .th button { flex: none; width: 24px; height: 24px; border: 0; border-radius: 12px; background: transparent; color: var(--tx3); display: grid; place-items: center; padding: 0; }
 .ccth .th button:hover { background: var(--hov); color: var(--tx); }
-/* the message that waits for the turn to end */
-.cqd { display: flex; align-items: center; gap: 8px; margin: 0 10px 0 14px; padding: 10px 0 0; font-size: 12.5px; color: var(--tx3); }
-.cqd > svg { flex: none; }
-.cqd b { flex: 0 1 auto; min-width: 4em; color: var(--tx2); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.cqd .wt { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.phone .cqd .wt { flex-shrink: 4; }
-.cqd .lnk { flex: none; margin-left: auto; height: 28px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--pri-h); font-size: 12.5px; font-weight: 550; }
-.cqd .lnk:hover { background: var(--pri-s); }
 .cqx { flex: none; width: 28px; height: 28px; border: 0; border-radius: 14px; background: transparent; color: var(--tx3); display: grid; place-items: center; padding: 0; }
 .cqx:hover { background: var(--hov); color: var(--tx); }
 /* dictation: the waveform row while recording, then a quiet line while it transcribes (or why it failed) */
@@ -309,8 +325,7 @@
 .phone .ccb textarea { min-height: 48px; }
 .phone .cci, .phone .ccs { width: 40px; height: 40px; border-radius: 20px; }
 .phone .ccf { padding: 2px 6px 6px 6px; gap: 2px; }
-.phone .cqd .lnk, .phone .cqx { height: 40px; min-width: 40px; }
-.phone .cqd { padding-top: 6px; }
+.phone .cqx { height: 40px; min-width: 40px; }
 .phone .ccth .th { height: 40px; }
 .phone .ccth .th button { width: 36px; height: 40px; }
 .phone .cdict .rb { width: 40px; height: 40px; border-radius: 20px; }
@@ -422,37 +437,41 @@ button.cchip:hover { background: var(--hov); color: var(--tx); }
 .cbk.pend .cu { flex-direction: row-reverse; align-items: flex-end; justify-content: flex-start; gap: 8px; }
 .cbk.pend .cus { flex: none; margin: 0 0 4px; }
 .cus { font-size: 11.5px; color: var(--txq); margin: 4px 4px 0 0; }
+/* the 10 points, 3: his message waiting in the session's queue, inside the running turn: under it, one quiet line
+   ("la lee en su siguiente paso") and Enviar ya */
+.cbk.pend[data-state="queued"] .cu { flex-direction: column; align-items: flex-end; gap: 0; }
+.cbk.pend[data-state="queued"] .cub { opacity: 1; }
+.cbk.pend[data-state="queued"] .cus { display: flex; align-items: center; gap: 4px; margin: 4px 0 0; }
+.cus .lnk { height: 26px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--pri-h); font-size: 12px; font-weight: 550; }
+.cus .lnk:hover { background: var(--pri-s); }
+.phone .cus .lnk { height: 40px; min-width: 40px; padding: 0 10px; }
 .cdrop { position: absolute; inset: 8px; z-index: 6; border-radius: 14px; border: 2px dashed var(--pri); background: color-mix(in srgb, var(--bg) 88%, transparent); color: var(--pri-h); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; font-size: 15px; font-weight: 600; pointer-events: none; }
 .cnb.pill { pointer-events: none; color: var(--tx2); font-weight: 500; }
 .bgk { flex: none; font-size: 11px; color: var(--txq); border: 1px solid var(--bd); border-radius: 5px; padding: 0 5px; }
 .cprog { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border: 1px solid var(--bd2); border-radius: 8px; background: var(--sf); color: var(--tx); font-size: 12.5px; font-weight: 500; }
 .cprog:hover { background: var(--bg2); }
-.cgb .cprog { margin-top: 10px; }
 
 /* Increment 5: the thread switched agents here */
 .cswitch { color: var(--tx3); }
 
-/* ---------- background tasks: list and live output drawer ---------- */
-.ctasks { position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 15; width: min(420px, 100%); max-height: min(420px, 55vh); display: flex; flex-direction: column; border: 1px solid var(--bd); border-radius: 14px; background: var(--sf); box-shadow: 0 12px 34px var(--shadow); overflow: hidden; }
-.ctk-h, .cdh { flex: none; display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 8px 6px 14px; border-bottom: 1px solid var(--bd); font-weight: 600; font-size: 14px; }
-.ctk-h span { flex: 1; }
-.ctasks ul { list-style: none; margin: 0; padding: 4px; overflow-y: auto; }
-.ctasks .ctk-more { flex: none; margin: 4px 8px 8px; min-height: 40px; }
-.ctasks .ctk-none { padding: 12px 14px; font-size: 13px; color: var(--tx3); }
-/* what finished: one quiet line at the foot that opens it */
-.ctk-done { flex: none; border-top: 1px solid var(--bd); overflow-y: auto; max-height: 50%; }
-.ctk-dt { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 36px; padding: 0 14px; border: 0; background: transparent; color: var(--tx3); font-size: 12.5px; text-align: left; }
-.ctk-dt:hover { color: var(--tx2); }
-.ctk-dt .chev { transition: transform .15s; }
-.ctk-dt .chev.shut { transform: rotate(-90deg); }
-.phone .ctk-dt { min-height: 44px; }
-.csw > button:focus-visible, .cpop > button:focus-visible { outline: 2px solid var(--pri); outline-offset: -2px; }
-.ctasks li button { width: 100%; display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 6px 10px; border: 0; border-radius: 10px; background: transparent; color: var(--tx); text-align: left; }
-.ctasks li button:hover { background: var(--bg2); }
-.ctasks li button > svg { flex: none; color: var(--txq); }
-.ctasks .l, .cdh .l { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }
-.ctasks .k, .cdh .k { font-size: 11.5px; color: var(--txq); font-weight: 500; }
-.ctasks .n, .cdh .n { font-size: 13.5px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* ---------- background work (the 10 points, 6): the panel "En segundo plano" and a task's live output ---------- */
+.cdh { flex: none; display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 8px 6px 14px; border-bottom: 1px solid var(--bd); font-weight: 600; font-size: 14px; }
+.cdh .cmc.back { margin-left: -6px; }
+.cbg .cdb { padding: 4px 8px 16px; }
+.cbgh { margin: 14px 8px 4px; font-size: 12px; font-weight: 600; color: var(--tx3); letter-spacing: .02em; }
+.cbg ul { list-style: none; margin: 0; padding: 0; }
+.cbg .ctk-none { padding: 6px 8px 8px; font-size: 13px; color: var(--tx3); }
+.cbg .ctk-more { margin: 6px 8px 0; min-height: 40px; }
+.cbg li button { width: 100%; display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 6px 8px; border: 0; border-radius: 10px; background: transparent; color: var(--tx); text-align: left; }
+.cbg li button:hover { background: var(--bg2); }
+.cbg li .dot { flex: none; width: 18px; display: grid; place-items: center; }
+.cbg .l, .cdh .l { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }
+.cbg .n { font-size: 13.5px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cbg .k { font-size: 12px; color: var(--tx3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cdh .k { font-size: 11.5px; color: var(--txq); font-weight: 500; }
+.cdh .n { font-size: 13.5px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phone .cbg li button { min-height: 56px; }
+.phone .cdh .cmc { width: 40px; height: 40px; }
 .cts { flex: none; display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--tx2); font-weight: 400; font-variant-numeric: tabular-nums; }
 .cts.running { color: var(--pri-h); }
 .cts.failed { color: var(--red); }
@@ -462,11 +481,7 @@ button.cchip:hover { background: var(--hov); color: var(--tx); }
 .cdb pre.out.tail { max-height: none; overflow: visible; white-space: pre-wrap; }
 .cdb .ccol.in { padding: 0; max-width: none; font-size: 14px; }
 .cdf { flex: none; display: flex; justify-content: flex-end; padding: 6px 10px calc(8px + var(--sab)); border-top: 1px solid var(--bd); }
-.phone .ctasks { left: 0; right: 0; width: auto; }
 .phone .cdraw { width: 100%; border-left: 0; }
-.cgx:has(.cprog), .cgx.reserve { padding: 0 12px 10px 50px; margin-top: -4px; }
-/* a subagent in a live turn keeps the room of its "Ver progreso" from the start (it appears when its task is known) */
-.cgx.reserve { min-height: 40px; }
 /* a subagent's or Codex agent's own conversation in the drawer */
 .cdraw.child { width: min(640px, 100%); }
 .phone .cdraw.child { width: 100%; }

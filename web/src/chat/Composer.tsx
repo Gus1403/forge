@@ -1,12 +1,12 @@
 // The composer (owner's GO 2026-11-12, the approved prototype): one rounded box for every place he writes to a session
 // (a thread's Conversación, a new session, a thread that is still opening). Inside it: the attachments and long pastes
-// as chips, what he sent while it works (already in the session's queue), the text (it grows to about ten lines, "@" mentions a thread,
+// as chips, the text (it grows to about ten lines, "@" mentions a thread,
 // "/" offers the CLI's commands), and a bar with "+", the pills its owner gives it, the microphone and one round button
 // that sends, or stops the turn while the box is empty and the session works. Enter sends (Shift+Enter is a new line);
 // on a touch screen Enter is a new line and the button sends. What is written and not sent stays per thread.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Spinner } from '../components/Glyph';
-import { ArrowUp, Check, Clock, FileText, Mic, Paperclip, Plus, SquareTerminal, X } from 'lucide-react';
+import { ArrowUp, Check, FileText, Mic, Paperclip, Plus, SquareTerminal, X } from 'lucide-react';
 import { cx, cardName } from '../format';
 import { m } from '../messages';
 import { pastedName } from '../paste';
@@ -104,16 +104,10 @@ export interface ComposerProps {
   /** The session works: the box says what it writes waits, and an empty box's button stops the turn (`onStop`). */
   working: boolean;
   onStop?: () => void;
-  /** What he sent while the session works, already delivered (the CLI or the worker queues it): one row until the
-   * transcript has it. "Enviar ya" interrupts the turn so it is read now (nothing is sent again). */
-  queued?: string[];
-  onSendNow?: () => void;
   /** The pills (model, permissions, context, tasks), or a new session's folder and model. */
   controls?: React.ReactNode;
   /** Attached to the box's top as one piece: the pinned question, the usage wall, the terminal's draft. */
   above?: React.ReactNode;
-  /** Floating above the box (the tasks panel). */
-  over?: React.ReactNode;
   placeholder?: string;
   slashes: boolean;
   onSend: (text: string, opts?: SendOpts) => boolean;
@@ -127,7 +121,7 @@ export interface ComposerProps {
 }
 
 export function Composer(p: ComposerProps) {
-  const { cardId, name, files, setFiles, disabled, blocked, onTerminal, working, controls, above, over, slashes, onSend, onPicker, restore, active, touch, uploading, onCancelUpload, sendRef, plus } = p;
+  const { cardId, name, files, setFiles, disabled, blocked, onTerminal, working, controls, above, slashes, onSend, onPicker, restore, active, touch, uploading, onCancelUpload, sendRef, plus } = p;
   const [text, setText] = useState(() => draft.get(cardId));
   useEffect(() => draft.set(cardId, text), [cardId, text]);
   const [pastes, setPastes] = useState<Paste[]>([]);
@@ -296,7 +290,6 @@ export function Composer(p: ComposerProps) {
   return (
     <div className={cx('cc', working && 'busy')}>
       <div className="ccdock">
-        {over}
         {uploading && <UploadBar progress={uploading} onCancel={onCancelUpload} />}
         {blocked && (
           <div className="cblock" role="note">
@@ -349,24 +342,6 @@ export function Composer(p: ComposerProps) {
                   </button>
                 </span>
               ))}
-            </div>
-          )}
-          {!!p.queued?.length && (
-            <div className="cqd" role="status" data-count={p.queued.length}>
-              <Clock size={14} aria-hidden="true" />
-              {p.queued.length === 1 ? (
-                <>
-                  <b title={p.queued[0]}>«{p.queued[0].replace(/\s+/g, ' ')}»</b>
-                  <span className="wt">{t.inQueue}</span>
-                </>
-              ) : (
-                <span className="wt n">{t.inQueueN(p.queued.length)}</span>
-              )}
-              {working && (
-                <button className="lnk" data-act="send-now" onClick={() => p.onSendNow?.()}>
-                  {t.sendNow}
-                </button>
-              )}
             </div>
           )}
           {(dict.phase === 'transcribing' || dict.error) && (

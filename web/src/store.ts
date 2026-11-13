@@ -342,7 +342,10 @@ export function useAwake(): boolean {
 // The right panel opens only for a document: a stored page, the card's links, the approved work it owes, the notes
 // other sessions left, a routine's history, or one background task's steps. One at a time; Esc or its close closes it.
 export type Doc =
-  | { kind: 'task'; cardId: string; taskId: string; title: string }
+  /** `back`: opened from the background panel, whose list a back arrow returns to. */
+  | { kind: 'task'; cardId: string; taskId: string; title: string; back?: boolean }
+  /** The 10 points, 6: the thread's background work ("En segundo plano"): En curso, then Terminados. */
+  | { kind: 'background'; cardId: string; title: string }
   | { kind: 'page'; cardId: string | null; questionId: string; title: string }
   | { kind: 'links' | 'pending' | 'history'; cardId: string; title: string }
   | { kind: 'run'; cardId: null; automationId: string; n: number; title: string };

@@ -6,14 +6,14 @@ import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, CircleHelp, ExternalLink, FileText, Gauge, SendHorizontal } from 'lucide-react';
 import { api, ApiError, linkHref } from '../api';
 import { linkAttrs } from '../links';
-import { agentLabel, backAt, cardName, cx, openQuestions, statusOf } from '../format';
+import { agentLabel, backAt, cardName, cx, openQuestions, statusOf, waitLine } from '../format';
 import { m } from '../messages';
 import { docs, href, isHiddenQuestion, openedFromInbox, rename, stored, useHiddenVersion, useMedia, useNow, useRenaming } from '../store';
 import type { AgentOption, Board, Card, KeyName, Question } from '../types';
 import { useConvTab } from '../chat/Conversation';
 import { answerable, Context, makeActs, resultOf, SayBox, subjectFromCard, Thinking, Thread as Entries, type Acts, type Subject } from './TeToca';
 import { CardMenu } from './CardMenu';
-import { Glyph } from './Glyph';
+import { CrossFade, Glyph } from './Glyph';
 import { RenameBox } from './Sidebar';
 import { RoutineLine } from './RoutineLine';
 import { hasSessionView, noSessionText, SessionView, showsConversation, WhyLine } from './SessionView';
@@ -118,7 +118,9 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
   const answerWith = free ? null : canAnswer;
   const name = cardName(c);
   const placeholder = !canAnswer ? undefined : free ? m.writeTo(name) : m.forge.answerPlaceholder;
-  const pinned = cur ? <Pinned item={cur} index={Math.min(pinAt, queue.length - 1)} total={queue.length} acts={acts} composer={!!canAnswer && (conv || !!c.canMessage)} free={free} onFree={setFree} onNext={() => setPinAt((i) => (i + 1) % queue.length)} /> : null;
+  // the 10 points, 5: S, N and Esc answer it on a desk while the Conversación shows (its keys on the buttons)
+  const keys = !touch && (!conv || tab === 'chat');
+  const pinned = cur ? <Pinned item={cur} index={Math.min(pinAt, queue.length - 1)} total={queue.length} acts={acts} composer={!!canAnswer && (conv || !!c.canMessage)} free={free} onFree={setFree} onNext={() => setPinAt((i) => (i + 1) % queue.length)} keys={keys} /> : null;
   // the same questions on the Terminal tab (owner 2026-11-13: "why can't I see on the right the questions the session
   // has?"): a card docked beside the terminal on a wide desk, under it below that, above the key row on a phone
   const wide = useMedia('(min-width: 1400px)') && !phone;
@@ -166,15 +168,15 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
           {renaming ? (
             <RenameBox card={c} toast={toast} upsert={upsert} className="h1" />
           ) : (
-            <h1 title={name} onDoubleClick={() => rename.start(c.id, 'head')}>
-              {name}
-            </h1>
+            <CrossFade as="h1" title={name} text={name} fade={c.nameSource === 'auto'} onDoubleClick={() => rename.start(c.id, 'head')} />
           )}
         </div>
-        {switching && (
+        {switching ? (
           <span className="sw" role="status">
             {m.forge.harness.switching(switching.label)}
           </span>
+        ) : (
+          (status === 'wait' || status === 'lost') && <WaitHead card={c} />
         )}
         {resultLink ? (
           <a className="chipb p" data-chip="result" {...linkAttrs(resultLink)}>
@@ -267,6 +269,17 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
         />
       )}
     </div>
+  );
+}
+
+/** The 10 points, 9: "Esperando a <label> · 3 h" beside the name while it only waits on its own background job. */
+function WaitHead({ card: c }: { card: Card }) {
+  const now = useNow();
+  const text = waitLine(c, now);
+  return (
+    <span className="sw hst" role="status" title={text}>
+      {text}
+    </span>
   );
 }
 
@@ -472,9 +485,38 @@ function TermQuestion({ cardId, item, index, total, acts, side, openByDefault, o
 }
 
 /** The question pinned above the composer: what it asks, the recommendation, Sí / No (a page opens in the panel). */
-function Pinned({ item, index, total, acts, composer, free, onFree, onNext }: { item: PinItem; index: number; total: number; acts: Acts; composer: boolean; free: boolean; onFree: (free: boolean) => void; onNext: () => void }) {
+/** A key that answers the pinned question may be taken here: no menu, dialog or panel open, and the focus is on no
+ * text field (the composer counts only while it is empty). */
+const freeForKeys = (e: KeyboardEvent) => {
+  if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return false;
+  if (document.querySelector('.cmpop, .cdlg, .pal, .cpop, .cslash, .dp, .sortm')) return false;
+  const el = e.target instanceof Element ? e.target : null;
+  if (el?.matches('.ccb textarea')) return !(el as HTMLTextAreaElement).value;
+  return !el?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), .xterm, [role="dialog"], [role="menu"], [role="listbox"]');
+};
+
+function Pinned({ item, index, total, acts, composer, free, onFree, onNext, keys }: { item: PinItem; index: number; total: number; acts: Acts; composer: boolean; free: boolean; onFree: (free: boolean) => void; onNext: () => void; /** S, N and Esc answer it (a desk, the Conversación shown). */ keys: boolean }) {
   const { q, subject } = item;
   const yesNo = !q.page && !q.answerPending && answerable(subject, q);
+  // (before the composer's own "typed anywhere goes to the box": the capture phase)
+  useEffect(() => {
+    if (!keys || q.answerPending) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!freeForKeys(e)) return;
+      const k = e.key.toLowerCase();
+      if ((k === 's' || k === 'n') && yesNo) {
+        e.preventDefault();
+        e.stopPropagation();
+        void acts.answer(subject, q, k === 's' ? m.yes : m.no, k === 's');
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        void acts.dismiss(subject, q);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [keys, yesNo, q, subject, acts]);
   return (
     <div className={cx('qp', q.old && 'old')} data-q={q.id} role="region" aria-label={item.label}>
       <div className="lbl">
@@ -502,11 +544,13 @@ function Pinned({ item, index, total, acts, composer, free, onFree, onNext }: { 
         <div className="btns">
           {yesNo && (
             <>
-              <button className="b p yn" onClick={() => void acts.answer(subject, q, m.yes, true)}>
+              <button className="b p yn" aria-keyshortcuts={keys ? 'S' : undefined} onClick={() => void acts.answer(subject, q, m.yes, true)}>
                 {m.yes}
+                {keys && <kbd>S</kbd>}
               </button>
-              <button className="b yn" onClick={() => void acts.answer(subject, q, m.no)}>
+              <button className="b yn" aria-keyshortcuts={keys ? 'N' : undefined} onClick={() => void acts.answer(subject, q, m.no)}>
                 {m.no}
+                {keys && <kbd>N</kbd>}
               </button>
             </>
           )}
@@ -523,8 +567,9 @@ function Pinned({ item, index, total, acts, composer, free, onFree, onNext }: { 
             </button>
           )}
           <span className="sp" />
-          <button className="b quiet" onClick={() => void acts.dismiss(subject, q)}>
+          <button className="b quiet" aria-keyshortcuts={keys ? 'Escape' : undefined} onClick={() => void acts.dismiss(subject, q)}>
             {m.notApplicable}
+            {keys && <kbd>Esc</kbd>}
           </button>
         </div>
       )}

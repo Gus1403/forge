@@ -43,13 +43,15 @@ interface Props {
   /** Where Renombrar edits the name: the row the menu hangs from, or the thread's title. */
   where: 'row' | 'head';
   className?: string;
+  /** The 10 points, 7: a right-click on the row opens this same menu at the pointer. */
+  openAt?: { x: number; y: number; n: number } | null;
 }
 
 /**
  * Forge: a thread's ⋯ menu (its row and its header). Fijar, Renombrar, Archivar or Reabrir, Despertar, Ver terminal,
  * Copiar nombre técnico and Borrar (always asks; says it stops a session that works).
  */
-export function CardMenu({ card: c, board, toast, upsert, onDone, facts, where, className }: Props) {
+export function CardMenu({ card: c, board, toast, upsert, onDone, facts, where, className, openAt }: Props) {
   const [open, setOpen] = useState(false);
   const [confirm, setConfirm] = useState<'delete' | null>(null);
   const [at, setAt] = useState<{ top: number; right: number; maxHeight: number } | null>(null);
@@ -60,8 +62,20 @@ export function CardMenu({ card: c, board, toast, upsert, onDone, facts, where, 
 
   // The menu sits on top of everything (the list scrolls and would cut it): fixed, under its button, or above it when
   // there is more room there; always inside the screen with 8 px to spare, and scrolling when taller than the screen.
+  // where a right-click opened it (a point, not the button), until it closes
+  const point = useRef<{ x: number; y: number } | null>(null);
+  useEffect(() => {
+    if (!openAt) return;
+    point.current = { x: openAt.x, y: openAt.y };
+    setOpen(true);
+  }, [openAt]);
+  useEffect(() => {
+    if (!open) point.current = null;
+  }, [open]);
   const placeMenu = () => {
-    const r = btn.current?.getBoundingClientRect();
+    const b = btn.current?.getBoundingClientRect();
+    const p = point.current;
+    const r = p ? { top: p.y, bottom: p.y, right: p.x, left: p.x } : b;
     if (!r) return false;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
@@ -72,8 +86,10 @@ export function CardMenu({ card: c, board, toast, upsert, onDone, facts, where, 
     const below = vh - EDGE - (r.bottom + GAP);
     const above = r.top - GAP - EDGE;
     const top = h <= below || below >= above ? r.bottom + GAP : r.top - GAP - h;
-    setAt({ top: Math.max(EDGE, Math.min(top, vh - EDGE - h)), right: Math.max(EDGE, Math.min(vw - r.right, vw - EDGE - w)), maxHeight });
-    return r.bottom > 0 && r.top < vh;
+    // at a pointer the menu opens to its right, like a desktop context menu (to its left near the screen's edge)
+    const right = p ? (p.x + w + EDGE <= vw ? vw - p.x - w : vw - p.x) : vw - r.right;
+    setAt({ top: Math.max(EDGE, Math.min(top, vh - EDGE - h)), right: Math.max(EDGE, Math.min(right, vw - EDGE - w)), maxHeight });
+    return p ? true : r.bottom > 0 && r.top < vh;
   };
   useLayoutEffect(() => {
     if (!open) return setAt(null);

@@ -145,20 +145,40 @@ export const cardSlug = (c: Card) =>
  * Forge: the one glyph a thread row carries. `ask` an open question (the blue ? ring), `work` the spinner, `done` the
  * blue dot (finished, or a customer waiting, and not seen), `sleep` the moon, `rest` only the time.
  */
-export type ThreadStatus = 'work' | 'ask' | 'done' | 'sleep' | 'rest';
+export type ThreadStatus = 'work' | 'wait' | 'lost' | 'ask' | 'done' | 'sleep' | 'rest';
 /** Every open question the owner has not just answered (old ones too: they still wait for him). */
 export const openQuestions = (c: Pick<Card, 'questions'>, hidden: (id: string) => boolean = () => false) => (c.questions ?? []).filter((q) => !hidden(q.id) && !q.answerPending);
+/** The agent is in a turn now (the ring): `activity` says so; an older server without it, its `turn`. */
+export const inTurn = (c: Pick<Card, 'activity' | 'turn'>) => (c.activity ? c.activity.state === 'turn' : c.turn === 'working');
+/**
+ * The 10 points, 9: the ring only while a turn runs; a session that only waits on its own background job shows a
+ * clock (`wait`), or a warning when that job is gone without a result (`lost`); what needs the owner outranks all.
+ */
 export function statusOf(c: Card, hidden?: (id: string) => boolean): ThreadStatus {
   // its own open questions, or those of the cards it asked for work (pinned in its thread too)
   const waiting = (c.waiting ?? []).some((q) => !q.answerPending && !hidden?.(q.id));
   if (!c.closedAt && (openQuestions(c, hidden).length || waiting)) return 'ask';
-  if (c.turn === 'working' && !c.closedAt) return 'work';
+  if (c.closedAt) return c.dot ? 'done' : c.asleep ? 'sleep' : 'rest';
+  if (inTurn(c)) return 'work';
+  if (c.activity?.state === 'background') return c.activity.job?.alive === false ? 'lost' : 'wait';
   if (c.dot) return 'done';
   if (c.asleep) return 'sleep';
   return 'rest';
 }
-/** The order inside a folder: what works, then what finished unread, then what needs the owner, then the rest. */
-export const STATUS_RANK: Record<ThreadStatus, number> = { work: 0, done: 1, ask: 2, sleep: 3, rest: 3 };
+/** The order inside a folder: what works, then what finished unread, then what waits on its own background work, then
+ * what needs the owner, then the rest. */
+export const STATUS_RANK: Record<ThreadStatus, number> = { work: 0, done: 1, wait: 1.5, lost: 1.5, ask: 2, sleep: 3, rest: 3 };
+
+/** "Esperando a npm test · 3 h", "Se cayó npm test", with "· sin salida hace 40 min" past 30 quiet minutes; "" when
+ * the session does not wait on a background job. */
+export function waitLine(c: Pick<Card, 'activity'>, now: number): string {
+  const job = c.activity?.state === 'background' ? c.activity.job : undefined;
+  if (!job) return '';
+  const w = m.forge.wait;
+  const head = job.alive === false ? w.lost(job.label) : [w.on(job.label), shortAgo(job.since, now)].filter(Boolean).join(' · ');
+  const quiet = job.alive !== false && job.quietMs != null && job.quietMs > 30 * 60000 ? w.quiet(job.quietMs < 3600000 ? `${Math.round(job.quietMs / 60000)} min` : `${Math.round(job.quietMs / 3600000)} h`) : '';
+  return [head, quiet].filter(Boolean).join(' · ');
+}
 const ms = (iso: string | null | undefined) => (iso ? Date.parse(iso) || 0 : 0);
 /** When the card's current turn started: what orders the resting ones (it moves only when its state changes). */
 export const turnAt = (c: Card) => ms(c.since ?? c.customer?.lastAt ?? c.activityAt);

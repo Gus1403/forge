@@ -66,10 +66,11 @@ function PaletteBox({ cards, boards, phone }: { cards: Card[]; boards: Board[]; 
       { key: 'a:config', label: m.forge.goAccounts, sub: m.forge.action, icon: <Settings size={15} />, go: () => go(href.config('cuentas')) },
     ].filter((a) => !text || a.label.toLowerCase().includes(text));
     const has = (label: string) => !text || label.toLowerCase().includes(text);
-    // the list's folders (Fijados, each board, Automatizaciones): choosing one opens it in the list and scrolls to it
+    // the list's folders (Fijados, each board): choosing one opens it in the list and scrolls to it; Automatizaciones
+    // (the 10 points, 8) is its own screen
     const folders: Item[] = [
       { id: 'pin', label: m.forge.pinned },
-      ...boards.map((b) => ({ id: b.id, label: b.customers ? m.forge.customersFolder : b.routines ? m.auto.title : b.name })),
+      ...boards.filter((b) => !b.routines).map((b) => ({ id: b.id, label: b.customers ? m.forge.customersFolder : b.name })),
     ]
       .filter((f) => has(f.label))
       .map((f) => ({
@@ -82,6 +83,7 @@ function PaletteBox({ cards, boards, phone }: { cards: Card[]; boards: Board[]; 
           revealFolder(f.id);
         },
       }));
+    const autoScreen: Item[] = has(m.auto.title) && text ? [{ key: 'a:automations', label: m.auto.title, sub: m.forge.action, icon: <Workflow size={15} />, go: () => go(href.automations) }] : [];
     const automations: Item[] = text ? autos.list.filter((a) => has(a.name)).slice(0, 20).map((a) => ({ key: `auto:${a.id}`, label: a.name, sub: m.forge.paletteAutomation, icon: <Workflow size={15} />, go: () => go(href.automation(a.id)) })) : [];
     const found = cards
       .filter((c) => c.kind !== 'note' && matchCard(c, q))
@@ -92,7 +94,7 @@ function PaletteBox({ cards, boards, phone }: { cards: Card[]; boards: Board[]; 
       .sort((a, b) => Number(a.archived) - Number(b.archived) || compareThreads(a.c, b.c, a.status, b.status))
       .slice(0, 50)
       .map(({ c, archived, status }) => ({ key: c.id, label: cardName(c), sub: archived ? `${folder(c)} · ${m.forge.archivedTag}` : folder(c), icon: <span className="pgy">{status === 'rest' ? <span className="pgdot" /> : <Glyph status={status} />}</span>, go: () => go(href.card(c.id)) }));
-    return [...actions, ...folders.filter(() => !!text), ...automations, ...found];
+    return [...actions, ...folders.filter(() => !!text), ...autoScreen, ...automations, ...found];
   }, [q, cards, boards, autos.list, phone]);
   const index = Math.min(at, Math.max(0, items.length - 1));
   useEffect(() => {

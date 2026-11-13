@@ -5,20 +5,20 @@
 // screen), Alt+↑/↓ moves a focused row. A row moves by itself only when its state changes (a FLIP animation), never while
 // the pointer is over the list; rows are memoized, so a state frame re-renders only the rows whose card changed.
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Archive, Bot, Check, ChevronDown, ChevronRight, CircleAlert, Cpu, Inbox, MoreHorizontal, Pin, PinOff, Radio, Search, Settings, SquarePen, SquareTerminal } from 'lucide-react';
-import { cardName, compareThreads, cx, isArchived, shortAgo, statusOf, STATUS_RANK, type ThreadStatus } from '../format';
+import { Archive, Bot, CalendarClock, Check, ChevronRight, CircleAlert, Cpu, Folder, FolderOpen, Inbox, MoreHorizontal, Pin, PinOff, Radio, Search, Settings, SquarePen, SquareTerminal } from 'lucide-react';
+import { cardName, compareThreads, cx, isArchived, shortAgo, statusOf, STATUS_RANK, waitLine, type ThreadStatus } from '../format';
 import { m } from '../messages';
 import { docs, folderAskDone, go, href, isHiddenQuestion, rename, stored, useFolderAsk, useHiddenVersion, useNow, useRenaming, type ToastAction } from '../store';
 import type { AgentOption, Board, Card, ListMode, Lists, State } from '../types';
 import type { Task } from '../chat/types';
 import { taskTitle } from '../chat/Controls';
 import { CardMenu, lifecycle } from './CardMenu';
-import { Glyph, Logo, Spinner } from './Glyph';
+import { CrossFade, Glyph, Logo, Spinner } from './Glyph';
 import { endCard, isArchiving, isGone, patchCard, useMoves, withPatch } from './actions';
 import { shownTasks, useCardTasks, useTaskPoller } from './tasks';
 import { openPalette } from './Palette';
-import { AutomationRows, AutomationsEmpty, NewAutomationButton, useAutomationSync } from './Automations';
-import { automationOf, automationsSettled, cardOfAutomation, isRunning, useAutomations } from '../automations';
+import { useAutomationSync } from './Automations';
+import { lastFailed, pausedByFailures, useAutomations } from '../automations';
 import { dropThread, listShown, modeOverride, moveThread, noteFolderModes, orderOverride, rowPlaces, setFolderMode, settleOverrides, useListOverrides } from './listOrder';
 
 interface Props {
@@ -26,8 +26,8 @@ interface Props {
   cards: Card[];
   waiting: number;
   selected: string | null;
-  /** Para ti or Configuración is what the main area shows (their row is marked). */
-  current: 'inbox' | 'config' | null;
+  /** Para ti, Automatizaciones or Configuración is what the main area shows (their row is marked). */
+  current: 'inbox' | 'automations' | 'config' | null;
   phone: boolean;
   touch: boolean;
   owner: { name: string; warn: boolean };
@@ -35,8 +35,6 @@ interface Props {
   upsert: (card: Card) => void;
   /** The fleet's agents: the row's ⋯ names a thread's agent and model under Técnico. */
   agents: AgentOption[];
-  /** The automation whose page is open (its row is marked). */
-  automation: string | null;
 }
 
 /** The order the list shows its rows in, for ↑/↓ outside text fields (App reads it). */
@@ -75,9 +73,10 @@ const byOwner = <T extends { card: Card }>(rows: T[], ids: string[]) => {
 /** Fijados first (pinned and not archived), then one folder per board; a pinned thread is not repeated in its folder. */
 function buildFolders(cards: Card[], boards: Board[], selected: string | null, more: Set<string>, frozen: Map<string, number> | null, lists: Lists | undefined, dragging: boolean): FolderView[] {
   const boardOf = (c: Card) => boards.find((b) => b.id === c.board) ?? boards[0];
-  // an automation's own session card is its row in Automatizaciones, never a thread row
-  // (until the list answered, no routine card shows: none flashes as a thread row and then leaves)
-  const all = cards.filter((c) => !isGone(c.id) && c.kind !== 'note' && !(c.kind === 'routine' && (!automationsSettled() || automationOf(c)))).map((raw) => {
+  // the 10 points, 8: automations live on their own screen; an automation's session thread shows in the list only while
+  // it needs him or has an unread result, in its own small section at the top
+  const isAuto = (c: Card) => c.kind === 'routine' || !!boardOf(c)?.routines;
+  const all = cards.filter((c) => !isGone(c.id) && c.kind !== 'note').map((raw) => {
     const card = withPatch(raw);
     const archived = isArchived(card, boardOf(card)) || isArchiving(card.id);
     return { card, archived, status: archived ? ('rest' as ThreadStatus) : statusOf(card, isHiddenQuestion) };
@@ -89,12 +88,14 @@ function buildFolders(cards: Card[], boards: Board[], selected: string | null, m
     const at = (x: T) => frozen.get(x.card.id) ?? Number.MAX_SAFE_INTEGER;
     return rows.map((x, i) => ({ x, i })).sort((a, b) => at(a.x) - at(b.x) || a.i - b.i).map((y) => y.x);
   };
+  const autos = boards.find((b) => b.routines);
   const folders: { id: string; list: string; label: string; mode: ListMode | 'pinned'; items: typeof all }[] = [
+    { id: 'autos', list: autos?.id ?? 'autos', label: m.auto.needYou, mode: 'pinned', items: all.filter((x) => isAuto(x.card) && !x.archived && !(x.card.pinned && !x.archived) && (x.status === 'ask' || x.status === 'done')) },
     { id: 'pin', list: 'pinned', label: m.forge.pinned, mode: 'pinned', items: all.filter((x) => x.card.pinned && !x.archived) },
-    ...boards.map((b) => ({ id: b.id, list: b.id, label: b.customers ? m.forge.customersFolder : b.routines ? m.auto.title : b.name, mode: modeOverride(b.id) ?? lists?.folders[b.id]?.mode ?? ('priority' as ListMode), items: all.filter((x) => boardOf(x.card)?.id === b.id && !(x.card.pinned && !x.archived)) })),
+    ...boards.filter((b) => !b.routines).map((b) => ({ id: b.id, list: b.id, label: b.customers ? m.forge.customersFolder : b.name, mode: modeOverride(b.id) ?? lists?.folders[b.id]?.mode ?? ('priority' as ListMode), items: all.filter((x) => boardOf(x.card)?.id === b.id && !isAuto(x.card) && !(x.card.pinned && !x.archived)) })),
   ];
   return folders
-    .filter((f) => f.id !== 'pin' || f.items.length || dragging)
+    .filter((f) => (f.id !== 'pin' && f.id !== 'autos') || f.items.length || (f.id === 'pin' && dragging))
     .map((f) => {
       const owned = f.mode !== 'priority';
       const ids = orderOverride(f.list) ?? (f.mode === 'pinned' ? lists?.pinned : lists?.folders[f.list]?.ids) ?? [];
@@ -265,11 +266,12 @@ function useRowDrag(list: React.RefObject<HTMLDivElement | null>, byId: Map<stri
   return { drag, begin };
 }
 
-export function Sidebar({ state, cards, waiting, selected, current, phone, touch, owner, toast, upsert, agents, automation }: Props) {
+export function Sidebar({ state, cards, waiting, selected, current, phone, touch, owner, toast, upsert, agents }: Props) {
   useHiddenVersion();
   const autos = useAutomations();
   useAutomationSync(cards);
-  const autoRunning = autos.list.filter((x) => isRunning(x, cardOfAutomation(cards, x.id))).length;
+  // the 10 points, 8: Automatizaciones' badge counts only what failed or is paused by its failures
+  const autoTrouble = autos.list.filter((x) => pausedByFailures(x) || (x.enabled && lastFailed(x))).length;
   useMoves();
   useListOverrides();
   const [closed, setClosed] = useState(readClosed);
@@ -431,20 +433,32 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
           <SquarePen size={16} />
         </a>
       </div>
-      {!phone && (
-        <nav className="nav" aria-label={m.forge.sidebar}>
+      {/* (the phone reaches Para ti from its bar at the bottom; Automatizaciones from here, at the top of the list) */}
+      <nav className="nav" aria-label={m.forge.sidebar}>
+        {!phone && (
           <a className={cx('navrow', current === 'inbox' && 'on')} href={href.inbox} aria-current={current === 'inbox' ? 'page' : undefined} data-nav="inbox">
             <Inbox size={16} aria-hidden="true" />
             {m.forge.paraTi}
             {waiting > 0 && <span className="cnt">{waiting}</span>}
           </a>
+        )}
+        <a className={cx('navrow', current === 'automations' && 'on')} href={href.automations} aria-current={current === 'automations' ? 'page' : undefined} data-nav="automations">
+          <CalendarClock size={16} aria-hidden="true" />
+          {m.auto.title}
+          {autoTrouble > 0 && (
+            <span className="cnt bad" title={m.auto.troubleN(autoTrouble)} aria-label={m.auto.troubleN(autoTrouble)}>
+              {autoTrouble}
+            </span>
+          )}
+        </a>
+        {!phone && (
           <button className="navrow" onClick={openPalette} data-nav="search">
             <Search size={16} aria-hidden="true" />
             {m.forge.search}
             <kbd>{m.forge.searchKey}</kbd>
           </button>
-        </nav>
-      )}
+        )}
+      </nav>
       <div
         className={cx('list', drag && 'dragging')}
         ref={list}
@@ -455,13 +469,13 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
       >
         {folders.map((f) => {
           const isClosed = closed.has(f.id) && !(drag && f.id === 'pin');
-          const isAuto = !!boardById.get(f.list)?.routines;
-          const working = f.working + (isAuto ? autoRunning : 0);
+          const working = f.working;
           return (
             <section key={f.id} className={cx('fold', drag && f.id === 'pin' && !f.rows.length && 'nopins')} data-folder={f.id} data-mode={f.mode} aria-label={f.label}>
               <div className="sech">
                 <button className={cx('sec', isClosed && 'closed')} aria-expanded={!isClosed} onClick={() => toggleFolder(f.id)}>
-                  <ChevronDown size={12} className="chev" aria-hidden="true" />
+                  {/* the 10 points, 7: each folder's own icon (Fijados a pin), open or closed */}
+                  {f.id === 'pin' ? <Pin size={14} className="fic" aria-hidden="true" /> : f.id === 'autos' ? <CalendarClock size={14} className="fic" aria-hidden="true" /> : isClosed ? <Folder size={14} className="fic" aria-hidden="true" /> : <FolderOpen size={14} className="fic" aria-hidden="true" />}
                   <span className="sl">{f.label}</span>
                   <span className="n">
                     {working > 0 && (
@@ -478,14 +492,11 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
                     )}
                   </span>
                 </button>
-                {isAuto && <NewAutomationButton />}
-                {f.mode !== 'pinned' && !isAuto && <FolderTools folder={f.list} label={f.label} mode={f.mode} closed={isClosed} onToggle={() => toggleFolder(f.id)} canCreate={!boardById.get(f.list)?.routines} toast={toast} />}
+                {f.mode !== 'pinned' && <FolderTools folder={f.list} label={f.label} mode={f.mode} closed={isClosed} onToggle={() => toggleFolder(f.id)} canCreate toast={toast} />}
               </div>
               {!isClosed && (
                 <>
                   {drag && f.id === 'pin' && !f.rows.length && <div className="dropzone">{m.forge.order.dropToPin}</div>}
-                  {isAuto && <AutomationRows cards={cards} selected={automation} />}
-                  {isAuto && <AutomationsEmpty legacy={f.rows.length + f.archived.length} />}
                   {f.rows.map(({ card, status }) => (
                     <ThreadRow
                       key={card.id}
@@ -653,6 +664,8 @@ const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, ki
   const renaming = useRenaming(c.id, 'row');
   const name = cardName(c);
   const life = lifecycle(c, board);
+  // the 10 points, 7: a right-click opens the row's ⋯ menu at the pointer (a desk; a long press on touch is the drag)
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number; n: number } | null>(null);
   const strong = status === 'work' || status === 'ask' || status === 'done';
   return (
     <>
@@ -666,6 +679,14 @@ const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, ki
           e.preventDefault();
           rename.start(c.id, 'row');
         }}
+        onContextMenu={
+          !touch && !renaming
+            ? (e) => {
+                e.preventDefault();
+                setMenuAt((p) => ({ x: e.clientX, y: e.clientY, n: (p?.n ?? 0) + 1 }));
+              }
+            : undefined
+        }
       >
         {kids.length > 0 ? (
           <button className={cx('tw has', kidsOpen && 'open')} aria-expanded={kidsOpen} aria-label={kidsOpen ? m.forge.collapse(name) : m.forge.expand(name)} onClick={() => onKids(c.id)}>
@@ -677,9 +698,19 @@ const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, ki
         {renaming ? (
           <RenameBox card={c} toast={toast} upsert={upsert} />
         ) : (
-          <a className="t" href={href.card(c.id)} aria-current={selected ? 'page' : undefined} draggable={false} title={name}>
+          <a
+            className="t"
+            href={href.card(c.id)}
+            aria-current={selected ? 'page' : undefined}
+            draggable={false}
+            title={name}
+            // a session that waits on its own background job says on what, and for how long, when pointed at
+            onPointerEnter={status === 'wait' || status === 'lost' ? (e) => (e.currentTarget.title = [name, waitLine(c, Date.now())].filter(Boolean).join(' · ')) : undefined}
+          >
             {/* the name truncates in its own box: the link's ::after (the whole row's hit area) stays out of it */}
-            <span className="tn">{name}</span>
+            <CrossFade className="tn" text={name} fade={c.nameSource === 'auto'} />
+            {/* the 10 points, 5: what needs him says so beside the name (its ? ring stays) */}
+            {status === 'ask' && <span className="need">{m.forge.glyph.ask}</span>}
           </a>
         )}
         {!touch && !renaming && (
@@ -693,7 +724,7 @@ const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, ki
               </button>
             )}
             {/* archived or deleted from its row while it is the open thread: back to the list, like its own ⋯ did */}
-            <CardMenu card={c} board={board} toast={toast} upsert={upsert} where="row" facts={facts} onDone={() => window.location.hash === href.card(c.id) && go(href.home)} />
+            <CardMenu card={c} board={board} toast={toast} upsert={upsert} where="row" facts={facts} openAt={menuAt} onDone={() => window.location.hash === href.card(c.id) && go(href.home)} />
           </span>
         )}
         {!renaming && (status === 'rest' ? <RowAgo card={c} /> : <span className="g">{<Glyph status={status} />}</span>)}

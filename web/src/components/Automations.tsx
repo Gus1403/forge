@@ -2,7 +2,7 @@
 // owns it. The list's section (one row per automation: its name and one fact), the list page, an automation's page
 // (Cuándo, Instrucciones, Sesión, its notes and its Historial; a draft of the same page creates one), and a run's result
 // in the document panel. Every write is optimistic and rolls back with a toast; a service identity sees them disabled.
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { CalendarClock, Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, ExternalLink, FileText, Minus, MessageSquareText, Pause, Play, Plus, Trash2 } from 'lucide-react';
 import { ApiError, linkHref } from '../api';
 import { boardRoute, linkAttrs } from '../links';
@@ -105,57 +105,19 @@ function Fact({ item, card, words }: { item: Automation; card?: Card; words?: bo
   );
 }
 
-// ---------- the list's section ----------
-/** The section's rows: one per automation, in name order. Hidden while the section is folded. */
-export const AutomationRows = memo(function AutomationRows({ cards, selected }: { cards: Card[]; selected: string | null }) {
-  const { list, loaded } = useAutomations();
-  const rows = useMemo(() => [...list].sort((x, y) => x.name.localeCompare(y.name, 'es')), [list]);
-  if (!loaded) return null;
-  return (
-    <>
-      {rows.map((item) => (
-        <div key={item.id} className={cx('row arow', selected === item.id && 'sel', isRunning(item, cardOfAutomation(cards, item.id)) && 'strong')} data-auto={item.id}>
-          <span className="tw" />
-          <a className="t" href={href.automation(item.id)} aria-current={selected === item.id ? 'page' : undefined} title={item.name}>
-            <span className="tn">{item.name}</span>
-          </a>
-          <Fact item={item} card={cardOfAutomation(cards, item.id)} />
-        </div>
-      ))}
-    </>
-  );
-});
-
-/** Nothing yet: one quiet line that makes the first one. */
-export function AutomationsEmpty({ legacy }: { legacy: number }) {
-  const { list, loaded } = useAutomations();
-  if (!loaded || list.length || legacy) return null;
-  return (
-    <a className="more anew" href={href.newAutomation} data-act="new-automation">
-      <Plus size={12} aria-hidden="true" />
-      {a.new}
-    </a>
-  );
-}
-
-/** The section header's "+" (shown on hover, always on a touch screen). */
-export function NewAutomationButton() {
-  const { readOnly } = useAutomations();
-  if (readOnly) return null;
-  return (
-    <a className="ib newf" href={href.newAutomation} title={a.new} aria-label={a.new} data-act="new-automation">
-      <Plus size={13} aria-hidden="true" />
-    </a>
-  );
-}
-
-// ---------- the list page (Configuración links here; the phone reaches it too) ----------
+// ---------- their own screen (the 10 points, 8: an entry under Para ti; the phone reaches it from the top of the list)
+/** Activas and En pausa, each automation one row (its name and one fact, as the list showed it), "+ Nueva", and its
+ * page on a click (on a phone the page has a back arrow to this list). */
 export function AutomationsIndex({ cards, phone }: { cards: Card[]; phone: boolean }) {
   const { list, loaded, failed, readOnly } = useAutomations();
   useEffect(() => void refreshAutomations(), []);
   const rows = [...list].sort((x, y) => x.name.localeCompare(y.name, 'es'));
+  const sections = [
+    { id: 'active', label: a.activeSection, items: rows.filter((x) => x.enabled) },
+    { id: 'paused', label: a.pausedSection, items: rows.filter((x) => !x.enabled) },
+  ].filter((x) => x.items.length);
   return (
-    <div className="autov">
+    <div className="autov" data-autos="index">
       <div className="oh">
         {phone && (
           <a className="ib back" href={href.home} title={m.back} aria-label={m.back}>
@@ -186,22 +148,26 @@ export function AutomationsIndex({ cards, phone }: { cards: Card[]; phone: boole
               )}
             </div>
           )}
-          {rows.length > 0 && (
-            <ul className="alist">
-              {rows.map((item) => (
-                <li key={item.id}>
-                  <a href={href.automation(item.id)} data-auto={item.id}>
-                    <span className="an">
-                      <b>{item.name}</b>
-                      <small>{sentence(item.schedule)}</small>
-                    </span>
-                    <Fact item={item} card={cardOfAutomation(cards, item.id)} words />
-                    <ChevronRight size={15} className="chev" aria-hidden="true" />
-                  </a>
-                </li>
-              ))}
-            </ul>
-          )}
+          {sections.map((sec) => (
+            <section key={sec.id} className="asec" data-section={sec.id} aria-label={sec.label}>
+              <h2 className="ash">
+                {sec.label} <span>· {sec.items.length}</span>
+              </h2>
+              <ul className="alist">
+                {sec.items.map((item) => (
+                  <li key={item.id}>
+                    <a href={href.automation(item.id)} data-auto={item.id}>
+                      <span className="an">
+                        <b>{item.name}</b>
+                      </span>
+                      <Fact item={item} card={cardOfAutomation(cards, item.id)} words />
+                      <ChevronRight size={15} className="chev" aria-hidden="true" />
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ))}
         </div>
       </div>
     </div>
@@ -319,7 +285,7 @@ function Existing({ id, cards, options, reloadOptions, phone, toast }: PageProps
       <div className="autov" aria-busy={!loadFailed}>
         <div className="oh">
           {phone && (
-            <a className="ib back" href={href.home} title={m.back} aria-label={m.back}>
+            <a className="ib back" href={href.automations} title={a.backToList} aria-label={a.backToList}>
               <ChevronLeft size={20} />
             </a>
           )}
@@ -366,7 +332,7 @@ function Existing({ id, cards, options, reloadOptions, phone, toast }: PageProps
     <div className="autov" data-auto-page={id}>
       <div className="oh ahead">
         {phone && (
-          <a className="ib back" href={href.home} title={m.back} aria-label={m.back}>
+          <a className="ib back" href={href.automations} title={a.backToList} aria-label={a.backToList}>
             <ChevronLeft size={20} />
           </a>
         )}
@@ -1007,7 +973,7 @@ function Draft({ boards, options, reloadOptions, phone, toast }: PageProps) {
     <div className="autov" data-auto-page="new">
       <div className="oh ahead">
         {phone && (
-          <a className="ib back" href={href.home} title={m.back} aria-label={m.back}>
+          <a className="ib back" href={href.automations} title={a.backToList} aria-label={a.backToList}>
             <ChevronLeft size={20} />
           </a>
         )}

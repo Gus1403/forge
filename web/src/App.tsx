@@ -199,7 +199,7 @@ export function App() {
     const tabbar = phone && (home || route.name === 'inbox' || route.name === 'config');
     body = (
       <div className={cx('shell', listScreen && 'listing', !!doc && 'doc', tabbar && 'withbar')}>
-        <Sidebar state={state} cards={cards} waiting={waiting} selected={openId} automation={route.name === 'automation' ? route.id : null} current={route.name === 'inbox' || (home && !phone) ? 'inbox' : route.name === 'config' ? 'config' : null} phone={phone} touch={touch} owner={owner} toast={show} upsert={forja.upsert} agents={options?.agents ?? []} />
+        <Sidebar state={state} cards={cards} waiting={waiting} selected={openId} current={route.name === 'inbox' || (home && !phone) ? 'inbox' : route.name === 'automations' || route.name === 'automation' ? 'automations' : route.name === 'config' ? 'config' : null} phone={phone} touch={touch} owner={owner} toast={show} upsert={forja.upsert} agents={options?.agents ?? []} />
         {main && <main className="main">{main}</main>}
         <DocPanel cards={cards} inbox={inbox} acts={pageActs} phone={phone} />
         {tabbar && (

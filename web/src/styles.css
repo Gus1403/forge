@@ -277,6 +277,16 @@ a { color: inherit; text-decoration: none; }
 .fq { flex: none; width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--pri); color: var(--pri-h); font-size: 10.5px; font-weight: 700; display: grid; place-items: center; line-height: 1; }
 .fdot { flex: none; display: block; width: 8px; height: 8px; border-radius: 50%; background: var(--pri); }
 .fmoon { flex: none; color: var(--tx3); display: block; }
+/* the 10 points, 9: waiting on its own background job (no ring: nothing is in a turn), or that job is gone */
+.fclock { flex: none; color: var(--tx3); display: block; }
+.fwarn { flex: none; color: var(--amber); display: block; }
+/* the 10 points, 10: a name the server gave changes in place, the old words fading out under the new ones */
+.xfw { display: grid !important; }
+.xfw > .xo, .xfw > .xi { grid-area: 1 / 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xfw > .xo { animation: xfout .15s ease both; }
+.xfw > .xi { animation: xfin .15s ease both; }
+@keyframes xfout { to { opacity: 0; } }
+@keyframes xfin { from { opacity: 0; } }
 .flogo { width: 22px; height: 22px; border-radius: 6px; background: linear-gradient(135deg, #4c8dff, #8b5cf6); display: grid; place-items: center; flex: none; }
 
 /* ---------- the sidebar ---------- */
@@ -288,6 +298,9 @@ a { color: inherit; text-decoration: none; }
 .navrow:hover, .navrow.on { background: var(--bg3); color: var(--tx); }
 .navrow > svg { flex: none; }
 .navrow .cnt { margin-left: auto; font-size: 11.5px; font-weight: 600; background: var(--pri); color: #fff; border-radius: 999px; padding: 1px 7px; min-width: 20px; text-align: center; font-variant-numeric: tabular-nums; }
+.navrow .cnt.bad { background: var(--red); }
+.phone .nav { padding-top: 2px; }
+.phone .navrow { height: 44px; font-size: 15px; }
 .navrow kbd { margin-left: auto; font: inherit; font-size: 11px; color: var(--tx3); border: 1px solid var(--bd2); border-radius: 5px; padding: 0 5px; }
 .list { position: relative; flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 16px; scrollbar-width: thin; scrollbar-color: var(--bd2) transparent; overscroll-behavior: contain; }
 .fold { margin-top: 6px; }
@@ -319,8 +332,8 @@ a { color: inherit; text-decoration: none; }
 body.dragging-row { user-select: none; -webkit-user-select: none; }
 .fold .sech > .sec { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px; border: 0; color: var(--tx3); font-size: 12px; font-weight: 500; width: 100%; border-radius: 8px; text-align: left; background: transparent; }
 .fold .sech > .sec:hover { color: var(--tx2); }
-.fold .sech > .sec .chev { transition: transform .15s; flex: none; }
-.fold .sech > .sec.closed .chev { transform: rotate(-90deg); }
+.fold .sech > .sec .fic { flex: none; color: var(--tx3); }
+.fold .sech > .sec:hover .fic { color: var(--tx2); }
 .fold .sech > .sec .sl { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fold .sech > .sec .n { margin-left: auto; font-size: 11.5px; display: flex; gap: 9px; align-items: center; font-variant-numeric: tabular-nums; }
 .fold .sech > .sec .n > span { display: flex; gap: 4px; align-items: center; }
@@ -347,6 +360,9 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 .row:focus-visible { outline-offset: -2px; }
 .row:has(> a.t:focus-visible) { box-shadow: inset 0 0 0 2px var(--pri); }
 .row .g { width: 18px; height: 18px; display: grid; place-items: center; flex: none; }
+/* the 10 points, 5: "Te necesita" beside the name (the name gives way first) */
+.row > a.t .need { flex: none; align-self: center; margin-left: 6px; height: 18px; padding: 0 6px; border-radius: 999px; background: var(--pri-s); color: var(--pri-h); font-size: 11px; font-weight: 600; line-height: 18px; white-space: nowrap; }
+.row.sel > a.t .need { background: var(--pri-l); }
 .row .acts { display: none; gap: 1px; flex: none; position: relative; z-index: 1; }
 .row:hover .acts, .row:focus-within .acts, .row .acts:has(.cmenu.on) { display: flex; }
 .row:hover .ago, .row:focus-within .ago, .row:has(.cmenu.on) .ago { display: none; }
@@ -418,6 +434,7 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 /* round 4: the thread's header is its glyph and its name; words only while it switches agents */
 .thead .hg { flex: none; width: 18px; height: 18px; display: grid; place-items: center; }
 .thead .sw { flex: none; font-size: 12.5px; color: var(--tx3); white-space: nowrap; }
+.thead .hst { flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
 .oh h1 { font-size: 14.5px; font-weight: 600; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .oh .rename.h1 { width: 100%; max-width: 420px; height: 26px; font-size: 14.5px; font-weight: 600; background: var(--bg); border: 1px solid var(--pri); border-radius: 6px; padding: 0 6px; outline: 0; }
 .oh .st { font-size: 12.5px; color: var(--tx3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 6px; margin-top: 1px; }
@@ -512,14 +529,11 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 .thread.on-term .tbot { padding-top: 0; }
 .dock .keys { padding: 6px 14px; }
 
-/* the conversation's finished turns, folded into one line */
+/* the live turn's steps, one quiet line that opens them (the 10 points, 1) */
 .csteps > .cstb { display: inline-flex; align-items: center; gap: 8px; height: 28px; color: var(--tx3); border: 0; background: transparent; border-radius: 6px; padding: 0 6px; margin-left: -6px; font-size: 13px; }
 .csteps > .cstb:hover { color: var(--tx2); background: var(--hov); }
 .csteps .chev { transition: transform .15s; }
 .csteps.open .chev { transform: rotate(90deg); }
-.csteps .cstl { margin: 6px 0 0 6px; padding-left: 12px; border-left: 1px solid var(--bd); }
-.csteps .cstl > .cbk:last-child { margin-bottom: 0; }
-.cbk.k-steps + .cbk.k-text { margin-top: 6px; }
 
 /* ---------- the document panel ---------- */
 .dp { grid-column: 3; grid-row: 1; border-left: 1px solid var(--bd); background: var(--side); display: flex; flex-direction: column; min-height: 0; min-width: 0; }

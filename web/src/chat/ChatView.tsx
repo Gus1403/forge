@@ -7,7 +7,7 @@ import { createPortal } from 'react-dom';
 import { attach, Composer, draft, nextKey, type Attachment, type SendOpts } from './Composer';
 import { useThreads } from './mention';
 import { useSaveNote } from '../components/saveNote';
-import { Activity as ActivityIcon, ArrowDown, ArrowUp, Bell, Bot, Brain, Check, ChevronDown, ChevronRight, CircleAlert, Clock, Copy, FileText, Globe, Moon, Pencil, Search, SquareTerminal, Upload, Wrench, X } from 'lucide-react';
+import { Activity as ActivityIcon, ArrowDown, ArrowUp, Bell, Brain, Check, ChevronDown, ChevronRight, CircleAlert, Clock, Copy, FileText, Globe, Moon, Pencil, Search, SquareTerminal, Upload, Wrench, X } from 'lucide-react';
 import { api, ApiError } from '../api';
 import { agentLabel, chatTime, cx, modelName } from '../format';
 import { m } from '../messages';
@@ -16,13 +16,14 @@ import { askSwitch, modelMenuAsked, useModelMenuAsk, useSwitching } from '../com
 import { takeFirstBubble } from '../components/newSession';
 import { type UploadProgress } from '../components/UploadBar';
 import { supported, unsupported, type Feed } from './feed';
-import { CLAUDE_MODELS, ComposerControls, EFFORTS, fmtElapsed, PromptCard, TaskDrawer, TasksPanel, taskName, taskTitle, useExpand } from './Controls';
+import { BackgroundPanel, TaskDot, CLAUDE_MODELS, ComposerControls, EFFORTS, fmtElapsed, PromptCard, TaskDrawer, taskName, taskTitle, useExpand, useTicking } from './Controls';
 import { docs, useDoc, useDocSlot } from '../store';
 import { taskStore } from '../components/tasks';
 import { ChildDrawer } from './Child';
 import { pickerArg, slashOf } from './slash';
 import type { AskQuestion, ChatEvent, ControlOp, ControlResult, ConversationStatus, Hunk, ScreenKind, Task } from './types';
-import { highlight, langOfFile, Markdown } from './Markdown';
+import { highlight, langOfFile } from './Markdown';
+import { writeClipboard } from '../clipboard';
 import { Partials, StreamText, usePartialIds, usePartialText, usePartialThinking, wordCount } from './stream';
 
 const t = m.chat;
@@ -39,33 +40,51 @@ type Ev<K extends ChatEvent['k']> = Extract<ChatEvent, { k: K }>;
 type ActEv = Ev<'tool'> | Ev<'thinking'> | Ev<'notice'>;
 type Block =
   | { t: 'act'; key: string; evs: ActEv[]; u: boolean }
-  | { t: 'meta'; key: string; ms: number; copy: string; bare?: boolean }
-  | { t: 'steps'; key: string; blocks: Block[]; ms: number; n: number; errors: number }
+  /** A `turn` event: the turn ended here (it draws nothing; its duration goes to the turn's head). */
+  | { t: 'end'; key: string; ms: number | null; at: string | null }
+  /** The 10 points, 4: the owner stopped the turn from Forge (it draws nothing; the turn's head says "Lo detuviste"). */
+  | { t: 'stop'; key: string; ev: Ev<'notice'> }
   | { t: 'divider'; key: string }
   /** Increment 5: the thread switched agents here (a boundary between two native transcripts). */
   | { t: 'switch'; key: string; ev: Ev<'notice'> }
-  | { t: 'one'; key: string; ev: Exclude<ChatEvent, ActEv | Ev<'turn'>>; u: boolean };
+  /** The 10 points, 6: subagents started together, one line ("A, B y C empezaron a trabajar"). */
+  | { t: 'agents'; key: string; evs: Ev<'agent'>[]; u: boolean }
+  | { t: 'one'; key: string; ev: Exclude<ChatEvent, ActEv | Ev<'turn'> | Ev<'agent'>>; u: boolean };
+
+const isStop = (ev: ChatEvent) => ev.k === 'notice' && ev.kind === 'stopped';
+/** "Interrumpido": an Esc from the terminal (or Enviar ya) ended the turn there. */
+const isInterrupt = (ev: ChatEvent) => ev.k === 'notice' && !ev.kind && /^Interrumpido$/.test(ev.text);
 
 /** Events → what is drawn: runs of tools and thinking collapse into one row; `at` maps each event id to its block. */
-function buildBlocks(events: ChatEvent[], unreadId: string | null): { blocks: Block[]; at: Map<string, number> } {
+function buildBlocks(events: ChatEvent[], unreadId: string | null, keys?: Map<string, string>): { blocks: Block[]; at: Map<string, number> } {
   const out: Block[] = [];
   const at = new Map<string, number>();
   let act: Extract<Block, { t: 'act' }> | null = null;
-  let replyText: string[] = [];
+  let agents: Extract<Block, { t: 'agents' }> | null = null;
   let unread = false;
   for (const ev of events) {
     if (ev.id === unreadId) {
       act = null;
+      agents = null;
       unread = true;
       out.push({ t: 'divider', key: 'divider' });
     }
     if (ev.k === 'notice' && ev.from && ev.to) {
       act = null;
+      agents = null;
       out.push({ t: 'switch', key: ev.id, ev });
       at.set(ev.id, out.length - 1);
       continue;
     }
+    if (isStop(ev)) {
+      act = null;
+      agents = null;
+      out.push({ t: 'stop', key: ev.id, ev: ev as Ev<'notice'> });
+      at.set(ev.id, out.length - 1);
+      continue;
+    }
     if (ev.k === 'tool' || ev.k === 'thinking' || ev.k === 'notice') {
+      agents = null;
       if (!act) {
         act = { t: 'act', key: `g:${ev.id}`, evs: [], u: unread };
         out.push(act);
@@ -75,90 +94,238 @@ function buildBlocks(events: ChatEvent[], unreadId: string | null): { blocks: Bl
       continue;
     }
     act = null;
-    if (ev.k === 'turn') {
-      const last = out[out.length - 1];
-      at.set(ev.id, Math.max(0, out.length - 1));
-      if (last?.t === 'one' && last.ev.k === 'text' && ev.ms >= 1000) out.push({ t: 'meta', key: ev.id, ms: ev.ms, copy: replyText.join('\n\n') });
-      replyText = [];
+    if (ev.k === 'agent') {
+      if (!agents) {
+        agents = { t: 'agents', key: `ag:${ev.id}`, evs: [], u: unread };
+        out.push(agents);
+      }
+      agents.evs.push(ev);
+      at.set(ev.id, out.length - 1);
       continue;
     }
-    if (ev.k === 'user') replyText = [];
-    if (ev.k === 'text') replyText.push(ev.md);
-    out.push({ t: 'one', key: ev.id, ev, u: unread });
+    agents = null;
+    if (ev.k === 'turn') {
+      out.push({ t: 'end', key: ev.id, ms: typeof ev.ms === 'number' ? ev.ms : null, at: ev.at ?? null });
+      at.set(ev.id, out.length - 1);
+      continue;
+    }
+    // a final text whose words streamed under another id keeps that block (the same element stays on screen)
+    out.push({ t: 'one', key: (ev.k === 'text' && keys?.get(ev.id)) || ev.id, ev, u: unread });
     at.set(ev.id, out.length - 1);
   }
   return { blocks: out, at };
 }
-const firstId = (b: Block | undefined): string | null => (!b ? null : b.t === 'act' ? b.evs[0].id : b.t === 'one' || b.t === 'switch' ? b.ev.id : b.t === 'steps' ? firstId(b.blocks[0]) : null);
+const firstId = (b: Block | undefined): string | null => (!b ? null : b.t === 'act' || b.t === 'agents' ? b.evs[0].id : b.t === 'one' || b.t === 'switch' ? b.ev.id : null);
 
-const evsOf = (b: Block): ChatEvent[] => (b.t === 'act' ? b.evs : b.t === 'one' || b.t === 'switch' ? [b.ev] : b.t === 'steps' ? b.blocks.flatMap(evsOf) : []);
+const evsOf = (b: Block): ChatEvent[] => (b.t === 'act' || b.t === 'agents' ? b.evs : b.t === 'one' || b.t === 'switch' ? [b.ev] : []);
+const isUserBlock = (b: Block) => b.t === 'one' && b.ev.k === 'user';
+/** A step of the turn (counted in "N pasos", folded with it): tool calls, notices and edits. */
+const isStepBlock = (b: Block) => b.t === 'act' || (b.t === 'one' && b.ev.k === 'edit');
+
 /**
- * Forge: a finished turn reads as the owner's message, one line "Trabajó 6 min · 14 pasos" that opens to every step
- * (drawn exactly as before), and the session's last words. The turn still running, a turn with the unread divider and
- * a turn with nothing between the message and the answer stay as they are.
+ * One human turn: his message (or an agent switch, or nothing for a turn the session started by itself after a
+ * background notice) and everything that follows until the next turn. A message he sent while it worked is part of the
+ * turn it was read in: it follows a step (the CLI reads its queue between steps) with no end of the turn in between.
  */
-function groupTurns(blocks: Block[], working: boolean, live: Set<string> = new Set(), metas?: Map<string, { ms: number; copy: string }>, keep?: Set<string>): Block[] {
-  const out: Block[] = [];
-  let i = 0;
-  const isUser = (b: Block) => b.t === 'one' && b.ev.k === 'user';
-  while (i < blocks.length) {
-    if (!isUser(blocks[i])) {
-      out.push(blocks[i++]);
-      continue;
-    }
-    let end = i + 1;
-    // a switch of agents ends the turn before it (each side of it folds on its own)
-    while (end < blocks.length && !isUser(blocks[end]) && blocks[end].t !== 'switch') end++;
-    const turn = blocks.slice(i + 1, end);
-    const last = end === blocks.length;
-    // a turn he watched run in this view stays as he saw it (nothing folds or moves under him); its duration and copy
-    // button are its own footer line
-    if (live.has(blocks[i].key)) {
-      const meta = turn.find((b) => b.t === 'meta') as Extract<Block, { t: 'meta' }> | undefined;
-      if (meta) metas?.set(blocks[i].key, { ms: meta.ms, copy: meta.copy });
-      out.push(blocks[i], ...turn.filter((b) => b.t !== 'meta'));
-      i = end;
-      continue;
-    }
-    // a turn already shown open in this view stays open: folding it later would pull what follows up under him
-    if (keep?.has(blocks[i].key)) {
-      out.push(blocks[i], ...turn);
-      i = end;
-      continue;
-    }
-    // the final answer: the turn's last text (a meta row after it carries its copy button)
-    let answer = turn.length - 1;
-    while (answer >= 0 && turn[answer].t === 'meta') answer--;
-    const finished = !last || (!working && turn.some((b) => b.t === 'meta'));
-    const answered = answer >= 0 && turn[answer].t === 'one' && (turn[answer] as Extract<Block, { t: 'one' }>).ev.k === 'text';
-    // "Hasta aquí leíste" among the steps goes before their line, so what is new still starts at it
-    const before = answered ? turn.slice(0, answer) : turn.filter((b) => b.t !== 'meta');
-    const divider = before.find((b) => b.t === 'divider');
-    const middle = before.filter((b) => b.t !== 'divider');
-    const steps = middle.filter((b) => b.t === 'act' || (b.t === 'one' && b.ev.k !== 'question'));
-    if (!finished || steps.length < 1 || steps.length !== middle.length) {
-      if (!finished) keep?.add(blocks[i].key);
-      out.push(blocks[i], ...turn);
-      i = end;
-      continue;
-    }
-    const evs = middle.flatMap(evsOf);
-    const n = evs.filter((e) => e.k !== 'thinking' && e.k !== 'turn').length;
-    const errors = evs.filter((e) => e.k === 'error' || (e.k === 'tool' && (e.error || e.status === 'failed'))).length;
-    const meta = turn.find((b) => b.t === 'meta') as Extract<Block, { t: 'meta' }> | undefined;
-    const user = blocks[i] as Extract<Block, { t: 'one' }>;
-    const startAt = Date.parse(user.ev.at ?? '');
-    const lastEv = evs[evs.length - 1];
-    const endAt = Date.parse(lastEv?.at ?? '') + ((lastEv as { ms?: number } | undefined)?.ms ?? 0);
-    const ms = meta?.ms ?? (Number.isFinite(startAt) && Number.isFinite(endAt) && endAt > startAt ? endAt - startAt : 0);
-    out.push(blocks[i], ...(divider ? [divider] : []), { t: 'steps', key: `s:${middle[0].key}`, blocks: middle, ms, n: Math.max(n, 1), errors });
-    for (const b of answered ? turn.slice(answer) : turn.filter((x) => x.t === 'meta')) out.push(b.t === 'meta' ? { ...b, bare: true } : b);
-    i = end;
-  }
-  return out;
+interface Turn {
+  key: string;
+  start: Block | null;
+  body: Block[];
+  ended: boolean;
+  stopped: boolean;
+  /** The transcript's own duration of the turn, when it says. */
+  ms: number | null;
 }
+function splitTurns(blocks: Block[], starts: Set<string> = new Set()): Turn[] {
+  const turns: Turn[] = [];
+  let cur: Turn = { key: '', start: null, body: [], ended: false, stopped: false, ms: null };
+  const lastContent = (t: Turn) => {
+    for (let i = t.body.length - 1; i >= 0; i--) if (t.body[i].t !== 'divider') return t.body[i];
+    return null;
+  };
+  const begin = (start: Block | null, key: string) => {
+    if (cur.start || cur.body.length) turns.push(cur);
+    cur = { key, start, body: [], ended: false, stopped: false, ms: null };
+  };
+  for (const b of blocks) {
+    if (b.t === 'switch') {
+      begin(b, b.key);
+      continue;
+    }
+    if (isUserBlock(b)) {
+      const prev = lastContent(cur);
+      // (a message this view saw arrive while nothing ran started its own turn, whatever came before it)
+      const midTurn = !starts.has(b.key) && !!cur.start && !cur.ended && !!prev && (isStepBlock(prev) || prev.t === 'agents');
+      if (!midTurn) {
+        begin(b, b.key);
+        continue;
+      }
+    } else if (cur.ended && b.t !== 'divider' && b.t !== 'end' && b.t !== 'stop') {
+      // the session went on by itself after its turn ended (a background task's notice): a turn of its own
+      begin(null, `a:${b.key}`);
+    }
+    if (b.t === 'end' && b.ms != null) {
+      // the turn's own duration says where it started: a message of his that came after a turn that left no end of its
+      // own (a crash, a lost marker) started this one, and what came before it is a turn of its own
+      const begun = Date.parse(b.at ?? '') - b.ms;
+      const off = (x: Block | null) => (x && atOf(x) ? Math.abs(Date.parse(atOf(x)!) - begun) : Infinity);
+      let best = -1;
+      cur.body.forEach((x, j) => {
+        if (isUserBlock(x) && off(x) + 2000 < Math.min(off(cur.start), best >= 0 ? off(cur.body[best]) : Infinity)) best = j;
+      });
+      if (best >= 0 && Number.isFinite(begun)) {
+        const head = cur.body[best];
+        turns.push({ ...cur, body: cur.body.slice(0, best), ended: true });
+        cur = { key: head.key, start: head, body: cur.body.slice(best + 1), ended: false, stopped: false, ms: null };
+      }
+    }
+    cur.body.push(b);
+    if (b.t === 'end') {
+      cur.ended = true;
+      cur.ms = b.ms;
+    } else if (b.t === 'stop') {
+      cur.ended = true;
+      cur.stopped = true;
+    } else if (b.t === 'act' && b.evs.some(isInterrupt)) cur.ended = true;
+  }
+  if (cur.start || cur.body.length) turns.push(cur);
+  return turns;
+}
+
+/** What the conversation draws, in order: each of these is one `.cbk` element, keyed, so a turn that ends folds by
+ * removing its intermediate rows around the ones that stay (the head and the final answer never remount). */
+type Row =
+  | { t: 'block'; key: string; b: Block; mid?: boolean }
+  | { t: 'head'; key: string; turn: TurnInfo }
+  | { t: 'foot'; key: string; turn: TurnInfo }
+  | { t: 'pend'; key: string; p: Bubble }
+  /** The 10 points, 4: a turn he stopped whose background command still runs: "Sigue corriendo: <label> · 2 min". */
+  | { t: 'alive'; key: string; tasks: Task[] };
+/** A message of his that is not in the transcript yet: on its way (`sending`/`sent`), or waiting in the session's
+ * queue until it reads it at its next step (`queued`). */
+interface Bubble {
+  key: string;
+  text: string;
+  files: { name: string; url?: string }[];
+  state: 'sending' | 'sent' | 'queued';
+  /** "Enviar ya" on it (the newest one waiting while the turn runs). */
+  sendNow?: boolean;
+}
+interface TurnInfo {
+  key: string;
+  running: boolean;
+  stopped: boolean;
+  startedAt: string | null;
+  ms: number | null;
+  /** Folded: its intermediate part is behind the head. */
+  open: boolean;
+  canOpen: boolean;
+  /** The finished steps of a running turn ("N pasos"), and what it does now. */
+  steps: (ActEv | Ev<'edit'>)[];
+  current: ChatEvent | null;
+  /** The final answer's text (Copiar), or "" when it has none. */
+  copy: string;
+  /** Its head is drawn (a turn with only an answer, never watched running, has none). */
+  headed: boolean;
+  /** Its newest block is its text (being written): no "Pensando" under it. */
+  textLast: boolean;
+}
+function atOf(b: Block): string | null {
+  return b.t === 'act' || b.t === 'agents' ? (b.evs[0].at ?? null) : b.t === 'one' || b.t === 'switch' || b.t === 'stop' ? (b.ev.at ?? null) : b.t === 'end' ? b.at : null;
+}
+/** How long a turn the transcript gave no duration for took: from its start to its last event's end. */
+function spanOf(startedAt: string | null, body: Block[]): number | null {
+  const a = Date.parse(startedAt ?? '');
+  let b = NaN;
+  for (const x of body) for (const e of evsOf(x)) {
+    const end = Date.parse(e.at ?? '') + ((e as { ms?: number }).ms ?? 0);
+    if (Number.isFinite(end) && !(end <= b)) b = end;
+  }
+  return Number.isFinite(a) && Number.isFinite(b) && b > a ? b - a : null;
+}
+
+/**
+ * The turns as rows. A running turn (the newest, while the session works): his message, the head, its text and his
+ * messages as they come (its steps only count), then the foot ("N pasos" and what it does now). A finished turn: his
+ * message, the head that folds everything intermediate ("Trabajó 25 s ›"), the final answer and its Copiar row; with no
+ * final answer (or stopped) the intermediate part shows open, so there is never an empty answer. A turn with only its
+ * answer has no head unless it ran in this view.
+ */
+function layoutRows(turns: Turn[], o: { working: boolean; open: Set<string>; live: Set<string>; queued: Bubble[]; sending: Bubble[]; sentAt: string | null; alive?: (ids: Set<string>) => Task[] }): Row[] {
+  const rows: Row[] = [];
+  const last = turns.length - 1;
+  turns.forEach((turn, i) => {
+    const running = i === last && o.working && !o.sending.length;
+    if (running && turn.key) o.live.add(turn.key);
+    if (turn.start) rows.push({ t: 'block', key: turn.start.key, b: turn.start });
+    const body = turn.body.filter((b) => b.t !== 'end' && b.t !== 'stop');
+    // what precedes the first turn an older page holds: as it is
+    if (!turn.key) {
+      for (const b of body) rows.push({ t: 'block', key: b.key, b });
+      return;
+    }
+    const startedAt = turn.start ? atOf(turn.start) : (body.map(atOf).find(Boolean) ?? null);
+    const content = body.filter((b) => b.t !== 'divider');
+    const lastContent = content[content.length - 1];
+    const textLast = lastContent?.t === 'one' && lastContent.ev.k === 'text';
+    if (running) {
+      const steps: (ActEv | Ev<'edit'>)[] = [];
+      let current: ChatEvent | null = null;
+      for (const b of body) {
+        if (b.t === 'act') for (const e of b.evs) {
+          if (e.k === 'thinking') continue;
+          if (e.k === 'tool' && e.status === 'running') current = e;
+          else steps.push(e);
+        }
+        else if (b.t === 'one' && b.ev.k === 'edit') {
+          if (b.ev.status === 'running') current = b.ev;
+          else steps.push(b.ev);
+        }
+      }
+      const info: TurnInfo = { key: turn.key, running: true, stopped: false, startedAt, ms: null, open: true, canOpen: false, steps, current, copy: '', headed: true, textLast };
+      rows.push({ t: 'head', key: `h:${turn.key}`, turn: info });
+      for (const b of body) if (!isStepBlock(b)) rows.push({ t: 'block', key: b.key, b });
+      for (const q of o.queued) rows.push({ t: 'pend', key: q.key, p: q });
+      rows.push({ t: 'foot', key: `f:${turn.key}`, turn: info });
+      return;
+    }
+    // the final answer: the turn's last words, when nothing came after them (a stopped turn has none)
+    const final = !turn.stopped && textLast ? (lastContent as Extract<Block, { t: 'one' }>) : null;
+    const middle = final ? body.filter((b) => b !== final) : body;
+    const hasMiddle = middle.some((b) => b.t !== 'divider');
+    const headed = hasMiddle || turn.stopped || o.live.has(turn.key);
+    const isOpen = hasMiddle && !final !== o.open.has(`turn:${turn.key}`);
+    const info: TurnInfo = { key: turn.key, running: false, stopped: turn.stopped, startedAt, ms: turn.ms ?? spanOf(startedAt, body), open: isOpen, canOpen: hasMiddle, steps: [], current: null, copy: final?.ev.k === 'text' ? final.ev.md : '', headed, textLast };
+    if (headed) {
+      // "Hasta aquí leíste" inside what folds goes before the head, so what is new still starts at it
+      if (!isOpen && middle.some((b) => b.t === 'divider')) rows.push({ t: 'block', key: 'divider', b: { t: 'divider', key: 'divider' } });
+      rows.push({ t: 'head', key: `h:${turn.key}`, turn: info });
+      if (isOpen) for (const b of middle) rows.push({ t: 'block', key: b.key, b, mid: true });
+    } else for (const b of middle) rows.push({ t: 'block', key: b.key, b });
+    if (final) {
+      rows.push({ t: 'block', key: final.key, b: final });
+      rows.push({ t: 'foot', key: `f:${turn.key}`, turn: info });
+    }
+    // stopped: a background command of this turn that is still alive says so, with Terminarlo
+    if (turn.stopped && o.alive) {
+      const alive = o.alive(new Set(turn.body.flatMap(evsOf).map((e) => e.id)));
+      if (alive.length) rows.push({ t: 'alive', key: `al:${turn.key}`, tasks: alive });
+    }
+    if (i === last) for (const q of o.queued) rows.push({ t: 'pend', key: q.key, p: q });
+  });
+  if (!turns.length) for (const q of o.queued) rows.push({ t: 'pend', key: q.key, p: q });
+  // his message on its way, and the turn it starts
+  if (o.sending.length) {
+    for (const p of o.sending) rows.push({ t: 'pend', key: p.key, p });
+    const info: TurnInfo = { key: 'ahead', running: true, stopped: false, startedAt: o.sentAt, ms: null, open: true, canOpen: false, steps: [], current: null, copy: '', headed: true, textLast: false };
+    rows.push({ t: 'head', key: 'h:ahead', turn: info }, { t: 'foot', key: 'f:ahead', turn: info });
+  }
+  return rows;
+}
+const rowId = (r: Row | undefined) => (r?.t === 'block' ? firstId(r.b) : null);
+
 /** Older pages start at a human turn, so a block's key stays the same when they are put before it. */
-const keyOf = (b: Block | undefined) => b?.key ?? null;
+const keyOf = (b: { key: string } | undefined) => b?.key ?? null;
 /** The first block whose bottom is below `top` (the scroller's top edge): binary search, the blocks are in order. */
 function firstInView(el: HTMLElement, top: number): HTMLElement | null {
   const nodes = el.querySelectorAll<HTMLElement>('.cbk[data-id]');
@@ -190,8 +357,10 @@ interface Ctx {
   fresh: (eventId: string) => boolean;
   /** Words of a text already on screen before this block shows it (streamed under another id): its reveal goes on from there. */
   shownBefore: (eventId: string) => number;
-  /** The background tasks are not read yet: a subagent in a live turn keeps the room of its "Ver progreso". */
-  tasksPending?: boolean;
+  /** The 10 points, 6: the background panel, on its list or on one task of it. */
+  openBackground?: (taskId?: string | null) => void;
+  /** Text grew (before the paint): at the end, the view keeps the end in view in the same frame. */
+  follow?: () => void;
 }
 const ChatCtx = createContext<Ctx>({ cardId: '', expand: true, taskOf: () => undefined, openTask: () => {}, screen: null, answer: () => {}, onTerminal: () => {}, partials: null, fresh: () => false, shownBefore: () => 0 });
 
@@ -200,11 +369,12 @@ function TextBlock({ ev }: { ev: Ev<'text'> }) {
   const ctx = useContext(ChatCtx);
   const partial = usePartialText(ctx.partials, ev.id);
   // decided once, when the block appears: a message already there when the thread opened shows at once
-  const [animate] = useState(() => partial !== null || ctx.fresh(ev.id) || ctx.shownBefore(ev.id) > 0);
+  // (asked every time: a text revealed once shows at once when it is drawn again, a folded turn opened)
+  const [animate] = useState(() => [ctx.fresh(ev.id), partial !== null, ctx.shownBefore(ev.id) > 0].some(Boolean));
   // text written before this view watched (a reconnection's first frames) shows at once; a block taking over a streamed
   // one goes on from where that one was
   const [from] = useState(() => (partial !== null && ctx.partials?.wasBefore(ev.id) ? wordCount(partial) : ctx.shownBefore(ev.id)));
-  return <StreamText text={partial ?? ev.md} streaming={partial !== null} animate={animate} from={from} className="md ctext" />;
+  return <StreamText text={partial ?? ev.md} streaming={partial !== null} animate={animate} from={from} className="md ctext" onGrow={ctx.follow} />;
 }
 
 /** "Ver progreso": the background task a tool call started (its output, or a subagent's or Codex agent's steps). */
@@ -461,54 +631,29 @@ function EditRow({ ev, open, toggle }: { ev: Ev<'edit'>; open: boolean; toggle: 
   );
 }
 
-function AgentBlock({ ev, open, toggle, reserve }: { ev: Ev<'agent'>; open: boolean; toggle: () => void; reserve?: boolean }) {
-  const { tasksPending } = useContext(ChatCtx);
+/** "A, B y C" */
+const listWords = (words: string[]) => (words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} y ${words[words.length - 1]}`);
+/**
+ * The 10 points, 6: subagents started together are one line in the turn, "Revisar diseño, Probar pagos y Buscar tests
+ * empezaron a trabajar" ("terminaron" once all did), with each one's mark; it opens En segundo plano.
+ */
+function AgentsLine({ evs }: { evs: Ev<'agent'>[] }) {
+  const ctx = useContext(ChatCtx);
+  const running = evs.some((e) => e.status === 'running');
+  const names = listWords(evs.map((e) => e.description || e.subagent));
+  const verb = evs.length === 1 ? (running ? t.agentsStartedOne : t.agentsDoneOne) : running ? t.agentsStarted : t.agentsDone;
+  const one = evs.length === 1 ? ctx.taskOf(evs[0].id) : undefined;
   return (
-    <div className={cx('cg', open && 'open')}>
-      <button className="cgh" aria-expanded={open} onClick={toggle}>
-        <span className="cgi">
-          <Bot size={15} aria-hidden="true" />
-        </span>
-        <span className="cgt">
-          <span className="k">{ev.background ? t.agentBackground : t.agent}</span>
-          <span className="n">{ev.description}</span>
-        </span>
-        <span className={cx('cgs', ev.status)}>
-          {ev.status === 'running' ? (
-            <>
-              <Spinner size={13} />
-              {t.agentRunning}
-            </>
-          ) : ev.status === 'failed' ? (
-            t.agentFailed
-          ) : (
-            t.agentDone(dur(ev.ms))
-          )}
-        </span>
-        {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-      </button>
-      <div className={cx('cgx', reserve && tasksPending && 'reserve')}>
-        <Progress eventId={ev.id} />
-      </div>
-      {open && (
-        <div className="cgb">
-          {ev.prompt && (
-            <>
-              <div className="lab">{t.brief}</div>
-              <pre className="cgp">{ev.prompt}</pre>
-            </>
-          )}
-          {ev.result ? (
-            <>
-              <div className="lab">{t.result}</div>
-              <Markdown text={ev.result} className="md small" />
-            </>
-          ) : (
-            <p className="cenone">{ev.status === 'running' ? t.agentNoResultYet : t.agentNoResult}</p>
-          )}
-        </div>
-      )}
-    </div>
+    <button className="cag" data-agents={evs.length} onClick={() => ctx.openBackground?.(one?.id ?? null)}>
+      <span className="dots" aria-hidden="true">
+        {evs.map((e) => (
+          <TaskDot key={e.id} status={e.status} size={13} />
+        ))}
+      </span>
+      <span className="l">
+        {names} {verb}
+      </span>
+    </button>
   );
 }
 
@@ -561,28 +706,17 @@ function QuestionCard({ ev, pending, onTerminal }: { ev: Ev<'question'>; pending
   );
 }
 
-const BlockView = memo(function BlockView({ b, open, toggle, pendingQ, live, onTerminal, running }: { b: Block; open: Set<string>; toggle: (k: string) => void; pendingQ: string | null; live: boolean; onTerminal: () => void; /** In the turn that runs now: each step on its own line as it starts. */ running?: boolean }) {
+const BlockView = memo(function BlockView({ b, open, toggle, pendingQ, live, onTerminal }: { b: Block; open: Set<string>; toggle: (k: string) => void; pendingQ: string | null; live: boolean; onTerminal: () => void }) {
   if (b.t === 'divider')
     return (
       <div className="cdiv" id="unread">
         <span>{t.readHere}</span>
       </div>
     );
-  if (b.t === 'meta') return <Meta ms={b.ms} copy={b.copy} bare={b.bare} />;
+  if (b.t === 'end' || b.t === 'stop') return null;
   if (b.t === 'switch') return <SwitchLine ev={b.ev} />;
-  if (b.t === 'steps') return <TurnSteps b={b} open={open} toggle={toggle} pendingQ={pendingQ} onTerminal={onTerminal} />;
-  if (b.t === 'act' && running) {
-    const steps = b.evs.filter((e) => e.k !== 'thinking');
-    if (!steps.length) return null;
-    return (
-      <ul className="cal live">
-        {steps.map((e) => (
-          <ActItem key={e.id} ev={e} live open={open.has(e.id)} toggle={() => toggle(e.id)} />
-        ))}
-      </ul>
-    );
-  }
   if (b.t === 'act') return <Activity b={b} open={open} toggle={toggle} live={live} />;
+  if (b.t === 'agents') return <AgentsLine evs={b.evs} />;
   const ev = b.ev;
   switch (ev.k) {
     case 'user':
@@ -591,8 +725,6 @@ const BlockView = memo(function BlockView({ b, open, toggle, pendingQ, live, onT
       return <TextBlock ev={ev} />;
     case 'edit':
       return <EditRow ev={ev} open={open.has(ev.id)} toggle={() => toggle(ev.id)} />;
-    case 'agent':
-      return <AgentBlock ev={ev} open={open.has(ev.id)} toggle={() => toggle(ev.id)} reserve={running} />;
     case 'question':
       return <QuestionCard ev={ev} pending={pendingQ === ev.id} onTerminal={onTerminal} />;
     case 'compact':
@@ -633,52 +765,79 @@ function SwitchLine({ ev }: { ev: Ev<'notice'> }) {
 /** The fleet's agents (their labels), for what the conversation names. */
 const AgentsContext = createContext<AgentOption[]>([]);
 
-/** A finished turn's steps in one line ("Trabajó 6 min · 14 pasos"); opened, each step as the conversation draws it. */
-function TurnSteps({ b, open, toggle, pendingQ, onTerminal }: { b: Extract<Block, { t: 'steps' }>; open: Set<string>; toggle: (k: string) => void; pendingQ: string | null; onTerminal: () => void }) {
-  const isOpen = open.has(b.key);
-  const d = dur(b.ms);
+/** The quiet row under an answer: Copiar (its markdown), with how long the turn took when no head says it. */
+function CopyRow({ ms, copy }: { ms: number | null; copy: string }) {
+  const [done, setDone] = useState(false);
+  const d = ms != null && ms >= 1000 ? dur(ms) : '';
+  if (!copy && !d) return null;
   return (
-    <div className={cx('csteps', isOpen && 'open')}>
-      <button className="cstb" aria-expanded={isOpen} onClick={() => toggle(b.key)}>
-        <span>{[d ? t.worked(d) : t.worked(''), t.steps(b.n)].join(' · ')}</span>
-        {b.errors > 0 && <span className="caerr">{t.withError(b.errors)}</span>}
-        <ChevronRight size={13} className="chev" aria-hidden="true" />
-      </button>
-      {isOpen && (
-        <div className="cstl">
-          {b.blocks.map((x) => (
-            <div key={x.key} className={cx('cbk', `k-${x.t === 'one' ? x.ev.k : x.t}`)} data-id={firstId(x) ?? undefined}>
-              <BlockView b={x} open={open} toggle={toggle} pendingQ={pendingQ} live={false} onTerminal={onTerminal} />
-            </div>
-          ))}
-        </div>
+    <div className="cmeta">
+      {d && <span>{t.worked(d)}</span>}
+      {copy && (
+        <button
+          className="cmc"
+          data-act="copy-reply"
+          aria-label={t.copyReply}
+          title={t.copyReply}
+          onClick={() =>
+            void writeClipboard(copy).then((ok) => {
+              if (!ok) return;
+              setDone(true);
+              setTimeout(() => setDone(false), 1400);
+            })
+          }
+        >
+          {done ? <Check size={14} /> : <Copy size={14} />}
+        </button>
       )}
     </div>
   );
 }
 
-function Meta({ ms, copy, bare }: { ms: number; copy: string; bare?: boolean }) {
-  const [done, setDone] = useState(false);
-  if (bare && !copy) return null;
+/** His message that is not in the transcript yet: on its way ("Enviando…", "Escrito en la sesión"), or waiting in the
+ * session's queue inside the running turn ("la lee en su siguiente paso", with "Enviar ya"). */
+function PendBubble({ p, onSendNow }: { p: Bubble; onSendNow: () => void }) {
   return (
-    <div className="cmeta">
-      {!bare && <span>{t.worked(dur(ms))}</span>}
-      {copy && (
-        <button
-          className="cmc"
-          aria-label={t.copyReply}
-          title={t.copyReply}
-          onClick={() =>
-            void navigator.clipboard?.writeText(copy).then(
-              () => {
-                setDone(true);
-                setTimeout(() => setDone(false), 1400);
-              },
-              () => undefined,
-            )
-          }
-        >
-          {done ? <Check size={13} /> : <Copy size={13} />}
+    <div className="cbk k-user pend" data-state={p.state}>
+      <div className="cu">
+        <div className="cub">
+          {p.files.some((f) => f.url) && (
+            <div className="cuth">
+              {p.files.map((f) => f.url && <img key={f.url} src={f.url} alt={f.name} />)}
+            </div>
+          )}
+          {p.text && <div className="cut">{p.text}</div>}
+          {p.files.some((f) => !f.url) && <div className="cuimg">{p.files.filter((f) => !f.url).map((f) => f.name).join(' · ')}</div>}
+        </div>
+        <div className="cus">
+          {p.state === 'sending' ? t.sending : p.state === 'queued' ? t.readsNext : t.sentToSession}
+          {p.sendNow && (
+            <button className="lnk" data-act="send-now" onClick={onSendNow}>
+              {t.sendNow}
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** "Sigue corriendo: npm test · 2 min" and Terminarlo (one click, no confirmation); then "Terminado", or "Ya había
+ * terminado" when it was not running any more. */
+function AliveLine({ task, state, onEnd }: { task: Task; state: 'ending' | 'ok' | 'gone' | null; onEnd: () => void }) {
+  const live = useTicking(state ? null : task);
+  const label = taskTitle(task) ?? task.label;
+  return (
+    <div className="calive" data-task={task.id} data-state={state ?? 'running'}>
+      {state === 'ok' || state === 'gone' ? <Check size={14} aria-hidden="true" /> : <Spinner size={14} />}
+      <span className="l">{t.aliveLine(label, live != null && live >= 1000 ? fmtElapsed(live) : '')}</span>
+      {state === 'ok' ? (
+        <span className="r">{t.ended}</span>
+      ) : state === 'gone' ? (
+        <span className="r">{t.alreadyEnded}</span>
+      ) : (
+        <button className="lnk" data-act="end-task" disabled={state === 'ending'} onClick={onEnd}>
+          {state === 'ending' ? t.ending : t.endIt}
         </button>
       )}
     </div>
@@ -720,46 +879,108 @@ function useElapsed(base: { ms: number; at: string } | null, since: string | nul
 }
 
 /**
- * A turn he watches run, drawn like a terminal (the owner's report 2026-11-13: nothing may jump): what is on screen only
- * ever grows at the end. Its head is one line, "Trabajando · 41 s" over a hairline, that becomes "Trabajó 2 min 14 s ·
- * 9 pasos" in place when the turn ends; its foot is one fixed-height line at the bottom that says what it does now
- * ("Pensando", or the line the terminal is writing) and becomes the turn's copy button in place. Neither is ever
- * removed while the turn runs, and the turn does not fold while he looks at it.
+ * The 10 points, 1 and 2 (the Codex desktop app): a turn's head is one line over a hairline. While it runs,
+ * "Trabajando · 41 s"; when it ends it becomes, in place, "Trabajó 2 min 14 s ›" ("Lo detuviste ›" when he stopped it),
+ * which folds everything intermediate (text, steps, his messages during the turn) and opens it again in order.
  */
-function TurnHead({ running, status, startedAt, ms, steps }: { running: boolean; status: ConversationStatus | null; startedAt: string | null | undefined; ms: number | null; steps: number }) {
+function TurnHead({ turn, status, toggle }: { turn: TurnInfo; status: ConversationStatus | null; toggle: (k: string) => void }) {
+  const { running, startedAt, ms } = turn;
   const elapsed = useElapsed(status?.working?.elapsedMs != null ? { ms: status.working.elapsedMs, at: status.observedAt } : null, startedAt, running);
   // the time it ran, kept when it stops (the transcript's own duration wins once it has it)
   const last = useRef<number | null>(null);
   if (running && elapsed != null) last.current = elapsed;
-  const done = ms ?? last.current;
-  return (
-    <div className="cbk k-work" data-running={running ? '1' : '0'}>
+  if (running)
+    return (
       <div className="cwork" role="status">
-        {running ? <Spinner size={14} /> : <Check size={14} aria-hidden="true" />}
-        <span>{running ? t.working(elapsed != null && elapsed >= 1000 ? fmtElapsed(elapsed) : '') : [t.worked(dur(done ?? undefined)), t.steps(Math.max(1, steps))].join(' · ')}</span>
+        <Spinner size={14} />
+        <span>{t.working(elapsed != null && elapsed >= 1000 ? fmtElapsed(elapsed) : '')}</span>
       </div>
-    </div>
+    );
+  const done = ms ?? last.current;
+  const label = turn.stopped ? t.stoppedHead : t.worked(dur(done ?? undefined));
+  if (!turn.canOpen)
+    return (
+      <div className="cwork" role="status">
+        <span>{label}</span>
+      </div>
+    );
+  return (
+    <button className="cwork cworkb" aria-expanded={turn.open} onClick={() => toggle(`turn:${turn.key}`)}>
+      <span>{label}</span>
+      <ChevronRight size={14} className="chev" aria-hidden="true" />
+    </button>
   );
 }
-function TurnFoot({ running, label, quiet, copy }: { running: boolean; label: string | null; quiet: boolean; copy: string | null }) {
+
+/** What the turn does now, in the owner's words: "Leyendo auth.ts", "Ejecutando npm test", "Editando store.ts". */
+function doing(ev: ChatEvent): { Icon: typeof Wrench; text: string } | null {
+  if (ev.k === 'edit') return { Icon: Pencil, text: t.doing.edit(ev.file) };
+  if (ev.k !== 'tool') return null;
+  const label = ev.label || ev.name;
+  // a protocol session names its items by their type
+  if (ev.kind === 'other') {
+    if (/^(commandExecution|exec|Bash)$/i.test(ev.name)) return { Icon: SquareTerminal, text: t.doingCommand };
+    if (/^(fileChange|apply_patch)$/i.test(ev.name)) return { Icon: Pencil, text: t.doingEdit };
+    if (/^webSearch$/i.test(ev.name)) return { Icon: Globe, text: t.doingWeb };
+  }
+  const Icon = KIND_ICON[ev.kind] ?? Wrench;
+  return { Icon, text: (t.doing[ev.kind] ?? t.doing.other)(label) };
+}
+
+/**
+ * The live turn's foot: "N pasos ›" (each finished step adds one; closed by default, open it lists them as one line
+ * each) over one line of fixed height that says what it does now (a step running, the line the terminal writes, or
+ * "Pensando") and changes its words in place. Nothing above it moves while the turn runs: it only grows at its end.
+ */
+function TurnFoot({ turn, label, quiet, open, toggle }: { turn: TurnInfo; label: string | null; quiet: boolean; open: Set<string>; toggle: (k: string) => void }) {
+  const k = `steps:${turn.key}`;
+  const isOpen = open.has(k);
+  const now = turn.current ? doing(turn.current) : null;
   return (
-    <div className="cbk k-foot" data-running={running ? '1' : '0'}>
+    <>
+      {turn.steps.length > 0 && (
+        <div className={cx('csteps', isOpen && 'open')}>
+          <button className="cstb" aria-expanded={isOpen} onClick={() => toggle(k)} data-steps={turn.steps.length}>
+            <span>{t.steps(turn.steps.length)}</span>
+            <ChevronRight size={13} className="chev" aria-hidden="true" />
+          </button>
+          {isOpen && (
+            <ul className="cal live">
+              {turn.steps.map((e) =>
+                e.k === 'edit' ? (
+                  <li key={e.id} className="cai">
+                    <div className="caib static">
+                      <Pencil size={14} aria-hidden="true" />
+                      <span className="l">{e.created ? t.created(e.file) : t.edited(e.file)}</span>
+                      <span className="d">{dur(e.ms)}</span>
+                    </div>
+                  </li>
+                ) : (
+                  <ActItem key={e.id} ev={e} live={false} open={open.has(e.id)} toggle={() => toggle(e.id)} />
+                ),
+              )}
+            </ul>
+          )}
+        </div>
+      )}
       <div className="cturnf" role="status" aria-live="polite">
-        {running ? (
-          label ? (
-            <span className="lbl" title={label}>
-              {label}
-            </span>
-          ) : quiet ? null : (
-            <span className="cthink">
-              <span className="shim">{t.thinkingShort}</span>
-            </span>
-          )
-        ) : (
-          copy && <Meta ms={0} copy={copy} bare />
+        {now ? (
+          <span className="lbl" title={now.text}>
+            <now.Icon size={14} aria-hidden="true" />
+            <span className="shim">{now.text}</span>
+          </span>
+        ) : label ? (
+          <span className="lbl" title={label}>
+            <SquareTerminal size={14} aria-hidden="true" />
+            <span>{label}</span>
+          </span>
+        ) : quiet ? null : (
+          <span className="cthink">
+            <span className="shim">{t.thinkingShort}</span>
+          </span>
         )}
       </div>
-    </div>
+    </>
   );
 }
 /** The line the terminal is writing now, as one short line (its last line with words; the bullet the CLI draws left out). */
@@ -771,10 +992,21 @@ const liveLine = (text: string | null) => {
 
 export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen, onTerminal, toast, bottom, answerWith, placeholder }: { card: Card; feed: Feed; models: string[]; agents: AgentOption[]; active: boolean; touch: boolean; seenAtOpen: string | null; onTerminal: () => void; toast: (text: string) => void; bottom?: React.ReactNode; answerWith?: ((text: string) => Promise<boolean>) | null; placeholder?: string }) {
   const { events, live, phase: status, status: line, tasks, tasksNext, taskCounts } = feed;
-  const [tasksOpen, setTasksOpen] = useState(false);
-  // Forge: a task's steps open in the document panel; this view draws them there (it holds the stream they come by)
+  // Forge: a task's steps open in the document panel; this view draws them there (it holds the stream they come by), and
+  // the background panel too (the 10 points, 6: En segundo plano)
   const doc = useDoc();
   const slot = useDocSlot();
+  const bgOpen = doc?.kind === 'background' && doc.cardId === card.id;
+  const fromPanel = doc?.kind === 'task' && doc.cardId === card.id && !!doc.back;
+  const openBackground = (taskId?: string | null) => {
+    const task = taskId ? tasks?.find((x) => x.id === taskId) : undefined;
+    if (task) return openTaskFrom(task, true);
+    docs.open({ kind: 'background', cardId: card.id, title: t.tasksTitle });
+  };
+  const openTaskFrom = (task: Task, back: boolean) => {
+    known.current = task;
+    docs.open({ kind: 'task', cardId: card.id, taskId: task.id, title: `${t.taskKind[task.kind] ?? task.kind} · ${taskName(task)}`, back });
+  };
   const known = useRef<Task | null>(null);
   const drawerId = doc?.kind === 'task' && doc.cardId === card.id ? doc.taskId : null;
   const found = drawerId ? (tasks?.find((x) => x.id === drawerId) ?? taskStore.get(card.id)?.find((x) => x.id === drawerId) ?? (known.current?.id === drawerId ? known.current : null)) : null;
@@ -808,7 +1040,8 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   // the screen says it when the server reads it (only a live status line or "esc to interrupt" is running); a server
   // without the status route leaves the board's own reading of the card
   const screen = line?.screen?.kind ?? null;
-  const working = line ? screen === 'running' : card.turn === 'working' || card.agentState === 'busy';
+  // (the 10 points, 9: only a turn; a session that waits on its own background job is not working, and offers no Detener)
+  const working = line ? screen === 'running' : card.activity ? card.activity.state === 'turn' : card.turn === 'working' || card.agentState === 'busy';
   // a dialog on screen: what is typed would answer it (Enter picks an option), so the composer waits
   const dialog = screen === 'question' || screen === 'permission' || screen === 'planApproval' || screen === 'menu';
 
@@ -839,46 +1072,10 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   // have: that event takes the same block, so nothing remounts
   const partialIds = usePartialIds(feed.partials);
   const thinkingNow = usePartialThinking(feed.partials);
-  // his message is on its way (not in the transcript yet): the turn that runs is that one, after his bubble
-  const ahead = pending.some((p) => !p.queued && (p.state === 'sending' || p.state === 'sent'));
-  // the turns he watched run in this view (by their first block's key): they stay as he saw them
+  // the turns he watched run in this view (by their first block's key): their head stays when they end
   const liveTurns = useRef(new Set<string>());
-  // the turns shown open (not folded) in this view: they never fold while he looks
-  const keptOpen = useRef(new Set<string>());
-  const [liveVersion, setLiveVersion] = useState(0);
-  const { blocks, metas } = useMemo(() => {
-    const have = new Set(events.map((e) => e.id));
-    const extra = partialIds.filter((id) => !have.has(id)).map((id): ChatEvent => ({ id, k: 'text', md: '' }));
-    const built = buildBlocks(extra.length ? [...events, ...extra] : events, unreadId);
-    if (working && !ahead) {
-      for (let i = built.blocks.length - 1; i >= 0; i--) {
-        const b = built.blocks[i];
-        if ((b.t === 'one' && b.ev.k === 'user') || b.t === 'switch') {
-          liveTurns.current.add(b.key);
-          break;
-        }
-      }
-    }
-    const metas = new Map<string, { ms: number; copy: string }>();
-    return { blocks: groupTurns(built.blocks, working && !ahead, liveTurns.current, metas, keptOpen.current), metas };
-  }, [events, unreadId, working, partialIds, ahead, liveVersion]);
-  // each block's live turn (the key of the block that starts it), and where each live turn ends
-  const turnOf = useMemo(() => {
-    const of: (string | null)[] = [];
-    const lastOf = new Map<string, number>();
-    let cur: string | null = null;
-    blocks.forEach((b, i) => {
-      if ((b.t === 'one' && b.ev.k === 'user') || b.t === 'switch' || b.t === 'steps') cur = liveTurns.current.has(b.key) ? b.key : null;
-      of.push(cur);
-      if (cur) lastOf.set(cur, i);
-    });
-    return { of, lastOf };
-  }, [blocks]);
-  // the newest live turn: it runs while the session works, or until anything of its answer arrives after his message
-  const lastLive = useMemo(() => {
-    for (let i = blocks.length - 1; i >= 0; i--) if (turnOf.of[i] && blocks[i].key === turnOf.of[i]) return i;
-    return -1;
-  }, [blocks, turnOf]);
+  // his messages this view saw arrive while nothing ran: each started a turn of its own (read below, before the turns)
+  const turnStarts = useRef(new Set<string>());
   // text events that arrive while he looks are revealed word by word; what was there when the thread opened (and older
   // pages) shows at once
   const seenIds = useRef<Set<string> | null>(null);
@@ -886,23 +1083,100 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   const lastKnown = useRef<string | null>(null);
   if (seenIds.current && events.length) {
     const from = lastKnown.current ? events.findIndex((e) => e.id === lastKnown.current) : -1;
+    const seen = seenIds.current;
+    const firstSeen = events.findIndex((e) => seen.has(e.id));
     for (let i = 0; i < events.length; i++) {
       const e = events[i];
       if (seenIds.current.has(e.id)) continue;
       seenIds.current.add(e.id);
-      if (from >= 0 && i > from && e.k === 'text' && Date.now() - writingAt.current > 3000) freshIds.current.add(e.id);
+      // (a text whose words were streamed was already read word by word: it is not revealed again)
+      if (from >= 0 && i > from && e.k === 'text' && Date.now() - writingAt.current > 3000 && !feed.partials.has(e.id) && !feed.streamed.has(e.id)) freshIds.current.add(e.id);
+      if (from >= 0 && i > from && e.k === 'user' && !working) turnStarts.current.add(e.id);
+      // his message that reached this view after what answered it (another device, a late stream) went back to its place
+      // in time: it starts the turn that answers it
+      if (e.k === 'user' && firstSeen >= 0 && i > firstSeen && (from < 0 || i <= from)) turnStarts.current.add(e.id);
     }
     lastKnown.current = events.at(-1)?.id ?? lastKnown.current;
   }
+  const [liveVersion, setLiveVersion] = useState(0);
+  const turns = useMemo(() => {
+    const have = new Set(events.map((e) => e.id));
+    const extra = partialIds.filter((id) => !have.has(id)).map((id): ChatEvent => ({ id, k: 'text', md: '' }));
+    return splitTurns(buildBlocks(extra.length ? [...events, ...extra] : events, unreadId, feed.streamKeys).blocks, turnStarts.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [events, unreadId, partialIds, liveVersion]);
+  const sending = useMemo<Bubble[]>(() => pending.filter((p) => !p.queued).map((p) => ({ key: p.key, text: p.text, files: p.files, state: p.state })), [pending]);
+  // The 10 points, 3: what he sent while it works shows at once as his bubble inside the running turn, marked "la lee en
+  // su siguiente paso" (with "Enviar ya") until the session reads it. What the CLI itself says it holds (status.queued)
+  // shows the same way, so it survives a reload and reaches a second device; a text this page sent is not listed twice,
+  // nor one the transcript already has as his message in this turn (the status can say it a beat late).
+  const queued = useMemo<Bubble[]>(() => {
+    const mine = pending.filter((p) => p.queued);
+    const left = mine.map((p) => p.text.trim());
+    const last = turns[turns.length - 1];
+    const read = new Set([last?.start, ...(last?.body ?? [])].flatMap((b) => (b && b.t === 'one' && b.ev.k === 'user' ? [b.ev.text.trim()] : [])));
+    const theirs = (line?.queued ?? []).filter((text) => {
+      const i = left.indexOf(text.trim());
+      if (i >= 0) {
+        left.splice(i, 1);
+        return false;
+      }
+      return !read.has(text.trim());
+    });
+    const out: Bubble[] = [
+      ...mine.map((p): Bubble => ({ key: p.key, text: p.text, files: p.files, state: p.state === 'sending' ? 'sending' : 'queued' })),
+      ...theirs.map((text, i): Bubble => ({ key: `q:${i}:${text.slice(0, 60)}`, text, files: [], state: 'queued' })),
+    ];
+    // "Enviar ya" on the newest one while the turn runs (it ends the turn so the session reads them all now)
+    let at = out.length - 1;
+    while (at >= 0 && out[at].state !== 'queued') at--;
+    if (working && at >= 0) out[at] = { ...out[at], sendNow: true };
+    return out;
+  }, [pending, line?.queued, turns, working]);
+  const sentAt = pending.find((p) => !p.queued)?.sentAt ?? null;
+  // The 10 points, 4: what he asked to end from a stopped turn ("Terminarlo"), and how it went; the line stays with its
+  // answer after the command leaves the running list
+  const [ended, setEnded] = useState<Map<string, { task: Task; state: 'ending' | 'ok' | 'gone' }>>(() => new Map());
+  const alive = useCallback(
+    (ids: Set<string>) => {
+      const out = new Map<string, Task>();
+      for (const x of tasks ?? []) if ((x.kind === 'shell' || x.kind === 'monitor') && x.status === 'running' && x.toolEventId && ids.has(x.toolEventId)) out.set(x.id, x);
+      for (const [id, e] of ended) if (e.task.toolEventId && ids.has(e.task.toolEventId)) out.set(id, out.get(id) ?? e.task);
+      return [...out.values()];
+    },
+    [tasks, ended],
+  );
+  const blocks = useMemo(
+    () => layoutRows(turns, { working, open, live: liveTurns.current, queued, sending, sentAt, alive }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [turns, working, open, queued, sending, sentAt, liveVersion, alive],
+  );
+  const endTask = async (task: Task) => {
+    setEnded((m0) => new Map(m0).set(task.id, { task, state: 'ending' }));
+    const done = (state: 'ok' | 'gone' | null) =>
+      setEnded((m0) => {
+        const next = new Map(m0);
+        if (state) next.set(task.id, { task, state });
+        else next.delete(task.id);
+        return next;
+      });
+    try {
+      await api.stopTask(card.id, task.id);
+      done('ok');
+    } catch (err) {
+      const code = err instanceof ApiError ? err.status : 0;
+      if (code === 409 || code === 404) return done('gone');
+      done(null);
+      if (code !== 401) toast(t.controlFailed);
+    }
+  };
   // the window opens on the newest blocks (and the unread divider) and grows upwards while scrolling up; once placed,
   // an anchor (the first event shown) keeps it where it is while new blocks arrive at the end
-  const dividerAt = blocks.findIndex((b) => b.t === 'divider');
+  const dividerAt = blocks.findIndex((r) => r.t === 'block' && r.b.t === 'divider');
   const initialFirst = Math.max(0, Math.min(blocks.length - WINDOW, dividerAt >= 0 ? dividerAt - 6 : Infinity));
   const anchorAt = anchor === null ? -1 : blocks.findIndex((b) => b.key === anchor);
   const first = anchorAt >= 0 ? anchorAt : initialFirst;
   const shown = blocks.slice(first);
-  // the last block that can still be running: tools before the newest text are history
-  const liveBlock = working ? blocks.length - 1 : -1;
 
   // the newest question with no recorded answer, while the screen shows it or the card waits for the owner
   const pendingQ = useMemo(() => {
@@ -970,7 +1244,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     lastKnown.current = events.at(-1)?.id ?? null;
     lastSeenEnd.current = events.at(-1)?.id ?? null;
     const saved = readPlaces.get(card.id);
-    const at = saved ? blocks.findIndex((b) => firstId(b) === saved.id) : -1;
+    const at = saved ? blocks.findIndex((b) => rowId(b) === saved.id) : -1;
     if (saved && at >= 0) {
       placeBack.current = saved;
       setAnchor(keyOf(blocks[Math.max(0, Math.min(at - 6, initialFirst))]));
@@ -1131,6 +1405,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         const mine = !p.queued && [...events].reverse().find((e) => e.k === 'user');
         if (mine && !liveTurns.current.has(mine.id)) {
           liveTurns.current.add(mine.id);
+          turnStarts.current.add(mine.id);
           setLiveVersion((v) => v + 1);
         }
         for (const f of p.files) if (f.url) URL.revokeObjectURL(f.url);
@@ -1217,7 +1492,8 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
    * session takes the text through its worker. */
   const deliver = (text: string, sending: Attachment[], opts?: SendOpts) => {
     const key = nextKey('m');
-    setUnreadId(null);
+    // (a message for the turn that runs leaves "Hasta aquí leíste" where it is: nothing on screen moves for it)
+    if (!working) setUnreadId(null);
     atBottom.current = true;
     const queued = working;
     const command = claude && !protocol ? slashOf(text) : null;
@@ -1313,7 +1589,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
             at = fresh;
           }
         }
-        const r = await api.control(card.id, { op, value, expectedSessionId: at?.sessionId ?? null, expectedScreenNonce: at?.screen?.nonce ?? null });
+        const r = await api.control(card.id, { op, value, expectedSessionId: at?.sessionId ?? null, expectedScreenNonce: at?.screen?.nonce ?? null, ...(sendNow ? { sendNow: true } : {}) });
         toast(took(r) ? done : refused);
         return;
       } catch (err) {
@@ -1333,7 +1609,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     try {
       // a Codex session, or a server without the control route: only Escape is a plain key; /model <x> or /effort <x> would change the
       // home's default for every new session, so model, effort and mode are changed in the terminal
-      if (op === 'interrupt') await api.key(card.id, 'Escape');
+      if (op === 'interrupt') await api.key(card.id, 'Escape', sendNow);
       else if (protocol) {
         toast(t.controlFailed);
         return;
@@ -1403,15 +1679,14 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     return lanes.find((x) => new RegExp(`(^|[^\\w-])${x.id}(\\.service)?([^\\w-]|$)`).test(said));
   };
   // the rows read these through context: one stable value per change of what they show (not per tick of the view)
-  const latest = useRef({ choose, onTerminal, laneOf });
-  latest.current = { choose, onTerminal, laneOf };
+  const latest = useRef({ choose, onTerminal, laneOf, openBackground });
+  latest.current = { choose, onTerminal, laneOf, openBackground };
   const ctx = useMemo<Ctx>(
     () => ({
       cardId: card.id,
       expand: true,
       taskOf: (id) => tasks?.find((x) => x.toolEventId === id) ?? latest.current.laneOf(id),
       openTask: (task) => {
-        setTasksOpen(false);
         known.current = task;
         docs.open({ kind: 'task', cardId: card.id, taskId: task.id, title: `${t.taskKind[task.kind] ?? task.kind} · ${taskName(task)}` });
       },
@@ -1419,9 +1694,14 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       answer: (option) => void latest.current.choose('answer', String(option), [...Array<'Down'>(Math.max(0, option)).fill('Down'), 'Enter'], 'question'),
       onTerminal: () => latest.current.onTerminal(),
       partials: feed.partials,
-      fresh: (id) => freshIds.current.has(id),
+      // once: a text revealed word by word as it arrived shows at once when it is drawn again (a folded turn opened)
+      fresh: (id) => freshIds.current.delete(id),
       shownBefore: (id) => feed.streamed.get(id) ?? 0,
-      tasksPending: tasks === null && supported('tasks'),
+      openBackground: (taskId) => latest.current.openBackground(taskId),
+      follow: () => {
+        const el = scroller.current;
+        if (el && placed.current && !placeBack.current && atBottom.current && el.clientHeight) el.scrollTop = el.scrollHeight;
+      },
     }),
     // events: a Codex agent's row finds its unit in the command's own output
     [card.id, tasks, screen, feed.partials, events],
@@ -1468,37 +1748,8 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     );
 
   const name = card.work || card.summary || card.title;
-  // what he sent while it works: one row in the box until the transcript has each message as his bubble. What the CLI
-  // itself says it holds (status.queued) is shown too, so the row and Enviar ya survive a reload and reach a second
-  // device; a text this page sent is not listed twice
-  const inQueue = useMemo(() => {
-    const mine = pending.filter((p) => p.queued).map((p) => p.text);
-    const left = [...mine];
-    const theirs = (line?.queued ?? []).filter((text) => {
-      const i = left.findIndex((x) => x.trim() === text.trim());
-      if (i < 0) return true;
-      left.splice(i, 1);
-      return false;
-    });
-    return [...mine, ...theirs];
-  }, [pending, line?.queued]);
-  // the running turn's last block is the session's text (being written or just written): no "Pensando" under it
-  const lastBlock = blocks[blocks.length - 1];
-  const textLast = lastBlock?.t === 'one' && lastBlock.ev.k === 'text';
   // what the terminal is writing now: one short line in the turn's foot, never a block of its own
   const label = liveLine(writing);
-  /** The head or foot of the live turn that starts at block `i`. */
-  const turnState = (i: number) => {
-    const key = blocks[i].key;
-    const end = turnOf.lastOf.get(key) ?? i;
-    const running = i === lastLive && !ahead && (working || end === i);
-    const evs = blocks.slice(i + 1, end + 1).flatMap(evsOf);
-    const steps = evs.filter((e) => e.k === 'tool' || e.k === 'edit' || e.k === 'agent' || e.k === 'notice').length;
-    const anchor = blocks[i];
-    const startedAt = anchor.t === 'one' ? anchor.ev.at : anchor.t === 'switch' ? anchor.ev.at : null;
-    return { key, end, running, steps, startedAt, meta: metas.get(key) ?? null };
-  };
-  const sentAt = pending.find((p) => !p.queued)?.sentAt ?? null;
   return (
     <AgentsContext.Provider value={agents}>
     <ChatCtx.Provider value={ctx}>
@@ -1531,51 +1782,35 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
           <div className="ccol">
             {(first > 0 || feed.hasOlder) && <div className="cmore">{feed.loadingOlder || first > 0 ? m.loading : t.olderOnScroll}</div>}
             {emptyState}
-            {shown.map((b, j) => {
-              const i = first + j;
-              const turn = turnOf.of[i];
-              const head = turn && b.key === turn ? turnState(i) : null;
-              // the foot of a turn that ended before the last block stays where it is; the newest one is drawn after the list
-              // (below), so it is the same element however many blocks the turn appends
-              const foot = turn && turnOf.lastOf.get(turn) === i && i !== blocks.length - 1 ? turnState(blocks.findIndex((x) => x.key === turn)) : null;
-              return (
-                <Fragment key={b.key}>
-                  <div className={cx('cbk', `k-${b.t === 'one' ? b.ev.k : b.t}`, !!turn && b.key !== turn && 'run')} data-u={b.t === 'one' && b.u && UNREAD_STOPS.has(b.ev.k) ? '1' : undefined} data-id={firstId(b) ?? undefined}>
-                    <BlockView b={b} open={open} toggle={toggle} pendingQ={pendingQ} live={i === liveBlock} onTerminal={onTerminal} running={!!turn && b.key !== turn} />
+            {shown.map((r) => {
+              if (r.t === 'head')
+                return (
+                  <div key={r.key} className="cbk k-work" data-running={r.turn.running ? '1' : '0'} data-stopped={r.turn.stopped ? '1' : undefined}>
+                    <TurnHead turn={r.turn} status={r.turn.running ? line : null} toggle={toggle} />
                   </div>
-                  {head && <TurnHead key={`h:${head.key}`} running={head.running} status={head.running ? line : null} startedAt={head.startedAt} ms={head.meta?.ms ?? null} steps={head.steps} />}
-                  {foot && <TurnFoot key={`f:${foot.key}`} running={foot.running} label={foot.running ? label : null} quiet={false} copy={foot.meta?.copy ?? null} />}
-                </Fragment>
+                );
+              if (r.t === 'foot')
+                return (
+                  <div key={r.key} className={cx('cbk', r.turn.running ? 'k-foot' : 'k-copy')} data-running={r.turn.running ? '1' : '0'}>
+                    {r.turn.running ? <TurnFoot turn={r.turn} label={label} quiet={r.turn.textLast && !thinkingNow} open={open} toggle={toggle} /> : <CopyRow ms={r.turn.headed ? null : r.turn.ms} copy={r.turn.copy} />}
+                  </div>
+                );
+              if (r.t === 'pend') return <PendBubble key={r.key} p={r.p} onSendNow={() => void control('interrupt', undefined, true)} />;
+              if (r.t === 'alive')
+                return (
+                  <div key={r.key} className="cbk k-alive">
+                    {r.tasks.map((x) => (
+                      <AliveLine key={x.id} task={x} state={ended.get(x.id)?.state ?? null} onEnd={() => void endTask(x)} />
+                    ))}
+                  </div>
+                );
+              const b = r.b;
+              return (
+                <div key={r.key} className={cx('cbk', `k-${b.t === 'one' ? b.ev.k : b.t}`, r.mid && 'mid')} data-u={b.t === 'one' && b.u && UNREAD_STOPS.has(b.ev.k) ? '1' : undefined} data-id={firstId(b) ?? undefined}>
+                  <BlockView b={b} open={open} toggle={toggle} pendingQ={pendingQ} live={false} onTerminal={onTerminal} />
+                </div>
               );
             })}
-            {(() => {
-              const turn = turnOf.of[blocks.length - 1];
-              if (!turn || first > blocks.length - 1) return null;
-              const foot = turnState(blocks.findIndex((x) => x.key === turn));
-              return <TurnFoot key={`f:${foot.key}`} running={foot.running} label={foot.running ? label : null} quiet={foot.running && textLast && !thinkingNow} copy={foot.meta?.copy ?? null} />;
-            })()}
-            {pending.filter((p) => !p.queued).map((p) => (
-              <div key={p.key} className="cbk k-user pend" data-state={p.state}>
-                <div className="cu">
-                  <div className="cub">
-                    {p.files.some((f) => f.url) && (
-                      <div className="cuth">
-                        {p.files.map((f) => f.url && <img key={f.url} src={f.url} alt={f.name} />)}
-                      </div>
-                    )}
-                    {p.text && <div className="cut">{p.text}</div>}
-                    {p.files.some((f) => !f.url) && <div className="cuimg">{p.files.filter((f) => !f.url).map((f) => f.name).join(' · ')}</div>}
-                  </div>
-                  <div className="cus">{p.state === 'sending' ? t.sending : t.sentToSession}</div>
-                </div>
-              </div>
-            ))}
-            {ahead && (
-              <>
-                <TurnHead key="h:ahead" running status={working ? line : null} startedAt={sentAt} ms={null} steps={0} />
-                <TurnFoot key="f:ahead" running label={label} quiet={false} copy={null} />
-              </>
-            )}
             {(screen === 'permission' || screen === 'menu' || screen === 'planApproval') && !(screen === 'menu' && pendingQ) && (
               <div className="cbk">
                 <PromptCard
@@ -1641,16 +1876,14 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         onTerminal={onTerminal}
         working={working}
         onStop={() => void control('interrupt')}
-        queued={inQueue}
-        onSendNow={() => void control('interrupt', undefined, true)}
         controls={
           <ComposerControls
             status={line}
             fallback={{ model: card.model, contextPct: typeof card.contextPct === 'number' ? card.contextPct : null }}
             models={modelChoices}
             tasks={tasks}
-            tasksOpen={tasksOpen}
-            onTasks={() => setTasksOpen((o) => !o)}
+            tasksOpen={bgOpen}
+            onTasks={() => (bgOpen ? docs.close() : openBackground(null))}
             onControl={(op, value) => void control(op, value)}
             busy={working}
             claude={claude}
@@ -1660,12 +1893,11 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
             onSwitch={(target) => askSwitch(card, target, document.querySelector<HTMLElement>(`.chatv [data-slot="model"]`))}
             menu={stripMenu}
             onMenu={setStripMenu}
-            ownQueued={inQueue.length}
+            ownQueued={queued.length}
             tasksRunning={taskCounts?.running}
             tasksFinished={taskCounts?.finished}
           />
         }
-        over={tasksOpen && tasks ? <TasksPanel cardId={card.id} tasks={tasks} nextPage={tasksNext} finished={taskCounts?.finished ?? 0} onOpen={ctx.openTask} onClose={() => setTasksOpen(false)} /> : null}
         above={
           bottom || termDraft !== null ? (
             <>
@@ -1703,13 +1935,14 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         plus={[{ label: t.saveNote, act: 'note', run: (text: string) => void note.save(text) }]}
       />
       {note.dialog}
+      {bgOpen && slot && createPortal(<BackgroundPanel cardId={card.id} tasks={tasks} nextPage={tasksNext} running={taskCounts?.running ?? 0} finished={taskCounts?.finished ?? 0} onOpen={(task) => openTaskFrom(task, true)} onClose={docs.close} phone={touch && window.matchMedia('(max-width: 819px)').matches} />, slot)}
       {drawer &&
         slot &&
         createPortal(
           drawer.kind !== 'agent' && drawer.kind !== 'lane' ? (
-            <TaskDrawer key={drawer.id} cardId={card.id} task={drawer} title={taskTitle(drawer)} onClose={docs.close} onTerminal={onTerminal} subscribe={feed.onTask} watch={feed.watchTask} />
+            <TaskDrawer key={drawer.id} cardId={card.id} task={drawer} title={taskTitle(drawer)} onClose={docs.close} onBack={fromPanel ? () => openBackground(null) : undefined} onTerminal={onTerminal} subscribe={feed.onTask} watch={feed.watchTask} />
           ) : (
-            <ChildDrawer key={drawer.id} cardId={card.id} task={drawer} prompt={(() => { const started = drawer.toolEventId ? events.find((e) => e.id === drawer.toolEventId) : undefined; return started?.k === 'agent' ? started.prompt : null; })()} onClose={docs.close} onTerminal={onTerminal} subscribe={feed.onTask} watch={feed.watchTask} renderSteps={(evs, running) => <Steps events={evs} running={running} ctx={ctx} />} />
+            <ChildDrawer key={drawer.id} cardId={card.id} task={drawer} prompt={(() => { const started = drawer.toolEventId ? events.find((e) => e.id === drawer.toolEventId) : undefined; return started?.k === 'agent' ? started.prompt : null; })()} onClose={docs.close} onBack={fromPanel ? () => openBackground(null) : undefined} onTerminal={onTerminal} subscribe={feed.onTask} watch={feed.watchTask} renderSteps={(evs, running) => <Steps events={evs} running={running} ctx={ctx} />} />
           ),
           slot,
         )}

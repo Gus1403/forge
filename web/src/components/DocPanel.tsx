@@ -1,6 +1,6 @@
 // Forge: the right panel. Closed by default, it opens only for a document: a question's stored page, the card's files
-// and links, the approved work it still owes, a routine's history, or one background
-// task's steps (drawn by the thread's own conversation into this panel's body). Esc or its close button closes it; on
+// and links, the approved work it still owes, a routine's history, the thread's background work (En segundo plano) or
+// one background task's steps (both drawn by the thread's own conversation into this panel's body). Esc or its close button closes it; on
 // the phone it takes the whole screen with a back arrow, and the focus returns to what opened it.
 import { useEffect, useRef } from 'react';
 import { ChevronLeft, ExternalLink, FileCode2, FileText, Globe, Image, X } from 'lucide-react';
@@ -39,10 +39,11 @@ export function DocPanel({ cards, inbox, acts, phone }: Props) {
     return () => window.removeEventListener('keydown', onKey);
   }, [!!doc]);
   if (!doc) return null;
-  // a task's own drawer brings its header (kind, name, state, close): the panel only gives it the place
-  if (doc.kind === 'task')
+  // a task's own drawer (and the background list) brings its header (kind, name, state, close): the panel only gives it
+  // the place
+  if (doc.kind === 'task' || doc.kind === 'background')
     return (
-      <aside className="dp d-task" aria-label={doc.title} data-doc="task">
+      <aside className="dp d-task" aria-label={doc.title} data-doc={doc.kind}>
         <div className="dslot" ref={docs.setSlot} />
       </aside>
     );

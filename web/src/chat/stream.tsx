@@ -70,6 +70,8 @@ export class Partials {
     for (const id of ids) for (const fn of this.each.get(id) ?? []) fn();
     for (const fn of this.all) fn();
   }
+  /** Something (text or thinking) is still being written under this id. */
+  has = (id: string) => this.byId.has(id);
   text(id: string): string | null {
     const p = this.byId.get(id);
     return p && p.k === 'text' ? p.text : null;
@@ -135,7 +137,7 @@ function cut(text: string): { head: string; tail: string; code: boolean } {
  * Text that is (or was just) being written: `streaming` while partial text still comes, `animate` when it arrived live
  * (the first page and older pages show at once). The final text renders exactly as a finished message does.
  */
-export function StreamText({ text, streaming, animate, from = 0, className }: { text: string; streaming: boolean; animate: boolean; /** Words already shown elsewhere (a block it takes over, text written before this view watched): shown at once. */ from?: number; className?: string }) {
+export function StreamText({ text, streaming, animate, from = 0, className, onGrow }: { text: string; streaming: boolean; animate: boolean; /** Words already shown elsewhere (a block it takes over, text written before this view watched): shown at once. */ from?: number; className?: string; /** Called after each paint-ready growth (the view keeps its end in view in the same frame). */ onGrow?: () => void }) {
   const words = useMemo(() => split(text), [text]);
   const [shown, setShown] = useState(() => (reduced() || !animate ? words.length : Math.min(from, words.length)));
   const shownRef = useRef(shown);
@@ -162,14 +164,15 @@ export function StreamText({ text, streaming, animate, from = 0, className }: { 
     let last = performance.now();
     let acc = 0;
     const tick = (now: number) => {
-      const dt = Math.min(0.1, (now - last) / 1000);
+      // (a frame's time can be a little before the moment the effect started: never a step back)
+      const dt = Math.max(0, Math.min(0.1, (now - last) / 1000));
       last = now;
       const n = shownRef.current;
       const left = target.current - n;
       if (left <= 0) return;
       acc += Math.max(BASE_WPS, left / CATCH_UP_S) * dt;
       const step = Math.floor(acc);
-      if (step) {
+      if (step > 0) {
         acc -= step;
         const next = Math.min(target.current, n + step);
         marks.current.push({ at: now, from: n });
@@ -183,6 +186,10 @@ export function StreamText({ text, streaming, animate, from = 0, className }: { 
   }, [behind]);
   const live = streaming || shown < words.length;
   const visible = live ? words.slice(0, shown).join('') : text;
+  // what grew is laid out before the browser paints: the view follows its end in the same frame
+  const grow = useRef(onGrow);
+  grow.current = onGrow;
+  useLayoutEffect(() => grow.current?.(), [visible]);
   const { head, tail, code } = useMemo(() => (live ? cut(visible) : { head: visible, tail: '', code: false }), [live, visible]);
   const html = useMemo(() => (head ? renderMarkdown(head) : ''), [head]);
   if (!live) return <div className={className ?? 'md'} onClick={(e) => onCopyClick(e)} dangerouslySetInnerHTML={{ __html: html }} />;

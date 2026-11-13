@@ -143,6 +143,11 @@ export interface Card {
   history?: HistoryEntry[];
   /** Iteration 7, derived by the server. */
   turn?: Turn;
+  /** The 10 points (docs/ref-api.md "Activity"): what the session is doing now, the only thing the list's marks draw
+   * from (`turn` keeps placing the card). Absent on an older server: the web reads `turn` then. */
+  activity?: Activity;
+  /** Who named the thread: its first words, the server once after its first answer (`auto`), or the owner. */
+  nameSource?: 'first-words' | 'auto' | 'owner';
   dot?: boolean;
   why?: Why | null;
   /** The one line under the title; the prefix words ("Terminó: ") are the web's. */
@@ -168,6 +173,13 @@ export interface Card {
   updatedAt: string;
   /** Iteration 13: one-line notes other sessions left on this card (`forge card line --to`), oldest first, the last 20. */
   lines?: { by: string; text: string; at: string }[];
+}
+
+/** `turn`: the agent is in a turn now; `background`: no turn, but a verified-live background job it owns (`job`, the
+ * oldest; `alive: false` when the one it waited on is gone without a result); `none`: neither. */
+export interface Activity {
+  state: 'turn' | 'background' | 'none';
+  job?: { label: string; since: string; kind: 'shell' | 'monitor' | 'agent' | 'lane'; alive: boolean; quietMs: number | null };
 }
 
 export interface AccountWindow { kind: string; usedPercent: number | null; resetsAt: string | null }

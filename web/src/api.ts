@@ -235,7 +235,8 @@ export const api = {
     request<Card>('PATCH', card(id), patch),
   createNote: (body: { title: string; work?: string; board?: string }) => request<Card>('POST', '/api/cards', body),
   deleteNote: (id: string) => request<void>('DELETE', card(id)),
-  key: (id: string, key: KeyName) => request<{ ok: true }>('POST', `${card(id)}/key`, { key }),
+  /** `sendNow`: an Escape that only lets a queued message be read (Enviar ya): not a stop. */
+  key: (id: string, key: KeyName, sendNow = false) => request<{ ok: true }>('POST', `${card(id)}/key`, sendNow ? { key, sendNow: true } : { key }),
   answer: (id: string, questionId: string, text: string, affirm = false) => request<Card>('POST', `${card(id)}/answer`, { questionId, text, affirm }),
   close: (c: Card, force = false) => request<Card>('POST', `${card(c.id)}/close`, { sessionId: c.sessionId, sessionCreated: c.sessionCreated, force }),
   reopen: (id: string) => request<Card>('POST', `${card(id)}/reopen`, {}),
@@ -316,8 +317,11 @@ export const api = {
   conversationTask: (id: string, taskId: string, after: string | null, signal?: AbortSignal, before?: string | null) =>
     request<TaskChunk>('GET', `${card(id)}/conversation/tasks/${encodeURIComponent(taskId)}?limitBytes=32768${after ? `&after=${encodeURIComponent(after)}` : ''}${before ? `&before=${encodeURIComponent(before)}` : ''}`, undefined, undefined, signal),
   expand: (id: string, eventId: string) => request<Expanded>('GET', `${card(id)}/conversation/${encodeURIComponent(eventId)}/expand`),
-  control: (id: string, body: { op: ControlOp; value?: string; expectedSessionId: string | null; expectedScreenNonce: string | null }) =>
+  /** `sendNow: true`: Enviar ya (the interrupt only lets the queued message be read; the server records no stop). */
+  control: (id: string, body: { op: ControlOp; value?: string; expectedSessionId: string | null; expectedScreenNonce: string | null; sendNow?: boolean }) =>
     request<ControlResult>('POST', `${card(id)}/conversation/control`, body),
+  /** The 10 points, 4: ends one verified-live background shell or monitor of the session; 409 when it is not running. */
+  stopTask: (id: string, taskId: string) => request<{ ok: boolean; status?: string }>('POST', `${card(id)}/conversation/tasks/${encodeURIComponent(taskId)}/stop`),
 };
 
 /** Reads one SSE response: every complete frame goes to `onFrame`, every chunk (heartbeats too) to `onAlive`. */
