@@ -139,8 +139,9 @@ export interface Card {
   closedAt?: string | null;
   /** Iteration 11: the notes this card received and has not delivered yet, newest last. */
   pending?: PendingWork[];
-  /** Iteration 11: the server's reason this card is atorada (`closed`, `asleep`, `gone`, `idle`), else null. */
-  stuck?: string | null;
+  /** Iteration 11: the server's reason this card is atorada (`closed`, `asleep`, `gone`, `idle`), else null; owner
+   * 2026-11-13: also `{code, label, since}`, with the new codes `job-died`, `job-finished-idle` and `silent`. */
+  stuck?: string | StuckMark | null;
   /** Iteration 11, notes: why a note was closed without a message. */
   closeReason?: string;
   customer?: Customer | null;
@@ -195,7 +196,7 @@ export interface Activity {
 export interface AccountWindow { kind: string; usedPercent: number | null; resetsAt: string | null }
 export interface AccountView { id: string; label: string; email: string | null; active: boolean; usable: boolean; error: string | null; limitObserved: boolean; limitResetsAt: string | null; windows: AccountWindow[]; loginExpiresAt: string | null }
 export interface AccountsView { observedAt: string | null; providers: { id: 'claude' | 'codex'; activeAccountId: string | null; accounts: AccountView[] }[]; autoResumes: number }
-export interface HealthView { state: { checkedAt: string | null; mismatches24h: number }; terminal: { opens7d: number }; /** Dictation (docs/ref-api.md): the microphone shows only while it is configured. */ dictation?: { configured: boolean; requests7d: number; seconds7d: number } }
+export interface HealthView { state: { checkedAt: string | null; mismatches24h: number }; terminal: { opens7d: number }; /** Owner 2026-11-13: what got stuck today and the last 7 days. */ stuck?: { today: { entered: number; cleared: number; nudges: number; medianDetectMs: number | null }; last7: { day: string; entered: number; nudges: number }[] }; /** Dictation (docs/ref-api.md): the microphone shows only while it is configured. */ dictation?: { configured: boolean; requests7d: number; seconds7d: number } }
 
 /** Iteration 11: approved work a card still owes (a note given to it): who gave it (`by`) and when. */
 export interface PendingWork {
@@ -336,4 +337,11 @@ export interface SwitchPreflight {
   interrupts: boolean;
   jobs: { label: string; kind: string; survives: boolean }[];
   queued: number;
+}
+
+/** Owner 2026-11-13: why a card is stuck, from the server: its code, the job it is about, since when. */
+export interface StuckMark {
+  code: string;
+  label: string | null;
+  since: string | null;
 }

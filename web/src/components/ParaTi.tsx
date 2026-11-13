@@ -2,10 +2,10 @@
 // with S / N, skipped with →, or all of them in "Todas"; answering shows the next. Under the decisions, what today's
 // inbox also holds for the owner (a delivery to look at, a customer waiting, a routine's result) keeps its place.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, ChevronDown, ChevronRight, ExternalLink, FileText, RotateCcw } from 'lucide-react';
+import { ArrowRight, Check, ChevronDown, ChevronRight, ExternalLink, FileText, RotateCcw, TriangleAlert } from 'lucide-react';
 import { api, ApiError, linkHref } from '../api';
 import { linkAttrs } from '../links';
-import { cardName, cx, since, whyText } from '../format';
+import { cardName, cx, since, stuckLine, stuckMark, whyText } from '../format';
 import { m } from '../messages';
 import { automationOf, useAutomations } from '../automations';
 import { docs, hide, href, inboxKey, openedFromInbox, useNow } from '../store';
@@ -135,7 +135,7 @@ export function ParaTi({ inbox, cards, boards, stuck, touch, item, toast, upsert
       </div>
       <div className="ptb">
         <div className="pt">
-          {stuck > 0 && <Stuck count={stuck} cards={cards} />}
+          {stuck > 0 && <Stuck count={stuck} cards={cards} toast={toast} />}
           {!rows.length && !notices.length && <p className="empty">{m.forge.nothingForYou}</p>}
           {row && subject && mode === 'one' && (
             <Decision key={q?.id ?? row.item.id} row={row} card={card} folder={folder(card)} index={index} total={rows.length} acts={acts} touch={touch} yesNo={yesNo} onSkip={skip} />
@@ -400,9 +400,48 @@ function OldItems({ items, byId, acts, toast }: { items: InboxItem[]; byId: Map<
  * Iteration 11: "Atorados: N", one line at the top of Para ti only while the server counts any; opened, the cards the
  * server marks atoradas (`card.stuck`), each with the approved work it still owes, opening its card.
  */
-function Stuck({ count, cards }: { count: number; cards: Card[] }) {
+function Stuck({ count, cards, toast }: { count: number; cards: Card[]; toast: (text: string) => void }) {
   const [open, setOpen] = useState(false);
+  const now = useNow();
+  // owner 2026-11-13: "Avisada" the moment he clicks; the row leaves when the server clears the mark
+  const [nudged, setNudged] = useState<Set<string>>(() => new Set());
+  const [ending, setEnding] = useState<Set<string>>(() => new Set());
   const list = open ? cards.filter((c) => c.stuck) : [];
+  const nudge = async (c: Card) => {
+    const s = stuckMark(c);
+    if (!s) return;
+    const quietMin = Math.max(1, Math.round((now - Date.parse(s.since ?? '')) / 60000) || 0);
+    setNudged((x) => new Set(x).add(c.id));
+    try {
+      await api.nudge(c.id, m.nudgeText[s.code](s.label ?? '', quietMin), s.code);
+    } catch (err) {
+      setNudged((x) => {
+        const y = new Set(x);
+        y.delete(c.id);
+        return y;
+      });
+      if (!(err instanceof ApiError && err.status === 401)) toast(m.messageFailed);
+    }
+  };
+  const end = async (c: Card) => {
+    const s = stuckMark(c);
+    if (!s) return;
+    setEnding((x) => new Set(x).add(c.id));
+    try {
+      const tasks = await api.conversationTasks(c.id);
+      const task = (tasks?.tasks ?? []).find((t) => t.status === 'running' && t.label === s.label);
+      if (task) await api.stopTask(c.id, task.id);
+      toast(task ? m.chat.ended : m.chat.alreadyEnded);
+    } catch (err) {
+      if (!(err instanceof ApiError && err.status === 401)) toast(err instanceof ApiError && err.status === 409 ? m.chat.alreadyEnded : m.actionFailed);
+    } finally {
+      setEnding((x) => {
+        const y = new Set(x);
+        y.delete(c.id);
+        return y;
+      });
+    }
+  };
   return (
     <section className="ps g-stuck" aria-label={m.stuck(count)}>
       <button className="tg" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
@@ -411,14 +450,50 @@ function Stuck({ count, cards }: { count: number; cards: Card[] }) {
       </button>
       {open && (
         <ul className="stl">
-          {list.map((c) => (
-            <li key={c.id} data-id={c.id}>
-              <a href={href.card(c.id)}>
-                <span className="t">{cardName(c)}</span>
-                <span className="s">{(c.pending ?? []).map((p) => p.title).join(' · ')}</span>
-              </a>
-            </li>
-          ))}
+          {list.map((c) => {
+            const s = stuckMark(c);
+            if (!s)
+              return (
+                <li key={c.id} data-id={c.id}>
+                  <a href={href.card(c.id)}>
+                    <span className="t">{cardName(c)}</span>
+                    <span className="s">{(c.pending ?? []).map((p) => p.title).join(' · ')}</span>
+                  </a>
+                </li>
+              );
+            const done = nudged.has(c.id);
+            return (
+              <li key={c.id} data-id={c.id} data-code={s.code} className="stm">
+                <div className="stx">
+                  <span className="t">{cardName(c)}</span>
+                  <span className="s">
+                    <TriangleAlert size={13} className="fwarn" aria-hidden="true" />
+                    {stuckLine(c, now)}
+                  </span>
+                </div>
+                <div className="sta">
+                  {done ? (
+                    <span className="ok" data-state="nudged">
+                      <Check size={14} aria-hidden="true" />
+                      {m.nudged}
+                    </span>
+                  ) : (
+                    <button className="b p sm" data-act="nudge" onClick={() => void nudge(c)}>
+                      {m.nudge}
+                    </button>
+                  )}
+                  {s.code === 'silent' && (
+                    <button className="b sm" data-act="end-job" disabled={ending.has(c.id)} onClick={() => void end(c)}>
+                      {ending.has(c.id) ? m.chat.ending : m.chat.endIt}
+                    </button>
+                  )}
+                  <a className="b sm" href={href.card(c.id)} data-act="open">
+                    {m.open}
+                  </a>
+                </div>
+              </li>
+            );
+          })}
         </ul>
       )}
     </section>

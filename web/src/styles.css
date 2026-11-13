@@ -632,6 +632,17 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 .stl a:hover { background: var(--hov); }
 .stl .t { font-weight: 600; }
 .stl .s { font-size: 12.5px; color: var(--tx3); }
+/* owner 2026-11-13: a stuck mark: its thread, one sentence with the warning, and its actions on one line */
+.stl li.stm { display: flex; align-items: center; gap: 12px; padding: 9px 12px; border-radius: 10px; }
+.stl li.stm:hover { background: var(--hov); }
+.stl li.stm .stx { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.stl li.stm .s { display: flex; align-items: center; gap: 6px; }
+.stl li.stm .s svg { flex: none; }
+.stl li.stm .sta { flex: none; display: flex; align-items: center; gap: 6px; }
+.stl li.stm .sta a.b { flex-direction: row; padding: 0 10px; min-height: 0; border-radius: 8px; }
+.stl li.stm .sta .ok { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; color: var(--tx2); padding: 0 6px; }
+.phone .stl li.stm { flex-direction: column; align-items: stretch; gap: 8px; }
+.phone .stl li.stm .sta > * { min-height: 40px; flex: 1; justify-content: center; }
 .qw { margin: 0; font-size: 12.5px; color: var(--tx3); }
 
 /* ---------- Configuración ---------- */
@@ -774,3 +785,16 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 html.resizing, html.resizing * { cursor: col-resize !important; user-select: none !important; -webkit-user-select: none !important; }
 html.resizing iframe, html.resizing .xterm { pointer-events: none !important; }
 .phone .sdiv { display: none; }
+
+/* owner 2026-11-13: Salud de Forge → Atorados: today's three numbers and the last 7 days as small bars */
+.stuckh { margin: 18px 0 6px; padding: 14px 0 0; border-top: 1px solid var(--bd); }
+.stuckh h3 { margin: 0 0 10px; font-size: 13px; font-weight: 600; }
+.stuckh .sth3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 6px; }
+.stuckh .sth3 > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.stuckh .sth3 b { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.stuckh .sth3 small { color: var(--tx3); font-size: 12px; }
+.stuckh .stw { display: flex; align-items: flex-end; gap: 6px; height: 64px; margin: 12px 0 4px; }
+.stuckh .stb { flex: 1; display: grid; grid-template-rows: minmax(0, 1fr) auto; justify-items: center; align-items: end; gap: 4px; height: 100%; min-width: 0; }
+.stuckh .stb .bar { width: 100%; max-width: 22px; min-height: 2px; border-radius: 4px 4px 2px 2px; background: var(--bd2); display: flex; align-items: flex-end; overflow: hidden; }
+.stuckh .stb .nud { display: block; width: 100%; background: var(--pri); }
+.stuckh .stb small { font-size: 10.5px; color: var(--tx3); }

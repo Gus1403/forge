@@ -327,6 +327,46 @@ function Appearance({ state, toast }: { state: State; toast: (text: string) => v
   );
 }
 
+/** Owner 2026-11-13: today's three numbers and the last 7 days as small bars (stuck, with the nudges inside). */
+function StuckBlock({ data }: { data: NonNullable<HealthView['stuck']> }) {
+  const t0 = data.today;
+  const top = Math.max(1, ...data.last7.map((d) => d.entered));
+  const dayName = (day: string) => {
+    const d = new Date(`${day}T12:00:00`);
+    return Number.isNaN(d.getTime()) ? day : d.toLocaleDateString(m.locale, { weekday: 'short' }).replace('.', '');
+  };
+  const secs = t0.medianDetectMs == null ? '' : t0.medianDetectMs < 60000 ? m.dur.s(Math.round(t0.medianDetectMs / 1000)) : m.dur.min(Math.round(t0.medianDetectMs / 60000));
+  return (
+    <section className="stuckh" data-stuck aria-label={c.stuckBlock}>
+      <h3>{c.stuckBlock}</h3>
+      {t0.entered === 0 ? (
+        <p className="muted" data-empty>{c.stuckNone}</p>
+      ) : (
+        <div className="sth3">
+          {(['entered', 'cleared', 'nudges'] as const).map((k) => (
+            <div key={k} data-metric={`stuck-${k}`}>
+              <b>{t0[k]}</b>
+              <small>{c.stuckToday[k]}</small>
+            </div>
+          ))}
+        </div>
+      )}
+      {secs && t0.entered > 0 && <small className="muted">{c.stuckDetect(secs)}</small>}
+      <div className="stw" role="img" aria-label={c.stuckWeek}>
+        {data.last7.map((d) => (
+          <div key={d.day} className="stb" title={c.stuckDay(dayName(d.day), d.entered, d.nudges)} data-day={d.day}>
+            <span className="bar" style={{ height: `${Math.round((d.entered / top) * 100)}%` }}>
+              <span className="nud" style={{ height: d.entered ? `${Math.round((Math.min(d.nudges, d.entered) / d.entered) * 100)}%` : '0' }} />
+            </span>
+            <small>{dayName(d.day)}</small>
+          </div>
+        ))}
+      </div>
+      <small className="muted">{c.stuckWeek}</small>
+    </section>
+  );
+}
+
 function Health({ stuck, others }: { stuck: number; others: string[] }) {
   const now = useNow();
   const [h, setH] = useState<HealthView | null>(null);
@@ -358,6 +398,7 @@ function Health({ stuck, others }: { stuck: number; others: string[] }) {
           <Row title={c.mismatches} hint={`${c.mismatchesHint} ${h.state.checkedAt ? c.checked(relative(h.state.checkedAt, now)) : c.notChecked}`} value={<b data-metric="mismatches">{h.state.mismatches24h}</b>} />
           <Row title={c.terminalOpens} hint={c.terminalOpensHint} value={<b data-metric="terminal">{h.terminal.opens7d}</b>} />
           <Row title={c.stuckNow} hint={c.stuckHint} value={<b data-metric="stuck">{stuck}</b>} />
+          {h.stuck && <StuckBlock data={h.stuck} />}
         </>
       )}
       {/* tmux sessions that are not threads (a keeper, a test session): read only, out of the list */}

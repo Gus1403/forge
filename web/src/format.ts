@@ -1,5 +1,5 @@
 import { m } from './messages';
-import type { AgentOption, Board, Card, Group, Question, Why } from './types';
+import type { AgentOption, Board, Card, Group, Question, StuckMark, Why } from './types';
 
 /** "claude-opus-5-5" -> "Opus 5.5", "gpt-6-sol" -> "GPT-6 Sol". Labels that are already readable pass through. */
 export function modelName(model: string | null): string {
@@ -151,6 +151,18 @@ export type ThreadStatus = 'work' | 'wait' | 'lost' | 'ask' | 'done' | 'sleep' |
 export const openQuestions = (c: Pick<Card, 'questions'>, hidden: (id: string) => boolean = () => false) => (c.questions ?? []).filter((q) => !hidden(q.id) && !q.answerPending);
 /** The agent is in a turn now (the ring): `activity` says so; an older server without it, its `turn`. */
 export const inTurn = (c: Pick<Card, 'activity' | 'turn'>) => (c.activity ? c.activity.state === 'turn' : c.turn === 'working');
+/** Owner 2026-11-13: the server's new stuck marks (a job died, finished with the session idle, or went silent). */
+const STUCK_CODES = new Set(['job-died', 'job-finished-idle', 'silent']);
+export const stuckMark = (c: Pick<Card, 'stuck'>): StuckMark | null => (c.stuck && typeof c.stuck === 'object' && STUCK_CODES.has(c.stuck.code) ? c.stuck : null);
+/** "Se cayó npm test hace 20 min", "npm test terminó hace 12 min y la sesión no siguió", "npm test lleva 45 min sin señales". */
+export function stuckLine(c: Pick<Card, 'stuck'>, now: number): string {
+  const s = stuckMark(c);
+  if (!s) return '';
+  const label = s.label ?? '';
+  const say = m.stuckSays[s.code];
+  if (s.code === 'silent') return say(label, shortAgo(s.since, now) || m.ago.now);
+  return say(label, relative(s.since, now) || m.ago.now);
+}
 /** WORKING (the ring in its row, its header and its folder's count): its turn, its own agents, or its command. */
 export const isWorking = (c: Pick<Card, 'activity' | 'turn'>) => inTurn(c) || c.activity?.state === 'agents' || c.activity?.state === 'command';
 /** What a session works or waits on besides a turn (agents, a command, a background job), when it says so. */
@@ -164,7 +176,8 @@ export function statusOf(c: Card, hidden?: (id: string) => boolean): ThreadStatu
   const waiting = (c.waiting ?? []).some((q) => !q.answerPending && !hidden?.(q.id));
   if (!c.closedAt && (openQuestions(c, hidden).length || waiting)) return 'ask';
   if (c.closedAt) return c.dot ? 'done' : c.asleep ? 'sleep' : 'rest';
-  if (sideJob(c)?.alive === false) return 'lost';
+  // a stuck mark (amber warning) outranks the clock and the ring, never "Te necesita"
+  if (stuckMark(c) || sideJob(c)?.alive === false) return 'lost';
   if (isWorking(c)) return 'work';
   if (c.activity?.state === 'background') return 'wait';
   if (c.dot) return 'done';
@@ -178,7 +191,9 @@ export const STATUS_RANK: Record<ThreadStatus, number> = { work: 0, done: 1, wai
 /** What a session does besides a turn, always with how long (live): "Sus agentes trabajan · revisar (y 2 más) · 5 min",
  * "Corriendo · npm test · 4 h", "Esperando a npm run dev · 3 h", "Se cayó npm test"; a command or a background job
  * quiet for 30 minutes or more adds "· sin salida hace 40 min". "" for a turn or nothing. */
-export function waitLine(c: Pick<Card, 'activity'>, now: number): string {
+export function waitLine(c: Pick<Card, 'activity' | 'stuck'>, now: number): string {
+  const stuck = stuckLine(c, now);
+  if (stuck) return stuck;
   const job = sideJob(c);
   if (!job) return '';
   const w = m.forge.wait;
