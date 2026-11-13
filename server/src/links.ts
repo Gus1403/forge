@@ -1,5 +1,6 @@
 import { readdir, open, realpath, stat, type FileHandle } from 'node:fs/promises';
-import { basename, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { constants } from 'node:fs';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { homes, type Config } from './config.js';
 import type { Card } from './types.js';
 import { codexRollout } from './rollouts.js';
@@ -13,7 +14,8 @@ const INDEX_TTL = 120000;
 const pathCache = new Map<string, { path: string; fingerprint: string }>();
 const projectIndexes = new Map<string, { at: number; paths: Map<string, string> }>();
 export type Launch = { unit: string; calledAt: number; answeredAt: number; name: string | null; log: string | null; answer: string | null; runId: string | null };
-const launchCache = new Map<string, { fingerprint: string; offset: number; mtimeMs: number; prefix: Buffer; units: Launch[]; attempted: Map<string, { named: string[]; calledAt: number; name: string | null; log: string | null; answer: string | null; runId: string | null }> }>();
+type AttemptedLane = { named: string[]; calledAt: number; name: string | null; log: string | null; answer: string | null; runId: string | null };
+const launchCache = new Map<string, { fingerprint: string; offset: number; mtimeMs: number; prefix: Buffer; units: Launch[]; attempted: Map<string, AttemptedLane>; background: Map<string, { launch: AttemptedLane; path: string }> }>();
 /** A link's default name: the file name, the URL path's last segment, the `#` route's last segment, or the host. */
 export function linkTitle(value: string) {
   if (isAbsolute(value)) return basename(value);
@@ -154,8 +156,8 @@ export async function conversationFiles(config: Config, home: string, pid?: numb
   return files;
 }
 // A detached lane has no durable parent PID. Only a tool call in this conversation can establish ownership.
-export async function transcriptLaunchedUnits(config: Config, home: string, pid: number, history = false): Promise<Launch[]> {
-  const id = await sessionId(config, home, pid);
+export async function transcriptLaunchedUnits(config: Config, home: string, pid?: number, history = false, knownId?: string): Promise<Launch[]> {
+  const id = pid ? await sessionId(config, home, pid) : knownId && /^[\w-]+$/.test(knownId) ? knownId : null;
   if (!id) return [];
   const transcript = await transcriptHandle(config, home, id);
   if (!transcript) return [];
@@ -166,17 +168,36 @@ export async function transcriptLaunchedUnits(config: Config, home: string, pid:
     let cached = launchCache.get(key);
     const prefixChanged = cached?.prefix.length && !cached.prefix.equals(await readBounded(transcript.handle, cached.prefix.length));
     if (!cached || cached.fingerprint !== fingerprint || details.size < cached.offset || prefixChanged || (details.size === cached.offset && details.mtimeMs !== cached.mtimeMs)) {
-      cached = { fingerprint, offset: history ? 0 : Math.max(0, details.size - TRANSCRIPT_LIMIT), mtimeMs: details.mtimeMs, prefix: await readBounded(transcript.handle, Math.min(details.size, 512)), units: [], attempted: new Map() };
+      cached = { fingerprint, offset: history ? 0 : Math.max(0, details.size - TRANSCRIPT_LIMIT), mtimeMs: details.mtimeMs, prefix: await readBounded(transcript.handle, Math.min(details.size, 512)), units: [], attempted: new Map(), background: new Map() };
     }
     launchCache.delete(key); launchCache.set(key, cached);
     if (launchCache.size > 256) launchCache.delete(launchCache.keys().next().value as string);
-    if (cached.offset === details.size) return cached.units;
+    const collectBackground = async () => {
+      const project = basename(dirname(await realpath(`/proc/self/fd/${transcript.handle.fd}`)));
+      const root = join('/tmp', `claude-${process.getuid?.() ?? 0}`, project, id, 'tasks');
+      for (const [tool, pending] of cached!.background) {
+        if (!/^[-\w]{1,100}\.output$/.test(basename(pending.path)) || dirname(pending.path) !== root) continue;
+        let handle: FileHandle | undefined;
+        try {
+          handle = await open(pending.path, constants.O_RDONLY | constants.O_NOFOLLOW);
+          const info = await handle.stat();
+          if (!info.isFile() || info.birthtimeMs + 5000 < pending.launch.calledAt || await realpath(`/proc/self/fd/${handle.fd}`) !== pending.path) continue;
+          const length = Math.min(info.size, 65536);
+          const output = (await readBounded(handle, length)).toString('utf8');
+          const matched = pending.launch.named.filter(unit => output.includes(`Running as unit: ${unit}.service`));
+          for (const unit of matched) cached!.units.push({ unit, calledAt: pending.launch.calledAt, answeredAt: info.mtimeMs, name: pending.launch.name, log: pending.launch.log, answer: pending.launch.answer, runId: pending.launch.runId });
+          if (matched.length) cached!.background.delete(tool);
+        } catch { /* The shell has not written its unit receipt yet. */ }
+        finally { await handle?.close(); }
+      }
+    };
+    if (cached.offset === details.size) { await collectBackground(); return cached.units; }
     // A unit is this session's only when one of its own commands launched it (systemd-run outside any here-document)
     // AND that same call's result says systemd started it ("Running as unit: cx-….service"): text that merely names a
     // unit, a here-document, or a launch that failed is not ownership. The call's and the answer's times travel along:
     // the caller still checks that the unit running now started between them, so an echoed line or a reused name is not.
     const processLine = (line: string) => {
-      if (!line.includes('systemd-run') && !line.includes('Running as unit:')) return;
+      if (!line.includes('systemd-run') && !line.includes('Running as unit:') && !line.includes('backgroundTaskId') && !line.includes('Command running in background with ID:')) return;
       let item: any; try { item = JSON.parse(line); } catch { return; }
       if (!Array.isArray(item?.message?.content)) return;
       for (const block of item.message.content) {
@@ -193,6 +214,13 @@ export async function transcriptLaunchedUnits(config: Config, home: string, pid:
           const { named, calledAt, name, log, answer, runId } = cached!.attempted.get(block.tool_use_id)!;
           const answeredAt = Date.parse(item.timestamp);
           for (const unit of named) if (text.includes(`Running as unit: ${unit}.service`) && calledAt <= answeredAt) cached!.units.push({ unit, calledAt, answeredAt, name, log, answer, runId });
+          const receipt = item.toolUseResult || {};
+          const taskId = receipt.backgroundTaskId || /Command running in background with ID: ([A-Za-z0-9_-]+)/.exec(text)?.[1];
+          const outputFile = receipt.outputFile || /Output is being written to: (\S+)/.exec(text)?.[1]?.replace(/\.$/, '');
+          if (typeof taskId === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(taskId) && typeof outputFile === 'string' && named.some(unit => !text.includes(`Running as unit: ${unit}.service`))) {
+            cached!.background.set(block.tool_use_id, { launch: { named, calledAt, name, log, answer, runId }, path: outputFile });
+            if (cached!.background.size > 64) cached!.background.delete(cached!.background.keys().next().value!);
+          }
           cached!.attempted.delete(block.tool_use_id);
         }
       }
@@ -215,6 +243,7 @@ export async function transcriptLaunchedUnits(config: Config, home: string, pid:
     cached.offset = at - carry.length;
     cached.mtimeMs = details.mtimeMs;
     if (cached.prefix.length < 512) cached.prefix = await readBounded(transcript.handle, Math.min(details.size, 512));
+    await collectBackground();
     return cached.units;
   } catch { return []; }
   finally { await transcript.handle.close(); }

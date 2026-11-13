@@ -755,8 +755,8 @@ async function inventory(file: Bound, config: Config) {
     const durationMs = endedAt && Number.isFinite(taskStart) ? Math.max(0, Date.parse(endedAt) - taskStart) : null;
     all.push({ ...task, status, endedAt, durationMs, outputBytes: entry ? entry.size : null, quietMs: entry ? Math.max(0, Date.now() - entry.mtimeMs) : null, recency: taskStart || entry?.mtimeMs || 0 });
   }
-  if (file.pid) {
-    const launches = await transcriptLaunchedUnits(config, file.home, file.pid, true);
+  if (file.pid || file.sessionId) {
+    const launches = await transcriptLaunchedUnits(config, file.home, file.pid, true, file.sessionId);
     const eligible = launches.filter(launch => Date.now() - launch.calledAt <= 86400000 || !laneChecks.get(`${launch.unit}:${launch.calledAt}`)?.final);
     const recent = eligible.filter(launch => Date.now() - launch.calledAt <= 86400000);
     const candidates = [...recent, ...eligible.filter(launch => Date.now() - launch.calledAt > 86400000)];

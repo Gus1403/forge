@@ -954,7 +954,7 @@ export class BoardService {
     let changed = false;
     await Promise.all(this.state.cards.map(async card => {
       if (card.activity.state === 'turn') { this.activityCache.delete(card.id); return; }
-      if (!card.conversation || !card.session || card.agentState === 'gone') { card.activity = { state: 'none' }; this.lastJobs.delete(card.id); return; }
+      if (!card.conversation || !card.session) { card.activity = { state: 'none' }; this.lastJobs.delete(card.id); return; }
       if (this.store.cards[card.id]?.activityJob && !this.lastJobs.has(card.id)) this.lastJobs.set(card.id, this.store.cards[card.id].activityJob);
       const cached = this.activityCache.get(card.id);
       if (cached && Date.now() - cached.at < 2000) { card.activity = cached.value; return; }
