@@ -1841,10 +1841,30 @@ export class BoardService {
     if (['sh', 'bash', 'zsh', 'fish', 'dash', 'ksh', 'nu', 'pwsh', 'powershell'].includes(pane.command)) await send(this.config, pane.id, line);
     else await automaticSend(this.config, pane.id, line);
   }
+  /** The board snapshot can lag an exited CLI. Recheck the bound process before any terminal delivery. */
+  async ensureLiveTerminal(id: string, reason = 'mensaje') {
+    const alive = async () => {
+      const source = this.conversationSource(id);
+      return !!source?.pid && (await processes([source.pid])).some(proc => proc.pid === source.pid);
+    };
+    if (await alive()) return;
+    await this.refresh();
+    if (await alive()) return;
+    const card = this.card(id);
+    if (card?.agentState === 'gone' || !this.pane(id)) await this.wakeReady(id, reason);
+    else throw new Error('session not running');
+    if (!(await alive())) throw new Error('session not running');
+  }
+  async assertLiveTerminal(id: string) {
+    const source = this.conversationSource(id);
+    if (!source?.pid || !(await processes([source.pid])).some(proc => proc.pid === source.pid)) throw new Error('session not running');
+  }
   private async sendMessageToPane(id: string, line: string, waitMs = 0, replace = false) {
     const pane = this.pane(id)!;
-    if (this.card(id)?.agent === 'claude') await automaticSend(this.config, pane.id, line, this.conversationSource(id), waitMs, replace);
+    const kind = this.card(id)?.agent;
+    if (kind === 'claude' || kind === 'codex') await automaticSend(this.config, pane.id, line, this.conversationSource(id), waitMs, replace, kind);
     else await send(this.config, pane.id, line);
+    if (kind === 'claude' || kind === 'codex') await this.assertLiveTerminal(id);
   }
   private async messageToSession(id: string, line: string, waitMs = 0, replace = false) {
     const card = this.card(id); if (!card) throw new Error('card not found');
@@ -1852,6 +1872,7 @@ export class BoardService {
       if (card.agentState === 'gone') await this.wakeReady(id, `mensaje: ${line.slice(0, 80)}`);
       await protocolRequest(this.store, id, { cmd: 'send', text: line }); return;
     }
+    if (card.agent === 'claude' || card.agent === 'codex') await this.ensureLiveTerminal(id, `mensaje: ${line.slice(0, 80)}`);
     const route = this.messageRoute(card);
     if (route === 'pane') { await this.sendMessageToPane(id, line, waitMs, replace); return; }
     if (route === 'hook') { await runHook(this.config.hooks!.messageSession!, [card.session || card.id, line], 20000); return; }

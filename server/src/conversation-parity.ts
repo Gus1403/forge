@@ -13,6 +13,7 @@ import { guardedKey, guardedKeys, guardedEnter, guardedSend, paneScreen, paneSte
 import { claudeRegistry, claudeRegistryActivity, processes } from './agents.js';
 import { ClaudeNormalizer, normalizeClaude, normalizeCodex, claudeTaskNotice, clip, redact, queuedText } from '../../shared/transcript.mjs';
 import { parseClaudeScreen, type ClaudeScreen, type PermissionMode } from './claude-screen.js';
+import { parseCodexScreen } from './codex-screen.js';
 
 export { parseClaudeScreen } from './claude-screen.js';
 
@@ -73,9 +74,9 @@ const PASTE_TOKEN = /\[(?:Pasted text #\d+(?: \+\d+ lines)?|Image #\d+|\.\.\.Tru
 
 /** The pane's screen. A composer while the session's own registry (validated: pid, process start, pane) says busy is
  * a running turn whose status line Claude hides while text streams (claude-screen.ts). */
-async function readScreen(config: Config, pane: string, source?: { home: string; pid?: number } | null) {
+async function readScreen(config: Config, pane: string, source?: { home: string; pid?: number } | null, kind: 'claude' | 'codex' = 'claude') {
   const [text, state] = await Promise.all([paneScreen(config, pane), source?.pid ? claudeRegistry(source.home, source.pid, { id: pane }) : null]);
-  return parseClaudeScreen(text, { busy: state === 'busy' });
+  return kind === 'codex' ? parseCodexScreen(text) : parseClaudeScreen(text, { busy: state === 'busy' });
 }
 
 /** Run right before the Enter that submits a pasted text: the screen must still be one that takes a message and show
@@ -94,28 +95,26 @@ export function ownTyped(draft: string, text: string) {
   if (!tokens.test(draft)) return false;
   return squash(text).endsWith(squash(draft.replace(tokens, '')));
 }
-async function confirmTyped(config: Config, pane: string, source: { home: string; pid?: number } | null | undefined, text: string, prior: string, kinds = SENDABLE, exact = false) {
-  const landed = (screen: ClaudeScreen) => !!screen.draft && (exact ? ownTyped(screen.draft, text) : PASTE_TOKEN.test(screen.draft) || squash(screen.draft).endsWith(squash(text)));
+async function confirmTyped(config: Config, pane: string, source: { home: string; pid?: number } | null | undefined, text: string, prior: string, kinds = SENDABLE, exact = false, kind: 'claude' | 'codex' = 'claude') {
+  const landed = (screen: Awaited<ReturnType<typeof readScreen>>) => !!screen.draft && (exact ? ownTyped(screen.draft, text) : PASTE_TOKEN.test(screen.draft) || squash(screen.draft).endsWith(squash(text)));
   const deadline = Date.now() + PASTE_SHOW_MS;
-  let screen = await readScreen(config, pane, source);
-  while (kinds.includes(screen.screen.kind) && !landed(screen) && Date.now() < deadline) { await wait(50); screen = await readScreen(config, pane, source); }
+  let screen = await readScreen(config, pane, source, kind);
+  while (kinds.includes(screen.screen.kind) && !landed(screen) && Date.now() < deadline) { await wait(50); screen = await readScreen(config, pane, source, kind); }
   if (!kinds.includes(screen.screen.kind)) throw new Error('screen blocked');
   if (landed(screen)) return;
-  // The box was empty before this paste (checked inside the same queued step), so what it shows now is this message even
-  // when the CLI draws it in a way not recognized here: it is submitted, and the mismatch is logged to be counted. Only
-  // a box that stayed empty (the paste never landed) refuses.
-  if (exact && screen.draft) { console.warn(`send: box differs from typed text (shown ${squash(screen.draft).length} chars, typed ${squash(text).length}); submitted`); return; }
+  // A redraw may alter the pasted text; never submit a message that differs from the owner's words.
+  if (exact && screen.draft) { await clearBox(config, pane, source, screen, kinds, kind); throw new Error('draft in composer'); }
   if (exact) throw new Error('draft in composer');
-  if (prior === '') await clearBox(config, pane, source, screen, kinds);
+  if (prior === '') await clearBox(config, pane, source, screen, kinds, kind);
   throw new Error('screen blocked');
 }
 
 /** Empties the input box with the CLI's own Ctrl+U (one per line, and a few more), checking the screen after each. */
-async function clearBox(config: Config, pane: string, source: { home: string; pid?: number } | null | undefined, screen: ClaudeScreen, kinds = SENDABLE) {
+async function clearBox(config: Config, pane: string, source: { home: string; pid?: number } | null | undefined, screen: Awaited<ReturnType<typeof readScreen>>, kinds = SENDABLE, kind: 'claude' | 'codex' = 'claude') {
   for (let i = 0; i < 2 * (screen.draft || '').split('\n').length + 4 && screen.draft && kinds.includes(screen.screen.kind); i++) {
     await tmux(config, ['send-keys', '-t', pane, 'C-u']);
     await wait(60);
-    screen = await readScreen(config, pane, source);
+    screen = await readScreen(config, pane, source, kind);
   }
   return screen;
 }
@@ -1165,19 +1164,19 @@ export async function waitSendable(config: Config, pane: string, source?: { home
     await new Promise(resolve => setTimeout(resolve, 250));
   }
 }
-export function sendGuard(config: Config, pane: string, input: Row, text: string, source?: { home: string; pid?: number } | null) {
+export function sendGuard(config: Config, pane: string, input: Row, text: string, source?: { home: string; pid?: number } | null, kind: 'claude' | 'codex' = 'claude') {
   if (input.requireComposer !== true && typeof input.expectedScreenNonce !== 'string') return null;
   return {
     before: async () => {
-      let screen = await readScreen(config, pane, source);
+      let screen = await readScreen(config, pane, source, kind);
       if (typeof input.expectedScreenNonce === 'string' && screen.screen.nonce !== input.expectedScreenNonce) throw new Error('stale screen');
       if (!SENDABLE.includes(screen.screen.kind)) throw new Error('screen blocked');
       // The message written in the conversation is the one that is sent (owner, 2026-11-13: "the thing on the terminal
       // doesn't matter"): text already in the terminal's box is emptied with Ctrl+U first; refused only if it stays
-      if (screen.draft) screen = await clearBox(config, pane, source, screen);
+      if (screen.draft) screen = await clearBox(config, pane, source, screen, SENDABLE, kind);
       if (screen.draft) throw Object.assign(new Error('draft in composer'), { draft: screen.draft.slice(0, 200) });
     },
-    beforeEnter: () => confirmTyped(config, pane, source, text, '', SENDABLE, true),
+    beforeEnter: () => confirmTyped(config, pane, source, text, '', SENDABLE, true, kind),
   };
 }
 
@@ -1192,10 +1191,10 @@ export function routineDraftWait() {
  * automatic line (a routine run, a delivery notice) waits (routineDraftWait). */
 /** `replace` (the owner's own answer or board message): text another hand left in the box is emptied first, as the
  * conversation's composer does; automatic lines never replace. */
-export async function automaticSend(config: Config, pane: string, text: string, source?: { home: string; pid?: number } | null, waitMs = 0, replace = false) {
+export async function automaticSend(config: Config, pane: string, text: string, source?: { home: string; pid?: number } | null, waitMs = 0, replace = false, kind: 'claude' | 'codex' = 'claude') {
   const deadline = Date.now() + waitMs;
   const check = async () => {
-    const screen = await readScreen(config, pane, source);
+    const screen = await readScreen(config, pane, source, kind);
     if (!SENDABLE.includes(screen.screen.kind)) return 'screen blocked';
     if (screen.draft) return ownTyped(screen.draft, text) ? 'own text' : 'draft in composer';
     return null;
@@ -1204,7 +1203,7 @@ export async function automaticSend(config: Config, pane: string, text: string, 
   const submitted = async () => {
     const end = Date.now() + SUBMIT_SHOW_MS;
     for (;;) {
-      const screen = await readScreen(config, pane, source);
+      const screen = await readScreen(config, pane, source, kind);
       if (!screen.draft || !ownTyped(screen.draft, text)) return true;
       if (Date.now() >= end) return false;
       await wait(100);
@@ -1223,10 +1222,10 @@ export async function automaticSend(config: Config, pane: string, text: string, 
   await guardedSend(config, pane, text, {
     before: async () => {
       let reason = await check();
-      if (replace && reason === 'draft in composer') { await clearBox(config, pane, source, await readScreen(config, pane, source)); reason = await check(); }
+      if (replace && reason === 'draft in composer') { await clearBox(config, pane, source, await readScreen(config, pane, source, kind), SENDABLE, kind); reason = await check(); }
       if (reason) throw new Error(reason === 'own text' ? 'draft in composer' : reason);
     },
-    beforeEnter: () => confirmTyped(config, pane, source, text, '', SENDABLE, true),
+    beforeEnter: () => confirmTyped(config, pane, source, text, '', SENDABLE, true, kind),
     submitted,
   });
 }

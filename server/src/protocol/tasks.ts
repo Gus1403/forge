@@ -6,7 +6,7 @@ import { protocolDir, protocolLaunchKind, protocolRequest } from './client.js';
 import { processes } from '../agents.js';
 
 type Event = { seq: number; at?: string; type: string; phase?: string; item?: Record<string, any>; parentToolUseId?: string; taskId?: string; status?: string; text?: string; result?: Record<string, any>; content?: any[]; threadId?: string };
-type Task = { id: string; kind: 'shell' | 'monitor' | 'agent' | 'lane'; toolEventId: string | null; label: string; status: 'running' | 'done' | 'failed' | 'stopped' | 'ended'; startedAt: string | null; endedAt: string | null; durationMs: number | null; elapsedMs: number | null; outputBytes: number | null; childId: string | null; outputPath?: string; header: string; result: string; updates: { seq: number; text: string }[]; childThreads: string[]; truncatedRuns: number; startedSeq: number };
+type Task = { id: string; kind: 'shell' | 'monitor' | 'agent' | 'lane'; toolEventId: string | null; label: string; status: 'running' | 'done' | 'failed' | 'stopped' | 'ended'; startedAt: string | null; endedAt: string | null; durationMs: number | null; elapsedMs: number | null; outputBytes: number | null; childId: string | null; outputPath?: string; outputText?: string; header: string; result: string; updates: { seq: number; text: string }[]; childThreads: string[]; truncatedRuns: number; startedSeq: number };
 const valid = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(value);
 const title = (item: Record<string, any>) => [item.input?.description, item.description, item.input?.command, item.input?.prompt, item.prompt, item.input?.name, item.agent_name, typeof item.agentPath === 'string' ? item.agentPath.split('/').filter(Boolean).at(-1) : null].find(value => typeof value === 'string' && value.trim())?.replace(/\s+/g, ' ').trim().slice(0, 60) || '';
 const cache = new Map<string, { stamp: string; events: Event[] }>();
@@ -69,14 +69,14 @@ async function inventory(store: Store, card: string) {
       }
       if (result.status === 'completed' || result.status === 'failed' || result.status === 'killed') { task.status = result.status === 'completed' ? 'done' : result.status === 'killed' ? 'stopped' : 'failed'; task.endedAt = event.at || null; }
       if (event.content?.some(part => part?.is_error)) { task.status = 'failed'; task.endedAt = event.at || null; }
-      if (text) task.updates.push({ seq: event.seq, text });
+      if (text && (task.kind !== 'shell' || !/Command running in background with ID:/.test(text))) task.updates.push({ seq: event.seq, text });
       continue;
     }
     if (event.type === 'task-notification') {
       const task = find(event.taskId); if (!task) continue;
       task.status = event.status === 'completed' ? 'done' : event.status === 'failed' ? 'failed' : event.status === 'killed' || event.status === 'stopped' ? 'stopped' : task.status;
       if (task.status !== 'running') task.endedAt = event.at || null;
-      task.result = String(event.text || ''); if (task.result) task.updates.push({ seq: event.seq, text: task.result });
+      task.result = String(event.text || ''); if (task.result && task.kind !== 'shell') task.updates.push({ seq: event.seq, text: task.result });
       continue;
     }
     if (event.type === 'task-child') {
@@ -107,10 +107,10 @@ async function inventory(store: Store, card: string) {
       await handle.read(bytes, 0, bytes.length, start);
       const output = bytes.toString('utf8');
       const exit = /\[exited with code (-?\d+)\]\s*$/.exec(output);
+      task.outputText = output.slice(0, exit?.index ?? output.length).trim();
       if (exit && task.status === 'running') {
         task.status = Number(exit[1]) === 0 ? 'done' : 'failed'; task.endedAt = info.mtime.toISOString();
-        task.result = output.slice(0, exit.index).trim();
-        if (task.result) task.updates.push({ seq: (events.at(-1)?.seq || 0) + 1, text: task.result });
+        task.result = task.outputText;
       }
     } catch { /* The native task may not have written its output yet. */ }
     finally { await handle?.close(); }
@@ -128,7 +128,7 @@ export async function protocolTasks(store: Store, card: string, page = 0) {
   const all = await inventory(store, card), running = all.filter(task => task.status === 'running').reverse(), finished = all.filter(task => task.status !== 'running').reverse();
   const shown = [...(page === 0 ? running : []), ...finished.slice(page * 50, (page + 1) * 50)];
   const now = Date.now();
-  return { tasks: shown.map(({ header, result, updates, childThreads, truncatedRuns, startedSeq, outputPath, ...task }) => ({ ...task, elapsedMs: task.status === 'running' && task.startedAt ? Math.max(0, now - Date.parse(task.startedAt)) : task.durationMs })), running: running.length, finishedTotal: finished.length, nextPage: (page + 1) * 50 < finished.length ? page + 1 : null, observedAt: new Date().toISOString() };
+  return { tasks: shown.map(({ header, result, updates, childThreads, truncatedRuns, startedSeq, outputPath, outputText, ...task }) => ({ ...task, elapsedMs: task.status === 'running' && task.startedAt ? Math.max(0, now - Date.parse(task.startedAt)) : task.durationMs })), running: running.length, finishedTotal: finished.length, nextPage: (page + 1) * 50 < finished.length ? page + 1 : null, observedAt: new Date().toISOString() };
 }
 export async function protocolTask(store: Store, card: string, id: string, after: string | null, before: string | null, limitEvents = 60) {
   if (!valid(id)) throw new Error('task not found');
@@ -136,9 +136,13 @@ export async function protocolTask(store: Store, card: string, id: string, after
   const task = (await inventory(store, card)).find(item => item.id === id); if (!task) throw new Error('task not found');
   if (after && (!/^\d+$/.test(after) || before)) throw new Error('invalid after');
   if (before && !/^\d+$/.test(before)) throw new Error('invalid before');
+  if (task.kind === 'shell' && task.outputText !== undefined) {
+    const start = Math.min(Number(after || 0), task.outputText.length), chunk = task.outputText.slice(start);
+    return { taskId: id, source: 'taskFile', chunk, truncatedRuns: task.truncatedRuns, header: task.header || undefined, after: String(task.outputText.length), before: null, hasMore: false, eof: task.status !== 'running', truncated: false, status: task.status, observedAt: new Date().toISOString() };
+  }
   const eligible = task.updates.filter(item => before ? item.seq < Number(before) : after ? item.seq > Number(after) : true);
   const updates = after ? eligible.slice(0, limitEvents) : eligible.slice(-limitEvents);
   const source = task.kind === 'agent' ? 'childRollout' : task.kind === 'lane' ? 'laneRollout' : 'taskFile';
   const oldest = updates[0]?.seq, last = updates.at(-1)?.seq || Number(after || 0), hasMore = !!oldest && task.updates.some(item => item.seq < oldest);
-  return { taskId: id, source, ...(source === 'taskFile' ? { chunk: updates.map(item => item.text).join('\n'), truncatedRuns: task.truncatedRuns } : { events: updates.map(item => ({ id: `task-${id}-${item.seq}`, k: 'text', md: item.text, at: task.startedAt })) }), header: task.header || undefined, result: task.status === 'running' ? undefined : task.result || undefined, after: String(last), before: hasMore ? String(oldest) : null, hasMore, eof: task.status !== 'running', truncated: false, status: task.status, observedAt: new Date().toISOString() };
+  return { taskId: id, source, ...(source === 'taskFile' ? { chunk: updates.map(item => item.text).join('\n'), truncatedRuns: task.truncatedRuns } : { events: updates.map(item => ({ id: `task-${id}-${item.seq}`, k: 'text', md: item.text, at: task.startedAt })) }), header: task.header || undefined, result: task.status === 'running' || task.kind === 'shell' && !!task.outputPath ? undefined : task.result || undefined, after: String(last), before: hasMore ? String(oldest) : null, hasMore, eof: task.status !== 'running', truncated: false, status: task.status, observedAt: new Date().toISOString() };
 }
