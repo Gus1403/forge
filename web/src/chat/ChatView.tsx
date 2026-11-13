@@ -1593,42 +1593,97 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   // a control took effect: the terminal route answers `accepted`, a protocol worker `ok`. A protocol thread has no
   // terminal, so what went wrong points to its Registro
   const took = (r: ControlResult) => r.accepted === true || r.ok === true;
+  // owner 2026-11-13: a changed setting shows at once (until the status line says the same) and, when it applies later,
+  // says when
+  const [optimistic, setOptimistic] = useState<Partial<Record<'model' | 'effort' | 'permissionMode', string>>>({});
+  const [applies, setApplies] = useState<Partial<Record<'model' | 'effort' | 'permissionMode', string>>>({});
+  useEffect(() => {
+    setOptimistic({});
+    setApplies({});
+  }, [card.id]);
+  // once the status line says the same, it is the truth again
+  useEffect(() => {
+    if (!line) return;
+    setOptimistic((o) => {
+      const p = { ...o };
+      if (p.model && modelName(line.model?.configured ?? '') === modelName(p.model)) delete p.model;
+      if (p.effort && line.effort === p.effort) delete p.effort;
+      if (p.permissionMode && line.permissionMode === p.permissionMode) delete p.permissionMode;
+      return Object.keys(p).length === Object.keys(o).length ? o : p;
+    });
+  }, [line]);
   const refused = protocol ? t.controlRefusedLog : t.controlRefused;
   const stale = protocol ? t.controlStaleLog : t.controlStale;
   /** One change through the guarded control route (it refuses on a changed screen); the report's plain keys and
    * slash commands on a server without it. `accepted` only means typed: the status line confirms. */
   /** `sendNow`: Enviar ya, which interrupts so the queued message is read now: it says so, never "Detenido". */
-  const control = async (op: ControlOp, value?: string, sendNow = false) => {
-    // the CLI takes Shift+Tab from its input box only; a model or an effort changes while it works too (owner
-    // 2026-11-13: the server applies it now or from the next turn)
-    const anytime = op === 'model' || op === 'effort';
-    if (op !== 'interrupt' && !anytime && line && screen !== 'composer') {
-      toast(t.controlWhenIdle);
-      return;
+  /**
+   * Owner 2026-11-13: model, effort and permission mode change at ANY time, on every agent and transport (idle, working,
+   * a dialog open, asleep, closed). The new value shows at once and goes back only on a real failure; the server says
+   * when it applies (`now`, `next-turn`, `on-wake`), and anything but now is one quiet line. It never wakes a session.
+   */
+  const setting = async (op: 'model' | 'effort' | 'permissionMode', value: string) => {
+    setOptimistic((o) => ({ ...o, [op]: value }));
+    setApplies((a) => {
+      const b = { ...a };
+      delete b[op];
+      return b;
+    });
+    const back = () =>
+      setOptimistic((o) => {
+        const p = { ...o };
+        delete p[op];
+        return p;
+      });
+    try {
+      const r = await api.control(card.id, { op, value, expectedSessionId: null, expectedScreenNonce: null });
+      if (!took(r)) {
+        back();
+        toast(refused);
+        return;
+      }
+      if (r.applied && r.applied !== 'now') {
+        setApplies((a) => ({ ...a, [op]: r.applied as string }));
+        toast(t.applied[r.applied]);
+      } else toast(op === 'model' ? t.modelSent(modelName(value)) : op === 'effort' ? t.effortSent(value) : t.modeSent(value));
+    } catch (err) {
+      back();
+      if (err instanceof ApiError && err.status === 401) return;
+      // a server that still refuses a setting for the session's state is a server gap, not a state the UI shows
+      if (err instanceof ApiError && err.status === 409) console.info(`forge: the server refused ${op} (${err.reason ?? 'conflict'}); it should accept it in any state`);
+      toast(t.controlFailed);
     }
-    const done = op === 'interrupt' ? (sendNow ? t.sentNow : t.interrupted) : op === 'model' ? t.modelSent(modelName(value ?? '')) : op === 'effort' ? t.effortSent(value ?? '') : t.modeSent(value ?? '');
+  };
+  const shownLine: ConversationStatus | null = !Object.keys(optimistic).length
+    ? line
+    : ({
+        ...(line ?? {}),
+        ...(optimistic.model ? { model: { configured: optimistic.model, actual: line?.model?.actual ?? null } } : {}),
+        ...(optimistic.effort ? { effort: optimistic.effort } : {}),
+        ...(optimistic.permissionMode ? { permissionMode: optimistic.permissionMode } : {}),
+      } as ConversationStatus);
+  const control = async (op: ControlOp, value?: string, sendNow = false) => {
+    if (op === 'model' || op === 'effort' || op === 'permissionMode') return setting(op, value ?? '');
+    const done = sendNow ? t.sentNow : t.interrupted;
     if ((claude || protocol) && supported('control')) {
       try {
-        // the control goes on the screen as it is now: the stream's last status can be a beat behind (a model change just
-        // closed the CLI's picker; a new turn just started, or the one Detener was shown for just ended), so it is read
-        // again first. A setting needs the input box; Detener needs a turn that runs.
+        // Detener goes on the screen as it is now: the stream's last status can be a beat behind (the turn Detener was
+        // shown for just ended), so it is read again first; it needs a turn that runs
         let at = line;
         if (line && supported('status')) {
           const fresh = await api.conversationStatus(card.id).catch(() => null);
           if (fresh) {
             if (fresh.sessionId !== line.sessionId) return toast(stale);
             // (a turn that already ended reads the queued message by itself: nothing to say for Enviar ya)
-            if (op === 'interrupt' && fresh.screen?.kind !== 'running') return sendNow ? undefined : toast(t.nothingToStop);
-            if (op !== 'interrupt' && !anytime && fresh.screen?.kind !== 'composer') return toast(t.controlWhenIdle);
+            if (fresh.screen?.kind !== 'running') return sendNow ? undefined : toast(t.nothingToStop);
             at = fresh;
           }
         }
         const r = await api.control(card.id, { op, value, expectedSessionId: at?.sessionId ?? null, expectedScreenNonce: at?.screen?.nonce ?? null, ...(sendNow ? { sendNow: true } : {}) });
-        const next = r.applied === 'next-turn' ? (op === 'model' ? t.modelNextTurn(modelName(value ?? '')) : op === 'effort' ? t.effortNextTurn(value ?? '') : null) : null;
-        toast(took(r) ? (next ?? done) : refused);
+        toast(took(r) ? done : refused);
         // Detener: the server adds its `stopped` notice to the conversation's pages, not to the stream; the newest page is
         // read again once the turn has ended, so the turn's head says "Lo detuviste" without a reload
-        if (took(r) && op === 'interrupt' && !sendNow) for (const ms of [1200, 4000]) window.setTimeout(feed.refresh, ms);
+        if (took(r) && !sendNow) for (const ms of [1200, 4000]) window.setTimeout(feed.refresh, ms);
         return;
       } catch (err) {
         const status = err instanceof ApiError ? err.status : 0;
@@ -1645,20 +1700,9 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       }
     }
     try {
-      // a Codex session, or a server without the control route: only Escape is a plain key; /model <x> or /effort <x> would change the
-      // home's default for every new session, so model, effort and mode are changed in the terminal
-      if (op === 'interrupt') {
-        await api.key(card.id, 'Escape', sendNow);
-        if (!sendNow) for (const ms of [1200, 4000]) window.setTimeout(feed.refresh, ms);
-      }
-      else if (protocol) {
-        toast(t.controlFailed);
-        return;
-      } else {
-        toast(t.useTerminal);
-        onTerminal();
-        return;
-      }
+      // a Codex terminal, or a server without the control route: Escape is a plain key
+      await api.key(card.id, 'Escape', sendNow);
+      if (!sendNow) for (const ms of [1200, 4000]) window.setTimeout(feed.refresh, ms);
       toast(done);
     } catch (err) {
       if (!(err instanceof ApiError && err.status === 401)) toast(t.controlFailed);
@@ -1932,8 +1976,9 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         onStop={() => void control('interrupt')}
         controls={
           <ComposerControls
-            status={line}
-            fallback={{ model: card.model, contextPct: typeof card.contextPct === 'number' ? card.contextPct : null }}
+            status={shownLine}
+            fallback={{ model: optimistic.model ?? card.model, contextPct: typeof card.contextPct === 'number' ? card.contextPct : null }}
+            applies={applies}
             models={modelChoices}
             tasks={tasks}
             tasksOpen={bgOpen}

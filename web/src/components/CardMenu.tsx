@@ -9,7 +9,7 @@ import { api, linkHref } from '../api';
 import { setConvTab } from '../chat/Conversation';
 import type { AgentOption, Board, Card } from '../types';
 import { askWorking, deleteCard, endCard, patchCard, reopenCard, useWorkingAsk, wakeCard } from './actions';
-import { cancelSwitch, confirmSwitch, openModelMenu, switchBlocked, switchReason, targetName, useSwitchAsk } from './harness';
+import { cancelSwitch, confirmSwitch, openModelMenu, targetName, useSwitchAsk } from './harness';
 import { moveThread, rowPlaces } from './listOrder';
 
 
@@ -262,9 +262,6 @@ export function CardMenu({ card: c, board, toast, upsert, onDone, facts, where, 
                 key={tg.agent}
                 role="menuitem"
                 data-act="switch"
-                disabled={switchBlocked(c.harness)}
-                aria-disabled={switchBlocked(c.harness) || undefined}
-                title={switchBlocked(c.harness) ? switchReason(c.harness?.reason) : undefined}
                 onClick={run(() => {
                   go(href.card(c.id));
                   setConvTab(c.id, 'chat');
@@ -274,7 +271,6 @@ export function CardMenu({ card: c, board, toast, upsert, onDone, facts, where, 
                 <ArrowRightLeft size={14} aria-hidden="true" />
                 <span className="ml">
                   {m.forge.harness.switchToMenu(tg.label)}
-                  {switchBlocked(c.harness) && <small>{switchReason(c.harness?.reason)}</small>}
                 </span>
               </button>
             ))}

@@ -44,27 +44,15 @@ const useVersion = () =>
 /** "Codex · GPT-6 Sol". */
 export const targetName = (t: { label: string; model: string }) => `${t.label} · ${modelName(t.model)}`;
 
-/** What the server's reason means, in the owner's words (an unknown one is the plain failure). */
-export function switchReason(reason: string | undefined): string {
-  const known: Record<string, string> = {
-    'agent working': m.forge.harness.reasons.working,
-    'dialog open': m.forge.harness.reasons.dialog,
-    'draft in composer': m.forge.harness.reasons.draft,
-    'screen blocked': m.forge.harness.reasons.blocked,
-    'switch in progress': m.forge.harness.reasons.inProgress,
-    'no account home': m.forge.harness.reasons.noAccount,
-    'no pane': m.forge.harness.reasons.noPane,
-    'not a session': m.forge.harness.reasons.noPane,
-  };
-  return (reason && known[reason]) || m.forge.harness.reasons.failed;
+/** Owner 2026-11-13: a switch is never refused in the UI; a server that still refuses one (the old reasons) is a
+ * server gap, said as the plain failure and logged for the report. */
+function switchFailed(reason: string | undefined): string {
+  if (reason) console.info(`forge: the server refused a switch (${reason}); it should accept any state`);
+  return m.forge.harness.failed;
 }
 
-/**
- * Owner 2026-11-13: a thread switches at any time. Only these stop it (nothing to switch, or a switch already runs);
- * a turn, a dialog or a draft does not: the preflight says what the switch would stop and the confirm says it.
- */
-const BLOCKING = new Set(['no account home', 'no pane', 'not a session', 'switch in progress']);
-export const switchBlocked = (h: Card['harness']) => !h || (!h.canSwitch && BLOCKING.has(h.reason ?? '')) || !!h.switching;
+/** Owner 2026-11-13: a thread switches at any time (idle, working, a dialog open, asleep, closed): never disabled; the
+ * preflight says what the switch would stop and the confirm says it. */
 
 /** Asks once before switching (the confirm is drawn by SwitchConfirm), saying what stops when something would. */
 export async function askSwitch(card: Card, target: SwitchTarget, back?: HTMLElement | null) {
@@ -116,7 +104,7 @@ export async function confirmSwitch(toast: (text: string) => void, upsert: (c: C
     if (out && typeof out === 'object' && 'id' in out) upsert(out);
     toast(m.forge.harness.done(targetName(a)));
   } catch (err) {
-    if (!(err instanceof ApiError && err.status === 401)) toast(switchReason(err instanceof ApiError ? err.reason : undefined));
+    if (!(err instanceof ApiError && err.status === 401)) toast(switchFailed(err instanceof ApiError ? err.reason : undefined));
   } finally {
     running.delete(a.card.id);
     bump();

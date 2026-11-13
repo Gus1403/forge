@@ -19,7 +19,7 @@ import { RoutineLine } from './RoutineLine';
 import { hasSessionView, noSessionText, SessionView, showsConversation, WhyLine } from './SessionView';
 import { TerminalView } from './TerminalView';
 import { UploadBar, uploadError, type UploadProgress } from './UploadBar';
-import { askSwitch, switchBlocked, switchReason, useSwitching } from './harness';
+import { askSwitch, useSwitching } from './harness';
 
 interface Props {
   card: Card;
@@ -315,7 +315,7 @@ function LimitWall({ card: c, agents }: { card: Card; agents: AgentOption[] }) {
   if (!lim) return null;
   const target = c.harness?.targets[0];
   const when = lim.resetsAt ? backAt(lim.resetsAt, now) : '';
-  const can = !switchBlocked(c.harness) && !switching;
+  const can = !switching;
   return (
     <div className="lim" role="status" data-limit={lim.agent}>
       <Gauge size={16} aria-hidden="true" />
@@ -328,7 +328,6 @@ function LimitWall({ card: c, agents }: { card: Card; agents: AgentOption[] }) {
           className="b p"
           data-continue={target.agent}
           disabled={!can}
-          title={can ? undefined : switchReason(c.harness?.reason)}
           onClick={(e) => askSwitch(c, { agent: target.agent, label: target.label, model: target.models[0] }, e.currentTarget)}
         >
           {m.forge.harness.continueWith(target.label)}

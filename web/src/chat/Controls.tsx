@@ -13,7 +13,7 @@ import { m } from '../messages';
 import { supported, unsupported } from './feed';
 import type { Slash } from './slash';
 import { markMatch, skillLabel } from './skills';
-import { switchBlocked, switchReason, type SwitchTarget } from '../components/harness';
+import type { SwitchTarget } from '../components/harness';
 import type { Card } from '../types';
 import type { ConversationStatus, ScreenKind, Skill, Task, TaskChunk } from './types';
 
@@ -42,6 +42,8 @@ export interface StripProps {
   onControl: (op: 'model' | 'effort' | 'permissionMode' | 'interrupt', value?: string) => void;
   /** The session works: model, effort and mode change only when it does not (the CLI opens them over the turn). */
   busy?: boolean;
+  /** Owner 2026-11-13: a setting he changed that applies later: `next-turn` or `on-wake`, by its op. */
+  applies?: Partial<Record<'model' | 'effort' | 'permissionMode', string>>;
   /** The effort levels, the permission mode and changing the model in place are Claude Code's on the terminal
    * transport (a Codex terminal shows its model, checked, with none of them). */
   claude?: boolean;
@@ -189,7 +191,7 @@ function Ring({ pct }: { pct: number }) {
  * effort slider and the switch to the other agent), the permissions shield, the context ring only from 80 %, what waits
  * in the CLI's queue and the background tasks.
  */
-export function ComposerControls({ status, fallback, models, tasks, tasksOpen, onTasks, onControl, busy, claude = true, protocol = false, agentLabel, harness, onSwitch, menu: shown, onMenu, ownQueued = 0, tasksRunning, tasksFinished = 0 }: StripProps) {
+export function ComposerControls({ status, fallback, models, tasks, tasksOpen, onTasks, onControl, applies = {}, claude = true, protocol = false, agentLabel, harness, onSwitch, menu: shown, onMenu, ownQueued = 0, tasksRunning, tasksFinished = 0 }: StripProps) {
   const [own, setOwn] = useState<'model' | 'mode' | null>(null);
   const menu = onMenu ? (shown ?? null) : own;
   const setMenu = onMenu ?? setOwn;
@@ -210,9 +212,8 @@ export function ComposerControls({ status, fallback, models, tasks, tasksOpen, o
   const lastUsed = actual && model && !same(actual, model) ? t.modelLastUsed(modelName(actual)) : null;
   // what this thread can change in place: Claude on the terminal (model, effort, mode), either agent on the protocol
   // (model and effort); a Codex terminal changes its model in its own Terminal
-  const changes = claude || protocol;
-  const effortOk = changes;
-  const modes = claude && !protocol && (mode || status);
+  const effortOk = true;
+  const modes = claude && !protocol;
   return (
     <span className="csl" role="group" aria-label={t.stripLabel}>
       <span className="cchip-w" ref={modelWrap}>
@@ -221,12 +222,13 @@ export function ComposerControls({ status, fallback, models, tasks, tasksOpen, o
           <Menu label={t.changeModel} onClose={close} anchor={modelWrap} className="cmodel">
             <div className="cph2">{agentLabel || t.model}</div>
             {lastUsed && <div className="cpnote">{lastUsed}</div>}
+            {(applies.model || applies.effort) && <div className="cpnote" data-note="applies">{t.applied[(applies.model || applies.effort)!]}</div>}
             {/* Claude changes its model in place; another agent's model is shown, its own choice is in its terminal */}
             {choices.map((id) => {
-              // owner 2026-11-13: a model changes while it works too (from now or from its next turn)
-              const locked = !changes && !same(id, model);
+              // owner 2026-11-13: always enabled, on every agent and transport, in any state (applied now, from its next
+              // turn or when it wakes)
               return (
-                <button key={id} role="menuitemradio" aria-checked={same(id, model)} disabled={locked} title={!changes && !same(id, model) ? m.forge.harness.modelInTerminal : undefined} onClick={() => (close(), changes && !same(id, model) && onControl('model', id))}>
+                <button key={id} role="menuitemradio" aria-checked={same(id, model)} onClick={() => (close(), !same(id, model) && onControl('model', id))}>
                   <span>{modelName(id)}</span>
                   {same(id, model) && <Check size={16} className="ck" aria-hidden="true" />}
                 </button>
@@ -239,10 +241,9 @@ export function ComposerControls({ status, fallback, models, tasks, tasksOpen, o
                 <Fragment key={tg.agent}>
                   <div className="csep" role="separator" />
                   <div className="cph2">{m.forge.harness.switchThread(tg.label)}</div>
-                  {switchBlocked(harness) && <div className="cpnote" data-reason={harness.reason ?? ''}>{switchReason(harness.reason)}</div>}
                   <div className="csw" role="group" aria-label={m.forge.harness.switchThread(tg.label)}>
                     {tg.models.map((id, i) => (
-                      <button key={id} role="menuitem" data-switch={`${tg.agent}:${id}`} disabled={switchBlocked(harness)} onClick={() => (close(), onSwitch({ agent: tg.agent, label: tg.label, model: id }))}>
+                      <button key={id} role="menuitem" data-switch={`${tg.agent}:${id}`} onClick={() => (close(), onSwitch({ agent: tg.agent, label: tg.label, model: id }))}>
                         <span>{modelName(id)}</span>
                         {i === 0 && <small>{m.forge.harness.sameThread}</small>}
                       </button>
@@ -262,9 +263,9 @@ export function ComposerControls({ status, fallback, models, tasks, tasksOpen, o
           {menu === 'mode' && (
             <Menu label={t.changeMode} onClose={close} anchor={modeWrap} className="cperm">
               <div className="cph2">{t.modeLabel}</div>
-              {busy && <div className="cpnote" data-note="busy">{t.controlWhenIdle}</div>}
+              {applies.permissionMode && <div className="cpnote" data-note="applies">{t.applied[applies.permissionMode]}</div>}
               {PERMS.filter((x) => permShown(x, mode)).map((x) => (
-                <button key={x} role="menuitemradio" className="two" aria-checked={mode === x} data-mode={x} disabled={busy && mode !== x} onClick={() => (close(), mode !== x && onControl('permissionMode', x))}>
+                <button key={x} role="menuitemradio" className="two" aria-checked={mode === x} data-mode={x} onClick={() => (close(), mode !== x && onControl('permissionMode', x))}>
                   <span className="tl">
                     <b className={cx(x === 'bypassPermissions' && 'warn')}>{modeName(x)}</b>
                     <small>{t.modeHints[x]}</small>
