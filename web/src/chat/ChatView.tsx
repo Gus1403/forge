@@ -245,8 +245,9 @@ function spanOf(startedAt: string | null, body: Block[]): number | null {
 }
 
 /**
- * The turns as rows. A running turn (the newest, while the session works): his message, the head, its text and his
- * messages as they come (its steps only count), then the foot ("N pasos" and what it does now). A finished turn: his
+ * The turns as rows. A running turn (the newest, while the session works): his message, the head, the foot right under
+ * it ("N pasos" and what it does now: one fixed slot that the growing text can never push, P01), then its text and his
+ * messages as they come (its steps only count). A finished turn: his
  * message, the head that folds everything intermediate ("Trabajó 25 s ›"), the final answer and its Copiar row; with no
  * final answer (or stopped) the intermediate part shows open, so there is never an empty answer. A turn with only its
  * answer has no head unless it ran in this view.
@@ -283,10 +284,12 @@ function layoutRows(turns: Turn[], o: { working: boolean; open: Set<string>; liv
         }
       }
       const info: TurnInfo = { key: turn.key, running: true, stopped: false, startedAt, ms: null, open: true, canOpen: false, steps, current, copy: '', headed: true, textLast };
+      // the status line sits under the head, which never moves while the turn works: text and his messages grow below
+      // it, so nothing already on screen is pushed (a slot at the end would move with every new block)
       rows.push({ t: 'head', key: `h:${turn.key}`, turn: info });
+      rows.push({ t: 'foot', key: `f:${turn.key}`, turn: info });
       for (const b of body) if (!isStepBlock(b)) rows.push({ t: 'block', key: b.key, b });
       for (const q of o.queued) rows.push({ t: 'pend', key: q.key, p: q });
-      rows.push({ t: 'foot', key: `f:${turn.key}`, turn: info });
       return;
     }
     // the final answer: the turn's last words, when nothing came after them (a stopped turn has none)

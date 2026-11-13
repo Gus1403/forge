@@ -8,6 +8,7 @@ import { normalizeName, proposeName } from '../format';
 import { m } from '../messages';
 import { go, href } from '../store';
 import type { Board, Card } from '../types';
+import { ownerNamed } from './actions';
 
 interface Starting {
   card: Card;
@@ -147,8 +148,12 @@ export async function startSession(s: Start): Promise<void> {
   bump();
   if (card.id !== id) go(href.card(card.id));
   try {
-    const named = await api.patchCard(card.id, { name });
-    s.upsert(named);
+    // the first words as its provisional title (P04/P05): only while he has not named it himself, and as provisional,
+    // so the automatic name still replaces it after the first answer
+    if (!ownerNamed.has(card.id)) {
+      const named = await api.patchCard(card.id, { name, provisional: true });
+      if (!ownerNamed.has(card.id)) s.upsert(named);
+    }
     // files he attached, then what he wrote while it opened, go in as the thread's next messages
     if (s.files.length) {
       const ids: string[] = [];

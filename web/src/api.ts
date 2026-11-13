@@ -231,7 +231,8 @@ export const api = {
   terminalOpen: (cardId: string) => request<{ ok: true }>('POST', '/api/metrics/terminal-open', { cardId }),
   // Iteration 7: board and column are derived (the server answers 400 "derived board"). Iteración 15: `pinned` and
   // `name` are the owner's (an empty or null name clears it).
-  patchCard: (id: string, patch: { work?: string; touches?: string[]; title?: string; pinned?: boolean; name?: string | null }) =>
+  /** `provisional`: a new session's first-words title, set only while the owner has not named it (P04/P05). */
+  patchCard: (id: string, patch: { work?: string; touches?: string[]; title?: string; pinned?: boolean; name?: string | null; provisional?: boolean }) =>
     request<Card>('PATCH', card(id), patch),
   createNote: (body: { title: string; work?: string; board?: string }) => request<Card>('POST', '/api/cards', body),
   deleteNote: (id: string) => request<void>('DELETE', card(id)),
