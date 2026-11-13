@@ -58,6 +58,8 @@ export interface StripProps {
   ownQueued?: number;
   /** Tasks running now, as the server counts them (the pill's number). */
   tasksRunning?: number;
+  /** Finished tasks in all (finishedTotal): with nothing running they stay reachable from a quiet pill. */
+  tasksFinished?: number;
 }
 
 /** The model the next turn uses: the status line's configured one; the last response's, then the card's, when it says none.
@@ -186,7 +188,7 @@ function Ring({ pct }: { pct: number }) {
  * effort slider and the switch to the other agent), the permissions shield, the context ring only from 80 %, what waits
  * in the CLI's queue and the background tasks.
  */
-export function ComposerControls({ status, fallback, models, tasks, tasksOpen, onTasks, onControl, busy, claude = true, protocol = false, agentLabel, harness, onSwitch, menu: shown, onMenu, ownQueued = 0, tasksRunning }: StripProps) {
+export function ComposerControls({ status, fallback, models, tasks, tasksOpen, onTasks, onControl, busy, claude = true, protocol = false, agentLabel, harness, onSwitch, menu: shown, onMenu, ownQueued = 0, tasksRunning, tasksFinished = 0 }: StripProps) {
   const [own, setOwn] = useState<'model' | 'mode' | null>(null);
   const menu = onMenu ? (shown ?? null) : own;
   const setMenu = onMenu ?? setOwn;
@@ -284,14 +286,21 @@ export function ComposerControls({ status, fallback, models, tasks, tasksOpen, o
           {t.queued(queued)}
         </span>
       )}
-      {/* what runs now, by its count (the panel lists exactly these); nothing at zero */}
-      {(running > 0 || tasksOpen) && (
+      {/* what runs now, by its count (the panel lists exactly these); with nothing running, what finished stays one quiet
+          pill away ("Terminados · N", no ring); nothing when there is neither */}
+      {running > 0 ? (
         <button className="cchip pill run" aria-expanded={tasksOpen} data-slot="tasks" onClick={onTasks} title={t.tasksRunning(running)}>
           <Spinner size={14} />
           <span className="v">
             <TaskCount n={running} text={t.tasksRunning(running)} />
           </span>
         </button>
+      ) : (
+        (tasksFinished > 0 || tasksOpen) && (
+          <button className="cchip pill quiet" aria-expanded={tasksOpen} data-slot="tasks" data-finished={tasksFinished} onClick={onTasks} title={t.tasksDone(tasksFinished)}>
+            <span className="v">{t.tasksDone(tasksFinished)}</span>
+          </button>
+        )
       )}
     </span>
   );
@@ -342,7 +351,8 @@ function endedLine(task: Task, now: number): string {
  */
 export function TasksPanel({ cardId, tasks, nextPage, finished, onOpen, onClose }: { cardId: string; tasks: Task[]; nextPage: number | null; /** Finished tasks in all (finishedTotal). */ finished: number; onOpen: (task: Task) => void; onClose: () => void }) {
   const [more, setMore] = useState<{ tasks: Task[]; next: number | null; busy: boolean }>({ tasks: [], next: null, busy: false });
-  const [doneOpen, setDoneOpen] = useState(false);
+  // with nothing running it opens on what finished
+  const [doneOpen, setDoneOpen] = useState(() => !tasks.some((x) => x.status === 'running'));
   const next = more.tasks.length ? more.next : nextPage;
   const loadMore = async () => {
     if (next == null || more.busy) return;

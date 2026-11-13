@@ -352,6 +352,8 @@ button.cchip:hover { background: var(--hov); color: var(--tx); }
 .cchip.warn .v { color: var(--amber); }
 .cchip.q { color: var(--pri-h); }
 .cchip.run > svg { color: var(--pri); }
+.cchip.quiet { color: var(--tx3); font-weight: 450; }
+.cchip.quiet:hover { color: var(--tx2); }
 .phone .cchip { height: 40px; padding: 0 9px; }
 .phone .cchip .lab { display: none; }
 /* a narrow box (a phone, or a desk with the document panel open): the pills keep their icons and numbers only */
