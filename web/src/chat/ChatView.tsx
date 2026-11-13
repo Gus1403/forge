@@ -21,7 +21,7 @@ import { docs, useDoc, useDocSlot } from '../store';
 import { taskStore } from '../components/tasks';
 import { ChildDrawer } from './Child';
 import { pickerArg, slashOf } from './slash';
-import type { AskQuestion, ChatEvent, ControlOp, ConversationStatus, Hunk, ScreenKind, Task } from './types';
+import type { AskQuestion, ChatEvent, ControlOp, ControlResult, ConversationStatus, Hunk, ScreenKind, Task } from './types';
 import { highlight, langOfFile, Markdown } from './Markdown';
 import { Partials, StreamText, usePartialIds, usePartialText, usePartialThinking } from './stream';
 
@@ -1243,11 +1243,16 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         if (wakeFailed) return toast(status === 404 ? m.wakeCannot : t.wakeFailed);
         // the terminal's box already holds text: say what it is, and let him send his own in its place
         if (status === 409 && err instanceof ApiError && err.reason === 'draft in composer' && !dialogRef.current) return setTermDraft(err.draft ?? '');
-        toast(status === 413 ? m.uploadTooBig : status === 507 ? m.uploadNoSpace : status === 409 ? (dialogRef.current ? t.blockedMenu : t.sendRefused) : t.sendFailed);
+        toast(status === 413 ? m.uploadTooBig : status === 507 ? m.uploadNoSpace : status === 409 ? (dialogRef.current ? t.blockedMenu : protocol ? t.sendRefusedLog : t.sendRefused) : protocol ? t.sendFailedLog : t.sendFailed);
       }
     })();
   };
 
+  // a control took effect: the terminal route answers `accepted`, a protocol worker `ok`. A protocol thread has no
+  // terminal, so what went wrong points to its Registro
+  const took = (r: ControlResult) => r.accepted === true || r.ok === true;
+  const refused = protocol ? t.controlRefusedLog : t.controlRefused;
+  const stale = protocol ? t.controlStaleLog : t.controlStale;
   /** One change through the guarded control route (it refuses on a changed screen); the report's plain keys and
    * slash commands on a server without it. `accepted` only means typed: the status line confirms. */
   const control = async (op: ControlOp, value?: string) => {
@@ -1266,20 +1271,20 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         if (line && supported('status')) {
           const fresh = await api.conversationStatus(card.id).catch(() => null);
           if (fresh) {
-            if (fresh.sessionId !== line.sessionId) return toast(t.controlStale);
+            if (fresh.sessionId !== line.sessionId) return toast(stale);
             if (op === 'interrupt' && fresh.screen?.kind !== 'running') return toast(t.nothingToStop);
             if (op !== 'interrupt' && fresh.screen?.kind !== 'composer') return toast(t.controlWhenIdle);
             at = fresh;
           }
         }
         const r = await api.control(card.id, { op, value, expectedSessionId: at?.sessionId ?? null, expectedScreenNonce: at?.screen?.nonce ?? null });
-        toast(r.accepted ? done : t.controlRefused);
+        toast(took(r) ? done : refused);
         return;
       } catch (err) {
         const status = err instanceof ApiError ? err.status : 0;
         if (status === 401) return;
         if (status === 409) {
-          toast(t.controlStale);
+          toast(stale);
           return;
         }
         unsupported('control', err);
@@ -1293,7 +1298,10 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       // a Codex session, or a server without the control route: only Escape is a plain key; /model <x> or /effort <x> would change the
       // home's default for every new session, so model, effort and mode are changed in the terminal
       if (op === 'interrupt') await api.key(card.id, 'Escape');
-      else {
+      else if (protocol) {
+        toast(t.controlFailed);
+        return;
+      } else {
         toast(t.useTerminal);
         onTerminal();
         return;
@@ -1326,7 +1334,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     if (supported(`control-${op}`)) {
       try {
         const r = await api.control(card.id, { op, value, expectedSessionId: line?.sessionId ?? null, expectedScreenNonce: line?.screen?.nonce ?? null });
-        if (!r.accepted) toast(t.controlRefused);
+        if (!took(r)) toast(refused);
         return;
       } catch (err) {
         const status = err instanceof ApiError ? err.status : 0;
@@ -1423,8 +1431,20 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     );
 
   const name = card.work || card.summary || card.title;
-  // what he sent while it works: one row in the box until the transcript has each message as his bubble
-  const inQueue = pending.filter((p) => p.queued);
+  // what he sent while it works: one row in the box until the transcript has each message as his bubble. What the CLI
+  // itself says it holds (status.queued) is shown too, so the row and Enviar ya survive a reload and reach a second
+  // device; a text this page sent is not listed twice
+  const inQueue = useMemo(() => {
+    const mine = pending.filter((p) => p.queued).map((p) => p.text);
+    const left = [...mine];
+    const theirs = (line?.queued ?? []).filter((text) => {
+      const i = left.findIndex((x) => x.trim() === text.trim());
+      if (i < 0) return true;
+      left.splice(i, 1);
+      return false;
+    });
+    return [...mine, ...theirs];
+  }, [pending, line?.queued]);
   // the running turn's last block is the session's text (being written or just written): no "Pensando" under it
   const lastBlock = blocks[blocks.length - 1];
   const textLast = lastBlock?.t === 'one' && lastBlock.ev.k === 'text';
@@ -1576,7 +1596,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         onTerminal={onTerminal}
         working={working}
         onStop={() => void control('interrupt')}
-        queued={inQueue.map((p) => p.text)}
+        queued={inQueue}
         onSendNow={() => void control('interrupt')}
         controls={
           <ComposerControls

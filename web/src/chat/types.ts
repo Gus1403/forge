@@ -77,6 +77,8 @@ export interface ConversationStatus {
   branch: string | null;
   cwd: string | null;
   queuedCount: number | null;
+  /** The texts the CLI holds in its queue now, oldest first; null when unknown. (Requested of the server, 2026-11-13.) */
+  queued?: string[] | null;
   screen: { kind: ScreenKind; nonce: string | null } | null;
   observedAt: string;
 }
@@ -158,7 +160,9 @@ export type ControlOp = 'model' | 'effort' | 'permissionMode' | 'interrupt' | 'a
 
 /** POST /api/cards/:id/conversation/control. `accepted` means the keys were delivered, not that the setting changed. */
 export interface ControlResult {
-  accepted: boolean;
+  accepted?: boolean;
+  /** A protocol worker's own acknowledgement (it took the command). */
+  ok?: boolean;
   observed?: { model?: string | null; effort?: string | null; permissionMode?: string | null; screenKind?: ScreenKind | null };
   pending?: boolean;
 }

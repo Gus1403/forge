@@ -53,14 +53,27 @@ export function unsupported(route: string, err: unknown) {
 /** New or updated events into the list: an id already there is replaced in place, a new one goes at the end. */
 export function upsert(list: ChatEvent[], incoming: ChatEvent[]): ChatEvent[] {
   if (!incoming.length) return list;
-  const at = new Map(list.map((e, i) => [e.id, i]));
-  const out = list.slice();
+  let out = list.slice();
+  let at = new Map(out.map((e, i) => [e.id, i]));
   for (const ev of incoming) {
     const i = at.get(ev.id);
-    if (i === undefined) {
+    if (i !== undefined) {
+      out[i] = ev;
+      continue;
+    }
+    // his message starts a turn: one that arrives after what the session already answered to it (a second device, a
+    // stream that delivered it late) goes back to its place in time, so the answer stays in its own turn instead of
+    // joining the turn before. Everything else lands at the end, in the order it came.
+    const when = ev.k === 'user' ? Date.parse(ev.at ?? '') : NaN;
+    let to = out.length;
+    if (Number.isFinite(when)) while (to > 0 && Date.parse(out[to - 1].at ?? '') > when) to--;
+    if (to === out.length) {
       at.set(ev.id, out.length);
       out.push(ev);
-    } else out[i] = ev;
+    } else {
+      out = [...out.slice(0, to), ev, ...out.slice(to)];
+      at = new Map(out.map((e, k) => [e.id, k]));
+    }
   }
   return out;
 }
