@@ -281,7 +281,7 @@ function humanText(content) {
   text = text.replace(CMUX_DROP, ' ').replace(IMAGE_REF, ' ').replace(/[ \t]{2,}/g, ' ').trim();
   return { text, images: Math.max(images, drops, refs), pasted };
 }
-const PASTED = /<pasted_content\b[^>]*>([\s\S]*?)<\/pasted_content>/g;
+const PASTED = /<pasted_content\b[^>]*>([\s\S]*?)<\/pasted_content\b[^>]*>/g;
 
 /** The text a human record or a queued command carries, used only to recognise the same prompt recorded twice. */
 function promptKey(content) {
