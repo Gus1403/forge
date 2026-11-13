@@ -188,10 +188,12 @@ interface Ctx {
   /** Live text: the partial text a protocol session is writing, and which text events arrived while he looked. */
   partials: Partials | null;
   fresh: (eventId: string) => boolean;
+  /** A fresh text started its reveal: drawn again (its turn regrouped by a message that arrived late), it shows whole. */
+  revealed: (eventId: string) => void;
   /** The background tasks are not read yet: a subagent in a live turn keeps the room of its "Ver progreso". */
   tasksPending?: boolean;
 }
-const ChatCtx = createContext<Ctx>({ cardId: '', expand: true, taskOf: () => undefined, openTask: () => {}, screen: null, answer: () => {}, onTerminal: () => {}, partials: null, fresh: () => false });
+const ChatCtx = createContext<Ctx>({ cardId: '', expand: true, taskOf: () => undefined, openTask: () => {}, screen: null, answer: () => {}, onTerminal: () => {}, partials: null, fresh: () => false, revealed: () => {} });
 
 /** A message of the session: revealed word by word while it is written or when it just arrived; else as it is. */
 function TextBlock({ ev }: { ev: Ev<'text'> }) {
@@ -199,6 +201,9 @@ function TextBlock({ ev }: { ev: Ev<'text'> }) {
   const partial = usePartialText(ctx.partials, ev.id);
   // decided once, when the block appears: a message already there when the thread opened shows at once
   const [animate] = useState(() => partial !== null || ctx.fresh(ev.id));
+  useEffect(() => {
+    if (animate) ctx.revealed(ev.id);
+  }, [animate, ctx, ev.id]);
   return <StreamText text={partial ?? ev.md} streaming={partial !== null} animate={animate} className="md ctext" />;
 }
 
@@ -1384,6 +1389,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       onTerminal: () => latest.current.onTerminal(),
       partials: feed.partials,
       fresh: (id) => freshIds.current.has(id),
+      revealed: (id) => void freshIds.current.delete(id),
       tasksPending: tasks === null && supported('tasks'),
     }),
     // events: a Codex agent's row finds its unit in the command's own output
