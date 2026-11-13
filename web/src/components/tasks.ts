@@ -13,6 +13,8 @@ const listeners = new Map<string, Set<() => void>>();
 export const taskStore = {
   set(cardId: string, tasks: Task[]) {
     const before = byCard.get(cardId);
+    // nothing known and nothing found read the same for every reader: a first empty answer renders no row again
+    if (!before && !tasks.length) return;
     if (before && JSON.stringify(before) === JSON.stringify(tasks)) return;
     byCard.set(cardId, tasks);
     for (const fn of listeners.get(cardId) ?? []) fn();
