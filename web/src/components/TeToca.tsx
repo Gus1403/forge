@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowUp, Check, ChevronDown, ExternalLink, FileText, FileX2, LoaderCircle } from 'lucide-react';
+import { Spinner } from './Glyph';
+import { ArrowLeft, ArrowUp, Check, ChevronDown, ExternalLink, FileText, FileX2 } from 'lucide-react';
 import { api, ApiError, UPLOAD_MAX, type PageRouted, type PageUpload } from '../api';
 import { writeClipboard } from '../clipboard';
 import { cx, framable, pageName, since } from '../format';
@@ -866,7 +867,7 @@ export function GiveControl({ note, toast, onDone, onNewSession, onCancel }: { n
         )}
       </div>
       <button className="btn" disabled={!!busy} aria-busy={busy === 'new'} onClick={() => void run('new', onNewSession)}>
-        {busy === 'new' ? <LoaderCircle size={16} className="spin" aria-hidden="true" /> : null}
+        {busy === 'new' ? <Spinner size={16} /> : null}
         {m.noteNewSession}
       </button>
       <button className="btn quiet cancel" disabled={!!busy} onClick={() => void run('cancel', onCancel)}>

@@ -6,7 +6,7 @@
 .row.arow .afact.bad { color: var(--red); }
 .row.arow .afact .fspin { color: var(--tx2); }
 .adot { flex: none; display: block; width: 7px; height: 7px; border-radius: 50%; background: var(--red); }
-.side .more.anew { display: flex; align-items: center; gap: 6px; padding-left: 8px; }
+.side .more.anew { display: flex; align-items: center; gap: 6px; padding-left: calc(8px + var(--ind, 0px)); }
 .touch .fold .newf { opacity: 1; }
 
 /* ---------- pages ---------- */

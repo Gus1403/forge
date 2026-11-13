@@ -11,7 +11,7 @@ import { m } from '../messages';
 import { docs, go, href, isHiddenQuestion, rename, stored, useHiddenVersion, useNow, useRenaming, type ToastAction } from '../store';
 import type { AgentOption, Board, Card, ListMode, Lists, State } from '../types';
 import type { Task } from '../chat/types';
-import { taskName } from '../chat/Controls';
+import { taskTitle } from '../chat/Controls';
 import { CardMenu, lifecycle } from './CardMenu';
 import { Glyph, Logo, Spinner } from './Glyph';
 import { endCard, isArchiving, isGone, patchCard, useMoves, withPatch } from './actions';
@@ -631,7 +631,6 @@ const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, ki
   const renaming = useRenaming(c.id, 'row');
   const name = cardName(c);
   const life = lifecycle(c, board);
-  const running = kids.filter((t) => t.status === 'running').length;
   const strong = status === 'work' || status === 'ask' || status === 'done';
   return (
     <>
@@ -675,7 +674,6 @@ const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, ki
             <CardMenu card={c} board={board} toast={toast} upsert={upsert} where="row" facts={facts} onDone={() => window.location.hash === href.card(c.id) && go(href.home)} />
           </span>
         )}
-        {kids.length > 0 && !kidsOpen && running > 0 && !renaming && <Cells kids={kids} />}
         {!renaming && (status === 'rest' ? <RowAgo card={c} /> : <span className="g">{<Glyph status={status} />}</span>)}
       </div>
       {kids.length > 0 && kidsOpen && <KidRows cardId={c.id} kids={kids} />}
@@ -696,6 +694,9 @@ function KidRows({ cardId, kids }: { cardId: string; kids: Task[] }) {
     <div className="kid" role="group">
       {kids.map((k) => {
         const Icon = KIND_ICON[k.kind] ?? SquareTerminal;
+        // a task nothing names ("Background shell") is not a row
+        const title = taskTitle(k);
+        if (!title) return null;
         return (
           <button
             key={k.id}
@@ -704,30 +705,16 @@ function KidRows({ cardId, kids }: { cardId: string; kids: Task[] }) {
             data-kind={k.kind}
             onClick={() => {
               go(href.card(cardId));
-              docs.open({ kind: 'task', cardId, taskId: k.id, title: `${m.chat.taskKind[k.kind] ?? k.kind} · ${taskName(k)}` });
+              docs.open({ kind: 'task', cardId, taskId: k.id, title: `${m.chat.taskKind[k.kind] ?? k.kind} · ${title}` });
             }}
           >
             <Icon size={13} aria-hidden="true" />
-            <span className="t">{taskName(k)}</span>
+            <span className="t">{title}</span>
             <span className="g">{k.status === 'running' ? <Spinner size={13} label={m.chat.taskStatus.running} /> : k.status === 'failed' ? <CircleAlert size={13} className="kfail" aria-label={m.chat.taskStatus.failed} /> : <Check size={13} className="kdone" aria-label={m.chat.taskStatus[k.status]} />}</span>
           </button>
         );
       })}
     </div>
-  );
-}
-
-/** Collapsed, a thread with background work running shows, before its glyph, one thin cell per task (at most four):
- * lit while it runs, solid once it ended. Nothing when none runs. */
-function Cells({ kids }: { kids: Task[] }) {
-  const done = kids.filter((k) => k.status !== 'running').length;
-  const four = [...kids.filter((k) => k.status === 'running'), ...kids.filter((k) => k.status !== 'running')].slice(0, 4);
-  return (
-    <span className="cells" title={m.forge.cells(done, kids.length)} aria-label={m.forge.cells(done, kids.length)} role="img">
-      {four.map((k) => (
-        <i key={k.id} className={k.status === 'running' ? 'run' : 'done'} />
-      ))}
-    </span>
   );
 }
 

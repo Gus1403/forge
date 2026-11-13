@@ -5,7 +5,8 @@
 // that sends, or stops the turn while the box is empty and the session works. Enter sends (Shift+Enter is a new line);
 // on a touch screen Enter is a new line and the button sends. What is written and not sent stays per thread.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUp, Check, Clock, FileText, LoaderCircle, Mic, Paperclip, Plus, SquareTerminal, X } from 'lucide-react';
+import { Spinner } from '../components/Glyph';
+import { ArrowUp, Check, Clock, FileText, Mic, Paperclip, Plus, SquareTerminal, X } from 'lucide-react';
 import { cx, cardName } from '../format';
 import { m } from '../messages';
 import { pastedName } from '../paste';
@@ -379,7 +380,7 @@ export function Composer(p: ComposerProps) {
                 </>
               ) : (
                 <>
-                  <LoaderCircle size={14} className="spin" aria-hidden="true" />
+                  <Spinner size={14} />
                   <span>{t.transcribing}</span>
                 </>
               )}

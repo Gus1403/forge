@@ -1,7 +1,8 @@
 // Round 4: the thread of a session he just started, while the server opens it: its name and spinner in the header,
 // his message as the first bubble, and the composer ready for the next one (sent as soon as the session is open).
 import { useState } from 'react';
-import { ChevronLeft, LoaderCircle } from 'lucide-react';
+import { Spinner } from './Glyph';
+import { ChevronLeft } from 'lucide-react';
 import { cardName } from '../format';
 import { m } from '../messages';
 import { href } from '../store';
@@ -47,7 +48,7 @@ export function StartingThread({ card: c, phone, touch }: { card: Card; phone: b
                       </div>
                     ))}
                     <p className="cstarting" role="status">
-                      <LoaderCircle size={14} className="spin" aria-hidden="true" />
+                      <Spinner size={14} />
                       {m.forge.start.starting}
                     </p>
                   </div>

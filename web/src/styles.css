@@ -151,7 +151,7 @@ a { color: inherit; text-decoration: none; }
 .keys button:active { background: var(--bd); }
 .dock { flex: none; }
 .inp::placeholder { color: var(--tx3); }
-.spin { animation: spin 0.9s linear infinite; }
+
 @keyframes spin { to { transform: rotate(360deg); } }
 .note { flex: 1; display: flex; flex-direction: column; align-items: stretch; gap: 10px; padding: 28px 24px; max-width: 580px; }
 .note > .btn { align-self: flex-start; }
@@ -273,7 +273,7 @@ a { color: inherit; text-decoration: none; }
 .phone .b kbd { display: none; }
 
 /* the marks */
-.fspin { flex: none; color: var(--tx2); animation: spin 1.2s linear infinite; display: block; }
+.fspin { flex: none; color: var(--tx2); animation: spin .9s linear infinite; display: block; transform-origin: 50% 50%; }
 .fq { flex: none; width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--pri); color: var(--pri-h); font-size: 10.5px; font-weight: 700; display: grid; place-items: center; line-height: 1; }
 .fdot { flex: none; display: block; width: 8px; height: 8px; border-radius: 50%; background: var(--pri); }
 .fmoon { flex: none; color: var(--tx3); display: block; }
@@ -326,7 +326,11 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 .fold .sech > .sec .n > span { display: flex; gap: 4px; align-items: center; }
 .fold .sech > .sec .ny { color: var(--pri-h); }
 .fold .sech > .sec .ny i { width: 6px; height: 6px; border-radius: 50%; background: var(--pri); }
-.row { display: flex; align-items: center; gap: 6px; height: var(--row); padding: 0 6px 0 4px; border-radius: 8px; color: var(--tx2); width: 100%; position: relative; border: 0; background: transparent; text-align: left; font-size: 13px; }
+/* a folder's rows sit one step in from its title (owner 2026-11-13: "so it is clear that one thing is inside the
+   other"); the hover and selected background still span the whole row, the glyph column stays on the right */
+.side { --ind: 14px; }
+.touch .side, .phone .side { --ind: 16px; }
+.row { display: flex; align-items: center; gap: 6px; height: var(--row); padding: 0 6px 0 calc(4px + var(--ind, 0px)); border-radius: 8px; color: var(--tx2); width: 100%; position: relative; border: 0; background: transparent; text-align: left; font-size: 13px; }
 .row:hover { background: var(--hov); color: var(--tx); }
 .row.sel { background: var(--bg3); color: var(--tx); }
 .row.strong { color: var(--tx); }
@@ -350,19 +354,14 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 .row .acts .ib::after { content: ""; position: absolute; inset: -5px -1px; }
 .row .ago { font-size: 11.5px; color: var(--tx3); flex: none; padding-right: 2px; font-variant-numeric: tabular-nums; }
 .row .rename { flex: 1; min-width: 0; height: 24px; background: var(--bg); border: 1px solid var(--pri); border-radius: 5px; padding: 1px 6px; outline: none; font-size: 13.5px; }
-.kid { margin-left: 11px; padding-left: 10px; border-left: 1px solid var(--bd); }
+.kid { margin-left: calc(11px + var(--ind, 0px)); padding-left: calc(10px + var(--ind, 0px) - 14px); border-left: 1px solid var(--bd); }
 .kid .row { height: 24px; font-size: 12.5px; color: var(--tx3); padding-left: 6px; gap: 7px; }
 .kid .row:hover { color: var(--tx2); }
 .kid .row .t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .kid .kdone { color: var(--tx3); }
 .kid .kfail { color: var(--red); }
-/* collapsed, a thread with work running shows its tasks inline before its glyph: at most four cells, 14 px in all */
-.row .cells { display: flex; gap: 1px; width: 14px; flex: none; align-items: center; }
-.cells i { height: 3px; flex: 1; border-radius: 1px; background: var(--bd2); }
-.cells i.run { background: var(--tx2); opacity: .6; animation: pulse 1.4s ease-in-out infinite; }
-.cells i.done { background: var(--tx2); }
 @keyframes pulse { 50% { opacity: .2; } }
-.side .more { display: block; height: 24px; padding: 0 8px 0 26px; color: var(--tx3); font-size: 12.5px; width: 100%; border: 0; background: transparent; border-radius: 8px; text-align: left; }
+.side .more { display: block; height: 24px; padding: 0 8px 0 calc(26px + var(--ind, 0px)); color: var(--tx3); font-size: 12.5px; width: 100%; border: 0; background: transparent; border-radius: 8px; text-align: left; }
 .side .more:hover { color: var(--tx2); background: var(--hov); }
 /* Salud de Forge: tmux sessions that are not threads, read only */
 .otras { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--bd); }
@@ -637,8 +636,6 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 .phone .brand { padding-left: calc(16px + var(--sal)); padding-right: calc(10px + var(--sar)); }
 .phone .brand .ib { width: 40px; height: 40px; }
 .phone .row { height: 44px; font-size: 15.5px; }
-/* the inline cells read better a little wider on a phone (still four at most) */
-.phone .row .cells { width: 18px; }
 .phone .kid .row { height: 40px; font-size: 14px; }
 .phone .fold .sech > .sec { height: 36px; font-size: 13px; }
 .phone .side .more { height: 40px; font-size: 14px; }

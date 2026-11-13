@@ -4,10 +4,15 @@ import { Moon } from 'lucide-react';
 import { m } from '../messages';
 import type { ThreadStatus } from '../format';
 
-export function Spinner({ size = 14, label }: { size?: number; label?: string }) {
+/** The one spinner (the owner's ask 2026-11-13, like the Codex app): a thin ring, a quarter of it open, turning
+ * smoothly; every place that says "it works" draws this one. */
+export function Spinner({ size = 14, label, className }: { size?: number; label?: string; className?: string }) {
+  // a 1.5 px stroke at any size: the view box is the size itself
+  const r = (size - 1.5) / 2;
+  const c = 2 * Math.PI * r;
   return (
-    <svg className="fspin" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : true}>
-      <path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1" />
+    <svg className={['fspin', className].filter(Boolean).join(' ')} width={size} height={size} viewBox={`0 0 ${size} ${size}`} fill="none" role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : true}>
+      <circle cx={size / 2} cy={size / 2} r={r} stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeDasharray={`${(c * 0.75).toFixed(2)} ${c.toFixed(2)}`} />
     </svg>
   );
 }
