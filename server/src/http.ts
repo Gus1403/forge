@@ -518,7 +518,16 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
               for (const uploadId of input.uploadIds || []) pendingUploads.delete(uploadId);
               json(res, 200, result); return;
             }
-            if (match[2] === 'answer') { const pending = (await protocolStatus(board.store, id))?.pending; json(res, 200, await protocolRequest(board.store, id, { cmd: input.affirm === false ? 'deny' : 'answer', requestId: input.questionId || pending?.requestId, answers: input.text })); return; }
+            if (match[2] === 'answer') {
+              // Forge board questions and native worker requests share this URL, but have different ids and owners.
+              if (typeof input.questionId === 'string' && board.store.questions[input.questionId]) {
+                if (typeof input.text !== 'string' || (input.affirm !== undefined && typeof input.affirm !== 'boolean')) throw new Error('questionId and text required');
+                json(res, 200, await board.answer(id, input.questionId, input.text, input.affirm === true)); return;
+              }
+              const pending = (await protocolStatus(board.store, id))?.pending;
+              if (!pending || input.questionId && input.questionId !== pending.requestId) throw new Error('question not found');
+              json(res, 200, await protocolRequest(board.store, id, { cmd: input.affirm === false ? 'deny' : 'answer', requestId: pending.requestId, answers: input.text })); return;
+            }
             if (match[2] === 'wake') { await wakeProtocol(board.store, id); await board.refresh(); json(res, 200, board.card(id)); return; }
             if (match[2] === 'sleep') { json(res, 200, await board.sleepProtocol(id)); return; }
             if (match[2] === 'key') { json(res, 409, { error: 'read-only terminal' }); return; }
@@ -549,6 +558,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           if (match[2] === 'missing') { json(res, 200, await board.missingCard(id, input.text)); return; }
           // only send and key type into the pane; any other POST (the removed conversation switch among them) is unknown
           if (match[2] !== 'send' && match[2] !== 'key') { json(res, 404, { error: 'not found' }); return; }
+          if (match[2] === 'send' && (board.card(id)?.agent === 'claude' || board.card(id)?.agent === 'codex')) await board.ensureLiveTerminal(id, 'conversación');
           const pane = board.pane(id); if (!pane) throw new Error('session not running');
           if (match[2] === 'send') {
             if (typeof input.text !== 'string') throw new Error('text required');
@@ -566,10 +576,12 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
               composed = `${paths.join('\n')}${paths.length && input.text ? '\n' : ''}${input.text}`;
             }
             // a conversation client asks for a guard: nothing is typed while the pane shows a dialog (Enter would pick)
-            const guard = board.card(id)?.agent === 'claude' ? sendGuard(board.config, pane.id, input, composed, board.conversationSource(id)) : null;
+            const kind = board.card(id)?.agent;
+            const guard = kind === 'claude' || kind === 'codex' ? sendGuard(board.config, pane.id, input, composed, board.conversationSource(id), kind) : null;
             if (guard) await guardedSend(board.config, pane.id, composed, guard);
-            else if (board.card(id)?.agent === 'claude') await automaticSend(board.config, pane.id, composed, board.conversationSource(id));
+            else if (kind === 'claude' || kind === 'codex') await automaticSend(board.config, pane.id, composed, board.conversationSource(id), 0, false, kind);
             else await send(board.config, pane.id, composed);
+            if (kind === 'claude' || kind === 'codex') await board.assertLiveTerminal(id);
             if (input.uploadIds) for (const uploadId of input.uploadIds) pendingUploads.delete(uploadId);
           }
           else { if (typeof input.key !== 'string') throw new Error('key required'); await key(board.config, pane.id, input.key); }

@@ -1,0 +1,24 @@
+import { createHash } from 'node:crypto';
+import type { ClaudeScreen, ScreenKind } from './claude-screen.js';
+
+const ANSI = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()][0-9A-Za-z])/g;
+const DIM = /\x1b\[2m[\s\S]*?(?=\x1b\[(?:0|22)?m|$)/g;
+
+/** Codex's last prompt line, followed by its footer. A selected startup or approval option is not a composer. */
+export function parseCodexScreen(screen: string): ClaudeScreen {
+  const raw = screen.replace(/\r/g, '').split('\n');
+  const lines = raw.map(line => line.replace(ANSI, '').trimEnd());
+  let prompt = -1;
+  for (let i = lines.length - 1; i >= 0; i--) if (/^›(?: |$)/.test(lines[i])) { prompt = i; break; }
+  const tail = prompt < 0 ? [] : lines.slice(prompt + 1).filter(line => line.trim());
+  const footer = tail.some(line => /(?:\bf2\b|\b(?:gpt|o\d|codex)[-\s\d]|\b(?:tokens|context)\b|handoff)/i.test(line));
+  const option = prompt >= 0 && /^(?:Yes\b|No\b|Allow\b|Deny\b|Continue\b|Trust\b|Cancel\b|\d+\.\s)/i.test(lines[prompt].slice(1).trim());
+  const kind: ScreenKind = prompt >= 0 && footer && !option ? /\besc to interrupt\b/i.test(lines.slice(Math.max(0, prompt - 8), prompt).join('\n')) ? 'running' : 'composer' : 'unknown';
+  const continuation: string[] = [];
+  if (prompt >= 0) for (let i = prompt + 1; i < lines.length && /^ {2,}\S/.test(lines[i]); i++) continuation.push(lines[i].trim());
+  const shown = prompt < 0 ? '' : [lines[prompt].slice(1).trim(), ...continuation].join('\n');
+  const dimmed = prompt < 0 ? '' : raw[prompt].replace(DIM, '').replace(ANSI, '').slice(1).trim();
+  const draft = kind === 'unknown' ? null : shown === 'Ask Codex to do anything' || !dimmed && shown ? '' : shown;
+  const nonce = createHash('sha256').update(JSON.stringify({ kind, draft, tail: lines.slice(-5) })).digest('hex').slice(0, 16);
+  return { model: null, context: { usedTokens: null, sizeTokens: null, usedPercent: null }, usage: { fiveHourPercent: null, sevenDayPercent: null }, branch: null, permissionMode: null, phase: kind === 'running' ? 'working' : kind === 'composer' ? 'composing' : null, working: null, screen: { kind, nonce }, draft, bodyHash: null, dialog: null };
+}
