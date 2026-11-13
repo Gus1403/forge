@@ -510,6 +510,9 @@ export function registerWorker() {
 }
 
 /** localStorage is a convenience here: private windows and blocked site data must not break the page. */
+/** Threads opened from Para ti since the last look (a thread consumes its id once, on opening). */
+export const openedFromInbox = new Set<string>();
+
 export const stored = {
   get: (key: string): string | null => {
     try {

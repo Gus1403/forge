@@ -452,6 +452,12 @@ export const m = {
     needsYou: 'Necesita tu decisión',
     ofN: (i: number, n: number) => `${i} de ${n}`,
     orWrite: 'o escribe tu respuesta abajo',
+    openQuestions: (n: number, title: string) => `${n === 1 ? '1 pregunta abierta' : `${n} preguntas abiertas`} · ${title}`,
+    prevQuestion: 'Pregunta anterior',
+    nextQuestion: 'Pregunta siguiente',
+    sendAnswer: 'Enviar respuesta',
+    showQuestion: 'Mostrar la pregunta',
+    hideQuestion: 'Ocultar la pregunta',
     writeFree: 'Escribirle sin contestar',
     backToAnswer: 'Contestar la pregunta',
     // Round 4: a new session is an empty conversation

@@ -3,12 +3,12 @@
 // the session's own view (SessionView), and the card's open question pinned above the composer with Sí / No (what is
 // written in the composer then answers it). Opening a thread is what "seen" means.
 import { useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ExternalLink, FileText, Gauge } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, CircleHelp, ExternalLink, FileText, Gauge, SendHorizontal } from 'lucide-react';
 import { api, ApiError, linkHref } from '../api';
 import { linkAttrs } from '../links';
 import { agentLabel, backAt, cardName, cx, openQuestions, statusOf } from '../format';
 import { m } from '../messages';
-import { docs, href, isHiddenQuestion, rename, useHiddenVersion, useNow, useRenaming } from '../store';
+import { docs, href, isHiddenQuestion, openedFromInbox, rename, stored, useHiddenVersion, useMedia, useNow, useRenaming } from '../store';
 import type { AgentOption, Board, Card, KeyName, Question } from '../types';
 import { useConvTab } from '../chat/Conversation';
 import { answerable, Context, makeActs, resultOf, SayBox, subjectFromCard, Thinking, Thread as Entries, type Acts, type Subject } from './TeToca';
@@ -119,6 +119,26 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
   const name = cardName(c);
   const placeholder = !canAnswer ? undefined : free ? m.writeTo(name) : m.forge.answerPlaceholder;
   const pinned = cur ? <Pinned item={cur} index={Math.min(pinAt, queue.length - 1)} total={queue.length} acts={acts} composer={!!canAnswer && (conv || !!c.canMessage)} free={free} onFree={setFree} onNext={() => setPinAt((i) => (i + 1) % queue.length)} /> : null;
+  // the same questions on the Terminal tab (owner 2026-11-13: "why can't I see on the right the questions the session
+  // has?"): a card docked beside the terminal on a wide desk, under it below that, above the key row on a phone
+  const wide = useMedia('(min-width: 1400px)') && !phone;
+  const fromInbox = useRef<boolean | null>(null);
+  if (fromInbox.current === null) fromInbox.current = openedFromInbox.delete(c.id);
+  const newer = queue.some((x) => !seenAtOpen.current || Date.parse(x.q.askedAt) > Date.parse(seenAtOpen.current));
+  const termQ =
+    conv && tab === 'term' && cur ? (
+      <TermQuestion
+        cardId={c.id}
+        item={cur}
+        index={Math.min(pinAt, queue.length - 1)}
+        total={queue.length}
+        acts={acts}
+        side={wide}
+        openByDefault={!phone && (fromInbox.current || newer)}
+        onPrev={() => setPinAt((i) => (Math.min(i, queue.length - 1) - 1 + queue.length) % queue.length)}
+        onNext={() => setPinAt((i) => (Math.min(i, queue.length - 1) + 1) % queue.length)}
+      />
+    ) : null;
 
   // Increment 5: while it switches agents the thread says so (the only words beside its name)
   const switching = useSwitching(c.id);
@@ -183,7 +203,7 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
         {/* an automation's session has no row in the list: a routine's header keeps the ⋯ on a desk too */}
         {(phone || c.kind === 'routine') && <CardMenu card={c} board={board} toast={toast} upsert={upsert} onDone={onGone} facts={{ agents, cards }} where="head" />}
       </div>
-      <div className="tbody">
+      <div className={cx('tbody', termQ && wide && 'qside')}>
         {view ? (
           <>
             <SessionView
@@ -207,6 +227,7 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
               answerWith={conv ? answerWith : undefined}
               placeholder={conv ? placeholder : undefined}
             />
+            {termQ}
             {phone && termShown && !protocol && (
               <div className="dock">
                 <div className="keys" role="group" aria-label={m.terminalKeys}>
@@ -341,6 +362,113 @@ function pinnedQueue(c: Card, cards: Card[]): PinItem[] {
     return asker ? [{ q, subject: subjectFromCard(asker, cardName(asker)), label: m.forge.askedFor(cardName(asker)) }] : [];
   });
   return [...open.map((q) => ({ q, subject: own, label: m.forge.needsYou })), ...waiting, ...old.map((q) => ({ q, subject: own, label: m.forge.oldQuestion }))];
+}
+
+/**
+ * The thread's open questions on its Terminal tab: one card attached to the terminal's side (wide desk) or its foot,
+ * collapsible to one line ("1 pregunta abierta · <title>", remembered per thread). Sí / No, Ya no aplica and a one-line
+ * answer all go through the answer route (`POST /answer`), never as keys typed into the pane.
+ */
+function TermQuestion({ cardId, item, index, total, acts, side, openByDefault, onPrev, onNext }: { cardId: string; item: PinItem; index: number; total: number; acts: Acts; side: boolean; openByDefault: boolean; onPrev: () => void; onNext: () => void }) {
+  const { q, subject } = item;
+  const key = `forja.termq.${cardId}`;
+  const [open, setOpen] = useState(() => {
+    const kept = stored.get(key);
+    return kept === 'open' ? true : kept === 'shut' ? false : openByDefault;
+  });
+  const toggle = () => {
+    setOpen(!open);
+    stored.set(key, open ? 'shut' : 'open');
+  };
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const can = !q.answerPending && answerable(subject, q);
+  const yesNo = can && !q.page;
+  const title = q.label && q.label !== q.text ? q.label : q.text;
+  const send = async () => {
+    const words = text.trim();
+    if (!words || busy || !can) return;
+    setBusy(true);
+    const ok = await acts.answer(subject, q, words);
+    setBusy(false);
+    if (ok) setText('');
+  };
+  return (
+    <aside className={cx('tq', side ? 'side' : 'dock', open ? 'open' : 'shut', q.old && 'old')} data-q={q.id} role="region" aria-label={item.label}>
+      <div className="tqh">
+        <button className="tqt" aria-expanded={open} title={open ? m.forge.hideQuestion : m.forge.showQuestion} onClick={toggle}>
+          <CircleHelp size={15} aria-hidden="true" />
+          <span className="l">{open ? item.label : m.forge.openQuestions(total, title)}</span>
+          <ChevronDown size={15} className={cx('chev', !open && 'shut')} aria-hidden="true" />
+        </button>
+        {open && total > 1 && (
+          <span className="tqn">
+            <button className="cmc" aria-label={m.forge.prevQuestion} onClick={onPrev}>
+              <ChevronLeft size={15} />
+            </button>
+            <span>{m.forge.ofN(index + 1, total)}</span>
+            <button className="cmc" aria-label={m.forge.nextQuestion} onClick={onNext}>
+              <ChevronRight size={15} />
+            </button>
+          </span>
+        )}
+      </div>
+      {open && (
+        <div className="tqb">
+          {q.label && q.label !== q.text && <p className="ql">{q.label}</p>}
+          <p className="qt">{q.text}</p>
+          {q.recommendation && (
+            <p className="rec">
+              <b>{m.recommends}</b> {q.recommendation}
+            </p>
+          )}
+          {q.context && <Context text={q.context} folded />}
+          {q.answerPending ? (
+            <p className="small muted">{m.answerSending}</p>
+          ) : (
+            <>
+              <div className="btns">
+                {yesNo && (
+                  <>
+                    <button className="b p yn" onClick={() => void acts.answer(subject, q, m.yes, true)}>
+                      {m.yes}
+                    </button>
+                    <button className="b yn" onClick={() => void acts.answer(subject, q, m.no)}>
+                      {m.no}
+                    </button>
+                  </>
+                )}
+                {q.page && (
+                  <button className="b p" data-page={q.id} onClick={() => docs.open({ kind: 'page', cardId: subject.cardId, questionId: q.id, title: m.pageFor })}>
+                    <FileText size={14} aria-hidden="true" />
+                    {m.viewPage}
+                  </button>
+                )}
+                <span className="sp" />
+                <button className="b quiet" onClick={() => void acts.dismiss(subject, q)}>
+                  {m.notApplicable}
+                </button>
+              </div>
+              {can && (
+                <form
+                  className="tqa"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void send();
+                  }}
+                >
+                  <input value={text} onChange={(e) => setText(e.target.value)} placeholder={m.forge.answerPlaceholder} aria-label={m.forge.answerPlaceholder} enterKeyHint="send" />
+                  <button className="tqs" type="submit" aria-label={m.forge.sendAnswer} disabled={!text.trim() || busy}>
+                    <SendHorizontal size={15} />
+                  </button>
+                </form>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </aside>
+  );
 }
 
 /** The question pinned above the composer: what it asks, the recommendation, Sí / No (a page opens in the panel). */

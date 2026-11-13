@@ -266,8 +266,8 @@ export function WaitsLine({ q, who }: { q: Question; who?: string }) {
   );
 }
 
-export function Context({ text }: { text: string }) {
-  const long = text.length > 220;
+export function Context({ text, folded = false }: { text: string; /** closed until opened, whatever its length */ folded?: boolean }) {
+  const long = text.length > 220 || folded;
   const [open, setOpen] = useState(!long);
   return (
     <div className="qx">

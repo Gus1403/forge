@@ -8,7 +8,7 @@ import { linkAttrs } from '../links';
 import { cardName, cx, since, whyText } from '../format';
 import { m } from '../messages';
 import { automationOf, useAutomations } from '../automations';
-import { docs, hide, href, inboxKey, useNow } from '../store';
+import { docs, hide, href, inboxKey, openedFromInbox, useNow } from '../store';
 import type { Board, Card, ClosedQuestion, InboxItem, Question } from '../types';
 import { answerable, InlineBox, makeActs, resultOf, subjectFromItem, WaitsLine, type Acts } from './TeToca';
 import { Glyph } from './Glyph';
@@ -267,7 +267,7 @@ function Decision({ row, card, folder, index, total, acts, touch, yesNo, onSkip 
             </a>
           )}
           {card ? (
-            <a className="b" href={href.card(card.id)}>
+            <a className="b" href={href.card(card.id)} onClick={() => openedFromInbox.add(card.id)}>
               {m.forge.answerInThread}
             </a>
           ) : (
