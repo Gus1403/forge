@@ -286,6 +286,8 @@ export interface State {
   sleepy?: number;
   /** Iteración 16: the owner's order of the list: Fijados top to bottom, and each folder's sort mode (Manual lists its rows). */
   lists?: Lists;
+  /** The 10 points, 9: cards in a turn, and cards that only wait on their own background job. */
+  activityCounts?: { turn: number; background: number };
 }
 
 export type ListMode = 'priority' | 'manual';
