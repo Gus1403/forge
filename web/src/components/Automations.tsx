@@ -8,7 +8,7 @@ import { ApiError, linkHref } from '../api';
 import { boardRoute, linkAttrs } from '../links';
 import { cx } from '../format';
 import { m } from '../messages';
-import { docs, go, href, useNow, type Doc } from '../store';
+import { docs, go, href, isHiddenQuestion, useNow, type Doc } from '../store';
 import type { Board, Card, Options } from '../types';
 import { draft } from '../chat/Composer';
 import { Spinner } from './Glyph';
@@ -42,6 +42,7 @@ import {
   type Pick as SchedulePick,
   type Preset,
   type Schedule,
+  needingYou,
 } from '../automations';
 import './automations.css';
 
@@ -112,9 +113,12 @@ export function AutomationsIndex({ cards, phone }: { cards: Card[]; phone: boole
   const { list, loaded, failed, readOnly } = useAutomations();
   useEffect(() => void refreshAutomations(), []);
   const rows = [...list].sort((x, y) => x.name.localeCompare(y.name, m.locale));
+  // owner 2026-11-13: what needs him first, each with its reason (and then not again under Activas / En pausa)
+  const need = needingYou(rows, cards, isHiddenQuestion);
+  const needs = new Set(need.map((x) => x.item.id));
   const sections = [
-    { id: 'active', label: a.activeSection, items: rows.filter((x) => x.enabled) },
-    { id: 'paused', label: a.pausedSection, items: rows.filter((x) => !x.enabled) },
+    { id: 'active', label: a.activeSection, items: rows.filter((x) => x.enabled && !needs.has(x.id)) },
+    { id: 'paused', label: a.pausedSection, items: rows.filter((x) => !x.enabled && !needs.has(x.id)) },
   ].filter((x) => x.items.length);
   return (
     <div className="autov" data-autos="index">
@@ -147,6 +151,30 @@ export function AutomationsIndex({ cards, phone }: { cards: Card[]; phone: boole
                 </a>
               )}
             </div>
+          )}
+          {need.length > 0 && (
+            <section className="asec" data-section="need" aria-label={a.needSection}>
+              <h2 className="ash">
+                {a.needSection} <span>· {need.length}</span>
+              </h2>
+              <ul className="alist">
+                {need.map(({ item, why, card }) => (
+                  <li key={item.id}>
+                    {/* a question or an unseen result is read in its thread; a failure on its page */}
+                    <a href={card && (why === 'question' || why === 'unseen') ? href.card(card.id) : href.automation(item.id)} data-auto={item.id} data-why={why}>
+                      <span className="an">
+                        <b>{item.name}</b>
+                      </span>
+                      <span className={cx('afact', (why === 'failed' || why === 'paused') && 'bad')} data-fact={why}>
+                        <i className="adot" aria-hidden="true" />
+                        <span>{a.why[why]}</span>
+                      </span>
+                      <ChevronRight size={15} className="chev" aria-hidden="true" />
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </section>
           )}
           {sections.map((sec) => (
             <section key={sec.id} className="asec" data-section={sec.id} aria-label={sec.label}>

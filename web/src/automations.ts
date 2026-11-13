@@ -5,6 +5,7 @@ import { useSyncExternalStore } from 'react';
 import { ApiError } from './api';
 import { m } from './messages';
 import type { Card } from './types';
+import { statusOf } from './format';
 
 export type Schedule = { kind: 'cron'; cron: string; timezone: string } | { kind: 'once'; at: string } | { kind: 'manual' };
 export type RunStatus = 'running' | 'ok' | 'needs' | 'failed' | 'timeout' | 'skipped';
@@ -172,6 +173,22 @@ export const isRunning = (a: Automation, card?: Card) => a.lastRun?.status === '
 export const lastFailed = (a: Automation) => a.lastRun?.status === 'failed' || a.lastRun?.status === 'timeout';
 /** Paused by the server after three failed runs in a row (not by the owner). */
 export const pausedByFailures = (a: Automation) => !a.enabled && (a.consecutiveFailures >= 3 || a.pausedReason === 'Tres ejecuciones fallidas seguidas');
+
+/** Why an automation needs the owner, one reason each (its thread asks him, it failed or paused itself, or its
+ * result waits unseen); the Automatizaciones screen's first group, and the one number on its entry. */
+export type NeedWhy = 'question' | 'failed' | 'paused' | 'unseen';
+export function needingYou(list: Automation[], cards: Card[], hidden?: (id: string) => boolean): { item: Automation; why: NeedWhy; card?: Card }[] {
+  const out: { item: Automation; why: NeedWhy; card?: Card }[] = [];
+  for (const item of list) {
+    const card = cardOfAutomation(cards, item.id);
+    const st = card && !card.closedAt ? statusOf(card, hidden) : null;
+    const why: NeedWhy | null = st === 'ask' ? 'question' : pausedByFailures(item) ? 'paused' : item.enabled && lastFailed(item) ? 'failed' : st === 'done' ? 'unseen' : null;
+    if (why) out.push({ item, why, card });
+  }
+  return out;
+}
+/** The entry's badge is red only when something in that group failed. */
+export const needBad = (need: { why: NeedWhy }[]) => need.some((x) => x.why === 'failed' || x.why === 'paused');
 
 // ---------- the schedule in words ----------
 export type Pick =

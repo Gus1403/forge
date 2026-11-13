@@ -730,8 +730,10 @@ const es = {
     // the 10 points, 8: their own screen, its sections, and the list's small section of their threads that need him
     activeSection: 'Activas',
     pausedSection: 'En pausa',
-    needYou: 'Automatizaciones que te necesitan',
-    troubleN: (n: number) => (n === 1 ? '1 falló o se pausó por fallos' : `${n} fallaron o se pausaron por fallos`),
+    // owner 2026-11-13: what needs him lives only here, as the screen's first group; the entry's one badge counts it
+    needSection: 'Te necesitan',
+    needN: (n: number) => (n === 1 ? '1 automatización te necesita' : `${n} automatizaciones te necesitan`),
+    why: { question: 'Tiene una pregunta para ti', unseen: 'Tiene un resultado sin ver', failed: 'Falló la última vez', paused: 'Pausada tras 3 fallos' } as Record<string, string>,
     // the row's one fact
     running: 'Ejecutándose',
     failed: 'Falló la última vez',
@@ -1552,8 +1554,9 @@ const en: Messages = {
     backToList: 'View automations',
     activeSection: 'Active',
     pausedSection: 'Paused',
-    needYou: 'Automations that need you',
-    troubleN: (n: number) => (n === 1 ? '1 failed or paused after failures' : `${n} failed or paused after failures`),
+    needSection: 'Need you',
+    needN: (n: number) => (n === 1 ? '1 automation needs you' : `${n} automations need you`),
+    why: { question: 'Has a question for you', unseen: 'Has a result you haven’t seen', failed: 'Failed last time', paused: 'Paused after 3 failures' } as Record<string, string>,
     running: 'Running',
     failed: 'Failed last time',
     paused: 'Paused',

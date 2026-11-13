@@ -180,3 +180,6 @@ button.awhen:hover:not(:disabled) { background: var(--bg2); }
 
 .phone .autob { padding: 0 calc(16px + var(--sar)) calc(64px + var(--sab)) calc(16px + var(--sal)); }
 .phone .asec { margin-top: 24px; }
+/* owner 2026-11-13: "Te necesitan", the screen's first group: each row says why (a blue dot, red when it failed) */
+.alist .afact:not(.bad) .adot { background: var(--pri); }
+.phone .alist [data-why] .afact > span { display: inline; overflow: hidden; text-overflow: ellipsis; max-width: 46vw; }
