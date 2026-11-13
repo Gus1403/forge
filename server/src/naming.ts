@@ -57,7 +57,15 @@ export class AutoNamer {
   }
   private async name(id: string) {
     let exchange;
-    try { exchange = await this.firstExchange(id); } catch { return; }
+    try { exchange = await this.firstExchange(id); }
+    catch {
+      const saved = this.board.store.cards[id];
+      if (saved) { saved.namingAttempted = true; await this.board.store.save().catch(() => {}); }
+      const model = this.board.config.naming?.model || 'haiku';
+      await appendFile(join(dirname(this.board.store.path), 'naming.jsonl'), JSON.stringify({ card: id, ms: 0, ok: false, model, costUsd: null }) + '\n', { mode: 0o600 }).catch(() => {});
+      console.error(`automatic naming failed: ${id}`);
+      return;
+    }
     if (!exchange || !this.eligible(this.board.card(id))) return;
     const saved = this.board.store.cards[id];
     if (!saved) return;
