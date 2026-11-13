@@ -56,8 +56,8 @@ export interface StripProps {
   onMenu?: (menu: 'model' | 'mode' | null) => void;
   /** The box already lists what he queued: the CLI's own count shows only when it holds what the box does not list. */
   ownQueued?: number;
-  /** What a task's tool call did, for a task the server does not name. */
-  describe?: (toolEventId: string) => string | null;
+  /** Tasks running now, as the server counts them (the pill's number). */
+  tasksRunning?: number;
 }
 
 /** The model the next turn uses: the status line's configured one; the last response's, then the card's, when it says none.
@@ -186,7 +186,7 @@ function Ring({ pct }: { pct: number }) {
  * effort slider and the switch to the other agent), the permissions shield, the context ring only from 80 %, what waits
  * in the CLI's queue and the background tasks.
  */
-export function ComposerControls({ status, fallback, models, tasks, tasksOpen, onTasks, onControl, busy, claude = true, protocol = false, agentLabel, harness, onSwitch, menu: shown, onMenu, ownQueued = 0, describe }: StripProps) {
+export function ComposerControls({ status, fallback, models, tasks, tasksOpen, onTasks, onControl, busy, claude = true, protocol = false, agentLabel, harness, onSwitch, menu: shown, onMenu, ownQueued = 0, tasksRunning }: StripProps) {
   const [own, setOwn] = useState<'model' | 'mode' | null>(null);
   const menu = onMenu ? (shown ?? null) : own;
   const setMenu = onMenu ?? setOwn;
@@ -198,7 +198,7 @@ export function ComposerControls({ status, fallback, models, tasks, tasksOpen, o
   const ctx = pctOf(status?.context?.usedPercent ?? fallback.contextPct);
   const mode = status?.permissionMode ?? null;
   const queued = status?.queuedCount ?? 0;
-  const running = tasks?.filter((x) => x.status === 'running' && taskTitle(x, describe)).length ?? 0;
+  const running = tasksRunning ?? tasks?.filter((x) => x.status === 'running').length ?? 0;
   const close = () => setMenu(null);
   // the status line names a model by its label ("Opus 5.5"), the transcript by its id: compare what is shown
   const same = (id: string, other: string | null | undefined) => !!other && modelName(id) === modelName(other);
@@ -324,28 +324,23 @@ export function taskName(task: Task): string {
   return at >= 0 ? task.label.slice(at + 3) : task.label;
 }
 
-/** What a task is called for him: its own name, or what it did (the description or the first words of its command), never
- * a bare tool name; null when nothing says it (such a row is not shown). */
-const BARE = /^(background shell|shell|bash|command|comando|task|monitor|agent|subagent)$/i;
-export function taskTitle(task: Task, describe?: (toolEventId: string) => string | null): string | null {
-  const own = taskName(task).trim();
-  if (own && !BARE.test(own)) return own;
-  const said = task.toolEventId ? describe?.(task.toolEventId) : null;
-  return said?.trim() ? said.trim() : null;
+/** What a task is called for him: the server's human title (the call's description, command or child name; a task
+ * without one is not sent). Null hides the row. */
+export function taskTitle(task: Task): string | null {
+  return taskName(task).trim() || null;
 }
 
 /** "Terminó · hace 3 min · duró 12 s": a finished task says when it ended and how long it ran, never a growing time. */
 function endedLine(task: Task, now: number): string {
-  const start = Date.parse(task.startedAt ?? '');
-  const ended = Number.isFinite(start) && task.elapsedMs != null ? new Date(start + task.elapsedMs).toISOString() : null;
-  return t.taskEnded(t.taskStatus[task.status] ?? task.status, ended ? relative(ended, now) : '', task.elapsedMs != null && task.elapsedMs >= 1000 ? fmtElapsed(task.elapsedMs) : '');
+  const took = task.durationMs;
+  return t.taskEnded(t.taskStatus[task.status] ?? t.taskStatus.ended, task.endedAt ? relative(task.endedAt, now) : '', took != null && took >= 1000 ? fmtElapsed(took) : '');
 }
 
 /**
  * En segundo plano (the owner's report 2026-11-13): what runs now, each with its name and a live time; what finished is
  * one quiet line at the foot, "Terminados · N", that opens it. A task nothing names is not shown.
  */
-export function TasksPanel({ cardId, tasks, nextPage, onOpen, onClose, describe }: { cardId: string; tasks: Task[]; nextPage: number | null; onOpen: (task: Task) => void; onClose: () => void; describe?: (toolEventId: string) => string | null }) {
+export function TasksPanel({ cardId, tasks, nextPage, finished, onOpen, onClose }: { cardId: string; tasks: Task[]; nextPage: number | null; /** Finished tasks in all (finishedTotal). */ finished: number; onOpen: (task: Task) => void; onClose: () => void }) {
   const [more, setMore] = useState<{ tasks: Task[]; next: number | null; busy: boolean }>({ tasks: [], next: null, busy: false });
   const [doneOpen, setDoneOpen] = useState(false);
   const next = more.tasks.length ? more.next : nextPage;
@@ -360,7 +355,7 @@ export function TasksPanel({ cardId, tasks, nextPage, onOpen, onClose, describe 
     }
   };
   const live = new Set(tasks.map((x) => x.id));
-  const named = [...tasks, ...more.tasks.filter((x) => !live.has(x.id))].map((task) => ({ task, title: taskTitle(task, describe) })).filter((x) => x.title);
+  const named = [...tasks, ...more.tasks.filter((x) => !live.has(x.id))].map((task) => ({ task, title: taskTitle(task) })).filter((x) => x.title);
   const running = named.filter((x) => x.task.status === 'running').sort((a, b) => Date.parse(a.task.startedAt ?? '') - Date.parse(b.task.startedAt ?? ''));
   const done = named.filter((x) => x.task.status !== 'running').sort((a, b) => Date.parse(b.task.startedAt ?? '') - Date.parse(a.task.startedAt ?? ''));
   const row = ({ task, title }: { task: Task; title: string | null }) => {
@@ -387,11 +382,11 @@ export function TasksPanel({ cardId, tasks, nextPage, onOpen, onClose, describe 
         </button>
       </div>
       <ul>{running.length ? running.map(row) : <li className="ctk-none">{t.tasksNone}</li>}</ul>
-      {(done.length > 0 || next != null) && (
+      {finished > 0 && (
         <div className="ctk-done">
           <button className="ctk-dt" aria-expanded={doneOpen} onClick={() => setDoneOpen((o) => !o)}>
             <ChevronDown size={14} className={cx('chev', !doneOpen && 'shut')} aria-hidden="true" />
-            {t.tasksDone(done.length)}
+            {t.tasksDone(finished)}
           </button>
           {doneOpen && (
             <>
@@ -439,18 +434,9 @@ const TAIL_MAX = 200_000;
  * A background command's or monitor's live output as it grows. Read by page with its cursor while it runs (a pushed
  * chunk only asks for the next page sooner, so no text is applied twice). Subagents and Codex agents open ChildDrawer.
  */
-/** A command's output file may hold several runs (each ends with the CLI's "[exited with code N]"): the panel shows the
- * last one only, and says so. */
-export function lastRun(text: string): { text: string; cut: boolean } {
-  const ends = [...text.matchAll(/\[exited with code -?\d+\][^\n]*\n?/g)];
-  if (ends.length < 2) return { text, cut: false };
-  const prev = ends[ends.length - 2];
-  return { text: text.slice((prev.index ?? 0) + prev[0].length), cut: true };
-}
-
 export function TaskDrawer({ cardId, task, onClose, onTerminal, subscribe, watch, title }: { cardId: string; task: Task; onClose: () => void; onTerminal: () => void; subscribe: (fn: ((chunk: TaskChunk) => void) | null) => void; watch: (taskId: string | null) => void; /** What it did (taskTitle). */ title?: string | null }) {
   const [text, setText] = useState('');
-  const [state, setState] = useState<{ status: Task['status']; eof: boolean; truncated: boolean; gone: boolean; failed: boolean }>({ status: task.status, eof: false, truncated: false, gone: false, failed: false });
+  const [state, setState] = useState<{ status: Task['status']; eof: boolean; truncated: boolean; gone: boolean; failed: boolean; runs: number }>({ status: task.status, eof: false, truncated: false, gone: false, failed: false, runs: 0 });
   const body = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   useEffect(() => {
@@ -458,6 +444,7 @@ export function TaskDrawer({ cardId, task, onClose, onTerminal, subscribe, watch
     let after: string | null = null;
     let timer: number | undefined;
     let busy = false;
+    let runs = 0;
     const read = async () => {
       if (off || busy) return;
       busy = true;
@@ -465,9 +452,14 @@ export function TaskDrawer({ cardId, task, onClose, onTerminal, subscribe, watch
       try {
         const page = await api.conversationTask(cardId, task.id, after);
         if (off) return;
+        const first = after === null;
         after = page.after ?? after;
-        if (page.chunk) setText((x) => (x + page.chunk).slice(-TAIL_MAX));
-        setState((s) => ({ ...s, status: page.status, eof: page.eof, truncated: s.truncated || page.truncated }));
+        // the server sends the last run only; a new run started while open replaces what was shown
+        const newRun = (page.truncatedRuns ?? 0) > runs && !first;
+        runs = Math.max(runs, page.truncatedRuns ?? 0);
+        if (newRun) setText((page.chunk ?? '').slice(-TAIL_MAX));
+        else if (page.chunk) setText((x) => (x + page.chunk).slice(-TAIL_MAX));
+        setState((s) => ({ ...s, status: page.status, eof: page.eof, truncated: s.truncated || page.truncated, runs }));
         if (page.status === 'running' || !page.eof) timer = window.setTimeout(read, page.eof ? 1000 : 50);
       } catch (err) {
         if (off) return;
@@ -495,7 +487,6 @@ export function TaskDrawer({ cardId, task, onClose, onTerminal, subscribe, watch
     const el = body.current;
     if (el && follow.current) el.scrollTop = el.scrollHeight;
   }, [text]);
-  const run = lastRun(text);
   const Icon = TASK_ICON[task.kind] ?? SquareTerminal;
   return (
     <div className="cdraw" role="dialog" aria-label={task.label}>
@@ -519,8 +510,8 @@ export function TaskDrawer({ cardId, task, onClose, onTerminal, subscribe, watch
         }}
       >
         {state.truncated && <p className="cenone">{t.taskTruncated}</p>}
-        {run.cut && <p className="cenone">{t.taskLastRun}</p>}
-        {text ? <pre className="out tail">{run.text}</pre> : <p className="cenone">{state.gone ? t.taskGone : state.failed ? t.taskFailedRead : state.eof && state.status !== 'running' ? t.taskNoOutput : m.loading}</p>}
+        {state.runs > 0 && <p className="cenone">{t.taskLastRun(state.runs)}</p>}
+        {text ? <pre className="out tail">{text}</pre> : <p className="cenone">{state.gone ? t.taskGone : state.failed ? t.taskFailedRead : state.eof && state.status !== 'running' ? t.taskNoOutput : m.loading}</p>}
       </div>
       <div className="cdf">
         <button className="btn quiet sm" onClick={onTerminal}>

@@ -765,7 +765,7 @@ const liveLine = (text: string | null) => {
 };
 
 export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen, onTerminal, toast, bottom, answerWith, placeholder }: { card: Card; feed: Feed; models: string[]; agents: AgentOption[]; active: boolean; touch: boolean; seenAtOpen: string | null; onTerminal: () => void; toast: (text: string) => void; bottom?: React.ReactNode; answerWith?: ((text: string) => Promise<boolean>) | null; placeholder?: string }) {
-  const { events, live, phase: status, status: line, tasks, tasksNext } = feed;
+  const { events, live, phase: status, status: line, tasks, tasksNext, taskCounts } = feed;
   const [tasksOpen, setTasksOpen] = useState(false);
   // Forge: a task's steps open in the document panel; this view draws them there (it holds the stream they come by)
   const doc = useDoc();
@@ -1358,16 +1358,6 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     // unit names are [A-Za-z0-9_-] (the server validates them): a whole-word match, ".service" or not
     return lanes.find((x) => new RegExp(`(^|[^\\w-])${x.id}(\\.service)?([^\\w-]|$)`).test(said));
   };
-  /** What the tool call that started a task did, in a few words (for a task the server names only by its tool). */
-  const describe = (toolEventId: string): string | null => {
-    const ev = events.find((e) => e.id === toolEventId);
-    if (!ev) return null;
-    if (ev.k === 'agent') return ev.description || null;
-    if (ev.k !== 'tool') return null;
-    if (ev.label && ev.label !== ev.name) return ev.label;
-    const words = (ev.cmd ?? '').split('\n')[0].trim().split(/\s+/).slice(0, 6).join(' ');
-    return words ? (words.length > 60 ? `${words.slice(0, 59)}…` : words) : null;
-  };
   // the rows read these through context: one stable value per change of what they show (not per tick of the view)
   const latest = useRef({ choose, onTerminal, laneOf });
   latest.current = { choose, onTerminal, laneOf };
@@ -1379,7 +1369,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       openTask: (task) => {
         setTasksOpen(false);
         known.current = task;
-        docs.open({ kind: 'task', cardId: card.id, taskId: task.id, title: `${t.taskKind[task.kind] ?? task.kind} · ${taskTitle(task, describe) ?? taskName(task)}` });
+        docs.open({ kind: 'task', cardId: card.id, taskId: task.id, title: `${t.taskKind[task.kind] ?? task.kind} · ${taskName(task)}` });
       },
       screen,
       answer: (option) => void latest.current.choose('answer', String(option), [...Array<'Down'>(Math.max(0, option)).fill('Down'), 'Enter'], 'question'),
@@ -1606,10 +1596,10 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
             menu={stripMenu}
             onMenu={setStripMenu}
             ownQueued={inQueue.length}
-            describe={describe}
+            tasksRunning={taskCounts?.running}
           />
         }
-        over={tasksOpen && tasks ? <TasksPanel cardId={card.id} tasks={tasks} nextPage={tasksNext} onOpen={ctx.openTask} onClose={() => setTasksOpen(false)} describe={describe} /> : null}
+        over={tasksOpen && tasks ? <TasksPanel cardId={card.id} tasks={tasks} nextPage={tasksNext} finished={taskCounts?.finished ?? 0} onOpen={ctx.openTask} onClose={() => setTasksOpen(false)} /> : null}
         above={
           bottom || termDraft !== null ? (
             <>
@@ -1651,7 +1641,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         slot &&
         createPortal(
           drawer.kind !== 'agent' && drawer.kind !== 'lane' ? (
-            <TaskDrawer key={drawer.id} cardId={card.id} task={drawer} title={taskTitle(drawer, describe)} onClose={docs.close} onTerminal={onTerminal} subscribe={feed.onTask} watch={feed.watchTask} />
+            <TaskDrawer key={drawer.id} cardId={card.id} task={drawer} title={taskTitle(drawer)} onClose={docs.close} onTerminal={onTerminal} subscribe={feed.onTask} watch={feed.watchTask} />
           ) : (
             <ChildDrawer key={drawer.id} cardId={card.id} task={drawer} prompt={(() => { const started = drawer.toolEventId ? events.find((e) => e.id === drawer.toolEventId) : undefined; return started?.k === 'agent' ? started.prompt : null; })()} onClose={docs.close} onTerminal={onTerminal} subscribe={feed.onTask} watch={feed.watchTask} renderSteps={(evs, running) => <Steps events={evs} running={running} ctx={ctx} />} />
           ),

@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, conversationEvents } from '../api';
 import { useAwake } from '../store';
-import type { ChatEvent, ConversationPage, ConversationStatus, Task, TaskChunk } from './types';
+import type { ChatEvent, ConversationPage, ConversationStatus, Task, TaskChunk, TasksPayload } from './types';
 import { Partials } from './stream';
 
 /** Human turns in the first page: a huge session opens on its newest part at once. */
@@ -26,6 +26,8 @@ export interface Feed {
   tasks: Task[] | null;
   /** The next page of finished tasks, or null. */
   tasksNext: number | null;
+  /** The page's counts: tasks running now and finished in all (null before the first page). */
+  taskCounts: { running: number; finished: number } | null;
   /** A watched task's output pushed by the stream (the drawer also reads it by page). */
   onTask: (fn: ((chunk: TaskChunk) => void) | null) => void;
   /** The task whose detail is open: the stream is reopened with it so its chunks are pushed (`&task=`). */
@@ -104,6 +106,13 @@ export function useConversationFeed(cardId: string, readable = true): Feed {
   const [status, setStatus] = useState<ConversationStatus | null>(null);
   const [tasks, setTasks] = useState<Task[] | null>(null);
   const [tasksNext, setTasksNext] = useState<number | null>(null);
+  const [taskCounts, setTaskCounts] = useState<{ running: number; finished: number } | null>(null);
+  const takeTasks = useCallback((t: TasksPayload) => {
+    setTasks(t.tasks);
+    setTasksNext(t.nextPage ?? null);
+    const running = t.tasks.filter((x) => x.status === 'running').length;
+    setTaskCounts({ running: t.running ?? running, finished: t.finishedTotal ?? t.tasks.length - running });
+  }, []);
   const taskListener = useRef<((chunk: TaskChunk) => void) | null>(null);
   const partials = useRef(new Partials()).current;
   const [reconnecting, setReconnecting] = useState(false);
@@ -195,7 +204,7 @@ export function useConversationFeed(cardId: string, readable = true): Feed {
               );
             if (supported('tasks'))
               api.conversationTasks(cardId, mine.signal).then(
-                (t) => { if (!closed && stream === mine) { setTasks(t.tasks); setTasksNext(t.nextPage ?? null); } },
+                (t) => { if (!closed && stream === mine) takeTasks(t); },
                 (err) => unsupported('tasks', err),
               );
           },
@@ -222,7 +231,7 @@ export function useConversationFeed(cardId: string, readable = true): Feed {
             readNewest(true);
           },
           status: (s) => !closed && stream === mine && setStatus(newer(s)),
-          tasks: (t) => { if (!closed && stream === mine) { setTasks(t.tasks); setTasksNext(t.nextPage ?? null); } },
+          tasks: (t) => { if (!closed && stream === mine) takeTasks(t); },
           task: (chunk) => taskListener.current?.(chunk),
           alive,
         }, watched);
@@ -263,7 +272,7 @@ export function useConversationFeed(cardId: string, readable = true): Feed {
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('online', onOnline);
     };
-  }, [cardId, attempt, watched, commit, awake, partials, readable]);
+  }, [cardId, attempt, watched, commit, awake, partials, readable, takeTasks]);
 
   const loadOlder = useCallback(async () => {
     const from = cursor.current;
@@ -300,5 +309,5 @@ export function useConversationFeed(cardId: string, readable = true): Feed {
 
   const watchTask = useCallback((taskId: string | null) => setWatched(taskId), []);
 
-  return { events, live, phase, status, tasks, tasksNext, onTask, watchTask, reconnecting, hasOlder: !!before, loadingOlder, loadOlder, retry, partials };
+  return { events, live, phase, status, tasks, tasksNext, taskCounts, onTask, watchTask, reconnecting, hasOlder: !!before, loadingOlder, loadOlder, retry, partials };
 }

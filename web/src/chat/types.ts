@@ -83,7 +83,8 @@ export interface ConversationStatus {
 
 /** `lane`: a Codex agent (`cx-*` unit) this session launched; its id is the unit name. */
 export type TaskKind = 'shell' | 'monitor' | 'agent' | 'lane';
-export type TaskStatus = 'running' | 'done' | 'failed' | 'stopped' | 'unknown';
+/** `ended`: finished with an unknown result; `unknown` is the task detail's own reading while it cannot tell. */
+export type TaskStatus = 'running' | 'done' | 'failed' | 'stopped' | 'ended' | 'unknown';
 
 export interface Task {
   id: string;
@@ -92,6 +93,10 @@ export interface Task {
   label: string;
   status: TaskStatus;
   startedAt: string | null;
+  /** When it finished, and how long it ran (fixed once finished); null when the server cannot establish them. */
+  endedAt?: string | null;
+  durationMs?: number | null;
+  /** Grows only while it runs; otherwise equals durationMs. */
   elapsedMs: number | null;
   outputBytes: number | null;
   childId: string | null;
@@ -102,6 +107,8 @@ export interface TasksPayload {
   cardId?: string;
   /** Every running task, then one page (50) of finished ones, newest first. */
   tasks: Task[];
+  /** Verified live tasks (the pill's number). */
+  running?: number;
   /** Finished tasks in all; the next page's number, or null. */
   finishedTotal?: number;
   nextPage?: number | null;
@@ -113,8 +120,10 @@ export interface TaskChunk {
   cardId?: string;
   taskId: string;
   source: 'taskFile' | 'childRollout' | 'laneRollout' | 'pane';
-  /** New output text (shells, monitors): whole lines, redacted. */
+  /** New output text (shells, monitors): whole lines, redacted, of the task's last run only. */
   chunk?: string;
+  /** Earlier runs of the same output file left out. */
+  truncatedRuns?: number;
   /** A subagent's or Codex agent's own steps, normalized like the conversation (childRollout, laneRollout), with
    * stable ids: a later page replaces an event by id. */
   events?: ChatEvent[];
