@@ -30,7 +30,7 @@ export interface QuestionPage {
   drafts?: boolean;
 }
 
-/** Iteration 8: every open question to the owner, whatever asked it (one store: Forja). */
+/** Iteration 8: every open question to the owner, whatever asked it (one store: Forge). */
 /**
  * Iteration 13: who waits for a question's answer and since when. `rank` orders Decisiones: 0 a customer, 1 the card that
  * gave the work, 2 the asking session stopped on it, 3 the asking session still working.
@@ -45,7 +45,7 @@ export interface QuestionWaits {
 
 export interface Question {
   id: string;
-  /** Iteration 13: the question's own short name (`forja ask --label`), its title in Decisiones. */
+  /** Iteration 13: the question's own short name (`forge ask --label`), its title in Decisiones. */
   label?: string;
   text: string;
   recommendation?: string;
@@ -57,7 +57,7 @@ export interface Question {
   old: boolean;
   via: 'board' | 'whatsapp';
   answerable: boolean;
-  /** Answered; Forja delivers it as soon as the session can take it (docs/ref-api.md, owner answers). */
+  /** Answered; Forge delivers it as soon as the session can take it (docs/ref-api.md, owner answers). */
   answerPending?: boolean;
 }
 
@@ -166,7 +166,7 @@ export interface Card {
   workedAt?: string | null;
   size: { cols: number; rows: number } | null;
   updatedAt: string;
-  /** Iteration 13: one-line notes other sessions left on this card (`forja card line --to`), oldest first, the last 20. */
+  /** Iteration 13: one-line notes other sessions left on this card (`forge card line --to`), oldest first, the last 20. */
   lines?: { by: string; text: string; at: string }[];
 }
 

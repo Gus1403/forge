@@ -67,7 +67,7 @@ async function readScreen(config: Config, pane: string, source?: { home: string;
  * it); a box that shows something else is cleared with the CLI's own Ctrl+U (delete to line start, then the newline)
  * when it was empty before the paste. Either way the Enter is not pressed. */
 const squash = (value: string) => value.replace(/\s+/g, '');
-/** Forja's own text in the box: all of it, or the tail a short pane shows of a long text (the box keeps its last rows). */
+/** Forge's own text in the box: all of it, or the tail a short pane shows of a long text (the box keeps its last rows). */
 function ownText(draft: string, text: string) { const shown = squash(draft), sent = squash(text); return shown === sent || shown.length >= 40 && sent.endsWith(shown); }
 /** What Forge typed, as the box shows it: the text itself, or with parts of it folded by the CLI into its own tokens
  * (an image path becomes `[Image #N]`, a long paste `[Pasted text #N +M lines]`). With a token in the box, the rest of
