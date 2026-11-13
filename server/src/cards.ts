@@ -17,7 +17,7 @@ import { addLink, lastSentence, linkTitle as defaultLinkTitle, ownerSaid, ownerT
 import { column, place, type Facts } from './turns.js';
 import { protocolStatus, protocolRequest, wakeProtocol, protocolDir, waitProtocolStopped, protocolLaunchKind } from './protocol/client.js';
 import { switchProtocolToProtocol, switchProtocolToTerminal, switchTerminalToProtocol } from './protocol/switch.js';
-import { createSession, waitForSessionReady } from './sessions.js';
+import { codexPrompt, createSession, waitForSessionReady } from './sessions.js';
 import { codexRollout } from './rollouts.js';
 import { normalizeSessionName } from './config.js';
 import { appendFile, mkdir, open, readFile, readdir, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
@@ -231,11 +231,10 @@ export class BoardService {
     } else if (card.agent === 'codex') {
       if (/\besc to interrupt\b/i.test(tail)) return deny('agent working', limit);
       // The empty box shows a dim placeholder ("Ask Codex to do anything"): dim text is not a draft.
-      const typed = screen.replace(/\x1b\[2m[^\x1b]*\x1b\[(?:0|22)?m/g, '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').split('\n').filter(line => line.trim()).slice(-16);
-      const prompt = [...typed].reverse().find(line => /^\s*›(?: |$)/.test(line));
+      const prompt = codexPrompt(screen);
       // The screen the pass keeps has no colours, so only the live look can tell a draft from the placeholder.
-      if (live && !prompt) return deny('screen blocked', limit);
-      if (live && prompt!.replace(/^\s*› ?/, '').trim()) return deny('draft in composer', limit);
+      if (live && prompt === null) return deny('screen blocked', limit);
+      if (live && prompt) return deny('draft in composer', limit);
     } else return deny('screen blocked', limit);
     return { harness: { canSwitch: true, targets }, limit };
   }
@@ -712,6 +711,7 @@ export class BoardService {
       const screen = { ...read, working: read.working && !!agent };
       card.background = agent ? backgroundShells(agent.pid, allProcesses).length : 0;
       const workActive = !!agent && (card.background > 0 || screen.working || agent.state === 'busy' || agent.kind === 'codex' && await openCodexTurn(agent.pid) || await ownedLaneActive(agent.pid, allProcesses, checkedUnits, this.config, agent.home));
+      if (agent?.kind === 'codex') card.agentState = workActive ? 'busy' : 'idle';
       if (screen.captured) capturesRemaining--;
       card.summary = card.work ? '' : titleSummary(pane.title, pane.session) || this.paneHints.get(card.id)?.summary || '';
       card.contextPct = this.paneHints.get(card.id)?.contextPct ?? null;

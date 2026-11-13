@@ -6,7 +6,9 @@ import type { BoardService } from './cards.js';
 import { noteBrief } from './cards.js';
 import { accountLabel, pickHome } from './agents.js';
 import { expand, homes, normalizeSessionName } from './config.js';
-import { exactSessionTarget, paneText, send, tmux } from './tmux.js';
+import { exactSessionTarget, paneScreen, paneText, send, tmux } from './tmux.js';
+import { parseClaudeScreen } from './conversation-parity.js';
+import { conversationRead } from './conversation.js';
 import { socketPath } from './config.js';
 import { startProtocol, protocolRequest, waitProtocolStopped } from './protocol/client.js';
 const execFileAsync = promisify(execFile);
@@ -19,7 +21,7 @@ export async function options(board: BoardService) {
 export async function waitForSessionReady(board: BoardService, cardId: string, kind: string, sessionName = cardId) {
   const agent = board.config.agents[kind];
   const deadline = Date.now() + 30000;
-  let card; let lastOutput = ''; let quietSince = 0;
+  let card; let lastOutput = ''; let quietSince = 0; let trustAttempts = 0; let lastTrustAt = 0; let readySince = 0; let blocked = '';
   const readyPattern = agent.readyPattern ? new RegExp(agent.readyPattern) : null;
   while (Date.now() < deadline) {
     await new Promise(resolve => setTimeout(resolve, 200));
@@ -33,9 +35,50 @@ export async function waitForSessionReady(board: BoardService, cardId: string, k
     if (card?.agent !== kind || card.agentState === 'gone') continue;
     const output = await paneText(board.config, pane.id);
     if (!quietSince || output !== lastOutput) { lastOutput = output; quietSince = Date.now(); }
-    if (readyPattern ? readyPattern.test(output) : quietSince && Date.now() - quietSince >= 1500) return card;
+    const tail = output.split('\n').filter(line => line.trim()).slice(-12).join('\n');
+    if (/trust (?:this |the )?(?:folder|directory)|trust the (?:files|contents)/i.test(tail)) {
+      blocked = 'folder trust prompt';
+      readySince = 0;
+      if (trustAttempts < 3 && Date.now() - lastTrustAt >= 1500) { trustAttempts++; lastTrustAt = Date.now(); await tmux(board.config, ['send-keys', '-t', pane.id, 'Enter']); }
+      continue;
+    }
+    if (agent.process !== kind && readyPattern?.test(output)) return card;
+    if (kind === 'claude') {
+      const parsed = parseClaudeScreen(output);
+      if (parsed.screen.kind === 'composer') { readySince ||= Date.now(); if (Date.now() - readySince >= 1500) return card; continue; }
+      readySince = 0;
+      blocked = parsed.screen.kind;
+    } else if (kind === 'codex') {
+      const screen = await paneScreen(board.config, pane.id);
+      if (codexPrompt(screen) !== null) { readySince ||= Date.now(); if (Date.now() - readySince >= 1500) return card; continue; }
+      readySince = 0;
+      blocked = tail.split('\n').at(-1)?.slice(0, 100) || 'composer unavailable';
+    } else if (readyPattern ? readyPattern.test(output) : quietSince && Date.now() - quietSince >= 1500) return card;
   }
-  throw new Error('agent did not start');
+  throw new Error(`agent startup blocked: ${blocked || 'composer unavailable'}`);
+}
+
+/** The visible Codex composer line, with SGR styling removed. A dim placeholder is empty input. */
+export function codexPrompt(screen: string): string | null {
+  const lines = screen.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').split('\n');
+  const prompt = [...lines].reverse().find(line => /^\s*›(?: |$)/.test(line));
+  if (!prompt) return null;
+  const value = prompt.replace(/^\s*› ?/, '').trim();
+  if (/^\d+\.\s/.test(value)) return null;
+  return value === 'Ask Codex to do anything' ? '' : value;
+}
+
+async function initialDelivery(board: BoardService, cardId: string, task: string) {
+  const deadline = Date.now() + 12000;
+  while (Date.now() < deadline) {
+    await board.refresh();
+    const history = await conversationRead(board, cardId, Math.max(65536, task.length * 2), { last: 3 }).catch(() => null);
+    const userTurns = history?.text.match(/^user:/gm)?.length || 0;
+    if (userTurns === 1) return;
+    if (userTurns > 1) throw new Error('first message not delivered: native session recorded multiple user turns');
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  throw new Error('first message not delivered: no prompt or native user event after submit');
 }
 export async function createSession(board: BoardService, input: Record<string, unknown>, routineCardId?: string, startedBy?: string) {
   const name = normalizeSessionName(String(input.name || '')), kind = String(input.agent || ''), model = String(input.model || '');
@@ -89,6 +132,7 @@ export async function createSession(board: BoardService, input: Record<string, u
     await tmux(board.config, ['set-option', '-t', exactSessionTarget(name), '@forja_created', '1']);
     let card = await waitForSessionReady(board, routineCardId || name, kind, name);
     await send(board.config, board.pane(routineCardId || name)!.id, task);
+    if (agent.process === kind) await initialDelivery(board, routineCardId || name, task);
     if (sourceNote) card = await board.patch(name, { work: sourceNote.work, touches: sourceNote.touches, requestedBy: sourceNote.createdBy || sourceNote.requestedBy });
     if (startedBy) card = await board.recordStartedBy(name, startedBy);
     if (sourceNote) {
