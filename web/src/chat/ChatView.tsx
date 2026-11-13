@@ -1606,7 +1606,8 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         <div className="cnav">
           <span className="sp" />
           {feed.reconnecting && <span className="cnb pill">{m.reconnecting}</span>}
-          {nav.next && (
+          {/* "N nuevos" already leads to what is new: one pill, not two side by side */}
+          {nav.next && !nav.fresh && (
             <button className="cnb" onClick={nextUnread}>
               {t.nextUnread}
               <ChevronRight size={15} />
