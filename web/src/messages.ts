@@ -1711,7 +1711,8 @@ const stored = (): Lang => {
     return 'en';
   }
 };
-let lang: Lang = typeof localStorage === 'undefined' ? 'en' : stored();
+// (`stored` reads in a try: a browser that blocks site data throws on the mere access, `typeof localStorage` included)
+let lang: Lang = stored();
 const listeners = new Set<() => void>();
 
 /** The chosen language ('en' unless this device chose Spanish; never guessed from the browser). */
