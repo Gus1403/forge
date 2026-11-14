@@ -33,7 +33,7 @@ export class AutoNamer {
     });
   }
   private eligible(card: Card | undefined) {
-    return !!card && card.kind === 'session' && card.nameSource === 'first-words' && !card.name && !!card.createdAt && card.conversation && !!card.sessionId && card.activity.state !== 'turn' && !this.board.store.cards[card.id]?.namingAttempted;
+    return !!card && card.kind === 'session' && card.nameSource === 'first-words' && !!card.createdAt && card.conversation && !!card.sessionId && card.activity.state !== 'turn' && !this.board.store.cards[card.id]?.namingAttempted;
   }
   private drain() {
     while (this.active < 2 && this.queue.length) {
@@ -82,7 +82,7 @@ export class AutoNamer {
       costUsd = typeof result.total_cost_usd === 'number' ? result.total_cost_usd : null;
       const title = validTitle(result.result || '');
       const latest = this.board.store.cards[id];
-      if (title && latest?.nameSource !== 'owner' && latest?.nameSource !== 'auto' && !latest?.name) {
+      if (title && latest?.nameSource === 'first-words') {
         latest.name = title; latest.nameSource = 'auto'; latest.updatedAt = this.board.now().toISOString(); await this.board.store.save(); await this.board.refresh(); ok = true;
       }
     } catch { /* The failed attempt is recorded below; names do not retry. */ }
