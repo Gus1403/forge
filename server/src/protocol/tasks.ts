@@ -8,7 +8,7 @@ import { liveOutputOwner, stopVerifiedOutput, stopVerifiedProcess } from '../wor
 import { waitTargetFromCommand } from '../stuck.js';
 
 type Event = { seq: number; at?: string; type: string; phase?: string; item?: Record<string, any>; parentToolUseId?: string; taskId?: string; status?: string; text?: string; result?: Record<string, any>; content?: any[]; threadId?: string };
-type Task = { id: string; kind: 'shell' | 'monitor' | 'agent' | 'lane'; toolEventId: string | null; label: string; status: 'running' | 'done' | 'failed' | 'stopped' | 'ended'; startedAt: string | null; endedAt: string | null; durationMs: number | null; elapsedMs: number | null; outputBytes: number | null; quietMs?: number | null; alive?: boolean; childId: string | null; processId?: number; outputPath?: string; outputText?: string; header: string; result: string; updates: { seq: number; text: string }[]; childThreads: string[]; truncatedRuns: number; startedSeq: number };
+type Task = { id: string; kind: 'shell' | 'monitor' | 'agent' | 'lane'; toolEventId: string | null; label: string; status: 'running' | 'done' | 'failed' | 'stopped' | 'ended'; startedAt: string | null; endedAt: string | null; durationMs: number | null; elapsedMs: number | null; outputBytes: number | null; quietMs?: number | null; alive?: boolean; childId: string | null; processId?: number; outputPath?: string; outputUpdatedAt?: string; outputText?: string; header: string; result: string; updates: { seq: number; text: string }[]; childThreads: string[]; truncatedRuns: number; startedSeq: number };
 const valid = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(value);
 const title = (item: Record<string, any>) => [item.input?.description, item.description, item.input?.command, item.command, item.input?.prompt, item.prompt, item.input?.name, item.agent_name, typeof item.agentPath === 'string' ? item.agentPath.split('/').filter(Boolean).at(-1) : null].find(value => typeof value === 'string' && value.trim())?.replace(/\s+/g, ' ').trim().slice(0, 60) || '';
 const cache = new Map<string, { stamp: string; events: Event[] }>();
@@ -157,7 +157,11 @@ async function inventory(store: Store, card: string, snapshot?: Process[], outpu
     finally { await handle?.close(); }
   }
   const descendants = all;
-  for (const task of tasks.values()) if (kind === 'codex' && task.processId && !task.outputPath) task.quietMs = Math.max(0, Date.now() - Date.parse(nativeOutput.get(task.id)?.at || task.startedAt || new Date().toISOString()));
+  for (const task of tasks.values()) if (kind === 'codex' && task.processId && !task.outputPath) {
+    const output = nativeOutput.get(task.id);
+    task.outputUpdatedAt = output?.text ? output.at : undefined;
+    task.quietMs = Math.max(0, Date.now() - Date.parse(task.outputUpdatedAt || task.startedAt || new Date().toISOString()));
+  }
   for (const task of tasks.values()) if (task.status === 'running' && (task.kind === 'shell' || task.kind === 'monitor')) {
     if (task.outputPath) task.alive = !!live?.agentPid && (outputOwners ? (outputOwners.get(task.outputPath) || []).some(owned) : await liveOutputOwner(live.agentPid, task.outputPath));
     else if (task.processId) {
@@ -181,7 +185,7 @@ export async function protocolTasks(store: Store, card: string, page = 0, forAct
   const all = await inventory(store, card, snapshot, outputOwners), running = all.filter(task => task.status === 'running').reverse(), finished = all.filter(task => task.status !== 'running').reverse();
   const shown = [...(page === 0 ? running : []), ...finished.slice(page * 50, (page + 1) * 50)];
   const now = Date.now();
-  return { tasks: shown.map(({ header, result, updates, childThreads, truncatedRuns, startedSeq, outputPath, outputText, processId, ...task }) => ({ ...task, ...(forActivity ? { outputPath, processId, waitTarget: waitTargetFromCommand(header) } : {}), elapsedMs: task.status === 'running' && task.startedAt ? Math.max(0, now - Date.parse(task.startedAt)) : task.durationMs })), running: running.length, finishedTotal: finished.length, nextPage: (page + 1) * 50 < finished.length ? page + 1 : null, observedAt: new Date().toISOString() };
+  return { tasks: shown.map(({ header, result, updates, childThreads, truncatedRuns, startedSeq, outputPath, outputUpdatedAt, outputText, processId, ...task }) => ({ ...task, ...(forActivity ? { outputPath, outputUpdatedAt, processId, waitTarget: waitTargetFromCommand(header) } : {}), elapsedMs: task.status === 'running' && task.startedAt ? Math.max(0, now - Date.parse(task.startedAt)) : task.durationMs })), running: running.length, finishedTotal: finished.length, nextPage: (page + 1) * 50 < finished.length ? page + 1 : null, observedAt: new Date().toISOString() };
 }
 export async function stopProtocolTask(store: Store, card: string, id: string) {
   if (!valid(id)) throw new Error('task not found');
