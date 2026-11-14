@@ -16,6 +16,7 @@ import type { ExternalAsk, CustomerStatus, InboxItem, HistoryEntry } from './typ
 import { Store } from './store.js';
 import { runHook } from './hooks.js';
 import { addLink, lastSentence, linkTitle as defaultLinkTitle, ownerSaid, ownerTyped, transcriptActivity, transcriptById, transcriptFacts, codexTranscriptFacts, validManualLink } from './links.js';
+import { isSubswitchHandoff, isUsageLimitError } from '../../shared/transcript.mjs';
 import { column, place, type Facts } from './turns.js';
 import { protocolStatus, protocolRequest, wakeProtocol, protocolDir, waitProtocolStopped, protocolLaunchKind } from './protocol/client.js';
 import { switchProtocolToProtocol, switchProtocolToTerminal, switchTerminalToProtocol } from './protocol/switch.js';
@@ -723,9 +724,12 @@ export class BoardService {
       card.contextPct = this.paneHints.get(card.id)?.contextPct ?? null;
       // The pass that sees a session stop reads its transcript at once: the card must say where it just ended.
       const justStopped = !workActive && saved?.turn === 'working';
-      if (agent?.home && (justStopped || card.awaitingReply && !workActive || this.clock().getTime() - (this.linkAt.get(card.id) || -Infinity) >= 120000)) {
+      let replyCandidate = true;
+      const sinceTranscript = this.clock().getTime() - (this.linkAt.get(card.id) || -Infinity);
+      if (agent?.home && (justStopped || card.awaitingReply && !workActive || sinceTranscript >= 120000 || (isSubswitchHandoff(card.lastSaid) || isUsageLimitError(card.lastSaid)) && sinceTranscript >= 3000)) {
         this.linkAt.set(card.id, this.clock().getTime());
         const facts = agent.kind === 'codex' ? await codexTranscriptFacts(agent.home, agent.pid) : await transcriptFacts(this.config, agent.home, agent.pid);
+        replyCandidate = !('replyCandidate' in facts) || facts.replyCandidate !== false;
         for (const link of facts.links) {
           const migrated = walkLinks(link.url, this.config).find(item => !!this.store.walkPages[walkPageId(item.id)]);
           const url = migrated ? `/pages/${walkPageId(migrated.id)}` : link.url;
@@ -735,16 +739,16 @@ export class BoardService {
           // a page link first saved under its bare host takes its question's title
           else if (saved.title !== title && !isAbsolute(url) && saved.title === new URL(url, 'https://x').hostname) saved.title = title;
         }
-        card.lastSaid = facts.lastText || this.paneHints.get(card.id)?.said || card.lastSaid;
+        card.lastSaid = facts.lastText || ('handledLimit' in facts && facts.handledLimit || isSubswitchHandoff(card.lastSaid) ? '' : this.paneHints.get(card.id)?.said || card.lastSaid);
         if (facts.lastMessageKey) card.replyKey = facts.lastMessageKey;
         else if (this.paneHints.get(card.id)?.saidKey) card.replyKey = this.paneHints.get(card.id)!.saidKey;
         if (facts.id) this.resume.set(card.id, { id: facts.id, home: agent.home, cwd: pane.path });
-      } else if (!agent?.home) { card.lastSaid = this.paneHints.get(card.id)?.said || card.lastSaid; if (this.paneHints.get(card.id)?.saidKey) card.replyKey = this.paneHints.get(card.id)!.saidKey; }
+      } else if (!agent?.home) { const said = this.paneHints.get(card.id)?.said; card.lastSaid = said && !isSubswitchHandoff(said) ? said : isSubswitchHandoff(card.lastSaid) ? '' : card.lastSaid; if (this.paneHints.get(card.id)?.saidKey) card.replyKey = this.paneHints.get(card.id)!.saidKey; }
       // Pane activity is the measured work time. Refreshing the same screen must not count as activity after a close.
       // Only seen work counts as work; the pane's activity alone (a status line redraw) does not.
       // The last moment the working line was on screen: a long silent tool call is still work (and still advances it).
       card.workedAt = workActive ? this.clock().toISOString() : saved?.workedAt ?? null;
-      this.observeReply(card, workActive, saved?.lastSaid);
+      this.observeReply(card, workActive, saved?.lastSaid, replyCandidate);
       this.deriveCustomer(card);
       this.archive(card);
       // The program exited but its tmux pane stays (a shell prompt): it is closed, with its last sentence.
@@ -896,11 +900,12 @@ export class BoardService {
         const goneSince = saved.goneSince || this.clock().toISOString();
         // The pass that notices the program is gone reads its conversation one last time: its final sentence may have
         // come after the last periodic read.
-        if (!saved.goneSince && saved.resumeId && saved.resumeHome) { const last = card.agent === 'codex' ? await codexTranscriptFacts(saved.resumeHome, undefined, saved.resumeId) : await transcriptById(this.config, saved.resumeHome, saved.resumeId); if (last.lastText) { card.lastSaid = last.lastText; card.replyKey = last.lastMessageKey || card.replyKey; } }
+        let replyCandidate = true;
+        if ((!saved.goneSince || isSubswitchHandoff(card.lastSaid) || isUsageLimitError(card.lastSaid)) && saved.resumeId && saved.resumeHome) { const last = card.agent === 'codex' ? await codexTranscriptFacts(saved.resumeHome, undefined, saved.resumeId) : await transcriptById(this.config, saved.resumeHome, saved.resumeId); replyCandidate = !('replyCandidate' in last) || last.replyCandidate !== false; if (last.lastText) { card.lastSaid = last.lastText; card.replyKey = last.lastMessageKey || card.replyKey; } else if (isSubswitchHandoff(card.lastSaid) || 'handledLimit' in last && last.handledLimit) card.lastSaid = ''; }
         // The last activity before the program went away is when it closed; goneSince is only when the board noticed.
         const goneAt = [card.workedAt || card.activityAt, goneSince].filter((value): value is string => !!value).sort()[0];
         this.deriveCustomer(card);
-        this.observeReply(card, false, saved.lastSaid);
+        this.observeReply(card, false, saved.lastSaid, replyCandidate);
         this.archive(card);
         const threadHistory = card.thread;
         this.placeCard(card, { running: false, screenWorking: false, terminalWaiting: false, goneAt, goneNoticedAt: goneSince });
@@ -1033,8 +1038,11 @@ export class BoardService {
   }
   // Any open outside question of a session is that card's question, however old: the session still waits on it.
   private oldAsk(ask: { since: string }) { return this.clock().getTime() - Date.parse(ask.since) > (this.config.externalMaxAgeDays ?? 7) * 86400000; }
-  private observeReply(card: Card, working: boolean, previousSaid?: string) {
+  private observeReply(card: Card, working: boolean, previousSaid?: string, replyCandidate = true) {
     if (!card.awaitingReply) return;
+    if (!replyCandidate) return;
+    if (isSubswitchHandoff(card.lastSaid)) return;
+    if (card.replyKey?.startsWith('u:')) return; // a previous owner prompt is the preview, never the agent's reply
     const sentAt = card.thread?.filter(entry => entry.from === 'owner').at(-1)?.at;
     if (!sentAt) return;
     if (working) card.replyWorkSeen = true;

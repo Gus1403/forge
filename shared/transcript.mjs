@@ -291,6 +291,16 @@ export function queuedText(content) {
 }
 const PASTED = /<pasted_content\b[^>]*>([\s\S]*?)<\/pasted_content\b[^>]*>/g;
 
+/** A subswitch prompt is transport housekeeping, not an owner's turn. */
+export function isSubswitchHandoff(text) {
+  return typeof text === 'string' && (/^\[subswitch\] /.test(text) || /^The account was moved after a usage wall\./.test(text) || /^subswitch moved this session to a working Claude account/.test(text));
+}
+
+/** Only API errors that describe a Claude usage wall can be hidden after a handoff. */
+export function isUsageLimitError(text) {
+  return typeof text === 'string' && /(?:\b(?:hit|reached)\b.{0,100}\b(?:weekly|monthly|5.hour|usage|spend|model)?\s*limit\b|\b(?:usage|weekly|monthly|5.hour|spend|model)\b.{0,100}\blimit\b)/i.test(text);
+}
+
 /** The text a human record or a queued command carries, used only to recognise the same prompt recorded twice. */
 function promptKey(content) {
   return (typeof content === 'string' ? content : resultText(content)).trim();
@@ -315,6 +325,7 @@ export class ClaudeNormalizer {
     this.toolOf = new WeakMap(); // event → its tool_use id
     this.offsets = new WeakMap(); // event → { src, upd } byte offsets of the record that created / last changed it
     this.oldest = 0; // byte offset of the oldest event still in the window
+    this.pendingLimitErrors = [];
   }
 
   /** Byte offsets of the record that created an event and of the record that changed it last (undefined when unknown). */
@@ -324,7 +335,8 @@ export class ClaudeNormalizer {
 
   push(records, offsets) {
     const dirty = new Set();
-    for (let i = 0; i < records.length; i++) this.one(records[i], offsets?.[i], dirty);
+    const removed = [];
+    for (let i = 0; i < records.length; i++) this.one(records[i], offsets?.[i], dirty, removed);
     const evicted = [];
     if (this.events.length > this.window) {
       for (const ev of this.events.splice(0, this.events.length - this.window)) {
@@ -344,10 +356,11 @@ export class ClaudeNormalizer {
       }
     }
     if (this.queued.length > 64) this.queued.splice(0, this.queued.length - 64);
-    return { changed: this.events.filter((ev) => dirty.has(ev)), evicted };
+    this.pendingLimitErrors = this.pendingLimitErrors.filter(ev => this.events.includes(ev));
+    return { changed: this.events.filter((ev) => dirty.has(ev)), evicted, removed };
   }
 
-  one(r, offset, dirty) {
+  one(r, offset, dirty, removed) {
     if (!r || typeof r !== 'object' || r.isSidechain) return;
     const events = this.events;
     const recordKey = String(r.uuid ?? `${r.message?.id ?? r.sessionId ?? 'record'}:${r.apiBlockIndex ?? r.timestamp ?? ''}`);
@@ -375,7 +388,8 @@ export class ClaudeNormalizer {
       const msg = r.message ?? {};
       if (msg.model && msg.model !== '<synthetic>') this.model = msg.model;
       if (r.isApiErrorMessage) {
-        add({ k: 'error', id: id('e'), at, text: short(resultText(msg.content) || r.errorDetails || `Error ${r.apiErrorStatus ?? ''}`, 400) });
+        const ev = add({ k: 'error', id: id('e'), at, text: short(resultText(msg.content) || r.errorDetails || `Error ${r.apiErrorStatus ?? ''}`, 400) });
+        if (isUsageLimitError(ev.text)) this.pendingLimitErrors.push(ev);
         return;
       }
       for (const b of msg.content ?? []) {
@@ -469,14 +483,14 @@ export class ClaudeNormalizer {
         this.queued.splice(repeat, 1);
         return;
       }
-      if (this.human(content, at, id, add, touch)) this.queued.length = 0;
+      if (this.human(content, at, id, add, touch, dirty, removed)) this.queued.length = 0;
     } else if (r.type === 'attachment' && r.attachment?.type === 'queued_command') {
       const a = r.attachment;
       if (a.commandMode !== 'prompt' && a.commandMode !== 'task-notification') return;
       const content = a.prompt;
       const key = promptKey(content);
       if (!key && !(Array.isArray(content) && content.length)) return;
-      this.human(content, a.timestamp ?? at, id, add, touch);
+      this.human(content, a.timestamp ?? at, id, add, touch, dirty, removed);
       if (key) this.queued.push(key);
     } else if (r.type === 'system') {
       if (r.subtype === 'compact_boundary') {
@@ -492,9 +506,17 @@ export class ClaudeNormalizer {
   }
 
   /** What a human record (or a queued command) contributes. True when it produced a human `user` event. */
-  human(content, at, id, add, touch) {
+  human(content, at, id, add, touch, dirty, removed) {
     const raw = typeof content === 'string' ? content : resultText(content);
     if (/^\[(?:FORGE|FORJA)_HARNESS_HANDOFF\]/.test(raw)) return false;
+    if (isSubswitchHandoff(raw)) {
+      for (const ev of this.pendingLimitErrors) {
+        const index = this.events.indexOf(ev);
+        if (index >= 0) { this.events.splice(index, 1); dirty.delete(ev); removed.push(ev.id); }
+      }
+      this.pendingLimitErrors.length = 0;
+      return false;
+    }
     const notice = taskNotice(content);
     if (notice) {
       const { tool: toolId, status, summary, result } = notice;
