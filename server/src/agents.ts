@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { readFile } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { glob, readFile, stat } from 'node:fs/promises';
+import { basename, isAbsolute, join } from 'node:path';
 import { expand, homes, type Config } from './config.js';
 import type { AgentState } from './types.js';
 const execFileAsync = promisify(execFile);
@@ -127,14 +127,18 @@ export async function detectAgents(config: Config, paneRoots: { pid: number; com
   return found;
 }
 
-/** The account home a new native session of this kind starts in: the configured chooser's pick, else the first home. */
-export async function pickHome(config: Config, kind: string): Promise<string | undefined> {
-  const available = await homes(config.agents[kind].homesGlob);
+/** The account home selected by the configured chooser, else the caller's fallback or the first listed home. */
+export function pickHome(config: Config, kind: string, fallbackHome: string): Promise<string>;
+export function pickHome(config: Config, kind: string): Promise<string | undefined>;
+export async function pickHome(config: Config, kind: string, fallbackHome?: string): Promise<string | undefined> {
   if (config.hooks?.pickAccount) {
     try {
       const { stdout } = await execFileAsync('/bin/sh', ['-c', 'exec ' + config.hooks.pickAccount + ' "$1"', 'forja-pick', kind], { timeout: 10000 });
-      if (available.includes(stdout.trim())) return stdout.trim();
-    } catch { /* A missing or unavailable chooser uses the first configured home. */ }
+      const picked = stdout.trim();
+      if (isAbsolute(picked)) for await (const path of glob(expand(config.agents[kind].homesGlob))) {
+        if (path === picked && (await stat(path)).isDirectory()) return picked;
+      }
+    } catch { /* A missing or unavailable chooser uses the caller's fallback. */ }
   }
-  return available[0];
+  return fallbackHome ?? (await homes(config.agents[kind].homesGlob))[0];
 }
