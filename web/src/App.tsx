@@ -12,6 +12,7 @@ import { docs, go, href, IS_MAC, paraTiCount, openCardOf, parseRoute, sidebarKey
 import type { AccountsView } from './types';
 import { Sidebar, visibleIds } from './components/Sidebar';
 import { Brand } from './components/Glyph';
+import { setAgentOptions } from './components/harness';
 import { Thread } from './components/Thread';
 import { ParaTi } from './components/ParaTi';
 import { Settings } from './components/Settings';
@@ -38,6 +39,8 @@ export function App() {
   const { toast, show } = useToast();
   const forja = useForja();
   const { state, inbox, phase, offline, options } = forja;
+  // the agents' labels for what a failed switch says ("El hilo sigue en Codex")
+  useEffect(() => setAgentOptions(options?.agents ?? []), [options]);
   // round 4: a session he just started shows at once, as its row and its thread, while the server opens it
   useStarting();
   const opening = startingCards().filter((c) => !forja.cards.some((x) => x.id === c.id));

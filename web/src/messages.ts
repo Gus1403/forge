@@ -639,6 +639,8 @@ const es = {
       changed: (from: string, to: string) => `Cambió de ${from} a ${to}`,
       // owner 2026-11-13: switching at any time; the confirm says what stops and what continues
       interrupts: (target: string) => `Se interrumpe su turno y ${target} sigue con la misma tarea.`,
+      // the server rolled back a switch that failed at one step (502, the step in `error`)
+      failedStep: (step: string, agent: string) => `No se pudo cambiar: ${step}. El hilo sigue en ${agent}.`,
       ends: (labels: string) => `Se terminan: ${labels}.`,
       interruptedTurn: 'interrumpió su turno',
       phases: { stopping: 'deteniendo su turno', starting: 'abriendo la sesión', handing: 'pasándole la conversación' } as Record<string, string>,
@@ -1482,6 +1484,7 @@ const en: Messages = {
       continueWith: (label: string) => `Continue with ${label}`,
       changed: (from: string, to: string) => `Switched from ${from} to ${to}`,
       interrupts: (target: string) => `Its turn stops and ${target} continues the same task.`,
+      failedStep: (step: string, agent: string) => `Couldn't switch: ${step}. The thread stays on ${agent}.`,
       ends: (labels: string) => `These end: ${labels}.`,
       interruptedTurn: 'interrupted its turn',
       phases: { stopping: 'stopping its turn', starting: 'opening the session', handing: 'handing over the conversation' } as Record<string, string>,

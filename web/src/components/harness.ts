@@ -4,9 +4,9 @@
 // runs the thread says "Cambiando a …" and its composer waits; a refusal says why in plain words and changes nothing.
 import { useSyncExternalStore } from 'react';
 import { api, ApiError } from '../api';
-import { modelName } from '../format';
+import { agentLabel, modelName } from '../format';
 import { m } from '../messages';
-import type { Card } from '../types';
+import type { AgentOption, Card } from '../types';
 
 export interface SwitchTarget {
   agent: string;
@@ -22,6 +22,11 @@ interface Ask extends SwitchTarget {
 }
 
 let ask: Ask | null = null;
+/** The agents the server offers (their labels: "Claude Code", "Codex"), set by the app from /api/options. */
+let agentOptions: AgentOption[] = [];
+export const setAgentOptions = (list: AgentOption[]) => {
+  agentOptions = list;
+};
 /** Threads switching now (card id → the target), until the server answers. */
 const running = new Map<string, SwitchTarget>();
 /** Threads whose model menu was asked for (the ⋯ entry) and not opened yet: the thread may open after the ask. */
@@ -107,7 +112,10 @@ export async function confirmSwitch(toast: (text: string) => void, upsert: (c: C
     // the header stops saying "Cambiando a …" before the failure is said
     running.delete(a.card.id);
     bump();
-    if (!(err instanceof ApiError && err.status === 401)) toast(switchFailed(err instanceof ApiError ? err.reason : undefined));
+    if (err instanceof ApiError && err.status === 401) return;
+    // 502: the target failed at one step and the server rolled back: say the step and where the thread stays
+    if (err instanceof ApiError && err.status === 502 && err.reason) toast(m.forge.harness.failedStep(err.reason, agentLabel(a.card.agent, agentOptions)));
+    else toast(switchFailed(err instanceof ApiError ? err.reason : undefined));
   } finally {
     running.delete(a.card.id);
     bump();
