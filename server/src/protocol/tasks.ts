@@ -25,6 +25,20 @@ async function journal(store: Store, card: string): Promise<Event[]> {
   cache.set(dir, { stamp, events });
   return events;
 }
+/** Conversation blocks share the task inventory's native item ids, including completion notifications with new ids. */
+export async function protocolAgentEvents(store: Store, card: string) {
+  const agents = new Map<string, { id: string; k: 'agent'; at: string; description: string; subagent: 'agent'; status: 'running' | 'done'; ms?: number }>();
+  for (const event of await journal(store, card)) {
+    if (event.type !== 'item' || event.phase !== 'start' || event.item?.type !== 'subAgentActivity' || !valid(event.item.agentThreadId)) continue;
+    const item = event.item, child = item.agentThreadId;
+    if (item.kind === 'started' && valid(item.id) && event.at) agents.set(child, { id: item.id, k: 'agent', at: event.at, description: String(item.agentPath || '').split('/').filter(Boolean).at(-1) || 'Agente', subagent: 'agent', status: 'running' });
+    if (item.kind === 'completed') {
+      const agent = agents.get(child);
+      if (agent) { agent.status = 'done'; agent.ms = Math.max(0, Date.parse(event.at || agent.at) - Date.parse(agent.at)); }
+    }
+  }
+  return [...agents.values()];
+}
 async function inventory(store: Store, card: string) {
   const events = await journal(store, card), kind = await protocolLaunchKind(store, card), tasks = new Map<string, Task>(), aliases = new Map<string, string>(), starts = new Map<string, string>();
   let lastTurnEndSeq = 0;

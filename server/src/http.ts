@@ -20,7 +20,7 @@ import { Dictation } from './dictation.js';
 import { discoverSkills, primeCodexPlugins } from './skills.js';
 import { homes } from './config.js';
 import { protocolRequest, protocolStatus, subscribeProtocol, wakeProtocol, protocolLog, protocolLogLine, type ProtocolEvent, type ProtocolStatus } from './protocol/client.js';
-import { protocolTask, protocolTasks, stopProtocolTask } from './protocol/tasks.js';
+import { protocolAgentEvents, protocolTask, protocolTasks, stopProtocolTask } from './protocol/tasks.js';
 import { AutoNamer } from './naming.js';
 
 const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' };
@@ -186,7 +186,8 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         try {
           if (cardId && board.card(cardId)?.transport === 'protocol') {
             const page = await conversation.page(cardId).catch(() => ({ events: [] }));
-            write(`event: conversation\ndata: ${JSON.stringify({ cardId, events: page.events, resync: true })}\n\n`);
+            const agentEvents = await protocolAgentEvents(board.store, cardId);
+            write(`event: conversation\ndata: ${JSON.stringify({ cardId, events: [...page.events, ...agentEvents].sort((a, b) => Date.parse(a.at || '') - Date.parse(b.at || '')), resync: true })}\n\n`);
           } else if (cardId) unwatch = await conversation.watch(cardId, (event, value) => write(`event: ${event}\ndata: ${JSON.stringify(value)}\n\n`), query.get('after'));
         }
         finally { opening--; }
@@ -194,6 +195,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           const status = await protocolStatus(board.store, cardId);
           write(`event: conversation-status\ndata: ${JSON.stringify(protocolConversationStatus(board, cardId, status))}\n\n`);
           const initialTasks = await protocolTasks(board.store, cardId);
+          const agentIds = new Map(initialTasks.tasks.filter(task => task.kind === 'agent' && task.childId).map(task => [task.childId!, task.id]));
           write(`event: conversation-tasks\ndata: ${JSON.stringify(initialTasks)}\n\n`);
           let taskAfter: string | null = null, lastTaskStatus = '';
           if (watchedTask) try { const detail = await protocolTask(board.store, cardId, watchedTask, null, null); taskAfter = detail.after; lastTaskStatus = detail.status; write(`event: conversation-task\ndata: ${JSON.stringify(detail)}\n\n`); } catch { /* task may have been removed */ }
@@ -228,9 +230,23 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
             else if (event.type === 'final') { flush(); write(`event: conversation\ndata: ${JSON.stringify({ cardId, events: [{ id: event.eventId, k: event.k, ...(event.k === 'thinking' ? { text: event.text } : { md: event.md }), at: event.at }] })}\n\n`); }
             else if (event.type === 'item' && event.phase !== 'detail') {
               const item = event.item && typeof event.item === 'object' ? event.item as Record<string, any> : {};
+              if (item.type === 'subAgentActivity') {
+                if (event.phase === 'start' && item.kind === 'started' && typeof item.agentThreadId === 'string') {
+                  agentIds.set(item.agentThreadId, item.id);
+                  const view = { id: item.id, k: 'agent', at: event.at, description: String(item.agentPath || '').split('/').filter(Boolean).at(-1) || 'Agente', subagent: 'agent', status: 'running' };
+                  write(`event: conversation\ndata: ${JSON.stringify({ cardId, events: [view] })}\n\n`);
+                } else if (event.phase === 'start' && item.kind === 'completed') {
+                  const id = agentIds.get(item.agentThreadId);
+                  if (id) {
+                    const view = { id, k: 'agent', at: event.at, description: String(item.agentPath || '').split('/').filter(Boolean).at(-1) || 'Agente', subagent: 'agent', status: 'done' };
+                    write(`event: conversation\ndata: ${JSON.stringify({ cardId, events: [view] })}\n\n`);
+                  }
+                }
+              } else {
               const name = String(item.name || item.type || 'tool'), status = event.phase === 'start' ? 'running' : item.status === 'failed' || item.error ? 'failed' : 'done';
               const view = /filechange/i.test(String(item.type || '')) ? { id: item.id || `item:${event.seq}`, k: 'edit', tool: name, path: String(item.path || ''), file: String(item.path || ''), add: 0, del: 0, hunks: [], status, at: event.at } : { id: item.id || `item:${event.seq}`, k: 'tool', kind: 'other', name, label: name, status, at: event.at };
               write(`event: conversation\ndata: ${JSON.stringify({ cardId, events: [view] })}\n\n`);
+              }
             }
             else if (event.type === 'question') write(`event: conversation\ndata: ${JSON.stringify({ cardId, events: [protocolQuestion(event)] })}\n\n`);
             else if (event.type === 'permission') write(`event: conversation\ndata: ${JSON.stringify({ cardId, events: [{ id: String(event.requestId), k: 'tool', kind: 'other', name: 'Permission', label: 'Permission', status: 'running', at: event.at }] })}\n\n`);
@@ -517,7 +533,9 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         if (req.method === 'GET' && match[2] === 'conversation') {
           const query = new URL(req.url || '/', 'http://localhost').searchParams;
           const limit = query.has('limit') ? Number(query.get('limit')) : 60;
-          json(res, 200, await conversation.page(id, query.get('before'), limit)); return;
+          const page = await conversation.page(id, query.get('before'), limit);
+          if (board.card(id)?.transport === 'protocol' && !query.get('before')) page.events = [...page.events, ...await protocolAgentEvents(board.store, id)].sort((a, b) => Date.parse(a.at || '') - Date.parse(b.at || ''));
+          json(res, 200, page); return;
         }
         if (req.method === 'GET' && match[2] === 'history') { json(res, 200, board.history(id)); return; }
         if (req.method === 'GET' && match[2] === 'screen') { json(res, 200, await board.screen(id)); return; }
