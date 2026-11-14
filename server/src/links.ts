@@ -75,7 +75,7 @@ export async function linkedFile(config: Config, card: Card, path: string) {
   } catch { return null; }
   finally { await handle?.close(); }
 }
-async function sessionId(config: Config, home: string, pid: number) {
+export async function sessionId(config: Config, home: string, pid: number) {
   let handle: FileHandle | undefined;
   try {
     const root = await homeSubdir(config, home, 'sessions');

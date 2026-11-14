@@ -10,7 +10,7 @@ import { laneUnitEvidence } from './work-active.js';
 import { openCodexTurn, stopVerifiedOutput } from './work-active.js';
 import { codexRollout } from './rollouts.js';
 import { guardedKey, guardedKeys, guardedEnter, guardedSend, paneScreen, paneStep, tmux, type PaneIo } from './tmux.js';
-import { claudeRegistry, claudeRegistryActivity, processes, type Process } from './agents.js';
+import { claudeBypassEnabled, claudeRegistry, claudeRegistryActivity, processes, type Process } from './agents.js';
 import { ClaudeNormalizer, normalizeClaude, normalizeCodex, claudeTaskNotice, clip, redact, queuedText } from '../../shared/transcript.mjs';
 import { parseClaudeScreen, type ClaudeScreen, type PermissionMode } from './claude-screen.js';
 import { parseCodexScreen } from './codex-screen.js';
@@ -128,19 +128,6 @@ async function clearBox(config: Config, pane: string, source: { home: string; pi
     screen = await readScreen(config, pane, source, kind);
   }
   return screen;
-}
-
-async function startedWithBypass(path: string) {
-  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-  try {
-    const buffer = Buffer.alloc(256 * 1024);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    for (const line of buffer.subarray(0, bytesRead).toString('utf8').split('\n')) {
-      let row: Row; try { row = JSON.parse(line); } catch { continue; }
-      if (row.type === 'permission-mode') return row.permissionMode === 'bypassPermissions';
-    }
-    return false;
-  } finally { await handle.close(); }
 }
 
 async function bound(board: BoardService, id: string): Promise<Bound> {
@@ -1172,7 +1159,9 @@ export class ConversationParity {
       const order: PermissionMode[] = ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'];
       if (!order.includes(input.value)) throw new Error('invalid mode');
       if (before.screen.kind !== 'composer' || !before.permissionMode) throw new Error('screen blocked');
-      if (input.value === 'bypassPermissions' && !(await startedWithBypass(file.path))) throw new Error('screen blocked');
+      if (input.value === 'bypassPermissions') {
+        if (!file.pid || !await claudeBypassEnabled(file.pid)) throw new Error('screen blocked');
+      }
       // One Shift+Tab at a time, each one guarded; then wait for the footer to show another mode and read it again.
       let seen: PermissionMode = before.permissionMode;
       let nonce = before.screen.nonce;

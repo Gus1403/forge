@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { hostname } from 'node:os';
 import type { Config, BoardConfig } from './config.js';
-import { detectAgents, pickHome, processes, type Detected, type Process } from './agents.js';
+import { claudeBypassEnabled, detectAgents, pickHome, processes, type Detected, type Process } from './agents.js';
 import { backgroundShells, liveChildren, openCodexTurn, ownedLaneActive, ownedUnitLive, screenWork } from './work-active.js';
 import { panes, paneScreen, paneText, send, tmux } from './tmux.js';
 import { automaticSend, ConversationParity, parseClaudeScreen, routineDraftWait } from './conversation-parity.js';
@@ -18,7 +18,7 @@ import type { AskFormat } from './ask-format.js';
 import type { ExternalAsk, CustomerStatus, InboxItem, HistoryEntry } from './types.js';
 import { Store } from './store.js';
 import { runHook } from './hooks.js';
-import { addLink, lastSentence, linkTitle as defaultLinkTitle, ownerSaid, ownerTyped, transcriptActivity, transcriptById, transcriptFacts, codexTranscriptFacts, validManualLink } from './links.js';
+import { addLink, lastSentence, linkTitle as defaultLinkTitle, ownerSaid, ownerTyped, sessionId as claudeSessionId, transcriptActivity, transcriptById, transcriptFacts, codexTranscriptFacts, validManualLink } from './links.js';
 import { isSubswitchHandoff, isUsageLimitError } from '../../shared/transcript.mjs';
 import { column, place, type Facts } from './turns.js';
 import { protocolStatus, protocolRequest, wakeProtocol, protocolDir, waitProtocolStopped, protocolLaunchKind } from './protocol/client.js';
@@ -728,6 +728,12 @@ export class BoardService {
       const currentCodex = agent?.kind === 'codex' && agent.home ? await codexRollout(agent.home, agent.pid, saved?.resumeId) : null;
       if (agent?.kind === 'claude' && agent.home || currentCodex && agent?.home) conversationAgents.set(card.id, { home: agent.home!, pid: agent.pid });
       if (currentCodex && agent?.home) this.resume.set(card.id, { id: currentCodex.id, home: agent.home, cwd: pane.path });
+      // The registry can appear after the first transcript pass. That pass records linkAt even
+      // when it finds no id, so the 120 s transcript throttle must not delay session binding.
+      if (agent?.kind === 'claude' && agent.home && !saved?.resumeId && !this.resume.has(card.id)) {
+        const id = await claudeSessionId(this.config, agent.home, agent.pid);
+        if (id) this.resume.set(card.id, { id, home: agent.home, cwd: pane.path });
+      }
       if (agent) liveAgents.set(card.id, agent);
       paneByCard.set(card.id, pane);
       const paneActivity = pane.activity > 0 ? new Date(pane.activity * 1000).toISOString() : null;
@@ -995,10 +1001,10 @@ export class BoardService {
         await this.applyCodexTerminalSetting(id, pending.model || card.model || '', pending.effort);
         return;
       }
-      if (card.agent === 'claude' && pending.permissionMode === 'bypassPermissions') {
+      if (card.agent === 'claude' && pending.permissionMode === 'bypassPermissions' && !await this.claudeHasBypassVariable(id)) {
         const status = await new ConversationParity(this).status(id);
         if (status.screen.kind !== 'composer' || status.phase === 'working') return;
-        await this.applyClaudeTerminalMode(id, 'bypassPermissions', pending.model, pending.effort);
+        if (await this.claudeCanRestart(id)) await this.applyClaudeTerminalMode(id, 'bypassPermissions', pending.model, pending.effort);
         return;
       }
       const parity = new ConversationParity(this);
@@ -1042,6 +1048,7 @@ export class BoardService {
     }
   }
   private async applyClaudeTerminalMode(id: string, mode: string, requestedModel?: string, effort?: string): Promise<Card> {
+    if (!await this.claudeCanRestart(id)) throw new Error('session busy');
     const card = this.card(id), pane = this.pane(id), source = this.conversationSource(id), agent = this.config.agents.claude;
     const original = { ...this.store.cards[id] };
     const nativeId = source?.id || original.resumeId, home = source?.home || original.resumeHome;
@@ -1064,6 +1071,23 @@ export class BoardService {
       } catch { throw new Error('setting: previous agent could not resume'); }
       await this.store.set(original); await this.refresh(); throw error;
     }
+  }
+  private async claudeHasBypassVariable(id: string): Promise<boolean> {
+    const pid = this.conversationSource(id)?.pid;
+    return pid ? claudeBypassEnabled(pid) : false;
+  }
+  private async claudeCanRestart(id: string): Promise<boolean> {
+    await this.refresh();
+    const card = this.card(id);
+    if (!card || card.agentState !== 'idle' || card.workActive || card.background || card.activity.state !== 'none') return false;
+    try {
+      const parity = new ConversationParity(this);
+      const status = await parity.status(id);
+      if (status.screen.kind !== 'composer' || status.phase === 'working' || (status.queuedCount || 0) > 0) return false;
+      const input = await parity.switchInput(id);
+      if (input.screen.screen.kind !== 'composer' || input.screen.draft) return false;
+      return (await parity.tasks(id, 0, true)).running === 0;
+    } catch { return false; }
   }
   private async enrichActivity() {
     const parity = new ConversationParity(this);
@@ -1783,9 +1807,16 @@ export class BoardService {
       await this.refresh();
       return { accepted: true, applied: 'next-turn', observed: { permissionMode: mode } };
     }
-    if (card.agent === 'claude' && mode === 'bypassPermissions' && saved.permissionMode !== mode) {
-      const applied = await this.applyClaudeTerminalMode(id, mode);
-      return { accepted: true, applied: applied.applied, observed: { permissionMode: mode } };
+    if (card.agent === 'claude' && mode === 'bypassPermissions' && !await this.claudeHasBypassVariable(id)) {
+      if (await this.claudeCanRestart(id)) {
+        try {
+          const applied = await this.applyClaudeTerminalMode(id, mode);
+          return { accepted: true, applied: applied.applied, observed: { permissionMode: mode } };
+        } catch (error) { if (!/session busy/.test(String(error))) throw error; }
+      }
+      await this.store.set({ ...this.store.cards[id], permissionMode: mode, pendingHarnessSetting: { ...this.store.cards[id]?.pendingHarnessSetting, permissionMode: mode } });
+      await this.refresh();
+      return { accepted: true, applied: 'next-turn', observed: { permissionMode: mode } };
     }
     if (card.agent === 'codex') {
       await this.store.set({ ...saved, permissionMode: mode });

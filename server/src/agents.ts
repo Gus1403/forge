@@ -73,6 +73,10 @@ export async function agentHome(pid: number, key: string, fallback?: string): Pr
     return entry?.slice(prefix.length) || (fallback ? expand(fallback) : null);
   } catch { return null; }
 }
+export async function claudeBypassEnabled(pid: number): Promise<boolean> {
+  const env = await readFile(`/proc/${pid}/environ`).catch(() => null);
+  return !!env?.toString().split('\0').includes('CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1');
+}
 export function accountLabel(home: string | null) {
   if (!home) return null;
   const match = basename(home).match(/-(\d+)/);
