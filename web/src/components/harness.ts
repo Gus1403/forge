@@ -104,6 +104,9 @@ export async function confirmSwitch(toast: (text: string) => void, upsert: (c: C
     if (out && typeof out === 'object' && 'id' in out) upsert(out);
     toast(m.forge.harness.done(targetName(a)));
   } catch (err) {
+    // the header stops saying "Cambiando a …" before the failure is said
+    running.delete(a.card.id);
+    bump();
     if (!(err instanceof ApiError && err.status === 401)) toast(switchFailed(err instanceof ApiError ? err.reason : undefined));
   } finally {
     running.delete(a.card.id);

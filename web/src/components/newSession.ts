@@ -150,9 +150,11 @@ export async function startSession(s: Start): Promise<void> {
   try {
     // the first words as its provisional title (P04/P05): only while he has not named it himself, and as provisional,
     // so the automatic name still replaces it after the first answer
+    // (a server without `provisional` refuses it: then no provisional title, the automatic one still comes; what he
+    // attached or wrote meanwhile goes on regardless)
     if (!ownerNamed.has(card.id)) {
-      const named = await api.patchCard(card.id, { name, provisional: true });
-      if (!ownerNamed.has(card.id)) s.upsert(named);
+      const named = await api.patchCard(card.id, { name, provisional: true }).catch(() => null);
+      if (named && !ownerNamed.has(card.id)) s.upsert(named);
     }
     // files he attached, then what he wrote while it opened, go in as the thread's next messages
     if (s.files.length) {
