@@ -1636,7 +1636,10 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         return p;
       });
     try {
-      const r = await api.control(card.id, { op, value, expectedSessionId: null, expectedScreenNonce: null });
+      // the guarded route checks the session and screen it is sent for: the latest ones (the stream's line can be a
+      // beat behind), in whatever state the session is
+      const at = (line && supported('status') ? await api.conversationStatus(card.id).catch(() => null) : null) ?? line;
+      const r = await api.control(card.id, { op, value, expectedSessionId: at?.sessionId ?? null, expectedScreenNonce: at?.screen?.nonce ?? null });
       if (!took(r)) {
         back();
         toast(refused);
