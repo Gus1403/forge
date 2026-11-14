@@ -76,6 +76,9 @@ const es = {
   yes: 'Sí',
   no: 'No',
   // the keys that answer a pinned question on a desk (the first letter of each answer in the chosen language)
+  // an older server that still refuses a switch or a setting in the session's current state (until the server that
+  // takes them at any time is live)
+  serverNotYet: 'El servidor aún no admite cambiar en este estado.',
   yesKey: 'S',
   noKey: 'N',
   answer: 'Responder',
@@ -949,6 +952,7 @@ const en: Messages = {
 
   yes: 'Yes',
   no: 'No',
+  serverNotYet: "The server can't change this in this state yet.",
   yesKey: 'Y',
   noKey: 'N',
   answer: 'Reply',

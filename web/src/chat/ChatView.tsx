@@ -12,7 +12,7 @@ import { api, ApiError } from '../api';
 import { agentLabel, chatTime, cx, modelName, waitLine } from '../format';
 import { m } from '../messages';
 import type { AgentOption, Card } from '../types';
-import { askSwitch, modelMenuAsked, useModelMenuAsk } from '../components/harness';
+import { askSwitch, modelMenuAsked, OLD_STATE_REASONS, useModelMenuAsk } from '../components/harness';
 import { takeFirstBubble } from '../components/newSession';
 import { type UploadProgress } from '../components/UploadBar';
 import { supported, unsupported, type Feed } from './feed';
@@ -1652,9 +1652,9 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     } catch (err) {
       back();
       if (err instanceof ApiError && err.status === 401) return;
-      // a server that still refuses a setting for the session's state is a server gap, not a state the UI shows
-      if (err instanceof ApiError && err.status === 409) console.info(`forge: the server refused ${op} (${err.reason ?? 'conflict'}); it should accept it in any state`);
-      toast(t.controlFailed);
+      // an older server that still refuses a setting for the session's state says so plainly (the server that takes them
+      // at any time never answers these)
+      toast(err instanceof ApiError && err.status === 409 && OLD_STATE_REASONS.has(err.reason ?? '') ? m.serverNotYet : t.controlFailed);
     }
   };
   const shownLine: ConversationStatus | null = !Object.keys(optimistic).length

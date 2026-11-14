@@ -6,6 +6,7 @@ import { useSyncExternalStore } from 'react';
 import { api, ApiError } from '../api';
 import { agentLabel, modelName } from '../format';
 import { m } from '../messages';
+import { supported, unsupported } from '../chat/feed';
 import type { AgentOption, Card } from '../types';
 
 export interface SwitchTarget {
@@ -49,10 +50,13 @@ const useVersion = () =>
 /** "Codex · GPT-6 Sol". */
 export const targetName = (t: { label: string; model: string }) => `${t.label} · ${modelName(t.model)}`;
 
-/** Owner 2026-11-13: a switch is never refused in the UI; a server that still refuses one (the old reasons) is a
- * server gap, said as the plain failure and logged for the report. */
+/** What an older server answers when it refuses a switch for the session's state (the server that switches in any state
+ * no longer says these). */
+export const OLD_STATE_REASONS = new Set(['agent working', 'draft in composer', 'screen blocked', 'no pane', 'not open']);
+/** Owner 2026-11-13: a switch is never refused in the UI. An older server that still refuses one for the session's state
+ * says so plainly ("El servidor aún no admite cambiar en este estado"); anything else is the plain failure. */
 function switchFailed(reason: string | undefined): string {
-  if (reason) console.info(`forge: the server refused a switch (${reason}); it should accept any state`);
+  if (reason && OLD_STATE_REASONS.has(reason)) return m.serverNotYet;
   return m.forge.harness.failed;
 }
 
@@ -62,14 +66,15 @@ function switchFailed(reason: string | undefined): string {
 /** Asks once before switching (the confirm is drawn by SwitchConfirm), saying what stops when something would. */
 export async function askSwitch(card: Card, target: SwitchTarget, back?: HTMLElement | null) {
   let body: string | undefined;
-  try {
+  // a server without the preflight (404) is asked once; after that the plain confirm, like before it existed
+  if (supported('preflight')) try {
     const pre = await api.switchPreflight(card.id, target.agent, target.model);
     if (pre?.interrupts) {
       const ends = (pre.jobs ?? []).filter((j) => !j.survives).map((j) => j.label);
       body = [m.forge.harness.interrupts(target.label), ends.length ? m.forge.harness.ends(ends.join(', ')) : ''].filter(Boolean).join(' ');
     }
-  } catch {
-    /* a server without the preflight: the plain confirm */
+  } catch (err) {
+    unsupported('preflight', err);
   }
   ask = { card, ...target, back, body };
   bump();
