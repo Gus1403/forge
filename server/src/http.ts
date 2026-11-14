@@ -27,7 +27,8 @@ const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js
 function json(res: ServerResponse, status: number, value: unknown) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); }
 function protocolConversationStatus(board: BoardService, id: string, status: ProtocolStatus | null) {
   const card = board.card(id), state = status?.state || 'gone';
-  return { cardId: id, sessionId: status?.nativeId || card?.sessionId || null, agent: card?.agent || null, model: { configured: status?.model || card?.model || null, actual: status?.model || null }, effort: status?.effort || null, context: { usedTokens: null, sizeTokens: null, usedPercent: null }, usage: { fiveHourPercent: null, sevenDayPercent: null }, permissionMode: card?.agent === 'claude' ? 'bypassPermissions' : null, phase: state === 'busy' ? 'working' : state === 'waiting' ? 'waiting' : 'idle', working: state === 'busy' ? { verb: null, elapsedMs: null, tokens: null } : null, branch: null, cwd: board.store.cards[id]?.resumeCwd || null, queuedCount: status?.queued?.length ?? null, queued: status?.queued ?? null, screen: { kind: state === 'waiting' ? status?.pending?.type || 'permission' : state === 'busy' ? 'running' : state === 'idle' ? 'composer' : 'unknown', nonce: String(status?.seq || 0) }, requestId: status?.pending?.requestId, observedAt: new Date().toISOString() };
+  const desired = board.store.cards[id]?.pendingWakeSwitch;
+  return { cardId: id, sessionId: status?.nativeId || card?.sessionId || null, agent: card?.agent || null, model: { configured: desired?.model || status?.model || card?.model || null, actual: status?.model || null }, effort: desired?.effort || status?.effort || null, context: { usedTokens: null, sizeTokens: null, usedPercent: null }, usage: { fiveHourPercent: null, sevenDayPercent: null }, permissionMode: status?.permissionMode || card?.permissionMode || (card?.agent === 'claude' ? 'bypassPermissions' : null), phase: state === 'busy' ? 'working' : state === 'waiting' ? 'waiting' : 'idle', working: state === 'busy' ? { verb: null, elapsedMs: null, tokens: null } : null, branch: null, cwd: board.store.cards[id]?.resumeCwd || null, queuedCount: status?.queued?.length ?? null, queued: status?.queued ?? null, screen: { kind: state === 'waiting' ? status?.pending?.type || 'permission' : state === 'busy' ? 'running' : state === 'idle' ? 'composer' : 'unknown', nonce: String(status?.seq || 0) }, requestId: status?.pending?.requestId, observedAt: new Date().toISOString() };
 }
 function protocolQuestion(event: ProtocolEvent) {
   const params = event.params && typeof event.params === 'object' ? event.params as Record<string, any> : {};
@@ -137,7 +138,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       if (req.method === 'GET' && path === '/api/next') { json(res, 200, board.next(new URL(req.url || '/', 'http://localhost').searchParams.get('after'))); return; }
       if (req.method === 'GET' && path === '/api/audit') { json(res, 200, board.auditSummary()); return; }
       if (req.method === 'GET' && path === '/api/accounts') { json(res, 200, await accounts.read()); return; }
-      if (req.method === 'GET' && path === '/api/health') { const audit = board.auditSummary(); json(res, 200, { state: { checkedAt: audit.checkedAt, mismatches24h: audit.counted24h }, terminal: { opens7d: await terminalCount() }, dictation: await dictation.health() }); return; }
+      if (req.method === 'GET' && path === '/api/health') { const audit = board.auditSummary(); json(res, 200, { state: { checkedAt: audit.checkedAt, mismatches24h: audit.counted24h }, terminal: { opens7d: await terminalCount() }, dictation: await dictation.health(), stuck: await board.stuckHealth() }); return; }
       if (req.method === 'POST' && path === '/api/dictation') {
         if (identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; }
         const result = await dictation.transcribe(req, dictationMeasured);
@@ -452,6 +453,12 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           if (identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; }
           if (req.method === 'POST' && route === 'control') {
             const input = JSON.parse((await body(req)).toString());
+            if (input.op === 'permissionMode') { json(res, 200, await board.changePermissionMode(id, input.value)); return; }
+            if ((input.op === 'model' || input.op === 'effort') && (await protocolStatus(board.store, id))?.stopped) {
+              const current = board.card(id)!;
+              const selected = await board.switchHarness(id, current.agent, input.op === 'model' ? input.value : undefined, undefined, input.op === 'effort' ? input.value : undefined);
+              json(res, 200, { accepted: true, applied: selected.applied, observed: { model: selected.model, effort: input.op === 'effort' ? input.value : null } }); return;
+            }
             const pending = (input.op === 'answer' || input.op === 'permission') ? (await protocolStatus(board.store, id))?.pending : null;
             const requestId = input.requestId || pending?.requestId;
             let answer = input.value;
@@ -474,7 +481,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           json(res, 200, await parity.task(id, decodeURIComponent(route.slice(6)), query.get('after'), Number(query.get('limitBytes') ?? 32768), query.get('before'), Number(query.get('limitEvents') ?? 60))); return;
         }
         if (req.method === 'GET' && route.endsWith('/expand')) { json(res, 200, await parity.expand(id, decodeURIComponent(route.slice(0, -7)))); return; }
-        if (req.method === 'POST' && route === 'control') { const input = JSON.parse((await body(req)).toString()); const result = await parity.control(id, input); if (input.op === 'interrupt' && input.sendNow !== true) await board.recordStopped(id); json(res, 200, result); return; }
+        if (req.method === 'POST' && route === 'control') { const input = JSON.parse((await body(req)).toString()); if (input.op === 'permissionMode') { json(res, 200, await board.changePermissionMode(id, input.value)); return; } if ((input.op === 'model' || input.op === 'effort') && (board.card(id)?.asleep || board.card(id)?.agentState === 'gone')) { const card = board.card(id)!; const selected = await board.switchHarness(id, card.agent, input.op === 'model' ? input.value : undefined, undefined, input.op === 'effort' ? input.value : undefined); json(res, 200, { accepted: true, applied: selected.applied, observed: { model: selected.model, effort: input.op === 'effort' ? input.value : null } }); return; } const result = await parity.control(id, input); if (input.op === 'interrupt' && input.sendNow !== true) await board.recordStopped(id); json(res, 200, result); return; }
       }
       const inbox = path.match(/^\/api\/inbox\/(x(?::|%3[Aa])[^/]+)\/(answer|dismiss)$/);
       if (req.method === 'POST' && inbox) {
@@ -558,6 +565,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           // An action without fields (seen, wake, close, reopen) may come with an empty body.
           const raw = (await body(req)).toString();
           const input = raw.trim() ? JSON.parse(raw) : {};
+          if ((match[2] === 'send' || match[2] === 'message') && input.nudge !== undefined && (typeof input.nudge !== 'string' || !['closed', 'asleep', 'gone', 'idle', 'job-died', 'job-finished-idle', 'silent'].includes(input.nudge))) throw new Error('invalid nudge');
           sessionMatches(board, id, input.sessionId);
           if (board.card(id)?.transport === 'protocol') {
             if (match[2] === 'send' || match[2] === 'message') {
@@ -571,6 +579,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
                 return item.path;
               });
               const result = await protocolRequest(board.store, id, { cmd: 'send', text: input.text, files: [...(input.files || []), ...paths] });
+              if (input.nudge !== undefined) await board.nudgeStuck(id, input.nudge);
               for (const uploadId of input.uploadIds || []) pendingUploads.delete(uploadId);
               json(res, 200, result); return;
             }
@@ -638,6 +647,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
             else if (kind === 'claude' || kind === 'codex') await automaticSend(board.config, pane.id, composed, board.conversationSource(id), 0, false, kind);
             else await send(board.config, pane.id, composed);
             if (kind === 'claude' || kind === 'codex') await board.assertLiveTerminal(id);
+            if (input.nudge !== undefined) await board.nudgeStuck(id, input.nudge);
             if (input.uploadIds) for (const uploadId of input.uploadIds) pendingUploads.delete(uploadId);
           }
           else { if (typeof input.key !== 'string') throw new Error('key required'); const wasTurn = board.card(id)?.activity.state === 'turn'; await key(board.config, pane.id, input.key); if (input.key === 'Escape' && wasTurn && input.sendNow !== true) await board.recordStopped(id); }

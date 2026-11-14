@@ -10,10 +10,11 @@ import { laneUnitEvidence } from './work-active.js';
 import { openCodexTurn, stopVerifiedOutput } from './work-active.js';
 import { codexRollout } from './rollouts.js';
 import { guardedKey, guardedKeys, guardedEnter, guardedSend, paneScreen, paneStep, tmux, type PaneIo } from './tmux.js';
-import { claudeRegistry, claudeRegistryActivity, processes } from './agents.js';
+import { claudeRegistry, claudeRegistryActivity, processes, type Process } from './agents.js';
 import { ClaudeNormalizer, normalizeClaude, normalizeCodex, claudeTaskNotice, clip, redact, queuedText } from '../../shared/transcript.mjs';
 import { parseClaudeScreen, type ClaudeScreen, type PermissionMode } from './claude-screen.js';
 import { parseCodexScreen } from './codex-screen.js';
+import { waitTargetFromCommand } from './stuck.js';
 
 export { parseClaudeScreen } from './claude-screen.js';
 
@@ -176,7 +177,7 @@ function toolsIn(row: Row): { part: Row; eventId: string | null }[] {
 }
 const remember = <K, V>(map: Map<K, V>, key: K, value: V) => { map.delete(key); map.set(key, value); if (map.size > INDEXED) map.delete(map.keys().next().value as K); };
 
-type Task = { id: string; kind: 'shell' | 'monitor' | 'agent' | 'lane'; toolEventId: string | null; label: string; status: 'running' | 'done' | 'failed' | 'stopped' | 'ended'; startedAt: string | null; endedAt?: string | null; durationMs?: number | null; elapsedMs: number | null; outputBytes: number | null; quietMs?: number | null; childId: string | null; outputFile?: string; result?: string; lane?: LaneFile };
+type Task = { id: string; kind: 'shell' | 'monitor' | 'agent' | 'lane'; toolEventId: string | null; label: string; status: 'running' | 'done' | 'failed' | 'stopped' | 'ended'; startedAt: string | null; endedAt?: string | null; durationMs?: number | null; elapsedMs: number | null; outputBytes: number | null; quietMs?: number | null; childId: string | null; outputFile?: string; result?: string; lane?: LaneFile; waitTarget?: string | null };
 function taskTitle(part: Row) {
   const input = part.input || {};
   const value = [input.description, part.description, input.command, input.prompt, part.prompt, input.name, part.agent_name]
@@ -500,7 +501,7 @@ class TranscriptIndex {
   dev = -1; ino = -1; start = 0; offset = 0;
   model: string | null = null; effort: string | null = null; queue: { raw: string; text: string }[] = [];
   tasks = new Map<string, Task>();
-  calls = new Map<string, { id: string; eventId: string; label: string; startedAt: string | null }>();
+  calls = new Map<string, { id: string; eventId: string; label: string; startedAt: string | null; waitTarget: string | null }>();
   stops = new Map<string, string>();
   events = new Map<string, Spot>();
   results = new Map<string, Spot>();
@@ -587,9 +588,10 @@ class TranscriptIndex {
         if (!['Bash', 'Monitor', 'Agent', 'Task'].includes(part.name)) continue;
         const id = taskIdFrom(part.id); if (!id) continue;
         const label = taskTitle(part);
-        remember(this.calls, id, { id, eventId, label, startedAt: row.timestamp || null });
+        const waitTarget = waitTargetFromCommand(String(part.input?.command || ''));
+        remember(this.calls, id, { id, eventId, label, startedAt: row.timestamp || null, waitTarget });
         // a Monitor always runs in the background (its input has no run_in_background flag)
-        if (label && (part.name === 'Agent' || part.name === 'Task' || part.name === 'Monitor' || part.input?.run_in_background)) this.tasks.set(id, { id, kind: part.name === 'Agent' || part.name === 'Task' ? 'agent' : part.name === 'Monitor' ? 'monitor' : 'shell', toolEventId: eventId, label, status: 'running', startedAt: row.timestamp || null, elapsedMs: null, outputBytes: null, childId: null });
+        if (label && (part.name === 'Agent' || part.name === 'Task' || part.name === 'Monitor' || part.input?.run_in_background)) this.tasks.set(id, { id, kind: part.name === 'Agent' || part.name === 'Task' ? 'agent' : part.name === 'Monitor' ? 'monitor' : 'shell', toolEventId: eventId, label, status: 'running', startedAt: row.timestamp || null, elapsedMs: null, outputBytes: null, childId: null, waitTarget });
       }
     }
     if (row.type === 'user') for (const part of Array.isArray(row.message?.content) ? row.message.content : []) if (part?.type === 'tool_result') {
@@ -603,7 +605,7 @@ class TranscriptIndex {
       const result = row.toolUseResult || {};
       const bg = taskIdFrom(result.backgroundTaskId || result.agentId || result.taskId); // Monitor results carry taskId
       let task = this.tasks.get(call.id);
-      if (bg && !task && call.label) { task = { id: bg, kind: 'shell', toolEventId: call.eventId, label: call.label, status: 'running', startedAt: call.startedAt, elapsedMs: null, outputBytes: null, childId: null }; this.tasks.set(bg, task); }
+      if (bg && !task && call.label) { task = { id: bg, kind: 'shell', toolEventId: call.eventId, label: call.label, status: 'running', startedAt: call.startedAt, elapsedMs: null, outputBytes: null, childId: null, waitTarget: call.waitTarget }; this.tasks.set(bg, task); }
       if (bg && task) { this.tasks.delete(call.id); task.id = bg; task.childId = task.kind === 'agent' ? bg : null; this.tasks.set(bg, task); }
       const item = bg ? this.tasks.get(bg) : task;
       if (item && typeof result.outputFile === 'string') item.outputFile = result.outputFile;
@@ -699,10 +701,15 @@ async function indexed(path: string) {
   return index;
 }
 
-async function liveShellFiles(pid?: number) {
+async function liveShellFiles(pid?: number, snapshot?: Process[]) {
   const active = new Set<string>();
   if (!pid) return active;
-  for (const child of await processes([pid])) {
+  const all = snapshot || await processes([pid]);
+  const byParent = new Map<number, Process[]>();
+  for (const child of all) byParent.set(child.ppid, [...(byParent.get(child.ppid) || []), child]);
+  const descendants: Process[] = [], pending = [pid];
+  while (pending.length) for (const child of byParent.get(pending.shift()!) || []) { descendants.push(child); pending.push(child.pid); }
+  for (const child of descendants) {
     if (child.pid === pid) continue;
     for (const fd of ['1', '2']) {
       const path = await readlink(`/proc/${child.pid}/fd/${fd}`).catch(() => '');
@@ -725,10 +732,10 @@ async function shellExit(path: string, root: string): Promise<0 | 1 | null> {
 }
 
 /** Every task of the session, the transcript's first; finished ones newest first. */
-async function inventory(file: Bound, config: Config) {
+async function inventory(file: Bound, config: Config, snapshot?: Process[]) {
   const index = await indexed(file.path);
   const activity = file.pid && file.paneId ? await claudeRegistryActivity(file.home, file.pid, file.paneId) : null;
-  const activeShells = await liveShellFiles(activity ? file.pid : undefined);
+  const activeShells = await liveShellFiles(activity ? file.pid : undefined, snapshot);
   const shells = await index.entries(taskRoot(file));
   const agents = await index.entries(childRoot(file));
   const fileOf = (task: Task) => task.kind === 'agent' ? agents.get(`agent-${task.childId || task.id}.jsonl`) : shells.get(`${task.id}.output`) || (task.outputFile && dirname(task.outputFile) === taskRoot(file) ? shells.get(basename(task.outputFile)) : undefined);
@@ -876,13 +883,13 @@ export class ConversationParity {
   }
 
   /** Running tasks and one page of finished ones (newest first). */
-  async tasks(id: string, page = 0) {
+  async tasks(id: string, page = 0, forActivity = false, snapshot?: Process[]) {
     if (!Number.isInteger(page) || page < 0 || page > 10000) throw new Error('invalid page');
     const card = this.board.card(id);
     if (card?.conversation && card.agent === 'codex') return { tasks: [], running: 0, finishedTotal: 0, nextPage: null, observedAt: new Date().toISOString() };
     if (card?.conversation && card.agent === 'claude' && !this.board.conversationSource(id)) return { tasks: [], running: 0, finishedTotal: 0, nextPage: null, observedAt: new Date().toISOString() };
     const file = await bound(this.board, id);
-    const { all } = await inventory(file, this.config);
+    const { all } = await inventory(file, this.config, snapshot);
     const running = all.filter(task => task.status === 'running').sort((a, b) => b.recency - a.recency);
     const finished = all.filter(task => task.status !== 'running').sort((a, b) => b.recency - a.recency);
     const shown = [...(page === 0 ? running : []), ...finished.slice(page * TASK_PAGE, (page + 1) * TASK_PAGE)];
@@ -897,7 +904,7 @@ export class ConversationParity {
       task.durationMs = task.status === 'running' ? null : task.endedAt && task.startedAt ? Math.max(0, Date.parse(task.endedAt) - Date.parse(task.startedAt)) : null;
       task.elapsedMs = task.status === 'running' && task.startedAt ? Math.max(0, now - Date.parse(task.startedAt)) : task.durationMs ?? null;
     }
-    return { tasks: shown.map(({ outputFile, recency, lane, result, ...task }) => task), running: running.length, finishedTotal: finished.length, nextPage: (page + 1) * TASK_PAGE < finished.length ? page + 1 : null, observedAt: new Date().toISOString() };
+    return { tasks: shown.map(({ outputFile, recency, lane, result, waitTarget, ...task }) => ({ ...task, ...(forActivity ? { outputPath: task.kind === 'agent' ? join(childRoot(file), `agent-${task.childId || task.id}.jsonl`) : task.kind === 'lane' ? lane?.launch.log : outputFile || join(taskRoot(file), `${task.id}.output`), waitTarget } : {}) })), running: running.length, finishedTotal: finished.length, nextPage: (page + 1) * TASK_PAGE < finished.length ? page + 1 : null, observedAt: new Date().toISOString() };
   }
 
   async stopTask(id: string, taskId: string) {

@@ -3,6 +3,7 @@ import { basename } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { BoardService } from './cards.js';
+import type { Card } from './types.js';
 import { noteBrief } from './cards.js';
 import { accountLabel, pickHome } from './agents.js';
 import { expand, homes, normalizeSessionName } from './config.js';
@@ -105,13 +106,14 @@ export async function createSession(board: BoardService, input: Record<string, u
   if (!home) throw new Error('no account home');
   const cwd = expand(typeof input.dir === 'string' ? input.dir : board.config.sessionCwd || homedir());
   if (input.transport !== undefined && input.transport !== 'terminal' && input.transport !== 'protocol') throw new Error('invalid transport');
+  if (input.permissionMode !== undefined && !['bypassPermissions', 'default', 'plan', 'acceptEdits'].includes(String(input.permissionMode))) throw new Error('invalid permission mode');
   if (input.transport === 'protocol') {
     if (routineCardId || !['claude', 'codex'].includes(kind)) throw new Error('invalid protocol session');
     const boardId = board.config.boards.find(item => item.default)?.id || board.config.boards[0].id;
-    board.store.cards[name] = { id: name, kind: 'session', transport: 'protocol', session: name, board: boardId, title: name, agent: kind, model, account: basename(home), resumeHome: home, resumeCwd: cwd, updatedAt: board.now().toISOString(), createdAt: board.now().toISOString() };
+    board.store.cards[name] = { id: name, kind: 'session', transport: 'protocol', session: name, board: boardId, title: name, agent: kind, model, permissionMode: input.permissionMode as Card['permissionMode'] || 'bypassPermissions', account: basename(home), resumeHome: home, resumeCwd: cwd, updatedAt: board.now().toISOString(), createdAt: board.now().toISOString() };
     await board.store.save();
     try {
-      const status = await startProtocol(board.store, name, { kind: kind as 'claude' | 'codex', cwd, home, homeEnv: agent.homeEnv, model, command: agent.process, agentSocket: socketPath(board.config) });
+      const status = await startProtocol(board.store, name, { kind: kind as 'claude' | 'codex', cwd, home, homeEnv: agent.homeEnv, model, permissionMode: input.permissionMode as 'bypassPermissions' | 'default' | 'plan' | 'acceptEdits' | undefined, command: agent.process, agentSocket: socketPath(board.config) });
       board.store.cards[name].resumeId = status.nativeId;
       await board.store.save();
       await protocolRequest(board.store, name, { cmd: 'send', text: task });

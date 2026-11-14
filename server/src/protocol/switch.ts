@@ -57,7 +57,7 @@ export async function switchProtocolToProtocol(board: BoardService, card: Card, 
   const segment: HarnessSegment = { agent: card.agent!, home: old.resumeHome, id: old.resumeId, startedAt: old.segments?.at(-1)?.endedAt || old.createdAt || new Date().toISOString(), endedAt: new Date().toISOString(), interrupted, ...(card.model ? { model: card.model } : {}) };
   try {
     await privateWrite(join(dir, 'state.json'), JSON.stringify({ ...priorState, nativeId: undefined, nativePath: undefined, state: 'idle', model, lastSaid: '', partials: {}, stopped: true }));
-    const status = await startProtocol(board.store, card.id, { kind: targetKind as 'claude' | 'codex', cwd: old.resumeCwd || priorLaunch.cwd, home, homeEnv: target.homeEnv, model, command: target.process, agentSocket: socketPath(board.config) });
+    const status = await startProtocol(board.store, card.id, { kind: targetKind as 'claude' | 'codex', cwd: old.resumeCwd || priorLaunch.cwd, home, homeEnv: target.homeEnv, model, permissionMode: old.permissionMode, command: target.process, agentSocket: socketPath(board.config) });
     await board.store.set({ ...old, agent: targetKind, model, account: basename(home), resumeId: status.nativeId, resumeHome: home, segments: [...(old.segments || []), segment], sleptAt: undefined });
     await board.refresh();
     await protocolRequest(board.store, card.id, { cmd: 'send', text: `[FORGE_HARNESS_HANDOFF] The previous agent was ${card.agent}. Read ${handoff} fully as the conversation so far, then continue this same thread and finish the interrupted work.` });
@@ -88,7 +88,9 @@ export async function switchProtocolToTerminal(board: BoardService, card: Card, 
   let created = '';
   try {
     await board.store.set({ ...old, transport: 'terminal', agent: targetKind, model, account: basename(home), resumeId: undefined, resumeHome: home, sessionId: undefined, sessionCreated: undefined, segments: [...(old.segments || []), segment], sleptAt: undefined });
-    const command = `exec env ${target.homeEnv}=${quote(home)} ${target.launch.replaceAll('{model}', quote(model))}`;
+    const mode = targetKind === 'claude' && old.permissionMode ? ` --permission-mode ${quote(old.permissionMode)}` : targetKind === 'codex' && old.permissionMode ? ` -a ${old.permissionMode === 'bypassPermissions' ? 'never' : 'on-request'} -s ${old.permissionMode === 'plan' ? 'read-only' : 'danger-full-access'}` : '';
+    const bypass = targetKind === 'claude' && old.permissionMode === 'bypassPermissions' ? ' CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1' : '';
+    const command = `exec env ${target.homeEnv}=${quote(home)}${bypass} ${target.launch.replaceAll('{model}', quote(model))}${mode}`;
     created = (await tmux(board.config, ['new-session', '-d', '-P', '-F', '#{session_id}', '-s', card.id, '-c', cwd, command])).trim();
     await tmux(board.config, ['set-option', '-t', exactSessionTarget(card.id), '@forja_created', '1']);
     await waitForSessionReady(board, card.id, targetKind, card.id);
@@ -129,7 +131,7 @@ export async function switchTerminalToProtocol(board: BoardService, card: Card, 
     const dir = protocolDir(board.store, card.id);
     const previousState = await readFile(join(dir, 'state.json'), 'utf8').then(JSON.parse, () => null);
     if (previousState) await privateWrite(join(dir, 'state.json'), JSON.stringify({ ...previousState, nativeId: undefined, nativePath: undefined, state: 'idle', model, lastSaid: '', partials: {}, stopped: true }));
-    const status = await startProtocol(board.store, card.id, { kind: targetKind as 'claude' | 'codex', cwd, home, homeEnv: target.homeEnv, model, command: target.process, agentSocket: socketPath(board.config) });
+    const status = await startProtocol(board.store, card.id, { kind: targetKind as 'claude' | 'codex', cwd, home, homeEnv: target.homeEnv, model, permissionMode: old.permissionMode, command: target.process, agentSocket: socketPath(board.config) });
     board.store.cards[card.id].resumeId = status.nativeId; await board.store.save();
     await board.refresh();
     await protocolRequest(board.store, card.id, { cmd: 'send', text: `[FORGE_HARNESS_HANDOFF] The previous agent was ${card.agent}. Read ${handoff} fully as the conversation so far, then continue this same thread and finish the interrupted work.` });

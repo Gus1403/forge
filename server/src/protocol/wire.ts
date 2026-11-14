@@ -7,7 +7,7 @@ import { queuedText } from '../../../shared/transcript.mjs';
 
 export type AgentKind = 'claude' | 'codex';
 export type WireEvent = { type: string; [key: string]: unknown };
-export type Launch = { kind: AgentKind; cwd: string; home: string; homeEnv: string; model: string; effort?: string; nativeId?: string; nativePath?: string; command?: string; args?: string[]; agentSocket?: string; card: string; token: string };
+export type Launch = { kind: AgentKind; cwd: string; home: string; homeEnv: string; model: string; effort?: string; permissionMode?: 'bypassPermissions' | 'default' | 'plan' | 'acceptEdits'; nativeId?: string; nativePath?: string; command?: string; args?: string[]; agentSocket?: string; card: string; token: string };
 type Emit = (event: WireEvent) => void;
 const asObject = (value: unknown): Record<string, any> => value && typeof value === 'object' ? value as Record<string, any> : {};
 
@@ -41,11 +41,14 @@ export class WireAgent {
   }
   async start() {
     const { kind, cwd, home, homeEnv, model, effort, command, args, agentSocket, card, token } = this.launch;
+    const permissionMode = this.launch.permissionMode || 'bypassPermissions';
     const executable = command || kind;
     const argv = args || (kind === 'claude'
-      ? ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--forward-subagent-text', '--include-hook-events', '--permission-mode', 'bypassPermissions', '--permission-prompt-tool', 'stdio', '--permission-prompts', 'host', '--model', model, ...(effort ? ['--effort', effort] : []), ...(this.resuming ? ['--resume', this.nativeId] : ['--session-id', this.nativeId])]
+      ? ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--forward-subagent-text', '--include-hook-events', '--permission-mode', permissionMode, '--permission-prompt-tool', 'stdio', '--permission-prompts', permissionMode === 'bypassPermissions' ? 'none' : 'host', '--model', model, ...(effort ? ['--effort', effort] : []), ...(this.resuming ? ['--resume', this.nativeId] : ['--session-id', this.nativeId])]
       : ['-c', 'check_for_update_on_startup=false', 'app-server', '--listen', 'stdio://']);
     const env = { ...process.env, [homeEnv]: home, FORJA_AGENT_SOCKET: agentSocket || '', FORJA_SESSION: card, FORJA_SESSION_TOKEN: token, FORJA_NATIVE_ID: this.nativeId, FORJA_RESUME: this.resuming ? '1' : '0' };
+    if (kind === 'claude' && permissionMode === 'bypassPermissions') env.CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS = '1';
+    else delete env.CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS;
     delete env.ANTHROPIC_API_KEY; delete env.OPENAI_API_KEY;
     const child = spawn(executable, argv, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
     this.child = child;
@@ -61,7 +64,7 @@ export class WireAgent {
     if (kind === 'codex') {
       await this.call('initialize', { clientInfo: { name: 'forge', title: 'Forge', version: '0.1.0' }, capabilities: { experimentalApi: true } });
       this.write({ method: 'initialized' });
-      const params = { cwd, approvalPolicy: 'never', sandbox: 'danger-full-access', ephemeral: false };
+      const params = { cwd, approvalPolicy: permissionMode === 'bypassPermissions' ? 'never' : 'on-request', sandbox: permissionMode === 'plan' ? 'read-only' : 'danger-full-access', ephemeral: false };
       const result = await this.call(this.resuming ? 'thread/resume' : 'thread/start', this.resuming ? { threadId: this.nativeId, path: this.nativePath, ...params } : params);
       this.nativeId = result.thread?.id || this.nativeId;
       this.nativePath = result.thread?.path || this.nativePath;
@@ -201,5 +204,6 @@ export class WireAgent {
   }
   setModel(model: string) { this.launch.model = model; }
   setEffort(effort: string) { this.launch.effort = effort; }
+  setPermissionMode(mode: Launch['permissionMode']) { this.launch.permissionMode = mode; }
   stop() { this.child?.kill('SIGTERM'); }
 }

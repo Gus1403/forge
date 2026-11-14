@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { WireAgent, type Launch, type WireEvent } from './wire.js';
 import { reconcile } from './reconcile.js';
 
-type State = { seq: number; nativeId?: string; nativePath?: string; state: 'busy' | 'waiting' | 'idle' | 'gone'; model: string; effort?: string; lastSaid: string; partials: Record<string, string>; partialKinds: Record<string, 'text' | 'thinking'>; pending?: { requestId: string; type: 'permission' | 'question'; params: unknown }; uncertain?: boolean; stopped?: boolean; pid?: number; limit?: unknown; background?: number };
+type State = { seq: number; nativeId?: string; nativePath?: string; state: 'busy' | 'waiting' | 'idle' | 'gone'; model: string; effort?: string; permissionMode?: Launch['permissionMode']; lastSaid: string; partials: Record<string, string>; partialKinds: Record<string, 'text' | 'thinking'>; pending?: { requestId: string; type: 'permission' | 'question'; params: unknown }; uncertain?: boolean; stopped?: boolean; pid?: number; limit?: unknown; background?: number };
 type Command = { id?: number; cmd: string; [key: string]: any };
 const LIMIT = 64 * 1024 * 1024;
 const reply = (socket: Socket, id: number | undefined, result: unknown, error?: string) => socket.write(JSON.stringify({ id, ...(error ? { error } : { result }) }) + '\n');
@@ -34,7 +34,7 @@ export async function runWorker(dir: string) {
     } finally { await handle.close(); }
   }
   state.uncertain = !!state.uncertain || state.state === 'busy' || state.state === 'waiting';
-  state.stopped = false; state.pid = process.pid;
+  state.stopped = false; state.pid = process.pid; state.permissionMode = config.permissionMode || 'bypassPermissions';
   let settingPending = false;
   const peers = new Set<Socket>();
   let saving = Promise.resolve();
@@ -69,7 +69,7 @@ export async function runWorker(dir: string) {
     if (event.type === 'turn-end') {
       for (const [eventId, text] of Object.entries(state.partials)) if (state.partialKinds[eventId] === 'thinking') void append({ type: 'final', eventId, k: 'thinking', text });
       state.uncertain = false; state.partials = {}; state.partialKinds = {}; state.pending = undefined; consecutiveExits = 0;
-      if (settingPending && config.kind === 'claude') {
+      if (settingPending) {
         settingPending = false; settingRestart = true;
         setTimeout(() => agent.stop(), 50).unref();
       }
@@ -157,6 +157,14 @@ export async function runWorker(dir: string) {
       case 'cancelSwitch': agent.cancelSwitch(Array.isArray(command.queued) ? command.queued : []); reply(socket, command.id, { ok: true }); return;
       case 'setModel': { if (typeof command.model !== 'string') throw new Error('model required'); const busy = agent.working; state.model = command.model; agent.setModel(state.model); await save(); if (config.kind === 'claude') { if (busy) settingPending = true; else await restartForSetting(); } reply(socket, command.id, { ok: true, applied: busy ? 'next-turn' : 'now' }); return; }
       case 'setEffort': { if (typeof command.effort !== 'string') throw new Error('effort required'); const busy = agent.working; state.effort = command.effort; agent.setEffort(state.effort); await save(); if (config.kind === 'claude') { if (busy) settingPending = true; else await restartForSetting(); } reply(socket, command.id, { ok: true, applied: busy ? 'next-turn' : 'now' }); return; }
+      case 'setPermissionMode': {
+        if (!['bypassPermissions', 'default', 'plan', 'acceptEdits'].includes(command.mode)) throw new Error('invalid mode');
+        const busy = agent.working || state.state === 'waiting';
+        config.permissionMode = command.mode; state.permissionMode = command.mode; agent.setPermissionMode(command.mode);
+        await writeFile(join(dir, 'launch.json'), JSON.stringify(config), { mode: 0o600 }); await save();
+        if (busy) settingPending = true; else await restartForSetting();
+        reply(socket, command.id, { ok: true, applied: busy ? 'next-turn' : 'now' }); return;
+      }
       case 'stop': state.stopped = true; state.state = 'gone'; await append({ type: 'status', state: 'gone' }); agent.stop(); reply(socket, command.id, { ok: true }); server.close(); setTimeout(() => process.exit(0), 200).unref(); return;
       default: throw new Error('unknown command');
     }
