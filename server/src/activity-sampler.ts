@@ -51,7 +51,7 @@ export class ActivitySampler {
 /** One descriptor pass for the refresh snapshot, shared by all cards. */
 export async function taskOutputOwners(all: Process[]) {
   const owners = new Map<string, number[]>();
-  for (let at = 0; at < all.length; at += 64) await Promise.all(all.slice(at, at + 64).map(async proc => {
+  for (let at = 0; at < all.length; at += 128) await Promise.all(all.slice(at, at + 128).map(async proc => {
     const paths = await Promise.all(['1', '2'].map(fd => readlink(`/proc/${proc.pid}/fd/${fd}`).catch(() => '')));
     for (const path of new Set(paths)) if (path.endsWith('.output')) owners.set(path, [...(owners.get(path) || []), proc.pid]);
   }));
