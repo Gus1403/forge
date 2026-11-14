@@ -1195,7 +1195,7 @@ const en: Messages = {
     modes: { default: 'Ask first', acceptEdits: 'Approve edits', plan: 'Plan only', auto: 'Approve for me', bypassPermissions: 'Full access' } as Record<string, string>,
     modeHints: { default: 'Asks before editing or going online', acceptEdits: 'Edits without asking; asks about the rest', plan: 'Proposes a plan and waits for your go-ahead', auto: 'Only asks about what looks risky', bypassPermissions: 'Never asks' } as Record<string, string>,
     queued: (n: number) => `${n} queued`,
-    placeholderQueue: 'Write while it works. It reads this at its next step…',
+    placeholderQueue: 'Write while it works; it reads this next…',
     sendQueue: 'Queue',
     composerHint: 'Enter to send · Shift+Enter for a new line · @ to mention a thread',
     pastedChip: (n: number) => (n === 1 ? 'Pasted text · 1 line' : `Pasted text · ${n} lines`),
