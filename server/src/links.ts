@@ -233,7 +233,10 @@ export async function transcriptLaunchedUnits(config: Config, home: string, pid?
       const raw = carry.length ? Buffer.concat([carry, chunk]) : chunk;
       let from = 0, nl: number;
       while ((nl = raw.indexOf(10, from)) >= 0) {
-        if (nl - from <= 20 * 1024 * 1024) processLine(raw.subarray(from, nl).toString('utf8'));
+        if (nl - from <= 20 * 1024 * 1024) {
+          const line = raw.subarray(from, nl);
+          if (line.includes('systemd-run') || line.includes('Running as unit:') || line.includes('backgroundTaskId') || line.includes('Command running in background with ID:')) processLine(line.toString('utf8'));
+        }
         from = nl + 1;
       }
       carry = raw.subarray(from);

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { hostname } from 'node:os';
 import type { Config, BoardConfig } from './config.js';
-import { detectAgents, pickHome, processes, sampleCpu, type Detected, type Process } from './agents.js';
+import { detectAgents, pickHome, processes, type Detected, type Process } from './agents.js';
 import { backgroundShells, liveChildren, openCodexTurn, ownedLaneActive, ownedUnitLive, screenWork } from './work-active.js';
 import { panes, paneScreen, paneText, send, tmux } from './tmux.js';
 import { automaticSend, ConversationParity, parseClaudeScreen, routineDraftWait } from './conversation-parity.js';
@@ -186,7 +186,7 @@ export class BoardService {
   private legacyQuestions: Set<string>;
   private refreshPromise: Promise<State> | null = null;
   private lastJobs = new Map<string, Activity['job']>();
-  private activityCache = new Map<string, { at: number; value: Activity }>();
+  private activityCache = new Map<string, { files: string[]; stamp: string }>();
   private processSnapshot: Process[] = [];
   private outputOwners = new Map<string, number[]>();
   private activitySampler = new ActivitySampler();
@@ -662,11 +662,17 @@ export class BoardService {
     const switchEpoch = new Map(this.switchEpoch);
     const allPanes = await panes(this.config);
     const protocolRoots = (await Promise.all(Object.values(this.store.cards).filter(card => card.transport === 'protocol').map(card => protocolStatus(this.store, card.id).then(status => status?.agentPid || 0).catch(() => 0)))).filter(Boolean);
-    const allProcesses = await processes();
+    const taskRoots = [...this.taskFacts.values()].flatMap(tasks => tasks.flatMap(task => task.processId ? [task.processId] : []));
+    const priorOwners = [...this.outputOwners.values()].flat();
+    const allProcesses = await processes([...allPanes.map(pane => pane.pid), ...protocolRoots, ...taskRoots, ...priorOwners]);
     this.processSnapshot = allProcesses;
-    this.outputOwners = await taskOutputOwners(allProcesses);
-    await sampleCpu(allProcesses, [...allPanes.map(pane => pane.pid), ...protocolRoots, ...[...this.outputOwners.values()].flat()]);
     const detected = await detectAgents(this.config, allPanes.map(p => ({ pid: p.pid, command: p.command, session: p.session, id: p.id })), allProcesses);
+    const children = new Map<number, number[]>();
+    for (const proc of allProcesses) children.set(proc.ppid, [...(children.get(proc.ppid) || []), proc.pid]);
+    const candidates = new Set<number>([...detected.values()].map(agent => agent.pid).concat(protocolRoots, taskRoots, priorOwners));
+    const pending = [...candidates];
+    while (pending.length) for (const pid of children.get(pending.pop()!) || []) if (!candidates.has(pid)) { candidates.add(pid); pending.push(pid); }
+    this.outputOwners = await taskOutputOwners(allProcesses.filter(proc => candidates.has(proc.pid)));
     const checkedUnits = new Map<string, Promise<number | null>>();
     const active = [...new Set(allPanes.map(pane => pane.session))].map(session => allPanes.find(pane => pane.session === session && pane.windowActive && pane.paneActive) || allPanes.find(pane => pane.session === session && pane.windowActive) || allPanes.find(pane => pane.session === session)!);
     this.livePanes = new Map(active.map(pane => [pane.session, pane]));
@@ -1063,24 +1069,34 @@ export class BoardService {
         if (!this.turnSeen.has(card.id) && saved) { saved.lastTurnAt = this.clock().toISOString(); delete saved.activityJob; delete saved.jobDiedAt; changed = true; }
         this.turnSeen.add(card.id); this.lastJobs.delete(card.id); this.taskFacts.delete(card.id); this.seenRunningTasks.delete(card.id); this.activityCache.delete(card.id); card.stuck = null; return;
       }
-      this.turnSeen.delete(card.id);
+      const justFinishedTurn = this.turnSeen.delete(card.id);
       if (!card.conversation || !card.session) { card.activity = { state: 'none' }; this.lastJobs.delete(card.id); this.taskFacts.delete(card.id); this.seenRunningTasks.delete(card.id); return; }
       if (card.transport === 'protocol' && saved) {
         const completed = await protocolLastTurnAt(this.store, card.id);
         if (completed && Date.parse(completed) > (Date.parse(saved.lastTurnAt || '') || 0)) { saved.lastTurnAt = completed; changed = true; }
       }
       if (saved?.activityJob && !this.lastJobs.has(card.id)) this.lastJobs.set(card.id, saved.activityJob);
+      // An idle session with no observed job has no task to sample or to mark stuck. Its next turn
+      // and any live child are discovered by the pane/protocol pass above.
+      if (card.transport !== 'protocol' && !justFinishedTurn && !card.workActive && !this.lastJobs.has(card.id) && card.background === 0 && !this.seenRunningTasks.has(card.id)) {
+        card.activity = { state: 'none' };
+        return;
+      }
       let tasks = this.taskFacts.get(card.id) || [];
       const cached = this.activityCache.get(card.id);
-      if (cached && Date.now() - cached.at < 2000) card.activity = cached.value;
+      const staticTasks = tasks.length > 0 && !card.workActive && card.background === 0 && !tasks.some(task => task.status === 'running');
+      if (cached && staticTasks && cached.stamp === await this.activityStamp(cached.files)) card.activity = classifyActivity(false, tasks, this.lastJobs.get(card.id), this.clock().getTime());
       else {
         try {
           const listing = card.transport === 'protocol' ? await protocolTasks(this.store, card.id, 0, true, this.processSnapshot, this.outputOwners) : await parity.tasks(card.id, 0, true, this.processSnapshot);
           tasks = listing.tasks.map(task => this.activitySampler.observe(`${card.id}:${task.id}`, task, this.processSnapshot, this.outputOwners, this.clock().getTime()));
           this.taskFacts.set(card.id, tasks);
           card.activity = classifyActivity(false, tasks, this.lastJobs.get(card.id), this.clock().getTime());
+          if (!tasks.some(task => task.status === 'running')) {
+            const files = [...('activityInputs' in listing && Array.isArray(listing.activityInputs) ? listing.activityInputs : [join(protocolDir(this.store, card.id), 'events.jsonl'), join(protocolDir(this.store, card.id), 'events.jsonl.1')]), ...tasks.filter(task => task.label === this.lastJobs.get(card.id)?.label && task.startedAt === this.lastJobs.get(card.id)?.since).flatMap(task => task.outputPath ? [task.outputPath] : [])];
+            this.activityCache.set(card.id, { files, stamp: await this.activityStamp(files) });
+          } else this.activityCache.delete(card.id);
         } catch { card.activity = { state: 'none' }; tasks = []; this.taskFacts.delete(card.id); }
-        this.activityCache.set(card.id, { at: Date.now(), value: card.activity });
       }
       const previous = this.lastJobs.get(card.id);
       const seenRunning = this.seenRunningTasks.get(card.id) || [];
@@ -1100,6 +1116,9 @@ export class BoardService {
     if (changed) await this.store.save();
     this.state.stuck = this.state.cards.filter(card => !!card.stuck).length;
     await this.stuckCounter.sync(this.state.cards.map(card => ({ id: card.id, mark: card.stuck || null, state: card.activity.state })), this.clock().toISOString());
+  }
+  private async activityStamp(files: string[]) {
+    return (await Promise.all(files.map(path => stat(path).then(info => `${info.ino}:${info.size}:${info.mtimeMs}`, () => '-')))).join('|');
   }
   async nudgeStuck(id: string, code: unknown) {
     if (typeof code !== 'string' || !['closed', 'asleep', 'gone', 'idle', 'job-died', 'job-finished-idle', 'silent'].includes(code)) throw new Error('invalid nudge');
@@ -1669,22 +1688,26 @@ export class BoardService {
     let queued = 0;
     let protocolAgentPid = 0;
     let protocolWorkerPid = 0;
+    const protocol = card.transport === 'protocol' ? await protocolStatus(this.store, id) : null;
+    protocolAgentPid = protocol?.agentPid || 0;
+    protocolWorkerPid = protocol?.pid || 0;
     if (card.asleep || card.agentState === 'gone') state = 'asleep';
     else if (card.transport === 'protocol') {
-      const status = await protocolStatus(this.store, id);
-      protocolAgentPid = status?.agentPid || 0;
-      protocolWorkerPid = status?.pid || 0;
-      if (status?.state === 'busy') state = 'turn';
-      else if (status?.state === 'waiting') state = 'dialog';
-      queued = status?.queued?.length || 0;
+      if (protocol?.state === 'busy') state = 'turn';
+      else if (protocol?.state === 'waiting') state = 'dialog';
+      queued = protocol?.queued?.length || 0;
     } else {
       const input = await new ConversationParity(this).switchInput(id);
       state = input.screen.screen.kind === 'running' ? 'turn' : ['permission', 'question', 'menu', 'planApproval'].includes(input.screen.screen.kind) ? 'dialog' : 'idle';
       queued = input.queuedCount;
     }
-    const all = await processes(), owners = await taskOutputOwners(all);
-    const tasks = (card.transport === 'protocol' ? (await protocolTasks(this.store, id, 0, true, all, owners).catch(() => ({ tasks: [] }))).tasks : (await new ConversationParity(this).tasks(id, 0, true, all).catch(() => ({ tasks: [] }))).tasks) as import('./activity.js').ActivityTask[];
     const agentPid = protocolAgentPid || this.conversationSource(id)?.pid || 0;
+    const knownTasks = this.taskFacts.get(id) || [];
+    const knownPids = knownTasks.flatMap(task => task.processId ? [task.processId] : []);
+    const knownOwners = knownTasks.flatMap(task => task.outputPath ? this.outputOwners.get(task.outputPath) || [] : []);
+    const all = await processes([agentPid, ...knownPids, ...knownOwners]);
+    const owners = await taskOutputOwners(all);
+    const tasks = (card.transport === 'protocol' ? (await protocolTasks(this.store, id, 0, true, all, owners).catch(() => ({ tasks: [] }))).tasks : (await new ConversationParity(this).tasks(id, 0, true, all).catch(() => ({ tasks: [] }))).tasks) as import('./activity.js').ActivityTask[];
     const sessionOf = async (pid: number) => { try { const raw = await readFile(`/proc/${pid}/stat`, 'utf8'); return Number(raw.slice(raw.lastIndexOf(')') + 2).split(' ')[3]); } catch { return 0; } };
     const cgroupOf = async (pid: number) => readFile(`/proc/${pid}/cgroup`, 'utf8').catch(() => '');
     const agentSession = agentPid ? await sessionOf(agentPid) : 0;
@@ -1844,10 +1867,10 @@ export class BoardService {
     if (requestedTransport === 'protocol') {
       if (!protocolCard || !['claude', 'codex'].includes(targetKind)) throw new Error('invalid protocol session');
       const preflight = await this.switchPreflight(id, targetKind, model);
-      const prepared = preflight.state === 'asleep' ? { interrupted: false, queued: [] as string[] } : await new ConversationParity(this).prepareSwitch(id);
+      const prepared = preflight.state === 'asleep' ? { interrupted: false, queued: [] as string[], replayedUserIds: [] as string[] } : await new ConversationParity(this).prepareSwitch(id);
       const context = `Switch preflight: ${preflight.state}. Live background jobs: ${preflight.jobs.map(job => `${job.label} (${job.kind}, ${job.survives ? 'survives' : 'check after switch'})`).join('; ') || 'none'}.`;
       this.switching.add(id); this.switchEpoch.set(id, (this.switchEpoch.get(id) || 0) + 1);
-      try { return await switchTerminalToProtocol(this, protocolCard, targetKind, model, () => this.stopSession(protocolCard, true), context, prepared.queued, prepared.interrupted); }
+      try { return await switchTerminalToProtocol(this, protocolCard, targetKind, model, () => this.stopSession(protocolCard, true), context, prepared.queued, prepared.interrupted, prepared.replayedUserIds); }
       finally { this.switching.delete(id); }
     }
     this.switching.add(id);
@@ -1887,7 +1910,7 @@ export class BoardService {
       }
       if ((card.kind !== 'session' && card.kind !== 'routine') || !sessionName || (!pane && card.agentState !== 'gone')) throw new Error('no pane');
       const preflight = await this.switchPreflight(id, targetKind, model);
-      const prepared = preflight.state === 'asleep' ? { interrupted: false, queued: [] as string[] } : await new ConversationParity(this).prepareSwitch(id);
+      const prepared = preflight.state === 'asleep' ? { interrupted: false, queued: [] as string[], replayedUserIds: [] as string[] } : await new ConversationParity(this).prepareSwitch(id);
       const oldKind = card.agent;
       const oldAgent = oldKind ? this.config.agents[oldKind] : undefined;
       if (!oldKind || !oldAgent?.resume) throw new Error('cannot resume previous agent');
@@ -1921,7 +1944,7 @@ export class BoardService {
         await writeFile(handoff, text, { flag: 'wx', mode: 0o600 });
         for (const number of existing.slice(0, Math.max(0, existing.length - 4))) await unlink(join(handoffs, `${prefix}${number}.md`));
         const endedAt = this.clock().toISOString();
-        const segment: HarnessSegment = { agent: oldKind, home: oldHome, id: oldId, startedAt: original.segments?.at(-1)?.endedAt || original.createdAt || new Date(Number(card.sessionCreated || 0) * 1000).toISOString(), endedAt, interrupted: prepared.interrupted, ...(card.model ? { model: card.model } : {}) };
+        const segment: HarnessSegment = { agent: oldKind, home: oldHome, id: oldId, startedAt: original.segments?.at(-1)?.endedAt || original.createdAt || new Date(Number(card.sessionCreated || 0) * 1000).toISOString(), endedAt, interrupted: prepared.interrupted, ...(card.model ? { model: card.model } : {}), ...(prepared.replayedUserIds.length ? { replayedUserIds: prepared.replayedUserIds } : {}) };
         this.resume.delete(id);
         this.screenSeen.delete(id); this.paneHints.delete(id); this.screens.delete(id); this.linkAt.delete(id);
         await this.store.set({ ...original, agent: targetKind, model, account: null, resumeId: undefined, resumeHome: home, resumeCwd: cwd, sessionId: pane ? original.sessionId : undefined, sessionCreated: pane ? original.sessionCreated : undefined, segments: [...(original.segments || []), segment] });

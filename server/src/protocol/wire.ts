@@ -91,7 +91,7 @@ export class WireAgent {
         if (kinds[index]) input.push({ type: 'localImage', path });
         else input.push({ type: 'text', text: `Attached file: ${path}`, text_elements: [] });
       }
-      const result = await this.call('turn/start', { threadId: this.nativeId, input, model: this.launch.model, ...(this.launch.effort ? { reasoning: { effort: this.launch.effort } } : {}) });
+      const result = await this.call('turn/start', { threadId: this.nativeId, input, model: this.launch.model, ...(this.launch.effort ? { effort: this.launch.effort } : {}) });
       this.turnId = result.turn?.id || this.turnId;
     }
     this.emit({ type: 'user', text: [text, ...files.filter((_, index) => !kinds[index]).map(path => `Attached file: ${basename(path).replace(/^[0-9a-f-]{36}-/i, '')}`)].filter(Boolean).join('\n'), images: kinds.filter(Boolean).length });

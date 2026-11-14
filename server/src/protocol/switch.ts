@@ -111,7 +111,7 @@ export async function switchProtocolToTerminal(board: BoardService, card: Card, 
   }
 }
 
-export async function switchTerminalToProtocol(board: BoardService, card: Card, targetKind: string, model: string, stopTerminal: () => Promise<void>, context = '', queued: string[] = [], interrupted = false) {
+export async function switchTerminalToProtocol(board: BoardService, card: Card, targetKind: string, model: string, stopTerminal: () => Promise<void>, context = '', queued: string[] = [], interrupted = false, replayedUserIds: string[] = []) {
   const pane = board.pane(card.id), old = board.store.cards[card.id] as StoredCard;
   const sessionName = card.session || card.id;
   if (!sessionName || (!pane && card.agentState !== 'gone') || (pane && !card.sessionId)) throw new Error('no pane');
@@ -124,7 +124,7 @@ export async function switchTerminalToProtocol(board: BoardService, card: Card, 
   const target = board.config.agents[targetKind], home = await pickHome(board.config, targetKind);
   if (!target || !home) throw new Error('no account home');
   const handoff = await handoffFile(board, card, context, interrupted);
-  const segment: HarnessSegment = { agent: card.agent, home: oldHome, id: oldId, startedAt: old.segments?.at(-1)?.endedAt || old.createdAt || new Date(Number(card.sessionCreated || 0) * 1000).toISOString(), endedAt: new Date().toISOString(), interrupted, ...(card.model ? { model: card.model } : {}) };
+  const segment: HarnessSegment = { agent: card.agent, home: oldHome, id: oldId, startedAt: old.segments?.at(-1)?.endedAt || old.createdAt || new Date(Number(card.sessionCreated || 0) * 1000).toISOString(), endedAt: new Date().toISOString(), interrupted, ...(card.model ? { model: card.model } : {}), ...(replayedUserIds.length ? { replayedUserIds } : {}) };
   const cwd = pane?.path || old.resumeCwd || target.defaultHome || process.cwd();
   let stopped = !pane;
   try {

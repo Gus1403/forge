@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { expand, homes, type Config } from './config.js';
 import type { AgentState } from './types.js';
@@ -30,15 +30,27 @@ export async function sampleCpu(all: Process[], roots: number[]) {
 
 export async function processes(roots?: number[]): Promise<Process[]> {
   if (roots) {
-    // A CLI may spawn from a non-main thread. /proc/<tgid>/task/<tgid>/children misses those processes,
-    // so use the shared parent census and then read counters only for the selected tree.
-    const all = await processes();
-    const children = new Map<number, number[]>();
-    for (const proc of all) { const row = children.get(proc.ppid) || []; row.push(proc.pid); children.set(proc.ppid, row); }
-    const seen = new Set<number>(), pending = roots.filter(pid => pid > 0);
-    while (pending.length) { const pid = pending.pop()!; if (seen.has(pid)) continue; seen.add(pid); pending.push(...(children.get(pid) || [])); }
-    const found = all.filter(proc => seen.has(proc.pid));
-    await sampleCpu(found, roots);
+    const found: Process[] = [], seen = new Set<number>();
+    let pending = roots.filter(pid => pid > 0);
+    while (pending.length) {
+      const batch = [...new Set(pending.filter(pid => !seen.has(pid)))];
+      pending = [];
+      for (const pid of batch) seen.add(pid);
+      const rows = await Promise.all(batch.map(async pid => {
+        try {
+          const [stat, command, threads] = await Promise.all([
+            readFile(`/proc/${pid}/stat`, 'utf8'), readFile(`/proc/${pid}/cmdline`), readdir(`/proc/${pid}/task`),
+          ]);
+          const end = stat.lastIndexOf(')');
+          const fields = stat.slice(end + 2).split(' ');
+          if (fields[0] === 'Z' || fields[0] === 'X') return null;
+          const children = (await Promise.all(threads.map(tid => readFile(`/proc/${pid}/task/${tid}/children`, 'utf8').catch(() => ''))))
+            .flatMap(line => line.trim().split(/\s+/).map(Number).filter(Boolean));
+          return { proc: { pid, ppid: Number(fields[1]), comm: stat.slice(stat.indexOf('(') + 1, end), args: command.toString().replaceAll('\0', ' ').trim(), cpuTicks: Number(fields[11]) + Number(fields[12]), startedTicks: Number(fields[19]) } as Process, children };
+        } catch { return null; }
+      }));
+      for (const row of rows) if (row) { found.push(row.proc); pending.push(...row.children); }
+    }
     return found;
   }
   const { stdout } = await execFileAsync('ps', ['-eo', 'pid=,ppid=,stat=,comm=,args='], { timeout: 5000, maxBuffer: 8 * 1024 * 1024 });

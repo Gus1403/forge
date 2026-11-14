@@ -21,7 +21,7 @@ export interface ClosedQuestion { id: string; cardId: string | null; name: strin
 export interface StoredWalkPage { id: string; erpId: string; sourceUrl?: string; savedAnswers: unknown; nativeSubmit?: boolean; copiedAt: string; deletedAt?: string }
 /** Iteration 13: a line another session (or an agent outside tmux) left on a card: who, what, when. */
 export interface CardLine { by: string; text: string; at: string }
-export interface HarnessSegment { agent: string; home: string; id: string; startedAt: string; endedAt: string; model?: string; interrupted?: boolean }
+export interface HarnessSegment { agent: string; home: string; id: string; startedAt: string; endedAt: string; model?: string; interrupted?: boolean; replayedUserIds?: string[] }
 export interface ThreadEntry { from: 'owner' | 'session'; text: string; at: string }
 export interface HistoryEntry { date: string; status: 'ok' | 'needs' | 'failed' | 'missed'; summary: string; result: string; startedAt: string | null; endedAt: string }
 export interface InboxItem { id: string; cardId: string | null; title: string; priority: 'customer' | 'decision' | 'notice'; why: Why; line: string; questions: Question[]; thread: ThreadEntry[]; awaitingReply: boolean; since: string; url?: string; old?: boolean }

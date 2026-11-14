@@ -368,7 +368,11 @@ export class ConversationService {
           if (remaining <= 0) { next = encode({ session: files[0].id, file: index - 1, offset, dev: previous.dev, ino: previous.ino, segment: segmentIndex }); break; }
         }
       }
-      parts.unshift(safe((sources[segmentIndex].agent === 'codex' ? normalizeCodex(records.map((row: any, i) => ({ ...row, __forjaOffset: recordOffsets[i] }))) : normalizeClaude(records)).events));
+      const normalized = (sources[segmentIndex].agent === 'codex' ? normalizeCodex(records.map((row: any, i) => ({ ...row, __forjaOffset: recordOffsets[i] }))) : normalizeClaude(records)).events;
+      // A Claude terminal may record a queued owner turn before the switch replays it.
+      // Hide only the recorded event ids that were transferred, preserving earlier repeats.
+      const transferred = new Set(card.segments?.[segmentIndex]?.replayedUserIds || []);
+      parts.unshift(safe(normalized.filter(event => !transferred.has(event.id))));
       if (next) break;
       if (segmentIndex > 0) {
         if (remaining <= 0) {

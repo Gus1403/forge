@@ -499,7 +499,7 @@ async function laneDetail(task: Task, after: string | null, before: string | nul
  */
 class TranscriptIndex {
   dev = -1; ino = -1; start = 0; offset = 0;
-  model: string | null = null; effort: string | null = null; queue: { raw: string; text: string }[] = [];
+  model: string | null = null; effort: string | null = null; queue: { raw: string; text: string; at: string | null }[] = [];
   tasks = new Map<string, Task>();
   calls = new Map<string, { id: string; eventId: string; label: string; startedAt: string | null; waitTarget: string | null }>();
   stops = new Map<string, string>();
@@ -566,7 +566,7 @@ class TranscriptIndex {
     const spot = { offset, length: bytes.length };
     if (typeof row.effort === 'string') this.effort = row.effort;
     if (row.type === 'queue-operation') {
-      if (row.operation === 'enqueue' && typeof row.content === 'string') this.queue.push({ raw: row.content, text: queuedText(row.content) });
+      if (row.operation === 'enqueue' && typeof row.content === 'string') this.queue.push({ raw: row.content, text: queuedText(row.content), at: typeof row.timestamp === 'string' ? row.timestamp : null });
       if (row.operation === 'dequeue') this.queue.shift();
       if (row.operation === 'remove' && typeof row.content === 'string') {
         const at = this.queue.findIndex(item => item.raw === row.content);
@@ -632,9 +632,10 @@ class TranscriptIndex {
     let cursor = '';
     for (const part of root.split('/').filter(Boolean)) { cursor += '/' + part; if ((await lstat(cursor).catch(() => null))?.isSymbolicLink()) return new Map(); }
     const entries = new Map<string, Entry>();
-    for (const name of await readdir(root).catch(() => [] as string[])) {
-      const item = await lstat(join(root, name)).catch(() => null);
-      if (item?.isFile() && !item.isSymbolicLink()) entries.set(name, { mtimeMs: item.mtimeMs, size: item.size });
+    const names = await readdir(root).catch(() => [] as string[]);
+    for (let at = 0; at < names.length; at += 64) {
+      const batch = await Promise.all(names.slice(at, at + 64).map(async name => ({ name, item: await lstat(join(root, name)).catch(() => null) })));
+      for (const { name, item } of batch) if (item?.isFile() && !item.isSymbolicLink()) entries.set(name, { mtimeMs: item.mtimeMs, size: item.size });
     }
     this.dirs.set(root, { mtimeMs: info.mtimeMs, entries });
     return entries;
@@ -695,7 +696,7 @@ async function findBackwards(path: string, needle: string, before: number, cap =
 const indexes = new Map<string, TranscriptIndex>();
 async function indexed(path: string) {
   let index = indexes.get(path);
-  if (!index) { index = new TranscriptIndex(path); indexes.set(path, index); if (indexes.size > 16) indexes.delete(indexes.keys().next().value as string); }
+  if (!index) { index = new TranscriptIndex(path); indexes.set(path, index); if (indexes.size > 64) indexes.delete(indexes.keys().next().value as string); }
   else { indexes.delete(path); indexes.set(path, index); }
   await index.update();
   return index;
@@ -736,8 +737,7 @@ async function inventory(file: Bound, config: Config, snapshot?: Process[]) {
   const index = await indexed(file.path);
   const activity = file.pid && file.paneId ? await claudeRegistryActivity(file.home, file.pid, file.paneId) : null;
   const activeShells = await liveShellFiles(activity ? file.pid : undefined, snapshot);
-  const shells = await index.entries(taskRoot(file));
-  const agents = await index.entries(childRoot(file));
+  const [shells, agents] = await Promise.all([index.entries(taskRoot(file)), index.entries(childRoot(file))]);
   const fileOf = (task: Task) => task.kind === 'agent' ? agents.get(`agent-${task.childId || task.id}.jsonl`) : shells.get(`${task.id}.output`) || (task.outputFile && dirname(task.outputFile) === taskRoot(file) ? shells.get(basename(task.outputFile)) : undefined);
   const all: (Task & { recency: number })[] = [];
   for (const task of index.tasks.values()) {
@@ -817,7 +817,8 @@ export class ConversationParity {
     const source = this.board.conversationSource(id);
     const screen = await readScreen(this.config, pane.id, source, kind);
     const status = await this.status(id);
-    return { pane: pane.id, kind, screen, queued: status.queued || [], queuedCount: status.queuedCount ?? 0 };
+    const queuedAt = kind === 'claude' && source ? (await indexed((await bound(this.board, id)).path)).queue.map(item => item.at) : [];
+    return { pane: pane.id, kind, screen, queued: status.queued || [], queuedAt, queuedCount: status.queuedCount ?? 0 };
   }
   async prepareSwitch(id: string) {
     const first = await this.switchInput(id);
@@ -839,17 +840,53 @@ export class ConversationParity {
       interrupted = true;
     }
     const deadline = Date.now() + 12000;
+    let lastInterrupt = Date.now();
     while (Date.now() < deadline) {
       current = (await this.switchInput(id)).screen;
       if (current.screen.kind !== 'running') break;
+      // Claude can start the next queued owner turn as soon as Escape interrupts the current
+      // one. Interrupt that turn too, while retaining the queue captured before the first key.
+      if (Date.now() - lastInterrupt >= 1500) {
+        await tmux(this.config, ['send-keys', '-t', first.pane, 'Escape']);
+        lastInterrupt = Date.now();
+      }
       await wait(100);
     }
     if (current.screen.kind === 'running') throw new Error('interrupt: agent did not become idle');
     if (DIALOGS.includes(current.screen.kind)) throw new Error('dismiss: dialog open');
     if (current.screen.kind !== 'composer') throw new Error('idle: screen blocked');
-    if (current.draft) current = await clearBox(this.config, first.pane, this.board.conversationSource(id), current, ['composer'], first.kind);
+    const clearDeadline = Date.now() + 3000;
+    while (current.draft && current.screen.kind === 'composer' && Date.now() < clearDeadline) {
+      current = await clearBox(this.config, first.pane, this.board.conversationSource(id), current, ['composer'], first.kind);
+      if (current.draft) { await wait(150); current = await readScreen(this.config, first.pane, this.board.conversationSource(id), first.kind); }
+    }
     if (current.draft) throw new Error('draft: draft in composer');
-    return { interrupted, queued: first.queued };
+    const replayedUserIds: string[] = [];
+    if (first.kind === 'claude' && first.queued.length) {
+      const { ConversationService } = await import('./conversation.js');
+      const conversation = new ConversationService(this.board, false);
+      try {
+        let cursor: string | null = null;
+        const events: { id: string; k: string; text?: string; at?: string }[] = [];
+        for (let pageNumber = 0; pageNumber < 5; pageNumber++) {
+          const page = await conversation.page(id, cursor, 100, true);
+          events.unshift(...page.events);
+          cursor = page.before;
+          if (!cursor) break;
+        }
+        for (const [index, message] of first.queued.entries()) {
+          const since = Date.parse(first.queuedAt[index] || '') || 0;
+          let found = -1;
+          for (let candidate = events.length - 1; candidate >= 0; candidate--) {
+            const event = events[candidate];
+            if (event.k === 'user' && event.text === message && (Date.parse(event.at || '') || 0) >= since) { found = candidate; break; }
+          }
+          if (found >= 0) replayedUserIds.push(events.splice(found, 1)[0].id);
+        }
+      } catch { /* An unreadable old transcript cannot contribute a duplicate event. */ }
+      finally { conversation.close(); }
+    }
+    return { interrupted, queued: first.queued, replayedUserIds };
   }
   /** Reads the pane until `done` holds or `ms` pass; the last reading either way. */
   private async settle(pane: string, source: Bound, done: (screen: ClaudeScreen) => boolean, ms: number) {
@@ -896,15 +933,16 @@ export class ConversationParity {
     const now = Date.now();
     for (const task of shown) {
       if (task.status === 'running' && task.kind !== 'lane') {
-        // only a running task's output grows: its size is read on every pass, the others come from the listing
-        const path = task.kind === 'agent' ? join(childRoot(file), `agent-${task.childId || task.id}.jsonl`) : join(taskRoot(file), `${task.id}.output`);
+        // The directory timestamp does not change when a running task appends to its output.
+        const path = task.kind === 'agent' ? join(childRoot(file), `agent-${task.childId || task.id}.jsonl`)
+          : task.outputFile && dirname(task.outputFile) === taskRoot(file) ? task.outputFile : join(taskRoot(file), `${task.id}.output`);
         const info = await lstat(path).catch(() => null);
-        if (info?.isFile() && !info.isSymbolicLink()) task.outputBytes = info.size;
+        if (info?.isFile() && !info.isSymbolicLink()) { task.outputBytes = info.size; task.quietMs = Math.max(0, now - info.mtimeMs); }
       }
       task.durationMs = task.status === 'running' ? null : task.endedAt && task.startedAt ? Math.max(0, Date.parse(task.endedAt) - Date.parse(task.startedAt)) : null;
       task.elapsedMs = task.status === 'running' && task.startedAt ? Math.max(0, now - Date.parse(task.startedAt)) : task.durationMs ?? null;
     }
-    return { tasks: shown.map(({ outputFile, recency, lane, result, waitTarget, ...task }) => ({ ...task, ...(forActivity ? { outputPath: task.kind === 'agent' ? join(childRoot(file), `agent-${task.childId || task.id}.jsonl`) : task.kind === 'lane' ? lane?.launch.log : outputFile || join(taskRoot(file), `${task.id}.output`), waitTarget } : {}) })), running: running.length, finishedTotal: finished.length, nextPage: (page + 1) * TASK_PAGE < finished.length ? page + 1 : null, observedAt: new Date().toISOString() };
+    return { tasks: shown.map(({ outputFile, recency, lane, result, waitTarget, ...task }) => ({ ...task, ...(forActivity ? { outputPath: task.kind === 'agent' ? join(childRoot(file), `agent-${task.childId || task.id}.jsonl`) : task.kind === 'lane' ? lane?.launch.log : outputFile || join(taskRoot(file), `${task.id}.output`), waitTarget } : {}) })), running: running.length, finishedTotal: finished.length, nextPage: (page + 1) * TASK_PAGE < finished.length ? page + 1 : null, observedAt: new Date().toISOString(), ...(forActivity ? { activityInputs: [file.path, taskRoot(file), childRoot(file)] } : {}) };
   }
 
   async stopTask(id: string, taskId: string) {
