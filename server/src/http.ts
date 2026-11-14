@@ -548,7 +548,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         }
         if (req.method === 'PATCH' && !match[2]) {
           const input = JSON.parse((await body(req)).toString());
-          if (!input || typeof input !== 'object' || Object.keys(input).some(field => !['board', 'column', 'work', 'touches', 'need', 'needReason', 'title', 'pinned', 'name', 'sessionId'].includes(field))) throw new Error('invalid field');
+          if (!input || typeof input !== 'object' || Object.keys(input).some(field => !['board', 'column', 'work', 'touches', 'need', 'needReason', 'title', 'pinned', 'name', 'provisional', 'sessionId'].includes(field))) throw new Error('invalid field');
           sessionMatches(board, id, input.sessionId);
           delete input.sessionId;
           json(res, 200, await board.patch(id, input)); return;

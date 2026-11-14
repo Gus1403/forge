@@ -1818,8 +1818,9 @@ export class BoardService {
   async dismissExternal(ids: unknown) { if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string')) throw new Error('invalid ids'); for (const id of ids) await this.closeQuestion(id, 'dismissed', 'owner'); }
   async patch(id: string, input: Record<string, unknown>) {
     const current = this.card(id); if (!current) throw new Error('card not found');
-    const allowed = ['board', 'column', 'work', 'touches', 'need', 'needReason', 'title', 'requestedBy', 'resultUrl', 'lastRunAt', 'pinned', 'name'];
+    const allowed = ['board', 'column', 'work', 'touches', 'need', 'needReason', 'title', 'requestedBy', 'resultUrl', 'lastRunAt', 'pinned', 'name', 'provisional'];
     if (Object.keys(input).some(key => !allowed.includes(key))) throw new Error('invalid field');
+    if (input.provisional !== undefined && (input.provisional !== true || input.name === undefined)) throw new Error('invalid provisional');
     for (const field of ['board', 'work', 'needReason', 'title', 'resultUrl', 'lastRunAt']) if (input[field] !== undefined && (typeof input[field] !== 'string' || (input[field] as string).length > (field === 'work' ? 10000 : 500))) throw new Error('invalid field');
     if (input.requestedBy !== undefined && input.requestedBy !== null && (typeof input.requestedBy !== 'string' || input.requestedBy.length > 500)) throw new Error('invalid field');
     if (input.pinned !== undefined && typeof input.pinned !== 'boolean') throw new Error('invalid pinned');
@@ -1841,8 +1842,13 @@ export class BoardService {
       const pins = (this.store.order[BoardService.PINNED] || []).filter(other => other !== id);
       this.store.order[BoardService.PINNED] = input.pinned ? [...(this.state.lists?.pinned ?? []).filter(other => other !== id && !pins.includes(other)), ...pins, id] : pins;
     }
-    const next = { ...current, ...this.store.cards[id], ...input, updatedAt: this.clock().toISOString() } as Card;
-    if (input.name !== undefined) next.nameSource = 'owner';
+    // The first-words title can arrive after an owner rename or an automatic name.
+    // Re-read the stored card at the point of mutation so the provisional write never wins that race.
+    const latest = this.store.cards[id] || current;
+    if (input.provisional && (latest.nameSource === 'owner' || latest.nameSource === 'auto')) return this.card(id)!;
+    const { provisional: _provisional, ...patch } = input;
+    const next = { ...current, ...latest, ...patch, updatedAt: this.clock().toISOString() } as Card;
+    if (input.name !== undefined) next.nameSource = input.provisional ? 'first-words' : 'owner';
     await this.store.set({ ...next, need: input.need === undefined ? this.store.cards[id]?.need || null : next.need, needReason: input.needReason === undefined ? this.store.cards[id]?.needReason || '' : next.needReason, crosses: [] }); await this.refresh(); return this.card(id)!;
   }
   async recordStartedBy(id: string, session: string) {
