@@ -6,9 +6,9 @@
 // the pointer is over the list; rows are memoized, so a state frame re-renders only the rows whose card changed.
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Archive, Bot, CalendarClock, Check, ChevronRight, CircleAlert, Cpu, Folder, FolderOpen, Inbox, MoreHorizontal, Pin, PinOff, Radio, Search, Settings, SquarePen, SquareTerminal } from 'lucide-react';
-import { cardName, compareThreads, cx, isArchived, shortAgo, statusOf, STATUS_RANK, waitLine, type ThreadStatus } from '../format';
+import { cardName, compareThreads, cx, isArchived, shortAgo, sideJob, statusOf, STATUS_RANK, waitLine, type ThreadStatus } from '../format';
 import { m } from '../messages';
-import { docs, folderAskDone, go, href, isHiddenQuestion, rename, stored, useFolderAsk, useHiddenVersion, useNow, useRenaming, useSidebarClosed, type ToastAction } from '../store';
+import { docs, folderAskDone, go, href, IS_MAC, isHiddenQuestion, rename, stored, useFolderAsk, useHiddenVersion, useNow, useRenaming, useSidebarClosed, type ToastAction } from '../store';
 import type { AgentOption, Board, Card, ListMode, Lists, State } from '../types';
 import type { Task } from '../chat/types';
 import { taskTitle } from '../chat/Controls';
@@ -19,7 +19,7 @@ import { endCard, isArchiving, isGone, patchCard, useMoves, withPatch } from './
 import { shownTasks, useCardTasks, useTaskPoller } from './tasks';
 import { openPalette } from './Palette';
 import { useAutomationSync } from './Automations';
-import { lastFailed, pausedByFailures, useAutomations } from '../automations';
+import { needBad, needingYou, useAutomations } from '../automations';
 import { dropThread, listShown, modeOverride, moveThread, noteFolderModes, orderOverride, rowPlaces, setFolderMode, settleOverrides, useListOverrides } from './listOrder';
 
 interface Props {
@@ -28,7 +28,7 @@ interface Props {
   waiting: number;
   selected: string | null;
   /** Para ti, Automatizaciones or Configuración is what the main area shows (their row is marked). */
-  current: 'inbox' | 'automations' | 'config' | null;
+  current: 'inbox' | 'automations' | 'config' | 'new' | null;
   phone: boolean;
   touch: boolean;
   owner: { name: string; warn: boolean };
@@ -89,14 +89,12 @@ function buildFolders(cards: Card[], boards: Board[], selected: string | null, m
     const at = (x: T) => frozen.get(x.card.id) ?? Number.MAX_SAFE_INTEGER;
     return rows.map((x, i) => ({ x, i })).sort((a, b) => at(a.x) - at(b.x) || a.i - b.i).map((y) => y.x);
   };
-  const autos = boards.find((b) => b.routines);
   const folders: { id: string; list: string; label: string; mode: ListMode | 'pinned'; items: typeof all }[] = [
-    { id: 'autos', list: autos?.id ?? 'autos', label: m.auto.needYou, mode: 'pinned', items: all.filter((x) => isAuto(x.card) && !x.archived && !(x.card.pinned && !x.archived) && (x.status === 'ask' || x.status === 'done')) },
     { id: 'pin', list: 'pinned', label: m.forge.pinned, mode: 'pinned', items: all.filter((x) => x.card.pinned && !x.archived) },
     ...boards.filter((b) => !b.routines).map((b) => ({ id: b.id, list: b.id, label: b.customers ? m.forge.customersFolder : b.name, mode: modeOverride(b.id) ?? lists?.folders[b.id]?.mode ?? ('priority' as ListMode), items: all.filter((x) => boardOf(x.card)?.id === b.id && !isAuto(x.card) && !(x.card.pinned && !x.archived)) })),
   ];
   return folders
-    .filter((f) => (f.id !== 'pin' && f.id !== 'autos') || f.items.length || (f.id === 'pin' && dragging))
+    .filter((f) => f.id !== 'pin' || f.items.length || dragging)
     .map((f) => {
       const owned = f.mode !== 'priority';
       const ids = orderOverride(f.list) ?? (f.mode === 'pinned' ? lists?.pinned : lists?.folders[f.list]?.ids) ?? [];
@@ -273,8 +271,9 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
   useHiddenVersion();
   const autos = useAutomations();
   useAutomationSync(cards);
-  // the 10 points, 8: Automatizaciones' badge counts only what failed or is paused by its failures
-  const autoTrouble = autos.list.filter((x) => pausedByFailures(x) || (x.enabled && lastFailed(x))).length;
+  // owner 2026-11-13: one badge, the size of the screen's "Te necesitan" group (each automation once); red only when
+  // one of them failed
+  const need = needingYou(autos.list, cards, isHiddenQuestion);
   useMoves();
   useListOverrides();
   const [closed, setClosed] = useState(readClosed);
@@ -433,31 +432,35 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
             <Search size={17} />
           </button>
         )}
-        <a className="ib" href={href.create()} title={m.forge.newSession} aria-label={m.forge.newSession}>
-          <SquarePen size={16} />
-        </a>
       </div>
       {/* (the phone reaches Para ti from its bar at the bottom; Automatizaciones from here, at the top of the list) */}
       <nav className="nav" aria-label={m.forge.sidebar}>
+        {/* owner 2026-11-13, like the Codex app: a new chat is the first entry (the header keeps the mark and, on a desk,
+            the sidebar toggle at its right) */}
+        <a className={cx('navrow', current === 'new' && 'on')} href={href.create()} aria-current={current === 'new' ? 'page' : undefined} data-nav="new">
+          <SquarePen size={15} aria-hidden="true" />
+          {m.forge.newChat}
+          {!phone && <kbd>{IS_MAC ? '⌘N' : 'Ctrl+N'}</kbd>}
+        </a>
         {!phone && (
           <a className={cx('navrow', current === 'inbox' && 'on')} href={href.inbox} aria-current={current === 'inbox' ? 'page' : undefined} data-nav="inbox">
-            <Inbox size={16} aria-hidden="true" />
+            <Inbox size={15} aria-hidden="true" />
             {m.forge.paraTi}
             {waiting > 0 && <span className="cnt">{waiting}</span>}
           </a>
         )}
         <a className={cx('navrow', current === 'automations' && 'on')} href={href.automations} aria-current={current === 'automations' ? 'page' : undefined} data-nav="automations">
-          <CalendarClock size={16} aria-hidden="true" />
+          <CalendarClock size={15} aria-hidden="true" />
           {m.auto.title}
-          {autoTrouble > 0 && (
-            <span className="cnt bad" title={m.auto.troubleN(autoTrouble)} aria-label={m.auto.troubleN(autoTrouble)}>
-              {autoTrouble}
+          {need.length > 0 && (
+            <span className={cx('cnt', needBad(need) && 'bad')} title={m.auto.needN(need.length)} aria-label={m.auto.needN(need.length)}>
+              {need.length}
             </span>
           )}
         </a>
         {!phone && (
           <button className="navrow" onClick={openPalette} data-nav="search">
-            <Search size={16} aria-hidden="true" />
+            <Search size={15} aria-hidden="true" />
             {m.forge.search}
             <kbd>{m.forge.searchKey}</kbd>
           </button>
@@ -479,7 +482,7 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
               <div className="sech">
                 <button className={cx('sec', isClosed && 'closed')} aria-expanded={!isClosed} onClick={() => toggleFolder(f.id)}>
                   {/* the 10 points, 7: each folder's own icon (Fijados a pin), open or closed */}
-                  {f.id === 'pin' ? <Pin size={14} className="fic" aria-hidden="true" /> : f.id === 'autos' ? <CalendarClock size={14} className="fic" aria-hidden="true" /> : isClosed ? <Folder size={14} className="fic" aria-hidden="true" /> : <FolderOpen size={14} className="fic" aria-hidden="true" />}
+                  {f.id === 'pin' ? <Pin size={14} className="fic" aria-hidden="true" /> : isClosed ? <Folder size={14} className="fic" aria-hidden="true" /> : <FolderOpen size={14} className="fic" aria-hidden="true" />}
                   <span className="sl">{f.label}</span>
                   <span className="n">
                     {working > 0 && (
@@ -709,7 +712,7 @@ const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, ki
             draggable={false}
             title={name}
             // a session that waits on its own background job says on what, and for how long, when pointed at
-            onPointerEnter={status === 'wait' || status === 'lost' ? (e) => (e.currentTarget.title = [name, waitLine(c, Date.now())].filter(Boolean).join(' · ')) : undefined}
+            onPointerEnter={status === 'wait' || status === 'lost' || (status === 'work' && sideJob(c)) ? (e) => (e.currentTarget.title = [name, waitLine(c, Date.now())].filter(Boolean).join(' · ')) : undefined}
           >
             {/* the name truncates in its own box: the link's ::after (the whole row's hit area) stays out of it */}
             <CrossFade className="tn" text={name} fade={c.nameSource === 'auto'} />

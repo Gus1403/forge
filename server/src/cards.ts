@@ -19,6 +19,7 @@ import type { ExternalAsk, CustomerStatus, InboxItem, HistoryEntry } from './typ
 import { Store } from './store.js';
 import { runHook } from './hooks.js';
 import { addLink, lastSentence, linkTitle as defaultLinkTitle, ownerSaid, ownerTyped, transcriptActivity, transcriptById, transcriptFacts, codexTranscriptFacts, validManualLink } from './links.js';
+import { isSubswitchHandoff, isUsageLimitError } from '../../shared/transcript.mjs';
 import { column, place, type Facts } from './turns.js';
 import { protocolStatus, protocolRequest, wakeProtocol, protocolDir, waitProtocolStopped, protocolLaunchKind } from './protocol/client.js';
 import { handoffContinuation, handoffPrompt, switchProtocolToProtocol, switchProtocolToTerminal, switchTerminalToProtocol, verifyTerminalHandoff } from './protocol/switch.js';
@@ -746,9 +747,12 @@ export class BoardService {
       card.contextPct = this.paneHints.get(card.id)?.contextPct ?? null;
       // The pass that sees a session stop reads its transcript at once: the card must say where it just ended.
       const justStopped = !workActive && saved?.turn === 'working';
-      if (agent?.home && (justStopped || card.awaitingReply && !workActive || this.clock().getTime() - (this.linkAt.get(card.id) || -Infinity) >= 120000)) {
+      let replyCandidate = true;
+      const sinceTranscript = this.clock().getTime() - (this.linkAt.get(card.id) || -Infinity);
+      if (agent?.home && (justStopped || card.awaitingReply && !workActive || sinceTranscript >= 120000 || (isSubswitchHandoff(card.lastSaid) || isUsageLimitError(card.lastSaid)) && sinceTranscript >= 3000)) {
         this.linkAt.set(card.id, this.clock().getTime());
         const facts = agent.kind === 'codex' ? await codexTranscriptFacts(agent.home, agent.pid) : await transcriptFacts(this.config, agent.home, agent.pid);
+        replyCandidate = !('replyCandidate' in facts) || facts.replyCandidate !== false;
         for (const link of facts.links) {
           const migrated = walkLinks(link.url, this.config).find(item => !!this.store.walkPages[walkPageId(item.id)]);
           const url = migrated ? `/pages/${walkPageId(migrated.id)}` : link.url;
@@ -758,16 +762,16 @@ export class BoardService {
           // a page link first saved under its bare host takes its question's title
           else if (saved.title !== title && !isAbsolute(url) && saved.title === new URL(url, 'https://x').hostname) saved.title = title;
         }
-        card.lastSaid = facts.lastText || this.paneHints.get(card.id)?.said || card.lastSaid;
+        card.lastSaid = facts.lastText || ('handledLimit' in facts && facts.handledLimit || isSubswitchHandoff(card.lastSaid) ? '' : this.paneHints.get(card.id)?.said || card.lastSaid);
         if (facts.lastMessageKey) card.replyKey = facts.lastMessageKey;
         else if (this.paneHints.get(card.id)?.saidKey) card.replyKey = this.paneHints.get(card.id)!.saidKey;
         if (facts.id) this.resume.set(card.id, { id: facts.id, home: agent.home, cwd: pane.path });
-      } else if (!agent?.home) { card.lastSaid = this.paneHints.get(card.id)?.said || card.lastSaid; if (this.paneHints.get(card.id)?.saidKey) card.replyKey = this.paneHints.get(card.id)!.saidKey; }
+      } else if (!agent?.home) { const said = this.paneHints.get(card.id)?.said; card.lastSaid = said && !isSubswitchHandoff(said) ? said : isSubswitchHandoff(card.lastSaid) ? '' : card.lastSaid; if (this.paneHints.get(card.id)?.saidKey) card.replyKey = this.paneHints.get(card.id)!.saidKey; }
       // Pane activity is the measured work time. Refreshing the same screen must not count as activity after a close.
       // Only seen work counts as work; the pane's activity alone (a status line redraw) does not.
       // The last moment the working line was on screen: a long silent tool call is still work (and still advances it).
       card.workedAt = workActive ? this.clock().toISOString() : saved?.workedAt ?? null;
-      this.observeReply(card, workActive, saved?.lastSaid);
+      this.observeReply(card, workActive, saved?.lastSaid, replyCandidate);
       this.deriveCustomer(card);
       this.archive(card);
       // The program exited but its tmux pane stays (a shell prompt): it is closed, with its last sentence.
@@ -919,11 +923,12 @@ export class BoardService {
         const goneSince = saved.goneSince || this.clock().toISOString();
         // The pass that notices the program is gone reads its conversation one last time: its final sentence may have
         // come after the last periodic read.
-        if (!saved.goneSince && saved.resumeId && saved.resumeHome) { const last = card.agent === 'codex' ? await codexTranscriptFacts(saved.resumeHome, undefined, saved.resumeId) : await transcriptById(this.config, saved.resumeHome, saved.resumeId); if (last.lastText) { card.lastSaid = last.lastText; card.replyKey = last.lastMessageKey || card.replyKey; } }
+        let replyCandidate = true;
+        if ((!saved.goneSince || isSubswitchHandoff(card.lastSaid) || isUsageLimitError(card.lastSaid)) && saved.resumeId && saved.resumeHome) { const last = card.agent === 'codex' ? await codexTranscriptFacts(saved.resumeHome, undefined, saved.resumeId) : await transcriptById(this.config, saved.resumeHome, saved.resumeId); replyCandidate = !('replyCandidate' in last) || last.replyCandidate !== false; if (last.lastText) { card.lastSaid = last.lastText; card.replyKey = last.lastMessageKey || card.replyKey; } else if (isSubswitchHandoff(card.lastSaid) || 'handledLimit' in last && last.handledLimit) card.lastSaid = ''; }
         // The last activity before the program went away is when it closed; goneSince is only when the board noticed.
         const goneAt = [card.workedAt || card.activityAt, goneSince].filter((value): value is string => !!value).sort()[0];
         this.deriveCustomer(card);
-        this.observeReply(card, false, saved.lastSaid);
+        this.observeReply(card, false, saved.lastSaid, replyCandidate);
         this.archive(card);
         const threadHistory = card.thread;
         this.placeCard(card, { running: false, screenWorking: false, terminalWaiting: false, goneAt, goneNoticedAt: goneSince });
@@ -1180,8 +1185,11 @@ export class BoardService {
   }
   // Any open outside question of a session is that card's question, however old: the session still waits on it.
   private oldAsk(ask: { since: string }) { return this.clock().getTime() - Date.parse(ask.since) > (this.config.externalMaxAgeDays ?? 7) * 86400000; }
-  private observeReply(card: Card, working: boolean, previousSaid?: string) {
+  private observeReply(card: Card, working: boolean, previousSaid?: string, replyCandidate = true) {
     if (!card.awaitingReply) return;
+    if (!replyCandidate) return;
+    if (isSubswitchHandoff(card.lastSaid)) return;
+    if (card.replyKey?.startsWith('u:')) return; // a previous owner prompt is the preview, never the agent's reply
     const sentAt = card.thread?.filter(entry => entry.from === 'owner').at(-1)?.at;
     if (!sentAt) return;
     if (working) card.replyWorkSeen = true;
@@ -1528,8 +1536,10 @@ export class BoardService {
     const card = this.card(id); if (!card) throw new Error('card not found');
     if (card.transport === 'protocol') {
       if (card.agentState !== 'gone') throw new Error('session running');
-      await wakeProtocol(this.store, id);
-      const saved = this.store.cards[id]; if (saved) await this.store.set({ ...saved, closedAt: null, goneSince: undefined, sleptAt: undefined, wokeAt: this.clock().toISOString() });
+      const saved = this.store.cards[id];
+      const home = card.agent === 'claude' && saved?.resumeHome ? await pickHome(this.config, 'claude', saved.resumeHome) : saved?.resumeHome;
+      await wakeProtocol(this.store, id, home);
+      const current = this.store.cards[id]; if (current) await this.store.set({ ...current, resumeHome: home, closedAt: null, goneSince: undefined, sleptAt: undefined, wokeAt: this.clock().toISOString() });
       await this.refresh(); return this.card(id)!;
     }
     const pane = card.session ? this.pane(id) : undefined;
@@ -1545,6 +1555,7 @@ export class BoardService {
       const kind = card.agent || (routine ? routine.agent ?? Object.keys(this.config.agents)[0] : undefined);
       const agent = kind ? this.config.agents[kind] : undefined;
       if (card.kind !== 'session' && !routine || !agent?.resume || !saved?.resumeId || !saved.resumeHome || !/^[\w-]+$/.test(saved.resumeId)) throw new Error('cannot wake');
+      const home = kind === 'claude' ? await pickHome(this.config, kind, saved.resumeHome) : saved.resumeHome;
       const preferred = card.segments?.length ? card.model ?? routine?.model : routine?.model ?? card.model;
       const model = preferred && agent.models.includes(preferred) ? preferred : agent.models[0];
       const mode = kind === 'claude' && saved.permissionMode ? ` --permission-mode ${quote(saved.permissionMode)}` : kind === 'codex' && saved.permissionMode ? ` -a ${saved.permissionMode === 'bypassPermissions' ? 'never' : 'on-request'} -s ${saved.permissionMode === 'plan' ? 'read-only' : 'danger-full-access'}` : '';
@@ -1554,17 +1565,18 @@ export class BoardService {
       const name = routine ? routine.session! : card.id;
       // The program exited in a pane that is still open (a shell prompt): resume it there, as the owner would type it.
       // A pane kept open after its program exited (tmux remain-on-exit) takes no input: the program starts again in it.
-      if (pane?.dead) await tmux(this.config, ['respawn-pane', '-t', pane.id, '-c', cwd, `exec env ${agent.homeEnv}=${quote(saved.resumeHome)} ${command}`]);
-      if (pane) { if (!pane.dead) await send(this.config, pane.id, `cd ${quote(cwd)} && exec env ${agent.homeEnv}=${quote(saved.resumeHome)} ${command}`); await this.store.set({ ...saved, closedAt: null, goneSince: undefined, sleptAt: undefined, wokeAt: this.clock().toISOString() }); await this.refresh(); return this.card(id)!; }
+      if (pane?.dead) await tmux(this.config, ['respawn-pane', '-t', pane.id, '-c', cwd, `exec env ${agent.homeEnv}=${quote(home)} ${command}`]);
+      if (pane) { if (!pane.dead) await send(this.config, pane.id, `cd ${quote(cwd)} && exec env ${agent.homeEnv}=${quote(home)} ${command}`); this.resume.set(id, { id: saved.resumeId, home, cwd }); await this.store.set({ ...saved, resumeHome: home, closedAt: null, goneSince: undefined, sleptAt: undefined, wokeAt: this.clock().toISOString() }); await this.refresh(); return this.card(id)!; }
       // The new tmux session has a new identity; the card keeps its history and follows it. The old identity goes first:
       // a board pass that sees the new pane before this write would take it for another conversation and drop the card.
       if (!routine) await this.store.set({ ...saved, sessionId: undefined, sessionCreated: undefined });
       let created = '';
-      try { created = await tmux(this.config, ['new-session', '-d', '-P', '-F', '#{session_id}\t#{session_created}', '-s', name, '-c', cwd, `exec env ${agent.homeEnv}=${quote(saved.resumeHome)} ${command}`]); }
+      try { created = await tmux(this.config, ['new-session', '-d', '-P', '-F', '#{session_id}\t#{session_created}', '-s', name, '-c', cwd, `exec env ${agent.homeEnv}=${quote(home)} ${command}`]); }
       catch (error) { throw new Error(/duplicate session|already exists/i.test(String(error)) ? 'session running' : 'agent did not start'); }
+      this.resume.set(id, { id: saved.resumeId, home, cwd });
       // A routine card takes the new identity at once, so its open questions are not read as another conversation's.
       const [sessionId, sessionCreated] = created.trim().split('\t');
-      await this.store.set({ ...this.store.cards[id], sessionId: routine ? sessionId || undefined : undefined, sessionCreated: routine ? sessionCreated || undefined : undefined, closedAt: null, goneSince: undefined, sleptAt: undefined, wokeAt: this.clock().toISOString() });
+      await this.store.set({ ...this.store.cards[id], resumeHome: home, sessionId: routine ? sessionId || undefined : undefined, sessionCreated: routine ? sessionCreated || undefined : undefined, closedAt: null, goneSince: undefined, sleptAt: undefined, wokeAt: this.clock().toISOString() });
     }
     await this.refresh(); return this.card(id)!;
   }

@@ -285,11 +285,13 @@ class Tail {
       }
     } finally { await handle.close(); }
     if (this.closed) return;
-    const { changed, evicted } = this.normalizer.push(rows, offsets);
+    const result = this.normalizer.push(rows, offsets);
+    const { changed, evicted } = result;
+    const removed: string[] = 'removed' in result ? result.removed as string[] : [];
     this.offset = offset; this.partial = partial; this.skipping = skipping; this.unparsed += unparsed; this.skipped += skipped;
     this.rowsNormalized += rows.length;
     if (offset < details.size) this.again = true;
-    for (const id of evicted) this.previous.delete(id);
+    for (const id of [...evicted, ...(removed || [])]) this.previous.delete(id);
     if (evicted.length) this.from = Math.max(this.from, this.normalizer.oldest);
     const updates: PublicEvent[] = [];
     for (const event of safe(changed)) {
@@ -302,6 +304,11 @@ class Tail {
     }
     trim(this.sentValues, WINDOW);
     this.remember(updates);
+    if (removed?.length && !this.shadow) {
+      // The limit may already be on screen; replace the current view with the corrected transcript tail.
+      this.service.reset(this.source.id, this.session, this.snapshot(null).events, this.lastLive);
+      return;
+    }
     if (updates.length) {
       this.latencies.push(Math.max(0, Date.now() - details.mtimeMs)); trim(this.latencies, 1000);
       if (!this.shadow) this.service.push(this.source.id, updates, this.lastLive);

@@ -104,7 +104,10 @@ export async function deleteCard(c: Card, toast: Toast, force = false): Promise<
 }
 
 /** Fijar / Quitar de fijados and the owner's own name (`null` clears it): shown at once, back on a refusal. */
+/** The cards the owner named in this tab (P04: a new session's provisional title never overwrites his name). */
+export const ownerNamed = new Set<string>();
 export async function patchCard(c: Card, patch: { pinned?: boolean; name?: string | null }, toast: Toast, upsert: (c: Card) => void, done?: string): Promise<boolean> {
+  if ('name' in patch) ownerNamed.add(c.id);
   patched.set(c.id, { ...patched.get(c.id), ...patch });
   bump();
   try {

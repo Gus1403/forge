@@ -13,7 +13,7 @@ import { m } from '../messages';
 import { supported, unsupported } from './feed';
 import type { Slash } from './slash';
 import { markMatch, skillLabel } from './skills';
-import { switchReason, type SwitchTarget } from '../components/harness';
+import type { SwitchTarget } from '../components/harness';
 import type { Card } from '../types';
 import type { ConversationStatus, ScreenKind, Skill, Task, TaskChunk } from './types';
 
@@ -29,7 +29,7 @@ export const modeName = (mode: string | null | undefined) => (mode ? (t.modes[mo
 export const effortName = (effort: string | null | undefined) => (effort ? (t.effort[effort] ?? effort) : '');
 
 const pctOf = (n: number | null | undefined) => (typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : null);
-const kTokens = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)} mil` : String(n));
+const kTokens = (n: number) => (n >= 1000 ? m.dur.k((n / 1000).toLocaleString(m.locale, { maximumFractionDigits: n >= 10000 ? 0 : 1, minimumFractionDigits: n >= 10000 ? 0 : 1 })) : String(n));
 
 export interface StripProps {
   status: ConversationStatus | null;
@@ -42,6 +42,8 @@ export interface StripProps {
   onControl: (op: 'model' | 'effort' | 'permissionMode' | 'interrupt', value?: string) => void;
   /** The session works: model, effort and mode change only when it does not (the CLI opens them over the turn). */
   busy?: boolean;
+  /** Owner 2026-11-13: a setting he changed that applies later: `next-turn` or `on-wake`, by its op. */
+  applies?: Partial<Record<'model' | 'effort' | 'permissionMode', string>>;
   /** The effort levels, the permission mode and changing the model in place are Claude Code's on the terminal
    * transport (a Codex terminal shows its model, checked, with none of them). */
   claude?: boolean;
@@ -189,7 +191,7 @@ function Ring({ pct }: { pct: number }) {
  * effort slider and the switch to the other agent), the permissions shield, the context ring only from 80 %, what waits
  * in the CLI's queue and the background tasks.
  */
-export function ComposerControls({ status, fallback, models, tasks, tasksOpen, onTasks, onControl, busy, claude = true, protocol = false, agentLabel, harness, onSwitch, menu: shown, onMenu, ownQueued = 0, tasksRunning, tasksFinished = 0 }: StripProps) {
+export function ComposerControls({ status, fallback, models, tasks, tasksOpen, onTasks, onControl, applies = {}, claude = true, protocol = false, agentLabel, harness, onSwitch, menu: shown, onMenu, ownQueued = 0, tasksRunning, tasksFinished = 0 }: StripProps) {
   const [own, setOwn] = useState<'model' | 'mode' | null>(null);
   const menu = onMenu ? (shown ?? null) : own;
   const setMenu = onMenu ?? setOwn;
@@ -210,9 +212,8 @@ export function ComposerControls({ status, fallback, models, tasks, tasksOpen, o
   const lastUsed = actual && model && !same(actual, model) ? t.modelLastUsed(modelName(actual)) : null;
   // what this thread can change in place: Claude on the terminal (model, effort, mode), either agent on the protocol
   // (model and effort); a Codex terminal changes its model in its own Terminal
-  const changes = claude || protocol;
-  const effortOk = changes;
-  const modes = claude && !protocol && (mode || status);
+  const effortOk = true;
+  const modes = claude && !protocol;
   return (
     <span className="csl" role="group" aria-label={t.stripLabel}>
       <span className="cchip-w" ref={modelWrap}>
@@ -221,28 +222,28 @@ export function ComposerControls({ status, fallback, models, tasks, tasksOpen, o
           <Menu label={t.changeModel} onClose={close} anchor={modelWrap} className="cmodel">
             <div className="cph2">{agentLabel || t.model}</div>
             {lastUsed && <div className="cpnote">{lastUsed}</div>}
-            {busy && changes && <div className="cpnote" data-note="busy">{t.controlWhenIdle}</div>}
+            {(applies.model || applies.effort) && <div className="cpnote" data-note="applies">{t.applied[(applies.model || applies.effort)!]}</div>}
             {/* Claude changes its model in place; another agent's model is shown, its own choice is in its terminal */}
             {choices.map((id) => {
-              const locked = (!changes && !same(id, model)) || (busy && !same(id, model));
+              // owner 2026-11-13: always enabled, on every agent and transport, in any state (applied now, from its next
+              // turn or when it wakes)
               return (
-                <button key={id} role="menuitemradio" aria-checked={same(id, model)} disabled={locked} title={!changes && !same(id, model) ? m.forge.harness.modelInTerminal : undefined} onClick={() => (close(), changes && !same(id, model) && onControl('model', id))}>
+                <button key={id} role="menuitemradio" aria-checked={same(id, model)} onClick={() => (close(), !same(id, model) && onControl('model', id))}>
                   <span>{modelName(id)}</span>
                   {same(id, model) && <Check size={16} className="ck" aria-hidden="true" />}
                 </button>
               );
             })}
-            {effortOk && <EffortSlider value={status?.effort ?? null} disabled={busy} onChange={(e) => onControl('effort', e)} />}
+            {effortOk && <EffortSlider value={status?.effort ?? null} disabled={false} onChange={(e) => onControl('effort', e)} />}
             {/* Increment 5: the same thread on the other agent; asks once, then keeps the whole conversation */}
             {onSwitch &&
               harness?.targets.map((tg) => (
                 <Fragment key={tg.agent}>
                   <div className="csep" role="separator" />
                   <div className="cph2">{m.forge.harness.switchThread(tg.label)}</div>
-                  {!harness.canSwitch && <div className="cpnote" data-reason={harness.reason ?? ''}>{switchReason(harness.reason)}</div>}
                   <div className="csw" role="group" aria-label={m.forge.harness.switchThread(tg.label)}>
                     {tg.models.map((id, i) => (
-                      <button key={id} role="menuitem" data-switch={`${tg.agent}:${id}`} disabled={!harness.canSwitch} onClick={() => (close(), onSwitch({ agent: tg.agent, label: tg.label, model: id }))}>
+                      <button key={id} role="menuitem" data-switch={`${tg.agent}:${id}`} onClick={() => (close(), onSwitch({ agent: tg.agent, label: tg.label, model: id }))}>
                         <span>{modelName(id)}</span>
                         {i === 0 && <small>{m.forge.harness.sameThread}</small>}
                       </button>
@@ -262,9 +263,9 @@ export function ComposerControls({ status, fallback, models, tasks, tasksOpen, o
           {menu === 'mode' && (
             <Menu label={t.changeMode} onClose={close} anchor={modeWrap} className="cperm">
               <div className="cph2">{t.modeLabel}</div>
-              {busy && <div className="cpnote" data-note="busy">{t.controlWhenIdle}</div>}
+              {applies.permissionMode && <div className="cpnote" data-note="applies">{t.applied[applies.permissionMode]}</div>}
               {PERMS.filter((x) => permShown(x, mode)).map((x) => (
-                <button key={x} role="menuitemradio" className="two" aria-checked={mode === x} data-mode={x} disabled={busy && mode !== x} onClick={() => (close(), mode !== x && onControl('permissionMode', x))}>
+                <button key={x} role="menuitemradio" className="two" aria-checked={mode === x} data-mode={x} onClick={() => (close(), mode !== x && onControl('permissionMode', x))}>
                   <span className="tl">
                     <b className={cx(x === 'bypassPermissions' && 'warn')}>{modeName(x)}</b>
                     <small>{t.modeHints[x]}</small>
@@ -319,10 +320,11 @@ function TaskCount({ n, text }: { n: number; text: string }) {
 
 export function fmtElapsed(ms: number): string {
   const s = Math.floor(ms / 1000);
-  if (s < 60) return `${s} s`;
+  const u = m.dur;
+  if (s < 60) return u.s(s);
   const min = Math.floor(s / 60);
-  if (min < 60) return `${min} min ${s % 60} s`;
-  return `${Math.floor(min / 60)} h ${min % 60} min`;
+  if (min < 60) return `${u.min(min)} ${u.s(s % 60)}`;
+  return `${u.h(Math.floor(min / 60))} ${u.min(min % 60)}`;
 }
 
 export const TASK_ICON = { shell: SquareTerminal, monitor: Radio, agent: Bot, lane: Cpu } as const;

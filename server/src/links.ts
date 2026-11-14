@@ -4,7 +4,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 
 import { homes, type Config } from './config.js';
 import type { Card } from './types.js';
 import { codexRollout } from './rollouts.js';
-import { normalizeCodex } from '../../shared/transcript.mjs';
+import { normalizeCodex, isSubswitchHandoff, isUsageLimitError } from '../../shared/transcript.mjs';
 
 const fileExt = new Set(['.html', '.pdf', '.md', '.png', '.jpg']);
 const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.pdf': 'application/pdf', '.md': 'text/plain; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg' };
@@ -259,7 +259,7 @@ function withoutHeredocs(command: string) {
 export async function scanTranscript(config: Config, home: string, pid: number): Promise<{ title: string; url: string }[]> { return (await transcriptFacts(config, home, pid)).links; }
 // One bounded read of the agent's transcript tail: its conversation id (to resume it later), the links and files it
 // named, and the first sentence of its last message (what the card says when the session stops).
-export async function transcriptFacts(config: Config, home: string, pid: number): Promise<{ id: string | null; links: { title: string; url: string }[]; lastText: string; lastMessageKey?: string }> {
+export async function transcriptFacts(config: Config, home: string, pid: number): Promise<{ id: string | null; links: { title: string; url: string }[]; lastText: string; lastMessageKey?: string; replyCandidate?: boolean; handledLimit?: boolean }> {
   const id = await sessionId(config, home, pid).catch(() => null);
   return id ? transcriptById(config, home, id) : { id: null, links: [], lastText: '' };
 }
@@ -278,7 +278,7 @@ export async function codexTranscriptFacts(home: string, pid?: number, knownId?:
   } catch { return { id: file.id, links: [], lastText: '', lastMessageKey: undefined as string | undefined }; }
 }
 // The same read for a conversation that is no longer running (its id was saved while it ran).
-export async function transcriptById(config: Config, home: string, id: string): Promise<{ id: string | null; links: { title: string; url: string }[]; lastText: string; lastMessageKey?: string }> {
+export async function transcriptById(config: Config, home: string, id: string): Promise<{ id: string | null; links: { title: string; url: string }[]; lastText: string; lastMessageKey?: string; replyCandidate?: boolean; handledLimit?: boolean }> {
   const empty = { id: null, links: [], lastText: '' };
   try {
     if (!/^[\w-]+$/.test(id)) return empty;
@@ -289,15 +289,26 @@ export async function transcriptById(config: Config, home: string, id: string): 
     finally { await transcript.handle.close(); }
     if (raw && !raw.startsWith('{')) raw = raw.slice(raw.indexOf('\n') + 1);
     const found = new Map<string, string>();
-    let lastText = '';
-    let lastMessageKey: string | undefined;
+    let lastOwnerText = '';
+    let lastOwnerKey: string | undefined;
+    let handledLimit = false;
+    let handoffAt = -1;
+    let answers: { text: string; key: string; limit: boolean; index: number }[] = [];
     for (const [index, line] of raw.split('\n').entries()) {
       let item: any; try { item = JSON.parse(line); } catch { continue; }
+      if (item?.type === 'user' && !item.isMeta && !item.isCompactSummary && !rowTexts(item).some(text => text.startsWith('<task-notification>'))) {
+        const text = rowTexts(item).join('\n');
+        if (isSubswitchHandoff(text)) { handledLimit = true; handoffAt = index; answers = answers.filter(answer => !answer.limit); }
+        else if (text && (!Array.isArray(item.message?.content) || !item.message.content.some((block: any) => block?.type === 'tool_result'))) {
+          lastOwnerText = text;
+          lastOwnerKey = `u:${id}:${typeof item.uuid === 'string' ? item.uuid : index}`;
+        }
+      }
       if (item?.type !== 'assistant') continue;
       const blocks = item.message?.content;
       if (!Array.isArray(blocks)) continue;
       for (const block of blocks) if (block?.type === 'text' && typeof block.text === 'string') {
-        if (block.text.trim()) { lastText = block.text; lastMessageKey = `t:${id}:${typeof item.uuid === 'string' ? item.uuid : `${transcript.size - Buffer.byteLength(raw) + index}:${line.length}`}`; }
+        if (block.text.trim()) answers.push({ text: block.text, key: `t:${id}:${typeof item.uuid === 'string' ? item.uuid : `${transcript.size - Buffer.byteLength(raw) + index}:${line.length}`}`, limit: item.isApiErrorMessage === true && isUsageLimitError(block.text), index });
         for (const match of block.text.matchAll(/https:\/\/[^\s<>"'`]+|\/(?:[^\s<>"'`]+\/)*[^\s<>"'`]+\.(?:html|pdf|md|png|jpg)/g)) {
           // markdown and punctuation glued to the end ("…/precios#x):**") are not part of the URL
           const value = match[0].replace(/[)\]}>,.;:!?*_~]+$/, '');
@@ -305,7 +316,8 @@ export async function transcriptById(config: Config, home: string, id: string): 
         }
       }
     }
-    return { id, links: [...found].map(([url, title]) => ({ title, url })), lastText: lastSentence(lastText), lastMessageKey };
+    const last = answers.at(-1);
+    return { id, links: [...found].map(([url, title]) => ({ title, url })), lastText: lastSentence(last?.text || (handledLimit ? lastOwnerText : '')), lastMessageKey: last?.key || (handledLimit ? lastOwnerKey : undefined), replyCandidate: !last?.limit && (!handledLimit || !!last && last.index > handoffAt), handledLimit };
   } catch { return empty; }
 }
 // The first sentence (or line) of a message, plain, at most 200 characters.
@@ -326,7 +338,7 @@ export function lastSentence(text: string) {
 }
 // The account-move handoffs subswitch types into a moved Claude session (docs/ref-api.md, iteration 12): they and the
 // turn that answers them are not the session's own activity, otherwise every account move resets its idle clock.
-const HANDOFFS = [/^The account was moved after a usage wall\b/, /^This session hit the weekly limit of its model\b/, /^The old account reached its usage wall\b/, /^subswitch moved this session to a working Claude account\b/, /^Te reinicie en otra cuenta de Claude\b/];
+const HANDOFFS = [/^This session hit the weekly limit of its model\b/, /^The old account reached its usage wall\b/, /^Te reinicie en otra cuenta de Claude\b/];
 const CANCEL_TOOLS = new Set(['CronDelete', 'CronCancel', 'ScheduleCancel', 'ScheduleDelete', 'Stop', 'TaskStop', 'AgentStop', 'MonitorStop', 'BashStop', 'LoopStop', 'KillShell', 'KillBash']);
 const TERMINAL = new Set(['completed', 'complete', 'failed', 'killed', 'stopped', 'cancelled', 'canceled', 'error', 'errored', 'timeout', 'timed_out', 'exited']);
 const ID_PATTERNS = [/\bwith ID:\s*([A-Za-z0-9_-]+)/g, /\(task ([A-Za-z0-9_-]+)/g, /\bagentId:\s*([A-Za-z0-9_-]+)/g, /\bScheduled (?:one-shot |recurring )?(?:task|job) ([A-Za-z0-9_-]+)/g];
@@ -375,7 +387,7 @@ export async function transcriptActivity(config: Config, home: string, pid: numb
           // a one-shot schedule fired: its prompt arrived as a turn
           for (const [key, item] of running) if (item.prompt && item.prompt === text.trim()) { running.delete(key); break; }
         }
-        handoff = HANDOFFS.some(pattern => pattern.test(texts.join('\n').trim()));
+        handoff = isSubswitchHandoff(texts.join('\n')) || HANDOFFS.some(pattern => pattern.test(texts.join('\n').trim()));
         if (!handoff && Number.isFinite(at)) lastTurnAt = at;
       } else if ((row.type === 'assistant' || row.type === 'user') && !handoff && Number.isFinite(at)) lastTurnAt = at;
       for (const block of blocks) {
@@ -446,7 +458,7 @@ export async function ownerTyped(config: Config, home: string, pid: number | und
       if (row?.type !== 'user' || row.isMeta === true || !(Date.parse(row.timestamp) >= since)) continue;
       const content = row.message?.content;
       const texts = typeof content === 'string' ? [content] : Array.isArray(content) && !content.some((block: any) => block?.type === 'tool_result') ? content.filter((block: any) => block?.type === 'text' && typeof block.text === 'string').map((block: any) => block.text as string) : [];
-      for (const text of texts) { const own = ownerText(text); if (own) typed.push(own); }
+      for (const text of texts) { if (isSubswitchHandoff(text)) continue; const own = ownerText(text); if (own) typed.push(own); }
     }
     return typed;
   } catch { return []; }

@@ -1,5 +1,5 @@
 import { m } from './messages';
-import type { AgentOption, Board, Card, Group, Question, Why } from './types';
+import type { AgentOption, Board, Card, Group, Question, StuckMark, Why } from './types';
 
 /** "claude-opus-5-5" -> "Opus 5.5", "gpt-6-sol" -> "GPT-6 Sol". Labels that are already readable pass through. */
 export function modelName(model: string | null): string {
@@ -31,7 +31,8 @@ export function cx(...parts: (string | false | null | undefined)[]): string {
 }
 
 // ---------- time ----------
-const clockTime = (d: Date) => d.toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+// the chosen language's clock: "14:05" in Spanish, "2:05 PM" in English
+const clockTime = (d: Date) => (m.clock24 ? d.toLocaleTimeString(m.locale, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) : d.toLocaleTimeString(m.locale, { hour: 'numeric', minute: '2-digit' }));
 
 /** "ahora", "hace 2 min", "hace 31 h" (hours for two days: "ayer" would hide how long), "hace 4 días". */
 export function relative(iso: string | null | undefined, now: number): string {
@@ -54,7 +55,7 @@ export function since(iso: string | null | undefined, now: number): string {
 
 function shortDate(d: Date, now: number): string {
   const sameYear = d.getFullYear() === new Date(now).getFullYear();
-  return d.toLocaleDateString('es-MX', { day: 'numeric', month: 'short', ...(sameYear ? {} : { year: 'numeric' }) }).replace('.', '');
+  return d.toLocaleDateString(m.locale, { day: 'numeric', month: 'short', ...(sameYear ? {} : { year: 'numeric' }) }).replace('.', '');
 }
 
 /** When a chat message arrived: "10:42" today, "ayer 18:20", then the date. */
@@ -72,11 +73,11 @@ export function backAt(iso: string, now: number): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
   const day = (t: number) => new Date(t).toDateString();
-  const at = `a las ${clockTime(d)}`;
+  const at = m.dates.at(clockTime(d));
   if (day(d.getTime()) === day(now)) return at;
-  if (day(d.getTime()) === day(now + 86400000)) return `mañana ${at}`;
-  const part = (o: Intl.DateTimeFormatOptions) => d.toLocaleDateString('es-MX', o).replace('.', '');
-  return `el ${part({ weekday: 'short' })} ${d.getDate()} ${part({ month: 'short' })} ${at}`;
+  if (day(d.getTime()) === day(now + 86400000)) return m.dates.tomorrowAt(at);
+  const part = (o: Intl.DateTimeFormatOptions) => d.toLocaleDateString(m.locale, o).replace('.', '');
+  return m.dates.onDayAt(m.dates.wdDayMonth(part({ weekday: 'short' }), d.getDate(), part({ month: 'short' })), at);
 }
 
 /** A routine's local day ("2026-10-15") as "Hoy", "Ayer" or "lun 13 oct". */
@@ -87,14 +88,14 @@ export function dayLabel(date: string, now: number): string {
   const day = (t: number) => new Date(t).toDateString();
   if (day(d.getTime()) === day(now)) return m.today;
   if (day(d.getTime()) === day(now - 86400000)) return m.yesterday;
-  const part = (o: Intl.DateTimeFormatOptions) => d.toLocaleDateString('es-MX', o).replace('.', '');
-  return `${part({ weekday: 'short' })} ${d.getDate()} ${part({ month: 'short' })}`;
+  const part = (o: Intl.DateTimeFormatOptions) => d.toLocaleDateString(m.locale, o).replace('.', '');
+  return m.dates.wdDayMonth(part({ weekday: 'short' }), d.getDate(), part({ month: 'short' }));
 }
 
 export function absolute(iso: string | null | undefined): string {
   const t = iso ? Date.parse(iso) : NaN;
   if (Number.isNaN(t)) return '';
-  return new Date(t).toLocaleString('es-MX', { dateStyle: 'medium', timeStyle: 'short' });
+  return new Date(t).toLocaleString(m.locale, { dateStyle: 'medium', timeStyle: 'short' });
 }
 
 // ---------- card state, order, search ----------
@@ -150,6 +151,22 @@ export type ThreadStatus = 'work' | 'wait' | 'lost' | 'ask' | 'done' | 'sleep' |
 export const openQuestions = (c: Pick<Card, 'questions'>, hidden: (id: string) => boolean = () => false) => (c.questions ?? []).filter((q) => !hidden(q.id) && !q.answerPending);
 /** The agent is in a turn now (the ring): `activity` says so; an older server without it, its `turn`. */
 export const inTurn = (c: Pick<Card, 'activity' | 'turn'>) => (c.activity ? c.activity.state === 'turn' : c.turn === 'working');
+/** Owner 2026-11-13: the server's new stuck marks (a job died, finished with the session idle, or went silent). */
+const STUCK_CODES = new Set(['job-died', 'job-finished-idle', 'silent']);
+export const stuckMark = (c: Pick<Card, 'stuck'>): StuckMark | null => (c.stuck && typeof c.stuck === 'object' && STUCK_CODES.has(c.stuck.code) ? c.stuck : null);
+/** "Se cayó npm test hace 20 min", "npm test terminó hace 12 min y la sesión no siguió", "npm test lleva 45 min sin señales". */
+export function stuckLine(c: Pick<Card, 'stuck'>, now: number): string {
+  const s = stuckMark(c);
+  if (!s) return '';
+  const label = s.label ?? '';
+  const say = m.stuckSays[s.code];
+  if (s.code === 'silent') return say(label, shortAgo(s.since, now) || m.ago.now);
+  return say(label, relative(s.since, now) || m.ago.now);
+}
+/** WORKING (the ring in its row, its header and its folder's count): its turn, its own agents, or its command. */
+export const isWorking = (c: Pick<Card, 'activity' | 'turn'>) => inTurn(c) || c.activity?.state === 'agents' || c.activity?.state === 'command';
+/** What a session works or waits on besides a turn (agents, a command, a background job), when it says so. */
+export const sideJob = (c: Pick<Card, 'activity'>) => (c.activity && c.activity.state !== 'turn' && c.activity.state !== 'none' ? c.activity.job : undefined);
 /**
  * The 10 points, 9: the ring only while a turn runs; a session that only waits on its own background job shows a
  * clock (`wait`), or a warning when that job is gone without a result (`lost`); what needs the owner outranks all.
@@ -159,8 +176,10 @@ export function statusOf(c: Card, hidden?: (id: string) => boolean): ThreadStatu
   const waiting = (c.waiting ?? []).some((q) => !q.answerPending && !hidden?.(q.id));
   if (!c.closedAt && (openQuestions(c, hidden).length || waiting)) return 'ask';
   if (c.closedAt) return c.dot ? 'done' : c.asleep ? 'sleep' : 'rest';
-  if (inTurn(c)) return 'work';
-  if (c.activity?.state === 'background') return c.activity.job?.alive === false ? 'lost' : 'wait';
+  // a stuck mark (amber warning) outranks the clock and the ring, never "Te necesita"
+  if (stuckMark(c) || sideJob(c)?.alive === false) return 'lost';
+  if (isWorking(c)) return 'work';
+  if (c.activity?.state === 'background') return 'wait';
   if (c.dot) return 'done';
   if (c.asleep) return 'sleep';
   return 'rest';
@@ -169,15 +188,20 @@ export function statusOf(c: Card, hidden?: (id: string) => boolean): ThreadStatu
  * what needs the owner, then the rest. */
 export const STATUS_RANK: Record<ThreadStatus, number> = { work: 0, done: 1, wait: 1.5, lost: 1.5, ask: 2, sleep: 3, rest: 3 };
 
-/** "Esperando a npm test · 3 h", "Se cayó npm test", with "· sin salida hace 40 min" past 30 quiet minutes; "" when
- * the session does not wait on a background job. */
-export function waitLine(c: Pick<Card, 'activity'>, now: number): string {
-  const job = c.activity?.state === 'background' ? c.activity.job : undefined;
+/** What a session does besides a turn, always with how long (live): "Sus agentes trabajan · revisar (y 2 más) · 5 min",
+ * "Corriendo · npm test · 4 h", "Esperando a npm run dev · 3 h", "Se cayó npm test"; a command or a background job
+ * quiet for 30 minutes or more adds "· sin salida hace 40 min". "" for a turn or nothing. */
+export function waitLine(c: Pick<Card, 'activity' | 'stuck'>, now: number): string {
+  const stuck = stuckLine(c, now);
+  if (stuck) return stuck;
+  const job = sideJob(c);
   if (!job) return '';
   const w = m.forge.wait;
-  const head = job.alive === false ? w.lost(job.label) : [w.on(job.label), shortAgo(job.since, now)].filter(Boolean).join(' · ');
-  const quiet = job.alive !== false && job.quietMs != null && job.quietMs > 30 * 60000 ? w.quiet(job.quietMs < 3600000 ? `${Math.round(job.quietMs / 60000)} min` : `${Math.round(job.quietMs / 3600000)} h`) : '';
-  return [head, quiet].filter(Boolean).join(' · ');
+  const st = c.activity!.state;
+  if (job.alive === false) return w.lost(job.label);
+  const what = st === 'agents' ? w.agents(job.label, Math.max(0, (c.activity!.count ?? 1) - 1)) : st === 'command' ? w.command(job.label) : w.on(job.label);
+  const quiet = st !== 'agents' && job.quietMs != null && job.quietMs >= 30 * 60000 ? w.quiet(job.quietMs < 3600000 ? m.dur.min(Math.round(job.quietMs / 60000)) : m.dur.h(Math.round(job.quietMs / 3600000))) : '';
+  return [what, shortAgo(job.since, now), quiet].filter(Boolean).join(' · ');
 }
 const ms = (iso: string | null | undefined) => (iso ? Date.parse(iso) || 0 : 0);
 /** When the card's current turn started: what orders the resting ones (it moves only when its state changes). */
@@ -195,9 +219,9 @@ export function shortAgo(iso: string | null | undefined, now: number): string {
   if (!t) return '';
   const min = Math.max(0, (now - t) / 60000);
   if (min < 1) return m.ago.now;
-  if (min < 60) return `${Math.round(min)} min`;
-  if (min < 1440) return `${Math.round(min / 60)} h`;
-  return `${Math.round(min / 1440)} d`;
+  if (min < 60) return m.dur.min(Math.round(min));
+  if (min < 1440) return m.dur.h(Math.round(min / 60));
+  return m.dur.d(Math.round(min / 1440));
 }
 
 /** The thread's status in plain words: the header's sentence and the hover preview's. */
@@ -312,7 +336,7 @@ export function dayTime(iso: string, now: number): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
   const day = (t: number) => new Date(t).toDateString();
-  const when = day(d.getTime()) === day(now) ? m.today : day(d.getTime()) === day(now - 86400000) ? m.yesterday : d.toLocaleDateString('es-MX', { day: 'numeric', month: 'short' }).replace('.', '');
+  const when = day(d.getTime()) === day(now) ? m.today : day(d.getTime()) === day(now - 86400000) ? m.yesterday : d.toLocaleDateString(m.locale, { day: 'numeric', month: 'short' }).replace('.', '');
   return `${when} ${clockTime(d)}`;
 }
 

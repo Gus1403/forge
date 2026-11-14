@@ -11,6 +11,8 @@ import { ThreadsContext } from './chat/mention';
 import { docs, go, href, IS_MAC, paraTiCount, openCardOf, parseRoute, sidebarKeys, toggleSidebar, useDoc, useForja, useMedia, useNeedNotifications, useRoute, useSidebarClosed, useSidebarMoving, useToast, useVisibleHeight } from './store';
 import type { AccountsView } from './types';
 import { Sidebar, visibleIds } from './components/Sidebar';
+import { Brand } from './components/Glyph';
+import { setAgentOptions } from './components/harness';
 import { Thread } from './components/Thread';
 import { ParaTi } from './components/ParaTi';
 import { Settings } from './components/Settings';
@@ -37,6 +39,8 @@ export function App() {
   const { toast, show } = useToast();
   const forja = useForja();
   const { state, inbox, phase, offline, options } = forja;
+  // the agents' labels for what a failed switch says ("El hilo sigue en Codex")
+  useEffect(() => setAgentOptions(options?.agents ?? []), [options]);
   // round 4: a session he just started shows at once, as its row and its thread, while the server opens it
   useStarting();
   const opening = startingCards().filter((c) => !forja.cards.some((x) => x.id === c.id));
@@ -169,6 +173,7 @@ export function App() {
     body = (
       <div className="full">
         <div className="bx">
+          <Brand />
           <h1>{m.expiredTitle}</h1>
           <p>{m.expiredBody}</p>
           <button className="btn p" onClick={() => window.location.reload()}>
@@ -181,6 +186,7 @@ export function App() {
     body = (
       <div className="full">
         <div className="bx">
+          <Brand />
           <h1>{m.errorTitle}</h1>
           <p>{m.errorBody}</p>
         </div>
@@ -234,7 +240,7 @@ export function App() {
             </span>
           </button>
         )}
-        <Sidebar state={state} cards={cards} waiting={waiting} selected={openId} current={route.name === 'inbox' || (home && !phone) ? 'inbox' : route.name === 'automations' || route.name === 'automation' ? 'automations' : route.name === 'config' ? 'config' : null} phone={phone} touch={touch} owner={owner} toast={show} upsert={forja.upsert} agents={options?.agents ?? []} />
+        <Sidebar state={state} cards={cards} waiting={waiting} selected={openId} current={route.name === 'inbox' || (home && !phone) ? 'inbox' : route.name === 'automations' || route.name === 'automation' ? 'automations' : route.name === 'config' ? 'config' : route.name === 'new' ? 'new' : null} phone={phone} touch={touch} owner={owner} toast={show} upsert={forja.upsert} agents={options?.agents ?? []} />
         {main && <main className="main">{main}</main>}
         <DocPanel cards={cards} inbox={inbox} acts={pageActs} phone={phone} />
         {tabbar && (

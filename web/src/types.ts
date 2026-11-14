@@ -96,7 +96,13 @@ export interface Card {
   agent: AgentKind | null;
   model: string | null;
   /** Increment 5: current harness choices and pane-observed limit wall. */
-  harness?: { canSwitch: boolean; reason?: string; targets: { agent: string; label: string; models: string[] }[] };
+  harness?: {
+    canSwitch: boolean;
+    reason?: string;
+    targets: { agent: string; label: string; models: string[] }[];
+    /** Owner 2026-11-13: a switch under way (it survives a reload): to which agent and model, and where it is. */
+    switching?: { to: string; model: string | null; phase: string | null; startedAt: string } | null;
+  };
   limit?: { agent: string; resetsAt?: string } | null;
   segments?: { agent: string; home: string; id: string; startedAt: string; endedAt: string; model?: string }[];
   account: string | null;
@@ -133,8 +139,9 @@ export interface Card {
   closedAt?: string | null;
   /** Iteration 11: the notes this card received and has not delivered yet, newest last. */
   pending?: PendingWork[];
-  /** Iteration 11: the server's reason this card is atorada (`closed`, `asleep`, `gone`, `idle`), else null. */
-  stuck?: string | null;
+  /** Iteration 11: the server's reason this card is atorada (`closed`, `asleep`, `gone`, `idle`), else null; owner
+   * 2026-11-13: also `{code, label, since}`, with the new codes `job-died`, `job-finished-idle` and `silent`. */
+  stuck?: string | StuckMark | null;
   /** Iteration 11, notes: why a note was closed without a message. */
   closeReason?: string;
   customer?: Customer | null;
@@ -177,15 +184,19 @@ export interface Card {
 
 /** `turn`: the agent is in a turn now; `background`: no turn, but a verified-live background job it owns (`job`, the
  * oldest; `alive: false` when the one it waited on is gone without a result); `none`: neither. */
+/** Owner 2026-11-13 (final): `turn` (its turn runs), `agents` (its turn is over but its own subagents or lanes work),
+ * `command` (a command of its own runs in the foreground of its work) are WORKING; `background` (only shells or
+ * monitors alive) is WAITING; `none`, nothing. `job` is what it works or waits on; `count`, how many agents. */
 export interface Activity {
-  state: 'turn' | 'background' | 'none';
-  job?: { label: string; since: string; kind: 'shell' | 'monitor' | 'agent' | 'lane'; alive: boolean; quietMs: number | null };
+  state: 'turn' | 'agents' | 'command' | 'background' | 'none';
+  job?: { label: string; since: string; kind: 'shell' | 'monitor' | 'agent' | 'lane'; alive: boolean; quietMs: number | null; cpuPct?: number | null };
+  count?: number;
 }
 
 export interface AccountWindow { kind: string; usedPercent: number | null; resetsAt: string | null }
 export interface AccountView { id: string; label: string; email: string | null; active: boolean; usable: boolean; error: string | null; limitObserved: boolean; limitResetsAt: string | null; windows: AccountWindow[]; loginExpiresAt: string | null }
 export interface AccountsView { observedAt: string | null; providers: { id: 'claude' | 'codex'; activeAccountId: string | null; accounts: AccountView[] }[]; autoResumes: number }
-export interface HealthView { state: { checkedAt: string | null; mismatches24h: number }; terminal: { opens7d: number }; /** Dictation (docs/ref-api.md): the microphone shows only while it is configured. */ dictation?: { configured: boolean; requests7d: number; seconds7d: number } }
+export interface HealthView { state: { checkedAt: string | null; mismatches24h: number }; terminal: { opens7d: number }; /** Owner 2026-11-13: what got stuck today and the last 7 days. */ stuck?: { today: { entered: number; cleared: number; nudges: number; medianDetectMs: number | null }; last7: { day: string; entered: number; nudges: number }[] }; /** Dictation (docs/ref-api.md): the microphone shows only while it is configured. */ dictation?: { configured: boolean; requests7d: number; seconds7d: number } }
 
 /** Iteration 11: approved work a card still owes (a note given to it): who gave it (`by`) and when. */
 export interface PendingWork {
@@ -319,3 +330,18 @@ export interface Options {
 }
 
 export type KeyName = 'Escape' | 'Up' | 'Down' | 'Left' | 'Right' | 'Enter' | 'Tab' | 'C-c' | 'BSpace';
+
+/** Owner 2026-11-13: `GET /api/cards/:id/switch/preflight`: what switching now would stop. */
+export interface SwitchPreflight {
+  state: 'idle' | 'turn' | 'dialog' | 'asleep';
+  interrupts: boolean;
+  jobs: { label: string; kind: string; survives: boolean }[];
+  queued: number;
+}
+
+/** Owner 2026-11-13: why a card is stuck, from the server: its code, the job it is about, since when. */
+export interface StuckMark {
+  code: string;
+  label: string | null;
+  since: string | null;
+}

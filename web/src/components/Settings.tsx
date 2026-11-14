@@ -1,10 +1,10 @@
 // Forge: Configuración. Cuentas (Subswitch's accounts, read only), Dormir sesiones, Automatizaciones, Notificaciones,
 // Apariencia and Salud de Forge. Every number is the server's; a section with no route of its own shows only the real
 // values it can read and has no switches that do nothing.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { cx, relative } from '../format';
-import { m } from '../messages';
+import { currentLang, m, setLang } from '../messages';
 import { href, notifications, push, stored, useNow, usePushState } from '../store';
 import type { AccountsView, AccountView, Card, HealthView, ListMode, State } from '../types';
 import { setFolderMode } from './listOrder';
@@ -25,6 +25,15 @@ interface Props {
 
 export function Settings({ section, state, cards, accounts, toast }: Props) {
   const sec: Section = (SECTIONS as readonly string[]).includes(section ?? '') ? (section as Section) : 'cuentas';
+  // on a phone the sections are one row that scrolls sideways: the open one is brought into it
+  const nav = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const el = nav.current;
+    const on = el?.querySelector<HTMLElement>('.on');
+    if (!el || !on || el.scrollWidth <= el.clientWidth) return;
+    const left = on.getBoundingClientRect().left - el.getBoundingClientRect().left + el.scrollLeft;
+    if (left < el.scrollLeft || left + on.offsetWidth > el.scrollLeft + el.clientWidth) el.scrollLeft = Math.max(0, left - 8);
+  }, [sec]);
   return (
     <div className="cfgv">
       <div className="oh">
@@ -33,7 +42,7 @@ export function Settings({ section, state, cards, accounts, toast }: Props) {
         </div>
       </div>
       <div className="cfg">
-        <nav className="cfgn" aria-label={c.title}>
+        <nav ref={nav} className="cfgn" aria-label={c.title}>
           {SECTIONS.map((s) => (
             <a key={s} className={cx('navrow', s === sec && 'on')} href={href.config(s)} aria-current={s === sec ? 'page' : undefined} data-cfg={s}>
               {c.sections[s]}
@@ -68,8 +77,8 @@ const day = (iso: string | null) => {
   const t = iso ? Date.parse(iso) : NaN;
   if (Number.isNaN(t)) return '';
   const d = new Date(t);
-  const part = (o: Intl.DateTimeFormatOptions) => d.toLocaleDateString('es-MX', o).replace(/\./g, '');
-  return `${part({ weekday: 'short' })} ${d.getDate()} ${part({ month: 'short' })}`;
+  const part = (o: Intl.DateTimeFormatOptions) => d.toLocaleDateString(m.locale, o).replace(/\./g, '');
+  return m.dates.wdDayMonth(part({ weekday: 'short' }), d.getDate(), part({ month: 'short' }));
 };
 
 function Accounts({ data, cards }: { data: AccountsView | null; cards: Card[] }) {
@@ -270,6 +279,13 @@ function Appearance({ state, toast }: { state: State; toast: (text: string) => v
   const o = m.forge.order;
   return (
     <>
+      <div className="setr" data-row="language">
+        <div>
+          {c.language}
+          <small>{c.languageHint}</small>
+        </div>
+        <Segmented label={c.language} value={currentLang()} options={c.languages} onChange={(v) => setLang(v === 'es' ? 'es' : 'en')} />
+      </div>
       <div className="setr">
         <div>
           {c.theme}
@@ -320,6 +336,46 @@ function Appearance({ state, toast }: { state: State; toast: (text: string) => v
   );
 }
 
+/** Owner 2026-11-13: today's three numbers and the last 7 days as small bars (stuck, with the nudges inside). */
+function StuckBlock({ data }: { data: NonNullable<HealthView['stuck']> }) {
+  const t0 = data.today;
+  const top = Math.max(1, ...data.last7.map((d) => d.entered));
+  const dayName = (day: string) => {
+    const d = new Date(`${day}T12:00:00`);
+    return Number.isNaN(d.getTime()) ? day : d.toLocaleDateString(m.locale, { weekday: 'short' }).replace('.', '');
+  };
+  const secs = t0.medianDetectMs == null ? '' : t0.medianDetectMs < 60000 ? m.dur.s(Math.round(t0.medianDetectMs / 1000)) : m.dur.min(Math.round(t0.medianDetectMs / 60000));
+  return (
+    <section className="stuckh" data-stuck aria-label={c.stuckBlock}>
+      <h3>{c.stuckBlock}</h3>
+      {t0.entered === 0 ? (
+        <p className="muted" data-empty>{c.stuckNone}</p>
+      ) : (
+        <div className="sth3">
+          {(['entered', 'cleared', 'nudges'] as const).map((k) => (
+            <div key={k} data-metric={`stuck-${k}`}>
+              <b>{t0[k]}</b>
+              <small>{c.stuckToday[k]}</small>
+            </div>
+          ))}
+        </div>
+      )}
+      {secs && t0.entered > 0 && <small className="muted">{c.stuckDetect(secs)}</small>}
+      <div className="stw" role="img" aria-label={c.stuckWeek}>
+        {data.last7.map((d) => (
+          <div key={d.day} className="stb" title={c.stuckDay(dayName(d.day), d.entered, d.nudges)} data-day={d.day}>
+            <span className="bar" style={{ height: `${Math.round((d.entered / top) * 100)}%` }}>
+              <span className="nud" style={{ height: d.entered ? `${Math.round((Math.min(d.nudges, d.entered) / d.entered) * 100)}%` : '0' }} />
+            </span>
+            <small>{dayName(d.day)}</small>
+          </div>
+        ))}
+      </div>
+      <small className="muted">{c.stuckWeek}</small>
+    </section>
+  );
+}
+
 function Health({ stuck, others }: { stuck: number; others: string[] }) {
   const now = useNow();
   const [h, setH] = useState<HealthView | null>(null);
@@ -351,6 +407,7 @@ function Health({ stuck, others }: { stuck: number; others: string[] }) {
           <Row title={c.mismatches} hint={`${c.mismatchesHint} ${h.state.checkedAt ? c.checked(relative(h.state.checkedAt, now)) : c.notChecked}`} value={<b data-metric="mismatches">{h.state.mismatches24h}</b>} />
           <Row title={c.terminalOpens} hint={c.terminalOpensHint} value={<b data-metric="terminal">{h.terminal.opens7d}</b>} />
           <Row title={c.stuckNow} hint={c.stuckHint} value={<b data-metric="stuck">{stuck}</b>} />
+          {h.stuck && <StuckBlock data={h.stuck} />}
         </>
       )}
       {/* tmux sessions that are not threads (a keeper, a test session): read only, out of the list */}

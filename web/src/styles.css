@@ -287,15 +287,21 @@ a { color: inherit; text-decoration: none; }
 .xfw > .xi { animation: xfin .15s ease both; }
 @keyframes xfout { to { opacity: 0; } }
 @keyframes xfin { from { opacity: 0; } }
-.flogo { width: 22px; height: 22px; border-radius: 6px; background: linear-gradient(135deg, #4c8dff, #8b5cf6); display: grid; place-items: center; flex: none; }
+/* the mark (owner 2026-11-13): the anvil in the text's colour, near-black on light and white on dark */
+.flogo { flex: none; display: block; color: var(--tx); }
+.fbrand { display: flex; align-items: center; justify-content: center; gap: 9px; margin: 0 0 18px; color: var(--tx); }
+.fbrand b { font-size: 19px; font-weight: 650; letter-spacing: -.02em; }
 
 /* ---------- the sidebar ---------- */
 .side { grid-column: 1; grid-row: 1; background: var(--side); border-right: 1px solid var(--bd); display: flex; flex-direction: column; min-height: 0; min-width: 0; position: relative; }
 .brand { flex: none; display: flex; align-items: center; gap: 9px; padding: calc(10px + var(--sat)) 12px 8px 14px; }
 .brand b { font-size: 15px; font-weight: 650; letter-spacing: -.015em; }
 .nav { flex: none; padding: 0 8px 4px; display: flex; flex-direction: column; gap: 1px; }
-.navrow { display: flex; align-items: center; gap: 10px; height: 30px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--tx2); width: 100%; text-align: left; font-size: 14px; }
-.navrow:hover, .navrow.on { background: var(--bg3); color: var(--tx); }
+/* owner 2026-11-13, like the Codex app: the entries are as compact as a thread row (its height and type) */
+.navrow { display: flex; align-items: center; gap: 8px; height: var(--row); padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--tx2); width: 100%; text-align: left; font-size: 13px; }
+.navrow.on { background: var(--bg3); color: var(--tx); }
+/* only where there is a pointer that hovers: a touch screen keeps no hover after a tap */
+@media (hover: hover) { .navrow:hover { background: var(--bg3); color: var(--tx); } }
 .navrow > svg { flex: none; }
 .navrow .cnt { margin-left: auto; font-size: 11.5px; font-weight: 600; background: var(--pri); color: #fff; border-radius: 999px; padding: 1px 7px; min-width: 20px; text-align: center; font-variant-numeric: tabular-nums; }
 .navrow .cnt.bad { background: var(--red); }
@@ -452,7 +458,7 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 .chipb:hover, .chipb.on { background: var(--bg3); color: var(--tx); }
 .chipb.p { border-color: var(--pri-bd); color: var(--pri-h); }
 .tabs { display: flex; background: var(--bg3); border-radius: 9px; padding: 2px; flex: none; }
-.tabs button { height: 28px; padding: 0 10px; border: 0; border-radius: 6px; font-size: 12.5px; color: var(--tx3); background: transparent; }
+.tabs button { white-space: nowrap; height: 28px; padding: 0 10px; border: 0; border-radius: 6px; font-size: 12.5px; color: var(--tx3); background: transparent; }
 .tabs button:hover { color: var(--tx2); }
 .tabs button.on { background: var(--bg); color: var(--tx); box-shadow: 0 1px 2px var(--shadow); }
 
@@ -488,7 +494,8 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 .tq { flex: none; border: 1px solid var(--pri-bd); background: var(--pri-bg); border-radius: 12px; font-size: 13.5px; display: flex; flex-direction: column; min-height: 0; }
 .tq.old { border-color: var(--bd2); background: var(--bg2); }
 .tq.dock { margin: -4px 16px 14px; max-height: 42%; }
-.tq.side { width: 340px; margin: 12px 16px 14px 0; align-self: flex-start; max-height: calc(100% - 26px); }
+/* `beside`, never `side`: `.shell.noside .side` hides the sidebar, and it hid this card too (owner 2026-11-14) */
+.tq.beside { width: 340px; margin: 12px 16px 14px 0; align-self: flex-start; max-height: calc(100% - 26px); }
 .phone .tq.dock { margin: 0 8px 6px; max-height: 55%; }
 .tqh { display: flex; align-items: center; gap: 6px; padding: 0 6px 0 0; flex: none; }
 .tqt { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 8px 0 12px; border: 0; background: transparent; color: var(--pri-h); font-size: 12.5px; font-weight: 600; text-align: left; }
@@ -628,6 +635,17 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 .stl a:hover { background: var(--hov); }
 .stl .t { font-weight: 600; }
 .stl .s { font-size: 12.5px; color: var(--tx3); }
+/* owner 2026-11-13: a stuck mark: its thread, one sentence with the warning, and its actions on one line */
+.stl li.stm { display: flex; align-items: center; gap: 12px; padding: 9px 12px; border-radius: 10px; }
+.stl li.stm:hover { background: var(--hov); }
+.stl li.stm .stx { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.stl li.stm .s { display: flex; align-items: center; gap: 6px; }
+.stl li.stm .s svg { flex: none; }
+.stl li.stm .sta { flex: none; display: flex; align-items: center; gap: 6px; }
+.stl li.stm .sta a.b { flex-direction: row; padding: 0 10px; min-height: 0; border-radius: 8px; }
+.stl li.stm .sta .ok { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; color: var(--tx2); padding: 0 6px; }
+.phone .stl li.stm { flex-direction: column; align-items: stretch; gap: 8px; }
+.phone .stl li.stm .sta > * { min-height: 40px; flex: 1; justify-content: center; }
 .qw { margin: 0; font-size: 12.5px; color: var(--tx3); }
 
 /* ---------- Configuración ---------- */
@@ -661,6 +679,8 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 .acc .ln span + span { flex: none; white-space: nowrap; }
 .setr { display: flex; align-items: center; gap: 16px; padding: 14px 0; border-bottom: 1px solid var(--bd); max-width: 680px; }
 .setr > div { flex: 1; min-width: 0; }
+/* a choice keeps all its options inside it; the words beside it wrap instead ("Sistema · Claro · Oscuro" at 390 px) */
+.setr > .seg { flex: none; }
 .setr small { display: block; color: var(--tx3); margin-top: 2px; font-size: 12.5px; }
 .setr .v, .setr .v b { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .setr.link:hover { background: var(--hov); }
@@ -722,8 +742,7 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 
 /* ---------- round 4: a new session is an empty conversation ---------- */
 .chatv.newv .nsempty { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 24px 20px; text-align: center; }
-.chatv.newv .nsg .flogo { width: 34px; height: 34px; border-radius: 10px; opacity: .85; }
-.chatv.newv .nsg .flogo svg { width: 18px; height: 18px; }
+.chatv.newv .nsg .flogo { width: 44px; height: 44px; color: var(--tx3); }
 .nsq { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -.01em; color: var(--tx); line-height: 1.3; }
 .nsq .nsin { position: relative; display: inline-flex; }
 .nsfold { display: inline-flex; align-items: center; gap: 2px; border: 0; background: transparent; padding: 0 2px; font: inherit; color: var(--pri-h); border-radius: 6px; }
@@ -741,12 +760,18 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 .shell.noside.doc { grid-template-columns: 0 minmax(0, 1fr) var(--doc-w, minmax(340px, 42%)); }
 .shell .side { transition: visibility 0s; }
 .shell.noside .side { overflow: hidden; border-right-color: transparent; visibility: hidden; transition: visibility 0s .15s; }
-.sidetog { position: absolute; z-index: 35; top: calc(13px + var(--sat)); left: 10px; width: 30px; height: 30px; border-radius: 8px; color: var(--tx2); }
+/* open: at the right end of the sidebar's header (where the new-chat pencil was); closed: the top left of the content */
+.sidetog { position: absolute; z-index: 35; top: calc(13px + var(--sat)); left: calc(var(--side-w) - 42px); width: 30px; height: 30px; border-radius: 8px; color: var(--tx2); }
 .sidetog:hover, .sidetog:focus-visible { color: var(--tx); background: var(--hov); }
-.side .brand { padding-left: 48px; padding-top: calc(14px + var(--sat)); padding-bottom: 4px; }
+.side .brand { padding-top: calc(17px + var(--sat)); padding-bottom: 3px; padding-right: 48px; }
+.phone .side .brand { padding-right: 8px; }
 .shell.noside .main .oh { padding-left: 52px; }
+.shell.noside .sidetog { left: 10px; }
+.shell.sidemove .sidetog { transition: left .15s ease; }
 .sidetog .tip { position: absolute; top: calc(100% + 6px); left: 0; z-index: 40; padding: 5px 8px; border-radius: 7px; background: var(--tx); color: var(--on-tx); font-size: 12px; font-weight: 500; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .1s; }
 .sidetog .tip kbd { margin-left: 6px; font: inherit; opacity: .7; }
+/* open: the tooltip opens leftward from the toggle at the sidebar's right; closed: rightward */
+.shell:not(.noside) .sidetog .tip { left: auto; right: 0; }
 .sidetog:hover .tip { opacity: 1; transition-delay: .4s; }
 .sidetog:focus-visible .tip { opacity: 1; }
 .phone .sidetog { display: none; }
@@ -765,3 +790,16 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 html.resizing, html.resizing * { cursor: col-resize !important; user-select: none !important; -webkit-user-select: none !important; }
 html.resizing iframe, html.resizing .xterm { pointer-events: none !important; }
 .phone .sdiv { display: none; }
+
+/* owner 2026-11-13: Salud de Forge → Atorados: today's three numbers and the last 7 days as small bars */
+.stuckh { margin: 18px 0 6px; padding: 14px 0 0; border-top: 1px solid var(--bd); }
+.stuckh h3 { margin: 0 0 10px; font-size: 13px; font-weight: 600; }
+.stuckh .sth3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 6px; }
+.stuckh .sth3 > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.stuckh .sth3 b { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.stuckh .sth3 small { color: var(--tx3); font-size: 12px; }
+.stuckh .stw { display: flex; align-items: flex-end; gap: 6px; height: 64px; margin: 12px 0 4px; }
+.stuckh .stb { flex: 1; display: grid; grid-template-rows: minmax(0, 1fr) auto; justify-items: center; align-items: end; gap: 4px; height: 100%; min-width: 0; }
+.stuckh .stb .bar { width: 100%; max-width: 22px; min-height: 2px; border-radius: 4px 4px 2px 2px; background: var(--bd2); display: flex; align-items: flex-end; overflow: hidden; }
+.stuckh .stb .nud { display: block; width: 100%; background: var(--pri); }
+.stuckh .stb small { font-size: 10.5px; color: var(--tx3); }

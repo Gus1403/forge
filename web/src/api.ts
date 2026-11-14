@@ -1,4 +1,4 @@
-import type { AccountsView, Card, ClosedQuestion, GiveOption, HealthView, KeyName, ListMode, Lists, Options, Place, State } from './types';
+import type { AccountsView, Card, ClosedQuestion, GiveOption, HealthView, KeyName, ListMode, Lists, Options, Place, State, SwitchPreflight } from './types';
 import type { ControlOp, ControlResult, ConversationFrame, ConversationPage, ConversationStatus, Expanded, SkillsPayload, TaskChunk, TasksPayload } from './chat/types';
 import { boardRoute, setPublicUrl, type Link } from './links';
 
@@ -231,7 +231,8 @@ export const api = {
   terminalOpen: (cardId: string) => request<{ ok: true }>('POST', '/api/metrics/terminal-open', { cardId }),
   // Iteration 7: board and column are derived (the server answers 400 "derived board"). Iteración 15: `pinned` and
   // `name` are the owner's (an empty or null name clears it).
-  patchCard: (id: string, patch: { work?: string; touches?: string[]; title?: string; pinned?: boolean; name?: string | null }) =>
+  /** `provisional`: a new session's first-words title, set only while the owner has not named it (P04/P05). */
+  patchCard: (id: string, patch: { work?: string; touches?: string[]; title?: string; pinned?: boolean; name?: string | null; provisional?: boolean }) =>
     request<Card>('PATCH', card(id), patch),
   createNote: (body: { title: string; work?: string; board?: string }) => request<Card>('POST', '/api/cards', body),
   deleteNote: (id: string) => request<void>('DELETE', card(id)),
@@ -245,6 +246,8 @@ export const api = {
   listMode: (list: string, mode: ListMode, shown?: string[]) => request<Lists>('POST', `/api/lists/${encodeURIComponent(list)}/mode`, { mode, ...(shown ? { shown } : {}) }),
   /** Increment 5: the same thread on another agent (409/502 with a plain reason when it cannot now). */
   harness: (id: string, agent: string, model: string) => request<Card>('POST', `${card(id)}/harness`, { agent, model }),
+  /** Owner 2026-11-13: what a switch would stop before it is asked (its turn, which background jobs end). */
+  switchPreflight: (id: string, to: string, model: string) => request<SwitchPreflight>('GET', `${card(id)}/switch/preflight?to=${encodeURIComponent(to)}&model=${encodeURIComponent(model)}`),
   /** Iteration 10: Cerrar ends the session's CLI and archives the card; 409 `working` unless `force`. */
   end: (c: Card, force = false) => request<Card>('POST', `${card(c.id)}/end`, { sessionId: c.sessionId, sessionCreated: c.sessionCreated, force }),
   /** Iteration 10: Borrar removes the card for good (the transcript stays on disk). */
@@ -305,6 +308,8 @@ export const api = {
   /** Iteration 9, the composer: the uploads' paths, the text and Enter in one step, refused (409) while the pane shows a
    * dialog (Enter would pick one of its options). */
   /** `replaceDraft`: the owner chose to empty the terminal's box first (iteración 16); never sent on its own. */
+  /** Owner 2026-11-13: "Avisarle" on a stuck mark: the catalogue's message through the normal send, with its code. */
+  nudge: (id: string, text: string, code: string) => request<{ ok: true }>('POST', `${card(id)}/send`, { text, nudge: code }),
   compose: (id: string, text: string, uploadIds: string[], replaceDraft = false) => request<{ ok: true }>('POST', `${card(id)}/send`, { text, ...(uploadIds.length ? { uploadIds } : {}), requireComposer: true, ...(replaceDraft ? { replaceDraft: true } : {}) }),
   /** Iteration 9: the card's own Conversación switch (owner only; 409 while the server's general switch is off). */
   /** Iteration 9: one page of the conversation, newest first page when `before` is empty (docs/ref-api.md). */

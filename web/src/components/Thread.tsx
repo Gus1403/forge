@@ -2,13 +2,13 @@
 // result, else a stored page; Conversación / Terminal; on a phone its ⋯ (on a desk the row's ⋯ has every action). Then
 // the session's own view (SessionView), and the card's open question pinned above the composer with Sí / No (what is
 // written in the composer then answers it). Opening a thread is what "seen" means.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, CircleHelp, ExternalLink, FileText, Gauge, SendHorizontal } from 'lucide-react';
 import { api, ApiError, linkHref } from '../api';
 import { linkAttrs } from '../links';
-import { agentLabel, backAt, cardName, cx, openQuestions, statusOf, waitLine } from '../format';
+import { agentLabel, backAt, cardName, cx, openQuestions, sideJob, statusOf, waitLine } from '../format';
 import { m } from '../messages';
-import { docs, href, isHiddenQuestion, openedFromInbox, rename, stored, useHiddenVersion, useMedia, useNow, useRenaming } from '../store';
+import { docs, href, isHiddenQuestion, openedFromInbox, rename, stored, useHiddenVersion, useNow, useRenaming } from '../store';
 import type { AgentOption, Board, Card, KeyName, Question } from '../types';
 import { useConvTab } from '../chat/Conversation';
 import { answerable, Context, makeActs, resultOf, SayBox, subjectFromCard, Thinking, Thread as Entries, type Acts, type Subject } from './TeToca';
@@ -19,7 +19,8 @@ import { RoutineLine } from './RoutineLine';
 import { hasSessionView, noSessionText, SessionView, showsConversation, WhyLine } from './SessionView';
 import { TerminalView } from './TerminalView';
 import { UploadBar, uploadError, type UploadProgress } from './UploadBar';
-import { askSwitch, switchReason, useSwitching } from './harness';
+import { askSwitch, useSwitching } from './harness';
+import { useMoves, withPatch } from './actions';
 
 interface Props {
   card: Card;
@@ -116,14 +117,20 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
   const curId = cur?.q.id ?? null;
   useEffect(() => setFree(false), [curId, c.id]);
   const answerWith = free ? null : canAnswer;
-  const name = cardName(c);
+  // his own rename shows at once and stays (never a cross-fade, never the old name in between): the pending patch
+  useMoves();
+  const named = withPatch(c);
+  const name = cardName(named);
   const placeholder = !canAnswer ? undefined : free ? m.writeTo(name) : m.forge.answerPlaceholder;
   // the 10 points, 5: S, N and Esc answer it on a desk while the Conversación shows (its keys on the buttons)
   const keys = !touch && (!conv || tab === 'chat');
   const pinned = cur ? <Pinned item={cur} index={Math.min(pinAt, queue.length - 1)} total={queue.length} acts={acts} composer={!!canAnswer && (conv || !!c.canMessage)} free={free} onFree={setFree} onNext={() => setPinAt((i) => (i + 1) % queue.length)} keys={keys} /> : null;
   // the same questions on the Terminal tab (owner 2026-11-13: "why can't I see on the right the questions the session
-  // has?"): a card docked beside the terminal on a wide desk, under it below that, above the key row on a phone
-  const wide = useMedia('(min-width: 1400px)') && !phone;
+  // has?"): a card beside the terminal when THIS PANE is wide, under it below that, above the key row on a phone. The
+  // pane, not the window (owner 2026-11-14): with the page panel open (or the sidebar) a wide window still leaves a
+  // narrow pane, and a column there only took the terminal's width
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const wide = usePaneWide(bodyRef, SIDE_CARD_MIN) && !phone;
   const fromInbox = useRef<boolean | null>(null);
   if (fromInbox.current === null) fromInbox.current = openedFromInbox.delete(c.id);
   const newer = queue.some((x) => !seenAtOpen.current || Date.parse(x.q.askedAt) > Date.parse(seenAtOpen.current));
@@ -143,7 +150,7 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
     ) : null;
 
   // Increment 5: while it switches agents the thread says so (the only words beside its name)
-  const switching = useSwitching(c.id);
+  const switching = useSwitching(c.id, c);
   const status = switching ? 'work' : statusOf(c, isHiddenQuestion);
   const wall = <LimitWall card={c} agents={agents} />;
   const board = boards.find((b) => b.id === c.board);
@@ -168,15 +175,16 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
           {renaming ? (
             <RenameBox card={c} toast={toast} upsert={upsert} className="h1" />
           ) : (
-            <CrossFade as="h1" title={name} text={name} fade={c.nameSource === 'auto'} onDoubleClick={() => rename.start(c.id, 'head')} />
+            <CrossFade as="h1" title={name} text={name} fade={named.nameSource === 'auto'} onDoubleClick={() => rename.start(c.id, 'head')} />
           )}
         </div>
         {switching ? (
-          <span className="sw" role="status">
-            {m.forge.harness.switching(switching.label)}
+          // (it gives way to the name on a narrow screen, like the other status words beside it)
+          <span className="sw hst" role="status" data-phase={switching.phase ?? undefined} title={[m.forge.harness.switching(switching.label), switching.phase ? m.forge.harness.phases[switching.phase] : ''].filter(Boolean).join(' · ')}>
+            {[m.forge.harness.switching(switching.label), switching.phase ? m.forge.harness.phases[switching.phase] : ''].filter(Boolean).join(' · ')}
           </span>
         ) : (
-          (status === 'wait' || status === 'lost') && <WaitHead card={c} />
+          (status === 'wait' || status === 'lost' || (status === 'work' && !!sideJob(c))) && <WaitHead card={c} />
         )}
         {resultLink ? (
           <a className="chipb p" data-chip="result" {...linkAttrs(resultLink)}>
@@ -205,7 +213,7 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
         {/* an automation's session has no row in the list: a routine's header keeps the ⋯ on a desk too */}
         {(phone || c.kind === 'routine') && <CardMenu card={c} board={board} toast={toast} upsert={upsert} onDone={onGone} facts={{ agents, cards }} where="head" />}
       </div>
-      <div className={cx('tbody', termQ && wide && 'qside')}>
+      <div ref={bodyRef} className={cx('tbody', termQ && wide && 'qside')}>
         {view ? (
           <>
             <SessionView
@@ -272,7 +280,8 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
   );
 }
 
-/** The 10 points, 9: "Esperando a <label> · 3 h" beside the name while it only waits on its own background job. */
+/** Beside the name, what it works or waits on besides a turn: its agents, its command, its background job (owner
+ * 2026-11-13); the glyph before the name says which (the ring, or the clock). */
 function WaitHead({ card: c }: { card: Card }) {
   const now = useNow();
   const text = waitLine(c, now);
@@ -309,12 +318,12 @@ function Bottom({ card: c, pinned, acts, touch, answerWith, placeholder }: { car
  */
 function LimitWall({ card: c, agents }: { card: Card; agents: AgentOption[] }) {
   const now = useNow();
-  const switching = useSwitching(c.id);
+  const switching = useSwitching(c.id, c);
   const lim = c.limit;
   if (!lim) return null;
   const target = c.harness?.targets[0];
   const when = lim.resetsAt ? backAt(lim.resetsAt, now) : '';
-  const can = !!c.harness?.canSwitch && !switching;
+  const can = !switching;
   return (
     <div className="lim" role="status" data-limit={lim.agent}>
       <Gauge size={16} aria-hidden="true" />
@@ -327,7 +336,6 @@ function LimitWall({ card: c, agents }: { card: Card; agents: AgentOption[] }) {
           className="b p"
           data-continue={target.agent}
           disabled={!can}
-          title={can ? undefined : switchReason(c.harness?.reason)}
           onClick={(e) => askSwitch(c, { agent: target.agent, label: target.label, model: target.models[0] }, e.currentTarget)}
         >
           {m.forge.harness.continueWith(target.label)}
@@ -377,6 +385,25 @@ function pinnedQueue(c: Card, cards: Card[]): PinItem[] {
   return [...open.map((q) => ({ q, subject: own, label: m.forge.needsYou })), ...waiting, ...old.map((q) => ({ q, subject: own, label: m.forge.oldQuestion }))];
 }
 
+/** The pane width from which the question card goes beside the terminal (340 px + its margin) and leaves the terminal
+ * at least ~740 px; below it the card sits under the terminal and the terminal keeps the whole width. */
+const SIDE_CARD_MIN = 1100;
+/** Whether an element is at least `min` px wide, followed as its width changes (window, sidebar, panel, divider). */
+function usePaneWide(ref: React.RefObject<HTMLElement | null>, min: number): boolean {
+  const [wide, setWide] = useState(false);
+  // measured before the first paint: the card never jumps from under the terminal to its side
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const on = () => setWide(el.clientWidth >= min);
+    on();
+    const ro = new ResizeObserver(on);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref, min]);
+  return wide;
+}
+
 /**
  * The thread's open questions on its Terminal tab: one card attached to the terminal's side (wide desk) or its foot,
  * collapsible to one line ("1 pregunta abierta · <title>", remembered per thread). Sí / No, Ya no aplica and a one-line
@@ -407,7 +434,7 @@ function TermQuestion({ cardId, item, index, total, acts, side, openByDefault, o
     if (ok) setText('');
   };
   return (
-    <aside className={cx('tq', side ? 'side' : 'dock', open ? 'open' : 'shut', q.old && 'old')} data-q={q.id} role="region" aria-label={item.label}>
+    <aside className={cx('tq', side ? 'beside' : 'dock', open ? 'open' : 'shut', q.old && 'old')} data-q={q.id} role="region" aria-label={item.label}>
       <div className="tqh">
         <button className="tqt" aria-expanded={open} title={open ? m.forge.hideQuestion : m.forge.showQuestion} onClick={toggle}>
           <CircleHelp size={15} aria-hidden="true" />
@@ -503,10 +530,11 @@ function Pinned({ item, index, total, acts, composer, free, onFree, onNext, keys
     const onKey = (e: KeyboardEvent) => {
       if (!freeForKeys(e)) return;
       const k = e.key.toLowerCase();
-      if ((k === 's' || k === 'n') && yesNo) {
+      const yes = m.yesKey.toLowerCase();
+      if ((k === yes || k === m.noKey.toLowerCase()) && yesNo) {
         e.preventDefault();
         e.stopPropagation();
-        void acts.answer(subject, q, k === 's' ? m.yes : m.no, k === 's');
+        void acts.answer(subject, q, k === yes ? m.yes : m.no, k === yes);
       } else if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
@@ -543,13 +571,13 @@ function Pinned({ item, index, total, acts, composer, free, onFree, onNext, keys
         <div className="btns">
           {yesNo && (
             <>
-              <button className="b p yn" aria-label={m.yes} aria-keyshortcuts={keys ? 'S' : undefined} onClick={() => void acts.answer(subject, q, m.yes, true)}>
+              <button className="b p yn" aria-label={m.yes} aria-keyshortcuts={keys ? m.yesKey : undefined} onClick={() => void acts.answer(subject, q, m.yes, true)}>
                 {m.yes}
-                {keys && <kbd>S</kbd>}
+                {keys && <kbd>{m.yesKey}</kbd>}
               </button>
-              <button className="b yn" aria-label={m.no} aria-keyshortcuts={keys ? 'N' : undefined} onClick={() => void acts.answer(subject, q, m.no)}>
+              <button className="b yn" aria-label={m.no} aria-keyshortcuts={keys ? m.noKey : undefined} onClick={() => void acts.answer(subject, q, m.no)}>
                 {m.no}
-                {keys && <kbd>N</kbd>}
+                {keys && <kbd>{m.noKey}</kbd>}
               </button>
             </>
           )}

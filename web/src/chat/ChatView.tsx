@@ -12,7 +12,7 @@ import { api, ApiError } from '../api';
 import { agentLabel, chatTime, cx, modelName, waitLine } from '../format';
 import { m } from '../messages';
 import type { AgentOption, Card } from '../types';
-import { askSwitch, modelMenuAsked, useModelMenuAsk, useSwitching } from '../components/harness';
+import { askSwitch, modelMenuAsked, OLD_STATE_REASONS, useModelMenuAsk } from '../components/harness';
 import { takeFirstBubble } from '../components/newSession';
 import { type UploadProgress } from '../components/UploadBar';
 import { supported, unsupported, type Feed } from './feed';
@@ -245,8 +245,9 @@ function spanOf(startedAt: string | null, body: Block[]): number | null {
 }
 
 /**
- * The turns as rows. A running turn (the newest, while the session works): his message, the head, its text and his
- * messages as they come (its steps only count), then the foot ("N pasos" and what it does now). A finished turn: his
+ * The turns as rows. A running turn (the newest, while the session works): his message, the head, the foot right under
+ * it ("N pasos" and what it does now: one fixed slot that the growing text can never push, P01), then its text and his
+ * messages as they come (its steps only count). A finished turn: his
  * message, the head that folds everything intermediate ("Trabajó 25 s ›"), the final answer and its Copiar row; with no
  * final answer (or stopped) the intermediate part shows open, so there is never an empty answer. A turn with only its
  * answer has no head unless it ran in this view.
@@ -283,10 +284,12 @@ function layoutRows(turns: Turn[], o: { working: boolean; open: Set<string>; liv
         }
       }
       const info: TurnInfo = { key: turn.key, running: true, stopped: false, startedAt, ms: null, open: true, canOpen: false, steps, current, copy: '', headed: true, textLast };
+      // the status line sits under the head, which never moves while the turn works: text and his messages grow below
+      // it, so nothing already on screen is pushed (a slot at the end would move with every new block)
       rows.push({ t: 'head', key: `h:${turn.key}`, turn: info });
+      rows.push({ t: 'foot', key: `f:${turn.key}`, turn: info });
       for (const b of body) if (!isStepBlock(b)) rows.push({ t: 'block', key: b.key, b });
       for (const q of o.queued) rows.push({ t: 'pend', key: q.key, p: q });
-      rows.push({ t: 'foot', key: `f:${turn.key}`, turn: info });
       return;
     }
     // the final answer: the turn's last words, when nothing came after them (a stopped turn has none)
@@ -397,11 +400,12 @@ export function dur(ms: number | undefined): string {
   if (ms == null || !Number.isFinite(ms) || ms < 0) return '';
   const s = Math.round(ms / 1000);
   if (s < 1) return '';
-  if (s < 60) return `${s} s`;
+  const u = m.dur;
+  if (s < 60) return u.s(s);
   const min = Math.floor(s / 60);
-  if (min < 60) return s % 60 ? `${min} min ${s % 60} s` : `${min} min`;
+  if (min < 60) return s % 60 ? `${u.min(min)} ${u.s(s % 60)}` : u.min(min);
   const h = Math.floor(min / 60);
-  return min % 60 ? `${h} h ${min % 60} min` : `${h} h`;
+  return min % 60 ? `${u.h(h)} ${u.min(min % 60)}` : u.h(h);
 }
 
 const span = (evs: ActEv[]) => {
@@ -631,8 +635,8 @@ function EditRow({ ev, open, toggle }: { ev: Ev<'edit'>; open: boolean; toggle: 
   );
 }
 
-/** "A, B y C" */
-const listWords = (words: string[]) => (words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} y ${words[words.length - 1]}`);
+/** "A, B y C" / "A, B, and C", in the chosen language */
+const listWords = (words: string[]) => new Intl.ListFormat(m.locale, { type: 'conjunction' }).format(words);
 /**
  * The 10 points, 6: subagents started together are one line in the turn, "Revisar diseño, Probar pagos y Buscar tests
  * empezaron a trabajar" ("terminaron" once all did), with each one's mark; it opens En segundo plano.
@@ -755,7 +759,7 @@ const BlockView = memo(function BlockView({ b, open, toggle, pendingQ, live, onT
 function SwitchLine({ ev }: { ev: Ev<'notice'> }) {
   const agents = useContext(AgentsContext);
   const time = ev.at ? chatTime(ev.at, Date.now()) : '';
-  const text = [m.forge.harness.changed(agentLabel(ev.from ?? null, agents), agentLabel(ev.to ?? null, agents)), modelName(ev.model ?? null), time].filter(Boolean).join(' · ');
+  const text = [m.forge.harness.changed(agentLabel(ev.from ?? null, agents), agentLabel(ev.to ?? null, agents)), modelName(ev.model ?? null), ev.interrupted ? m.forge.harness.interruptedTurn : '', time].filter(Boolean).join(' · ');
   return (
     <div className="cx cswitch" role="separator" aria-label={text}>
       <span>{text}</span>
@@ -844,15 +848,16 @@ function AliveLine({ task, state, onEnd }: { task: Task; state: 'ending' | 'ok' 
   );
 }
 
-/** "Esperando a npm test · 3 h" (the clock; "Se cayó …" with a warning when the job is gone), and Terminarlo while a
- * command of its own that Forge can end still runs. */
+/** One calm line under the last turn (owner 2026-11-13): the ring and "Sus agentes trabajan …" / "Corriendo …", or the
+ * clock and "Esperando a …" ("Se cayó …" with a warning when the job is gone), and Terminarlo while Forge can end it. */
 function WaitBodyLine({ card, task, state, onEnd }: { card: Card; task: Task | null; state: 'ending' | 'ok' | 'gone' | null; onEnd: (task: Task) => void }) {
   const now = useNow();
   const lost = card.activity?.job?.alive === false;
+  const busy = card.activity?.state === 'agents' || card.activity?.state === 'command';
   return (
-    <div className="cbk k-wait" data-alive={lost ? '0' : '1'}>
+    <div className="cbk k-wait" data-alive={lost ? '0' : '1'} data-state={card.activity?.state}>
       <div className="calive cwait">
-        {lost ? <TriangleAlert size={14} className="fwarn" aria-hidden="true" /> : <Clock size={14} aria-hidden="true" />}
+        {lost ? <TriangleAlert size={14} className="fwarn" aria-hidden="true" /> : busy ? <Spinner size={14} /> : <Clock size={14} aria-hidden="true" />}
         <span className="l">{waitLine(card, now)}</span>
         {!lost && task && (state === 'ok' ? <span className="r">{t.ended}</span> : state === 'gone' ? <span className="r">{t.alreadyEnded}</span> : (
           <button className="lnk" data-act="end-task" disabled={state === 'ending'} onClick={() => onEnd(task)}>
@@ -1485,7 +1490,6 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   });
   const [composerKey, setComposerKey] = useState(0);
   // Increment 5: the thread's ⋯ "Cambiar a …" opens this menu; while a switch runs the composer waits
-  const switching = useSwitching(card.id);
   const takeMenuAsk = useModelMenuAsk(card.id);
   const asked = modelMenuAsked(card.id);
   useEffect(() => {
@@ -1589,31 +1593,92 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   // a control took effect: the terminal route answers `accepted`, a protocol worker `ok`. A protocol thread has no
   // terminal, so what went wrong points to its Registro
   const took = (r: ControlResult) => r.accepted === true || r.ok === true;
+  // owner 2026-11-13: a changed setting shows at once (until the status line says the same) and, when it applies later,
+  // says when
+  const [optimistic, setOptimistic] = useState<Partial<Record<'model' | 'effort' | 'permissionMode', string>>>({});
+  const [applies, setApplies] = useState<Partial<Record<'model' | 'effort' | 'permissionMode', string>>>({});
+  useEffect(() => {
+    setOptimistic({});
+    setApplies({});
+  }, [card.id]);
+  // once the status line says the same, it is the truth again
+  useEffect(() => {
+    if (!line) return;
+    setOptimistic((o) => {
+      const p = { ...o };
+      if (p.model && modelName(line.model?.configured ?? '') === modelName(p.model)) delete p.model;
+      if (p.effort && line.effort === p.effort) delete p.effort;
+      if (p.permissionMode && line.permissionMode === p.permissionMode) delete p.permissionMode;
+      return Object.keys(p).length === Object.keys(o).length ? o : p;
+    });
+  }, [line]);
   const refused = protocol ? t.controlRefusedLog : t.controlRefused;
   const stale = protocol ? t.controlStaleLog : t.controlStale;
   /** One change through the guarded control route (it refuses on a changed screen); the report's plain keys and
    * slash commands on a server without it. `accepted` only means typed: the status line confirms. */
   /** `sendNow`: Enviar ya, which interrupts so the queued message is read now: it says so, never "Detenido". */
-  const control = async (op: ControlOp, value?: string, sendNow = false) => {
-    // the CLI takes /model and Shift+Tab from its input box only; a running turn is stopped first
-    if (op !== 'interrupt' && line && screen !== 'composer') {
-      toast(t.controlWhenIdle);
-      return;
+  /**
+   * Owner 2026-11-13: model, effort and permission mode change at ANY time, on every agent and transport (idle, working,
+   * a dialog open, asleep, closed). The new value shows at once and goes back only on a real failure; the server says
+   * when it applies (`now`, `next-turn`, `on-wake`), and anything but now is one quiet line. It never wakes a session.
+   */
+  const setting = async (op: 'model' | 'effort' | 'permissionMode', value: string) => {
+    setOptimistic((o) => ({ ...o, [op]: value }));
+    setApplies((a) => {
+      const b = { ...a };
+      delete b[op];
+      return b;
+    });
+    const back = () =>
+      setOptimistic((o) => {
+        const p = { ...o };
+        delete p[op];
+        return p;
+      });
+    try {
+      // the guarded route checks the session and screen it is sent for: the latest ones (the stream's line can be a
+      // beat behind), in whatever state the session is
+      const at = (line && supported('status') ? await api.conversationStatus(card.id).catch(() => null) : null) ?? line;
+      const r = await api.control(card.id, { op, value, expectedSessionId: at?.sessionId ?? null, expectedScreenNonce: at?.screen?.nonce ?? null });
+      if (!took(r)) {
+        back();
+        toast(refused);
+        return;
+      }
+      if (r.applied && r.applied !== 'now') {
+        setApplies((a) => ({ ...a, [op]: r.applied as string }));
+        toast(t.applied[r.applied]);
+      } else toast(op === 'model' ? t.modelSent(modelName(value)) : op === 'effort' ? t.effortSent(value) : t.modeSent(value));
+    } catch (err) {
+      back();
+      if (err instanceof ApiError && err.status === 401) return;
+      // an older server that still refuses a setting for the session's state says so plainly (the server that takes them
+      // at any time never answers these)
+      toast(err instanceof ApiError && err.status === 409 && OLD_STATE_REASONS.has(err.reason ?? '') ? m.serverNotYet : t.controlFailed);
     }
-    const done = op === 'interrupt' ? (sendNow ? t.sentNow : t.interrupted) : op === 'model' ? t.modelSent(modelName(value ?? '')) : op === 'effort' ? t.effortSent(value ?? '') : t.modeSent(value ?? '');
+  };
+  const shownLine: ConversationStatus | null = !Object.keys(optimistic).length
+    ? line
+    : ({
+        ...(line ?? {}),
+        ...(optimistic.model ? { model: { configured: optimistic.model, actual: line?.model?.actual ?? null } } : {}),
+        ...(optimistic.effort ? { effort: optimistic.effort } : {}),
+        ...(optimistic.permissionMode ? { permissionMode: optimistic.permissionMode } : {}),
+      } as ConversationStatus);
+  const control = async (op: ControlOp, value?: string, sendNow = false) => {
+    if (op === 'model' || op === 'effort' || op === 'permissionMode') return setting(op, value ?? '');
+    const done = sendNow ? t.sentNow : t.interrupted;
     if ((claude || protocol) && supported('control')) {
       try {
-        // the control goes on the screen as it is now: the stream's last status can be a beat behind (a model change just
-        // closed the CLI's picker; a new turn just started, or the one Detener was shown for just ended), so it is read
-        // again first. A setting needs the input box; Detener needs a turn that runs.
+        // Detener goes on the screen as it is now: the stream's last status can be a beat behind (the turn Detener was
+        // shown for just ended), so it is read again first; it needs a turn that runs
         let at = line;
         if (line && supported('status')) {
           const fresh = await api.conversationStatus(card.id).catch(() => null);
           if (fresh) {
             if (fresh.sessionId !== line.sessionId) return toast(stale);
             // (a turn that already ended reads the queued message by itself: nothing to say for Enviar ya)
-            if (op === 'interrupt' && fresh.screen?.kind !== 'running') return sendNow ? undefined : toast(t.nothingToStop);
-            if (op !== 'interrupt' && fresh.screen?.kind !== 'composer') return toast(t.controlWhenIdle);
+            if (fresh.screen?.kind !== 'running') return sendNow ? undefined : toast(t.nothingToStop);
             at = fresh;
           }
         }
@@ -1621,7 +1686,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         toast(took(r) ? done : refused);
         // Detener: the server adds its `stopped` notice to the conversation's pages, not to the stream; the newest page is
         // read again once the turn has ended, so the turn's head says "Lo detuviste" without a reload
-        if (took(r) && op === 'interrupt' && !sendNow) for (const ms of [1200, 4000]) window.setTimeout(feed.refresh, ms);
+        if (took(r) && !sendNow) for (const ms of [1200, 4000]) window.setTimeout(feed.refresh, ms);
         return;
       } catch (err) {
         const status = err instanceof ApiError ? err.status : 0;
@@ -1638,20 +1703,9 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       }
     }
     try {
-      // a Codex session, or a server without the control route: only Escape is a plain key; /model <x> or /effort <x> would change the
-      // home's default for every new session, so model, effort and mode are changed in the terminal
-      if (op === 'interrupt') {
-        await api.key(card.id, 'Escape', sendNow);
-        if (!sendNow) for (const ms of [1200, 4000]) window.setTimeout(feed.refresh, ms);
-      }
-      else if (protocol) {
-        toast(t.controlFailed);
-        return;
-      } else {
-        toast(t.useTerminal);
-        onTerminal();
-        return;
-      }
+      // a Codex terminal, or a server without the control route: Escape is a plain key
+      await api.key(card.id, 'Escape', sendNow);
+      if (!sendNow) for (const ms of [1200, 4000]) window.setTimeout(feed.refresh, ms);
       toast(done);
     } catch (err) {
       if (!(err instanceof ApiError && err.status === 401)) toast(t.controlFailed);
@@ -1847,10 +1901,10 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
             })}
             {/* the 10 points, 9: no turn runs, but the session waits on its own background job: one calm line, never a
                 spinner head or Detener (its last turn reads as ended) */}
-            {!working && card.activity?.state === 'background' && card.activity.job && (
+            {!working && !!card.activity && ['agents', 'command', 'background'].includes(card.activity.state) && card.activity.job && (
               <WaitBodyLine
                 card={card}
-                task={tasks?.find((x) => (x.kind === 'shell' || x.kind === 'monitor') && (x.status === 'running' || ended.has(x.id)) && x.label === card.activity?.job?.label) ?? null}
+                task={tasks?.find((x) => (x.status === 'running' || ended.has(x.id)) && x.label === card.activity?.job?.label) ?? null}
                 state={(() => {
                   const x = tasks?.find((y) => y.label === card.activity?.job?.label);
                   return x ? (ended.get(x.id)?.state ?? null) : null;
@@ -1918,15 +1972,16 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         name={name}
         files={files}
         setFiles={setFiles}
-        disabled={!canWrite || !!switching}
+        disabled={!canWrite}
         blocked={dialog ? (screen === 'question' || screen === 'permission' ? t.blockedQuestion : t.blockedMenu) : null}
         onTerminal={onTerminal}
         working={working}
         onStop={() => void control('interrupt')}
         controls={
           <ComposerControls
-            status={line}
-            fallback={{ model: card.model, contextPct: typeof card.contextPct === 'number' ? card.contextPct : null }}
+            status={shownLine}
+            fallback={{ model: optimistic.model ?? card.model, contextPct: typeof card.contextPct === 'number' ? card.contextPct : null }}
+            applies={applies}
             models={modelChoices}
             tasks={tasks}
             tasksOpen={bgOpen}
