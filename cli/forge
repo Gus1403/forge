@@ -81,7 +81,7 @@ else if (head === 'card' && action === 'line') {
   if (positionals.length !== 2 || places.length !== 1 || Object.keys(flags).some(key => !['before', 'after', 'top', 'bottom', 'card'].includes(key))) { fail('card move needs one of --before <id or session>, --after <id or session>, --top, --bottom [--card <id or session>]'); process.exit(); }
   cmd = 'card-move';
 } else if (head === 'card' && action === 'harness') {
-  if (!value || positionals.length !== 3 || Object.keys(flags).some(key => !['card', 'model', 'transport'].includes(key))) { fail('card harness needs <agent> [--model m] [--transport terminal|protocol] [--card <id or session>]'); process.exit(); }
+  if (!value || positionals.length !== 3 || Object.keys(flags).some(key => !['card', 'model', 'effort', 'transport'].includes(key))) { fail('card harness needs <agent> [--model m] [--effort level] [--transport terminal|protocol] [--card <id or session>]'); process.exit(); }
   cmd = 'card-harness'; args.agent = value;
 } else if (head === 'card' && ['note', 'done', 'clear', 'link'].includes(action)) {
   cmd = action;

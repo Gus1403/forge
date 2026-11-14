@@ -393,7 +393,7 @@ export class ConversationService {
     const from = card.segments?.[older]?.agent || '';
     const next = card.segments?.[older + 1];
     const to = next?.agent || card.agent;
-    return { id: `harness:${card.id}:${older}`, k: 'notice', text: `${from} → ${to}`, at: card.segments?.[older]?.endedAt, from, to, model: next?.model || card.model };
+    return { id: `harness:${card.id}:${older}`, k: 'notice', kind: 'switched', text: `${from} → ${to}`, at: card.segments?.[older]?.endedAt, from, to, interrupted: card.segments?.[older]?.interrupted === true, model: next?.model || card.model };
   }
   /**
    * Subscribes `listener` to a card's conversation. Before it returns, the listener receives (synchronously, in this

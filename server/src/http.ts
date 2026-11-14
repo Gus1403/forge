@@ -39,7 +39,7 @@ async function body(req: IncomingMessage, max = 64 * 1024): Promise<Buffer> {
   for await (const chunk of req) { length += chunk.length; if (length > max) throw new Error('body too large'); chunks.push(chunk); }
   return Buffer.concat(chunks);
 }
-function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /task gone/.test(message) ? 410 : /task not running|task group not isolated/.test(message) ? 409 : /upload quota/.test(message) ? 507 : /body too large|file too large/.test(message) ? 413 : /not found|not running|not a note|cannot wake/.test(message) ? 404 : /exists|already answered|stale session|stale upload|incomplete upload|stale screen|screen blocked|draft in composer|stale cursor|session running|automation running|automation already running|session not created by Forge|conversation unavailable|working|has open questions|different column|different folder|cannot place|invalid column|invalid move|only the session decides it is working|cannot archive|cannot delete|cannot reopen|same agent|no pane|not a session|dialog open|switch in progress|agent working|cannot resume previous agent|agent did not stop/.test(message) ? 409 : /hook unavailable|did not start|agent startup blocked|first message not delivered|hook failed/.test(message) ? 502 : 400; }
+function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /task gone/.test(message) ? 410 : /task not running|task group not isolated/.test(message) ? 409 : /upload quota/.test(message) ? 507 : /body too large|file too large/.test(message) ? 413 : /not found|not running|not a note|cannot wake/.test(message) ? 404 : /^(?:idle|dismiss|interrupt|draft):|exists|already answered|stale session|stale upload|incomplete upload|stale screen|screen blocked|draft in composer|stale cursor|session running|automation running|automation already running|session not created by Forge|conversation unavailable|working|has open questions|different column|different folder|cannot place|invalid column|invalid move|only the session decides it is working|cannot archive|cannot delete|cannot reopen|same agent|no pane|not a session|dialog open|switch in progress|agent working|cannot resume previous agent|agent did not stop|no account home/.test(message) ? 409 : /^handoff:|hook unavailable|did not start|agent startup blocked|first message not delivered|hook failed/.test(message) ? 502 : 400; }
 function originAllowed(req: IncomingMessage, websocket = false, publicOrigin?: string) {
   try {
     if (!req.headers.origin) return !websocket && (!req.headers['sec-fetch-site'] || ['same-origin', 'none'].includes(String(req.headers['sec-fetch-site'])));
@@ -502,6 +502,11 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         json(res, 404, { error: 'not found' }); return;
       }
       const match = path.match(/^\/api\/cards\/([^/]+)(?:\/(send|key|answer|message|close|end|move|order|reopen|missing|history|file|seen|wake|sleep|screen|give|give-options|conversation|harness|place))?$/);
+      const preflight = path.match(/^\/api\/cards\/([^/]+)\/switch\/preflight$/);
+      if (preflight && req.method === 'GET') {
+        const query = new URL(req.url || '/', 'http://localhost').searchParams;
+        json(res, 200, await board.switchPreflight(decodeURIComponent(preflight[1]), query.get('to'), query.get('model') || undefined)); return;
+      }
       if (match) {
         const id = decodeURIComponent(match[1]);
         if (identity.owner.startsWith('service:') && (board.card(id)?.transport === 'protocol' && req.method !== 'GET' || req.method === 'DELETE' && !match[2] || req.method === 'POST' && ['order', 'move', 'end', 'close', 'reopen', 'harness', 'place'].includes(match[2] || ''))) { json(res, 403, { error: 'forbidden' }); return; }
@@ -567,7 +572,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           }
           if (match[2] === 'order') { json(res, 200, await board.order(id, input.before)); return; }
           if (match[2] === 'place') { json(res, 200, await board.placeInList(id, input)); return; }
-          if (match[2] === 'harness') { json(res, 200, await board.switchHarness(id, input.agent, input.model, input.transport)); return; }
+          if (match[2] === 'harness') { json(res, 200, await board.switchHarness(id, input.agent, input.model, input.transport, input.effort)); return; }
           if (match[2] === 'move') { const expected = input.to === 'archived' ? destructiveMatches(board, id, input) : undefined; json(res, 200, await board.move(id, input.to, input.before, expected)); return; }
           if (match[2] === 'end') { const expected = destructiveMatches(board, id, input); if (input.force !== undefined && typeof input.force !== 'boolean') throw new Error('invalid force'); json(res, 200, await board.endCard(id, input.force === true, expected)); return; }
           if (match[2] === 'answer') { if (typeof input.questionId !== 'string' || typeof input.text !== 'string' || (input.affirm !== undefined && typeof input.affirm !== 'boolean')) throw new Error('questionId and text required'); json(res, 200, await board.answer(id, input.questionId, input.text, input.affirm === true)); return; }

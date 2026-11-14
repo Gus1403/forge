@@ -35,6 +35,7 @@ export async function runWorker(dir: string) {
   }
   state.uncertain = !!state.uncertain || state.state === 'busy' || state.state === 'waiting';
   state.stopped = false; state.pid = process.pid;
+  let settingPending = false;
   const peers = new Set<Socket>();
   let saving = Promise.resolve();
   const save = () => {
@@ -68,13 +69,17 @@ export async function runWorker(dir: string) {
     if (event.type === 'turn-end') {
       for (const [eventId, text] of Object.entries(state.partials)) if (state.partialKinds[eventId] === 'thinking') void append({ type: 'final', eventId, k: 'thinking', text });
       state.uncertain = false; state.partials = {}; state.partialKinds = {}; state.pending = undefined; consecutiveExits = 0;
+      if (settingPending && config.kind === 'claude') {
+        settingPending = false; settingRestart = true;
+        setTimeout(() => agent.stop(), 50).unref();
+      }
     }
     if (event.type === 'limit' && event.value && typeof event.value === 'object' && typeof (event.value as any).agent === 'string') state.limit = event.value;
     if (event.type === 'agent-exit') { state.state = 'gone'; state.uncertain = !!event.uncertain; }
     void append(event).then(() => {
       if (event.type === 'agent-exit' && !state.stopped && !restarting && (settingRestart || event.code !== 0 && consecutiveExits++ < 3)) {
         restarting = true;
-        setTimeout(() => { void startAgent(true).finally(() => { restarting = false; }); }, 500).unref();
+        setTimeout(() => { void startAgent(true).finally(() => { restarting = false; settingRestart = false; }); }, 500).unref();
       }
     });
   };
@@ -145,8 +150,13 @@ export async function runWorker(dir: string) {
         await agent.decide(command.requestId, command.cmd, command.answers); reply(socket, command.id, { ok: true }); return;
       }
       case 'interrupt': await agent.interrupt(); reply(socket, command.id, { ok: true }); return;
-      case 'setModel': if (typeof command.model !== 'string') throw new Error('model required'); if (config.kind === 'claude' && agent.working) throw new Error('agent working'); state.model = command.model; agent.setModel(state.model); await save(); if (config.kind === 'claude') await restartForSetting(); reply(socket, command.id, { ok: true }); return;
-      case 'setEffort': if (typeof command.effort !== 'string') throw new Error('effort required'); if (config.kind === 'claude' && agent.working) throw new Error('agent working'); state.effort = command.effort; agent.setEffort(state.effort); await save(); if (config.kind === 'claude') await restartForSetting(); reply(socket, command.id, { ok: true }); return;
+      case 'prepareSwitch': {
+        const result = await agent.prepareSwitch();
+        reply(socket, command.id, result); return;
+      }
+      case 'cancelSwitch': agent.cancelSwitch(Array.isArray(command.queued) ? command.queued : []); reply(socket, command.id, { ok: true }); return;
+      case 'setModel': { if (typeof command.model !== 'string') throw new Error('model required'); const busy = agent.working; state.model = command.model; agent.setModel(state.model); await save(); if (config.kind === 'claude') { if (busy) settingPending = true; else await restartForSetting(); } reply(socket, command.id, { ok: true, applied: busy ? 'next-turn' : 'now' }); return; }
+      case 'setEffort': { if (typeof command.effort !== 'string') throw new Error('effort required'); const busy = agent.working; state.effort = command.effort; agent.setEffort(state.effort); await save(); if (config.kind === 'claude') { if (busy) settingPending = true; else await restartForSetting(); } reply(socket, command.id, { ok: true, applied: busy ? 'next-turn' : 'now' }); return; }
       case 'stop': state.stopped = true; state.state = 'gone'; await append({ type: 'status', state: 'gone' }); agent.stop(); reply(socket, command.id, { ok: true }); server.close(); setTimeout(() => process.exit(0), 200).unref(); return;
       default: throw new Error('unknown command');
     }

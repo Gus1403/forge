@@ -39,7 +39,12 @@ export async function waitForSessionReady(board: BoardService, cardId: string, k
     if (/trust (?:this |the )?(?:folder|directory)|trust the (?:files|contents)/i.test(tail)) {
       blocked = 'folder trust prompt';
       readySince = 0;
-      if (trustAttempts < 3 && Date.now() - lastTrustAt >= 1500) { trustAttempts++; lastTrustAt = Date.now(); await tmux(board.config, ['send-keys', '-t', pane.id, 'Enter']); }
+      if (trustAttempts < 3 && Date.now() - lastTrustAt >= 1500) {
+        trustAttempts++; lastTrustAt = Date.now();
+        // Claude 2.1.325 defaults to "No, exit" on its folder trust prompt.
+        if (/❯\s*No, exit[\s\S]*Yes, I trust this folder/i.test(tail)) await tmux(board.config, ['send-keys', '-t', pane.id, 'Down']);
+        await tmux(board.config, ['send-keys', '-t', pane.id, 'Enter']);
+      }
       continue;
     }
     if (agent.process !== kind && readyPattern?.test(output)) return card;

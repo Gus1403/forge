@@ -803,6 +803,47 @@ export class ConversationParity {
   constructor(private board: BoardService) {}
   private get config(): Config { return this.board.config; }
   private read(pane: string, source: Bound) { return readScreen(this.config, pane, source); }
+  async switchInput(id: string) {
+    const card = this.board.card(id), pane = this.board.pane(id);
+    if (!card || !pane || !card.agent || !['claude', 'codex'].includes(card.agent)) throw new Error('no pane');
+    const kind = card.agent as 'claude' | 'codex';
+    const source = this.board.conversationSource(id);
+    const screen = await readScreen(this.config, pane.id, source, kind);
+    const status = await this.status(id);
+    return { pane: pane.id, kind, screen, queued: status.queued || [], queuedCount: status.queuedCount ?? 0 };
+  }
+  async prepareSwitch(id: string) {
+    const first = await this.switchInput(id);
+    let interrupted = false;
+    let current = first.screen;
+    if (DIALOGS.includes(current.screen.kind)) {
+      interrupted = current.screen.kind !== 'menu';
+      await tmux(this.config, ['send-keys', '-t', first.pane, 'Escape']);
+      const dismissBy = Date.now() + 3000;
+      while (Date.now() < dismissBy) {
+        current = (await this.switchInput(id)).screen;
+        if (!DIALOGS.includes(current.screen.kind)) break;
+        await wait(100);
+      }
+      if (DIALOGS.includes(current.screen.kind)) throw new Error('dismiss: dialog open');
+    }
+    if (current.screen.kind === 'running') {
+      await tmux(this.config, ['send-keys', '-t', first.pane, 'Escape']);
+      interrupted = true;
+    }
+    const deadline = Date.now() + 12000;
+    while (Date.now() < deadline) {
+      current = (await this.switchInput(id)).screen;
+      if (current.screen.kind !== 'running') break;
+      await wait(100);
+    }
+    if (current.screen.kind === 'running') throw new Error('interrupt: agent did not become idle');
+    if (DIALOGS.includes(current.screen.kind)) throw new Error('dismiss: dialog open');
+    if (current.screen.kind !== 'composer') throw new Error('idle: screen blocked');
+    if (current.draft) current = await clearBox(this.config, first.pane, this.board.conversationSource(id), current, ['composer'], first.kind);
+    if (current.draft) throw new Error('draft: draft in composer');
+    return { interrupted, queued: first.queued };
+  }
   /** Reads the pane until `done` holds or `ms` pass; the last reading either way. */
   private async settle(pane: string, source: Bound, done: (screen: ClaudeScreen) => boolean, ms: number) {
     const deadline = Date.now() + ms;

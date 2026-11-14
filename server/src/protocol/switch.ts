@@ -4,40 +4,65 @@ import type { BoardService } from '../cards.js';
 import type { Card, HarnessSegment, StoredCard } from '../types.js';
 import { pickHome } from '../agents.js';
 import { conversationText } from '../conversation.js';
-import { protocolDir, protocolRequest, startProtocol, waitProtocolStopped } from './client.js';
+import { protocolDir, protocolRequest, protocolStatus, startProtocol, waitProtocolStopped } from './client.js';
 import { socketPath } from '../config.js';
-import { exactSessionTarget, send, tmux } from '../tmux.js';
+import { exactSessionTarget, paneText, tmux } from '../tmux.js';
 import { waitForSessionReady } from '../sessions.js';
 const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
 const privateWrite = async (path: string, value: string) => { await writeFile(path, value, { mode: 0o600 }); await chmod(path, 0o600); };
+const unavailable = /login expired|failed to authenticate|not logged in|you.ve hit your (?:weekly|monthly(?: spend)?|usage) limit|usage limit reached/i;
+async function verifyProtocolHandoff(board: BoardService, id: string) {
+  const deadline = Date.now() + 60000;
+  while (Date.now() < deadline) {
+    const status = await protocolStatus(board.store, id);
+    if (!status || status.state === 'gone') throw new Error('handoff: target exited');
+    if (status.lastSaid && status.state === 'idle') {
+      if (unavailable.test(status.lastSaid)) throw new Error('handoff: target unavailable');
+      return;
+    }
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw new Error('handoff: target did not answer');
+}
+export async function verifyTerminalHandoff(board: BoardService, id: string) {
+  const deadline = Date.now() + 4000;
+  while (Date.now() < deadline) {
+    const pane = board.pane(id);
+    if (!pane || pane.dead) throw new Error('handoff: target exited');
+    const text = await paneText(board.config, pane.id);
+    if (unavailable.test(text.split('\n').slice(-25).join('\n'))) throw new Error('handoff: target unavailable');
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+}
 
-export async function handoffFile(board: BoardService, card: Card) {
+export async function handoffFile(board: BoardService, card: Card, context = '') {
   const root = join(dirname(board.store.path), 'handoffs'); await mkdir(root, { recursive: true, mode: 0o700 });
   const prefix = `${card.id.replace(/[^A-Za-z0-9_-]/g, '_')}-`;
   const existing = (await readdir(root)).flatMap(name => { const match = name.startsWith(prefix) ? /-(\d+)\.md$/.exec(name) : null; return match ? [Number(match[1])] : []; }).sort((a, b) => a - b);
   const path = join(root, `${prefix}${(existing.at(-1) || 0) + 1}.md`);
-  await writeFile(path, await conversationText(board, card.id, board.config.harness?.handoffBytes ?? 204800), { flag: 'wx', mode: 0o600 });
+  await writeFile(path, `${await conversationText(board, card.id, board.config.harness?.handoffBytes ?? 204800)}\n\n${context}\nContinue the interrupted owner request and any unfinished steps. Review live background jobs before restarting them.\n`, { flag: 'wx', mode: 0o600 });
   for (const number of existing.slice(0, Math.max(0, existing.length - 4))) await unlink(join(root, `${prefix}${number}.md`));
   return path;
 }
 
-export async function switchProtocolToProtocol(board: BoardService, card: Card, targetKind: string, model: string) {
-  if (card.transport !== 'protocol' || card.workActive || card.agentState === 'waiting') throw new Error('agent working');
+export async function switchProtocolToProtocol(board: BoardService, card: Card, targetKind: string, model: string, context = '', queued: { text: string; files?: string[] }[] = [], interrupted = false) {
+  if (card.transport !== 'protocol') throw new Error('conversation unavailable');
   const target = board.config.agents[targetKind], old = board.store.cards[card.id] as StoredCard;
   if (!target || !['claude', 'codex'].includes(targetKind) || !old.resumeId || !old.resumeHome) throw new Error('conversation unavailable');
   const home = await pickHome(board.config, targetKind); if (!home) throw new Error('no account home');
-  const handoff = await handoffFile(board, card);
+  const handoff = await handoffFile(board, card, context);
   const dir = protocolDir(board.store, card.id), priorState = JSON.parse(await readFile(join(dir, 'state.json'), 'utf8'));
   const priorLaunch = JSON.parse(await readFile(join(dir, 'launch.json'), 'utf8'));
-  await protocolRequest(board.store, card.id, { cmd: 'stop' });
-  await waitProtocolStopped(board.store, card.id);
-  const segment: HarnessSegment = { agent: card.agent!, home: old.resumeHome, id: old.resumeId, startedAt: old.segments?.at(-1)?.endedAt || old.createdAt || new Date().toISOString(), endedAt: new Date().toISOString(), ...(card.model ? { model: card.model } : {}) };
+  if (!priorState.stopped) { await protocolRequest(board.store, card.id, { cmd: 'stop' }); await waitProtocolStopped(board.store, card.id); }
+  const segment: HarnessSegment = { agent: card.agent!, home: old.resumeHome, id: old.resumeId, startedAt: old.segments?.at(-1)?.endedAt || old.createdAt || new Date().toISOString(), endedAt: new Date().toISOString(), interrupted, ...(card.model ? { model: card.model } : {}) };
   try {
     await privateWrite(join(dir, 'state.json'), JSON.stringify({ ...priorState, nativeId: undefined, nativePath: undefined, state: 'idle', model, lastSaid: '', partials: {}, stopped: true }));
     const status = await startProtocol(board.store, card.id, { kind: targetKind as 'claude' | 'codex', cwd: old.resumeCwd || priorLaunch.cwd, home, homeEnv: target.homeEnv, model, command: target.process, agentSocket: socketPath(board.config) });
     await board.store.set({ ...old, agent: targetKind, model, account: basename(home), resumeId: status.nativeId, resumeHome: home, segments: [...(old.segments || []), segment], sleptAt: undefined });
     await board.refresh();
-    await protocolRequest(board.store, card.id, { cmd: 'send', text: `[FORGE_HARNESS_HANDOFF] The previous agent was ${card.agent}. Read ${handoff} fully as the conversation so far, then continue this same thread. Reply with one ready line only.` });
+    await protocolRequest(board.store, card.id, { cmd: 'send', text: `[FORGE_HARNESS_HANDOFF] The previous agent was ${card.agent}. Read ${handoff} fully as the conversation so far, then continue this same thread and finish the interrupted work.` });
+    await verifyProtocolHandoff(board, card.id);
+    for (const message of queued) await protocolRequest(board.store, card.id, { cmd: 'send', ...message });
     await board.refresh(); return board.card(card.id)!;
   } catch (error) {
     await protocolRequest(board.store, card.id, { cmd: 'stop' }).catch(() => {});
@@ -49,15 +74,16 @@ export async function switchProtocolToProtocol(board: BoardService, card: Card, 
   }
 }
 
-export async function switchProtocolToTerminal(board: BoardService, card: Card, targetKind: string, model: string) {
-  if (card.transport !== 'protocol' || card.workActive || card.agentState === 'waiting') throw new Error('agent working');
+export async function switchProtocolToTerminal(board: BoardService, card: Card, targetKind: string, model: string, context = '', queued: { text: string; files?: string[] }[] = [], interrupted = false) {
+  if (card.transport !== 'protocol') throw new Error('conversation unavailable');
   const target = board.config.agents[targetKind], old = board.store.cards[card.id] as StoredCard;
   if (!target || !old.resumeId || !old.resumeHome) throw new Error('conversation unavailable');
   const home = await pickHome(board.config, targetKind); if (!home) throw new Error('no account home');
-  const handoff = await handoffFile(board, card), dir = protocolDir(board.store, card.id);
+  const handoff = await handoffFile(board, card, context), dir = protocolDir(board.store, card.id);
+  const priorState = JSON.parse(await readFile(join(dir, 'state.json'), 'utf8'));
   const priorLaunch = JSON.parse(await readFile(join(dir, 'launch.json'), 'utf8'));
-  const segment: HarnessSegment = { agent: card.agent!, home: old.resumeHome, id: old.resumeId, startedAt: old.segments?.at(-1)?.endedAt || old.createdAt || new Date().toISOString(), endedAt: new Date().toISOString(), ...(card.model ? { model: card.model } : {}) };
-  await protocolRequest(board.store, card.id, { cmd: 'stop' }); await waitProtocolStopped(board.store, card.id);
+  const segment: HarnessSegment = { agent: card.agent!, home: old.resumeHome, id: old.resumeId, startedAt: old.segments?.at(-1)?.endedAt || old.createdAt || new Date().toISOString(), endedAt: new Date().toISOString(), interrupted, ...(card.model ? { model: card.model } : {}) };
+  if (!priorState.stopped) { await protocolRequest(board.store, card.id, { cmd: 'stop' }); await waitProtocolStopped(board.store, card.id); }
   const cwd = old.resumeCwd || priorLaunch.cwd;
   let created = '';
   try {
@@ -66,7 +92,9 @@ export async function switchProtocolToTerminal(board: BoardService, card: Card, 
     created = (await tmux(board.config, ['new-session', '-d', '-P', '-F', '#{session_id}', '-s', card.id, '-c', cwd, command])).trim();
     await tmux(board.config, ['set-option', '-t', exactSessionTarget(card.id), '@forja_created', '1']);
     await waitForSessionReady(board, card.id, targetKind, card.id);
-    await send(board.config, board.pane(card.id)!.id, `[FORGE_HARNESS_HANDOFF] The previous agent was ${card.agent}. Read ${handoff} fully as the conversation so far, then continue this same thread. Reply with one ready line only.`);
+    await board.sendMessageToPane(card.id, `[FORGE_HARNESS_HANDOFF] The previous agent was ${card.agent}. Read ${handoff} fully as the conversation so far, then continue this same thread and finish the interrupted work.`, 0, false, false);
+    await verifyTerminalHandoff(board, card.id);
+    for (const message of queued) await board.sendMessageToPane(card.id, [message.text, ...(message.files || []).map(file => `Attached file: ${file}`)].join('\n'), 0, true, false);
     await board.refresh(); return board.card(card.id)!;
   } catch (error) {
     if (created) await tmux(board.config, ['kill-session', '-t', created]).catch(() => {});
@@ -76,17 +104,17 @@ export async function switchProtocolToTerminal(board: BoardService, card: Card, 
   }
 }
 
-export async function switchTerminalToProtocol(board: BoardService, card: Card, targetKind: string, model: string, stopTerminal: () => Promise<void>) {
+export async function switchTerminalToProtocol(board: BoardService, card: Card, targetKind: string, model: string, stopTerminal: () => Promise<void>, context = '', queued: string[] = [], interrupted = false) {
   const pane = board.pane(card.id), old = board.store.cards[card.id] as StoredCard;
-  if (!pane || !card.sessionId || !card.session || card.workActive || card.agentState === 'waiting') throw new Error('agent working');
+  if (!pane || !card.sessionId || !card.session) throw new Error('no pane');
   const marker = (await tmux(board.config, ['show-options', '-v', '-t', exactSessionTarget(card.session), '@forja_created']).catch(() => '')).trim();
   if (marker !== '1') throw new Error('session not created by Forge');
   const source = board.conversationSource(card.id), oldId = source?.id || old.resumeId, oldHome = source?.home || old.resumeHome;
   if (!oldId || !oldHome || !card.agent) throw new Error('conversation unavailable');
   const target = board.config.agents[targetKind], home = await pickHome(board.config, targetKind);
   if (!target || !home) throw new Error('no account home');
-  const handoff = await handoffFile(board, card);
-  const segment: HarnessSegment = { agent: card.agent, home: oldHome, id: oldId, startedAt: old.segments?.at(-1)?.endedAt || old.createdAt || new Date(Number(card.sessionCreated || 0) * 1000).toISOString(), endedAt: new Date().toISOString(), ...(card.model ? { model: card.model } : {}) };
+  const handoff = await handoffFile(board, card, context);
+  const segment: HarnessSegment = { agent: card.agent, home: oldHome, id: oldId, startedAt: old.segments?.at(-1)?.endedAt || old.createdAt || new Date(Number(card.sessionCreated || 0) * 1000).toISOString(), endedAt: new Date().toISOString(), interrupted, ...(card.model ? { model: card.model } : {}) };
   const cwd = pane.path || old.resumeCwd || target.defaultHome || process.cwd();
   let stopped = false;
   try {
@@ -99,7 +127,9 @@ export async function switchTerminalToProtocol(board: BoardService, card: Card, 
     const status = await startProtocol(board.store, card.id, { kind: targetKind as 'claude' | 'codex', cwd, home, homeEnv: target.homeEnv, model, command: target.process, agentSocket: socketPath(board.config) });
     board.store.cards[card.id].resumeId = status.nativeId; await board.store.save();
     await board.refresh();
-    await protocolRequest(board.store, card.id, { cmd: 'send', text: `[FORGE_HARNESS_HANDOFF] The previous agent was ${card.agent}. Read ${handoff} fully as the conversation so far, then continue this same thread. Reply with one ready line only.` });
+    await protocolRequest(board.store, card.id, { cmd: 'send', text: `[FORGE_HARNESS_HANDOFF] The previous agent was ${card.agent}. Read ${handoff} fully as the conversation so far, then continue this same thread and finish the interrupted work.` });
+    await verifyProtocolHandoff(board, card.id);
+    for (const text of queued) await protocolRequest(board.store, card.id, { cmd: 'send', text });
     await board.refresh(); return board.card(card.id)!;
   } catch (error) {
     if (!stopped) throw error;
@@ -111,6 +141,7 @@ export async function switchTerminalToProtocol(board: BoardService, card: Card, 
       await tmux(board.config, ['new-session', '-d', '-s', card.id, '-c', cwd, `exec env ${previous.homeEnv}=${quote(oldHome)} ${command}`]);
       await tmux(board.config, ['set-option', '-t', exactSessionTarget(card.id), '@forja_created', '1']);
       await waitForSessionReady(board, card.id, card.agent, card.id);
+      for (const text of queued) await board.sendMessageToPane(card.id, text, 0, true, false);
     }
     await board.refresh(); throw error;
   }

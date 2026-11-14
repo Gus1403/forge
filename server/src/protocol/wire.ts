@@ -24,6 +24,7 @@ export class WireAgent {
   private text = '';
   private busy = false;
   private queue: { text: string; files?: string[] }[] = [];
+  private switching = false;
   private requests = new Map<string, Record<string, any>>();
   nativeId: string;
   nativePath?: string;
@@ -69,6 +70,7 @@ export class WireAgent {
   }
   async send(text: string, files: string[] = []) {
     if (!this.running) throw new Error('agent gone');
+    if (this.switching) throw new Error('switch in progress');
     if (this.busy) { this.queue.push({ text, files }); this.emit({ type: 'queued', text }); return { queued: true }; }
     this.busy = true; this.text = ''; this.messageId = ''; this.lastTextEventId = ''; this.finalized.clear(); this.block = 0; this.blockTools.clear();
     this.emit({ type: 'status', state: 'busy' });
@@ -98,7 +100,7 @@ export class WireAgent {
     this.emit({ type: 'turn-end', status });
     this.busy = false; this.turnId = ''; this.text = '';
     this.emit({ type: 'status', state: 'idle' });
-    const next = this.queue.shift(); if (next) void this.send(next.text, next.files).catch(() => {});
+    const next = this.switching ? undefined : this.queue.shift(); if (next) void this.send(next.text, next.files).catch(() => {});
   }
   private onLine(frame: Record<string, any>) {
     if (this.launch.kind === 'claude') { this.claude(frame); return; }
@@ -182,6 +184,19 @@ export class WireAgent {
   async interrupt() {
     if (this.launch.kind === 'claude') this.write({ type: 'control_request', request_id: randomUUID(), request: { subtype: 'interrupt', cancel_queued: true } });
     else if (this.turnId) await this.call('turn/interrupt', { threadId: this.nativeId, turnId: this.turnId });
+  }
+  async prepareSwitch() {
+    this.switching = true;
+    const queued = this.queue.splice(0);
+    const interrupted = this.busy;
+    try { if (interrupted) await this.interrupt(); }
+    catch (error) { this.queue.unshift(...queued); this.switching = false; throw error; }
+    return { queued, interrupted };
+  }
+  cancelSwitch(queued: { text: string; files?: string[] }[]) {
+    this.queue.unshift(...queued);
+    this.switching = false;
+    if (!this.busy) { const next = this.queue.shift(); if (next) void this.send(next.text, next.files).catch(() => {}); }
   }
   setModel(model: string) { this.launch.model = model; }
   setEffort(effort: string) { this.launch.effort = effort; }

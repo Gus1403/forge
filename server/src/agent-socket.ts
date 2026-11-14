@@ -102,7 +102,7 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
     if (request.cmd === 'card-rename') return { ok: true, card: await board.patch(card.id, { name: args.name }) };
     if (request.cmd === 'card-archive') return { ok: true, card: await board.move(card.id, 'archived', null, expected) };
     if (request.cmd === 'card-reopen') return { ok: true, card: await board.reopenCard(card.id) };
-    if (request.cmd === 'card-harness') return { ok: true, card: await board.switchHarness(card.id, args.agent, args.model, args.transport) };
+    if (request.cmd === 'card-harness') return { ok: true, card: await board.switchHarness(card.id, args.agent, args.model, args.transport, args.effort) };
     // Iteración 16: the same place in the list the owner gives by dragging; an anchor is a card id or a session name
     if (request.cmd === 'card-move') {
       const anchorOf = (value: unknown) => typeof value !== 'string' ? value : (board.card(value) || board.card(board.cardForSession(value)) || board.state.cards.find(other => other.session === value))?.id ?? value;
