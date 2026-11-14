@@ -1350,8 +1350,10 @@ export class BoardService {
     const card = this.card(id); if (!card) throw new Error('card not found');
     if (card.transport === 'protocol') {
       if (card.agentState !== 'gone') throw new Error('session running');
-      await wakeProtocol(this.store, id);
-      const saved = this.store.cards[id]; if (saved) await this.store.set({ ...saved, closedAt: null, goneSince: undefined, sleptAt: undefined, wokeAt: this.clock().toISOString() });
+      const saved = this.store.cards[id];
+      const home = card.agent === 'claude' && saved?.resumeHome ? await pickHome(this.config, 'claude', saved.resumeHome) : saved?.resumeHome;
+      await wakeProtocol(this.store, id, home);
+      const current = this.store.cards[id]; if (current) await this.store.set({ ...current, resumeHome: home, closedAt: null, goneSince: undefined, sleptAt: undefined, wokeAt: this.clock().toISOString() });
       await this.refresh(); return this.card(id)!;
     }
     const pane = card.session ? this.pane(id) : undefined;
@@ -1367,6 +1369,7 @@ export class BoardService {
       const kind = card.agent || (routine ? routine.agent ?? Object.keys(this.config.agents)[0] : undefined);
       const agent = kind ? this.config.agents[kind] : undefined;
       if (card.kind !== 'session' && !routine || !agent?.resume || !saved?.resumeId || !saved.resumeHome || !/^[\w-]+$/.test(saved.resumeId)) throw new Error('cannot wake');
+      const home = kind === 'claude' ? await pickHome(this.config, kind, saved.resumeHome) : saved.resumeHome;
       const preferred = card.segments?.length ? card.model ?? routine?.model : routine?.model ?? card.model;
       const model = preferred && agent.models.includes(preferred) ? preferred : agent.models[0];
       const command = agent.resume.replaceAll('{id}', quote(saved.resumeId)).replaceAll('{model}', quote(model));
@@ -1374,17 +1377,18 @@ export class BoardService {
       const name = routine ? routine.session! : card.id;
       // The program exited in a pane that is still open (a shell prompt): resume it there, as the owner would type it.
       // A pane kept open after its program exited (tmux remain-on-exit) takes no input: the program starts again in it.
-      if (pane?.dead) await tmux(this.config, ['respawn-pane', '-t', pane.id, '-c', cwd, `exec env ${agent.homeEnv}=${quote(saved.resumeHome)} ${command}`]);
-      if (pane) { if (!pane.dead) await send(this.config, pane.id, `cd ${quote(cwd)} && exec env ${agent.homeEnv}=${quote(saved.resumeHome)} ${command}`); await this.store.set({ ...saved, closedAt: null, goneSince: undefined, sleptAt: undefined, wokeAt: this.clock().toISOString() }); await this.refresh(); return this.card(id)!; }
+      if (pane?.dead) await tmux(this.config, ['respawn-pane', '-t', pane.id, '-c', cwd, `exec env ${agent.homeEnv}=${quote(home)} ${command}`]);
+      if (pane) { if (!pane.dead) await send(this.config, pane.id, `cd ${quote(cwd)} && exec env ${agent.homeEnv}=${quote(home)} ${command}`); this.resume.set(id, { id: saved.resumeId, home, cwd }); await this.store.set({ ...saved, resumeHome: home, closedAt: null, goneSince: undefined, sleptAt: undefined, wokeAt: this.clock().toISOString() }); await this.refresh(); return this.card(id)!; }
       // The new tmux session has a new identity; the card keeps its history and follows it. The old identity goes first:
       // a board pass that sees the new pane before this write would take it for another conversation and drop the card.
       if (!routine) await this.store.set({ ...saved, sessionId: undefined, sessionCreated: undefined });
       let created = '';
-      try { created = await tmux(this.config, ['new-session', '-d', '-P', '-F', '#{session_id}\t#{session_created}', '-s', name, '-c', cwd, `exec env ${agent.homeEnv}=${quote(saved.resumeHome)} ${command}`]); }
+      try { created = await tmux(this.config, ['new-session', '-d', '-P', '-F', '#{session_id}\t#{session_created}', '-s', name, '-c', cwd, `exec env ${agent.homeEnv}=${quote(home)} ${command}`]); }
       catch (error) { throw new Error(/duplicate session|already exists/i.test(String(error)) ? 'session running' : 'agent did not start'); }
+      this.resume.set(id, { id: saved.resumeId, home, cwd });
       // A routine card takes the new identity at once, so its open questions are not read as another conversation's.
       const [sessionId, sessionCreated] = created.trim().split('\t');
-      await this.store.set({ ...this.store.cards[id], sessionId: routine ? sessionId || undefined : undefined, sessionCreated: routine ? sessionCreated || undefined : undefined, closedAt: null, goneSince: undefined, sleptAt: undefined, wokeAt: this.clock().toISOString() });
+      await this.store.set({ ...this.store.cards[id], resumeHome: home, sessionId: routine ? sessionId || undefined : undefined, sessionCreated: routine ? sessionCreated || undefined : undefined, closedAt: null, goneSince: undefined, sleptAt: undefined, wokeAt: this.clock().toISOString() });
     }
     await this.refresh(); return this.card(id)!;
   }

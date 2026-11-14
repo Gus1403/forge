@@ -81,9 +81,9 @@ export async function startProtocol(store: Store, card: string, launch: Omit<Lau
   throw new Error('worker did not start');
 }
 
-export async function wakeProtocol(store: Store, card: string) {
+export async function wakeProtocol(store: Store, card: string, home?: string) {
   const launch = JSON.parse(await readFile(join(protocolDir(store, card), 'launch.json'), 'utf8')) as Launch;
-  return startProtocol(store, card, launch);
+  return startProtocol(store, card, home ? { ...launch, home } : launch);
 }
 
 export async function subscribeProtocol(store: Store, card: string, from: number, onEvent: (event: ProtocolEvent) => void): Promise<() => void> {
