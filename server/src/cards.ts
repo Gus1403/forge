@@ -1655,6 +1655,7 @@ export class BoardService {
       await this.refresh();
       const card = this.card(id), pane = this.pane(id);
       if (!card) throw new Error('card not found');
+      const sessionName = card.session || (card.kind === 'routine' ? this.config.routines?.find(item => `routine-${item.id}` === id)?.session : id);
       if (card.agent === targetKind) {
         if (card.model === model && requestedEffort === undefined) return { ...card, applied: 'now' } as Card;
         const parity = new ConversationParity(this);
@@ -1676,25 +1677,27 @@ export class BoardService {
         await this.store.set({ ...this.store.cards[id], model }); await this.refresh();
         return { ...this.card(id)!, applied: 'now' } as Card;
       }
-      if ((card.kind !== 'session' && card.kind !== 'routine') || !pane || !card.session) throw new Error('no pane');
+      if ((card.kind !== 'session' && card.kind !== 'routine') || !sessionName || (!pane && card.agentState !== 'gone')) throw new Error('no pane');
       const preflight = await this.switchPreflight(id, targetKind, model);
       const prepared = preflight.state === 'asleep' ? { interrupted: false, queued: [] as string[] } : await new ConversationParity(this).prepareSwitch(id);
       const oldKind = card.agent;
       const oldAgent = oldKind ? this.config.agents[oldKind] : undefined;
       if (!oldKind || !oldAgent?.resume) throw new Error('cannot resume previous agent');
       const source = this.conversationSource(id);
-      const oldId = source?.id || this.resume.get(id)?.id || (source?.pid && source.home ? (oldKind === 'codex' ? (await codexRollout(source.home, source.pid))?.id : (await transcriptFacts(this.config, source.home, source.pid)).id) : undefined);
-      if (!source?.home || !oldId || !/^[\w-]+$/.test(oldId)) throw new Error('conversation unavailable');
+      const original = { ...(this.store.cards[id] || card) } as StoredCard;
+      const oldId = source?.id || this.resume.get(id)?.id || original.resumeId || (source?.pid && source.home ? (oldKind === 'codex' ? (await codexRollout(source.home, source.pid))?.id : (await transcriptFacts(this.config, source.home, source.pid)).id) : undefined);
+      const oldHome = source?.home || original.resumeHome;
+      if (!oldHome || !oldId || !/^[\w-]+$/.test(oldId)) throw new Error('conversation unavailable');
       const home = await pickHome(this.config, targetKind);
       if (!home) throw new Error('no account home');
       const handoffs = join(dirname(this.store.path), 'handoffs');
       const prefix = `${id.replace(/[^A-Za-z0-9_-]/g, '_')}-`;
-      const original = { ...(this.store.cards[id] || card) } as StoredCard;
-      const cwd = pane.path || original.resumeCwd || expand(this.config.sessionCwd || '~');
+      const cwd = pane?.path || original.resumeCwd || expand(this.config.sessionCwd || '~');
       const launch = target.launch.replaceAll('{model}', quote(model));
       const command = `exec env ${target.homeEnv}=${quote(home)} ${launch}`;
       // Reuse the sleeper's bounded /exit path, then the wake path's respawn in this pane.
-      let stopped = card.agentState === 'gone' || !!pane.dead;
+      let stopped = card.agentState === 'gone' || !pane || !!pane.dead;
+      let created = '';
       // Read the thread while its agent still runs: once the CLI exits, its process no longer points at the transcript.
       const { conversationText } = await import('./conversation.js');
       const text = `${await conversationText(this, id, this.config.harness?.handoffBytes ?? 204800)}\n\nSwitch preflight: ${preflight.state}. Live background jobs: ${preflight.jobs.map(job => `${job.label} (${job.kind}, ${job.survives ? 'survives' : 'check after switch'})`).join('; ') || 'none'}. Continue interrupted work and unfinished steps.`;
@@ -1708,12 +1711,16 @@ export class BoardService {
         await writeFile(handoff, text, { flag: 'wx', mode: 0o600 });
         for (const number of existing.slice(0, Math.max(0, existing.length - 4))) await unlink(join(handoffs, `${prefix}${number}.md`));
         const endedAt = this.clock().toISOString();
-        const segment: HarnessSegment = { agent: oldKind, home: source.home, id: oldId, startedAt: original.segments?.at(-1)?.endedAt || original.createdAt || new Date(Number(card.sessionCreated || 0) * 1000).toISOString(), endedAt, interrupted: prepared.interrupted, ...(card.model ? { model: card.model } : {}) };
+        const segment: HarnessSegment = { agent: oldKind, home: oldHome, id: oldId, startedAt: original.segments?.at(-1)?.endedAt || original.createdAt || new Date(Number(card.sessionCreated || 0) * 1000).toISOString(), endedAt, interrupted: prepared.interrupted, ...(card.model ? { model: card.model } : {}) };
         this.resume.delete(id);
         this.screenSeen.delete(id); this.paneHints.delete(id); this.screens.delete(id); this.linkAt.delete(id);
-        await this.store.set({ ...original, agent: targetKind, model, account: null, resumeId: undefined, resumeHome: home, resumeCwd: cwd, segments: [...(original.segments || []), segment] });
-        await tmux(this.config, ['respawn-pane', '-k', '-t', pane.id, '-c', cwd, command]);
-        await waitForSessionReady(this, id, targetKind, card.session);
+        await this.store.set({ ...original, agent: targetKind, model, account: null, resumeId: undefined, resumeHome: home, resumeCwd: cwd, sessionId: pane ? original.sessionId : undefined, sessionCreated: pane ? original.sessionCreated : undefined, segments: [...(original.segments || []), segment] });
+        if (pane) await tmux(this.config, ['respawn-pane', '-k', '-t', pane.id, '-c', cwd, command]);
+        else {
+          created = (await tmux(this.config, ['new-session', '-d', '-P', '-F', '#{session_id}', '-s', sessionName, '-c', cwd, command])).trim();
+          await tmux(this.config, ['set-option', '-t', created, '@forja_created', '1']);
+        }
+        await waitForSessionReady(this, id, targetKind, sessionName);
         const current = this.pane(id);
         if (!current) throw new Error('agent did not start');
         const prompt = `[FORGE_HARNESS_HANDOFF] The previous agent was ${oldKind}. Read ${handoff} fully as the conversation so far, then continue this same thread and finish the interrupted work.`;
@@ -1730,11 +1737,16 @@ export class BoardService {
         if (!stopped) throw error;
         try {
           await this.store.set(original);
-          this.resume.set(id, { id: oldId, home: source.home, cwd });
+          this.resume.set(id, { id: oldId, home: oldHome, cwd });
           this.screenSeen.delete(id); this.paneHints.delete(id); this.screens.delete(id); this.linkAt.delete(id);
-          const resume = oldAgent.resume.replaceAll('{id}', quote(oldId)).replaceAll('{model}', quote(card.model || oldAgent.models[0]));
-          await tmux(this.config, ['respawn-pane', '-k', '-t', pane.id, '-c', cwd, `exec env ${oldAgent.homeEnv}=${quote(source.home)} ${resume}`]);
-          await waitForSessionReady(this, id, oldKind, card.session);
+          if (pane) {
+            const resume = oldAgent.resume.replaceAll('{id}', quote(oldId)).replaceAll('{model}', quote(card.model || oldAgent.models[0]));
+            await tmux(this.config, ['respawn-pane', '-k', '-t', pane.id, '-c', cwd, `exec env ${oldAgent.homeEnv}=${quote(oldHome)} ${resume}`]);
+            await waitForSessionReady(this, id, oldKind, sessionName);
+          } else {
+            if (created) await tmux(this.config, ['kill-session', '-t', created]);
+            await this.refresh();
+          }
           for (const message of prepared.queued) await this.sendMessageToPane(id, message, 0, true);
         } catch { throw new Error('agent did not start; previous agent could not resume'); }
         throw error;

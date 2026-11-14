@@ -106,20 +106,25 @@ export async function switchProtocolToTerminal(board: BoardService, card: Card, 
 
 export async function switchTerminalToProtocol(board: BoardService, card: Card, targetKind: string, model: string, stopTerminal: () => Promise<void>, context = '', queued: string[] = [], interrupted = false) {
   const pane = board.pane(card.id), old = board.store.cards[card.id] as StoredCard;
-  if (!pane || !card.sessionId || !card.session) throw new Error('no pane');
-  const marker = (await tmux(board.config, ['show-options', '-v', '-t', exactSessionTarget(card.session), '@forja_created']).catch(() => '')).trim();
-  if (marker !== '1') throw new Error('session not created by Forge');
+  const sessionName = card.session || card.id;
+  if (!sessionName || (!pane && card.agentState !== 'gone') || (pane && !card.sessionId)) throw new Error('no pane');
+  if (pane) {
+    const marker = (await tmux(board.config, ['show-options', '-v', '-t', exactSessionTarget(sessionName), '@forja_created']).catch(() => '')).trim();
+    if (marker !== '1') throw new Error('session not created by Forge');
+  }
   const source = board.conversationSource(card.id), oldId = source?.id || old.resumeId, oldHome = source?.home || old.resumeHome;
   if (!oldId || !oldHome || !card.agent) throw new Error('conversation unavailable');
   const target = board.config.agents[targetKind], home = await pickHome(board.config, targetKind);
   if (!target || !home) throw new Error('no account home');
   const handoff = await handoffFile(board, card, context);
   const segment: HarnessSegment = { agent: card.agent, home: oldHome, id: oldId, startedAt: old.segments?.at(-1)?.endedAt || old.createdAt || new Date(Number(card.sessionCreated || 0) * 1000).toISOString(), endedAt: new Date().toISOString(), interrupted, ...(card.model ? { model: card.model } : {}) };
-  const cwd = pane.path || old.resumeCwd || target.defaultHome || process.cwd();
-  let stopped = false;
+  const cwd = pane?.path || old.resumeCwd || target.defaultHome || process.cwd();
+  let stopped = !pane;
   try {
-    await stopTerminal(); stopped = true;
-    await tmux(board.config, ['kill-session', '-t', card.sessionId]);
+    if (pane) {
+      await stopTerminal(); stopped = true;
+      await tmux(board.config, ['kill-session', '-t', card.sessionId!]);
+    }
     await board.store.set({ ...old, transport: 'protocol', session: card.id, sessionId: undefined, sessionCreated: undefined, agent: targetKind, model, account: basename(home), resumeId: undefined, resumeHome: home, resumeCwd: cwd, segments: [...(old.segments || []), segment], sleptAt: undefined });
     const dir = protocolDir(board.store, card.id);
     const previousState = await readFile(join(dir, 'state.json'), 'utf8').then(JSON.parse, () => null);
@@ -137,7 +142,7 @@ export async function switchTerminalToProtocol(board: BoardService, card: Card, 
     await board.store.set(old);
     const previous = board.config.agents[card.agent];
     const command = previous.resume?.replaceAll('{id}', quote(oldId)).replaceAll('{model}', quote(card.model || previous.models[0]));
-    if (command) {
+    if (command && pane) {
       await tmux(board.config, ['new-session', '-d', '-s', card.id, '-c', cwd, `exec env ${previous.homeEnv}=${quote(oldHome)} ${command}`]);
       await tmux(board.config, ['set-option', '-t', exactSessionTarget(card.id), '@forja_created', '1']);
       await waitForSessionReady(board, card.id, card.agent, card.id);
