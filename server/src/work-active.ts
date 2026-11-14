@@ -202,3 +202,19 @@ export async function liveOutputOwner(agentPid: number, outputPath: string): Pro
   }
   return false;
 }
+
+/** Stop only a command still descended from this exact protocol agent. Never signal the agent's process group. */
+export async function stopVerifiedProcess(agentPid: number, taskPid: number): Promise<'stopped'> {
+  const all = await processes([agentPid]);
+  if (taskPid === agentPid || !all.some(proc => proc.pid === taskPid)) throw new Error('task not running');
+  const children = new Map<number, number[]>();
+  for (const proc of all) children.set(proc.ppid, [...(children.get(proc.ppid) || []), proc.pid]);
+  const tree: number[] = [];
+  const visit = (pid: number) => { for (const child of children.get(pid) || []) visit(child); tree.push(pid); };
+  visit(taskPid);
+  // Recheck ownership immediately before signaling; a recycled PID must not become a new target.
+  const current = new Set((await processes([agentPid])).map(proc => proc.pid));
+  if (!current.has(taskPid)) throw new Error('task not running');
+  for (const pid of tree) if (current.has(pid)) try { process.kill(pid, 'SIGTERM'); } catch { /* child exited */ }
+  return 'stopped';
+}

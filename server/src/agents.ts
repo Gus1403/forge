@@ -6,40 +6,45 @@ import { expand, homes, type Config } from './config.js';
 import type { AgentState } from './types.js';
 const execFileAsync = promisify(execFile);
 
-export interface Process { pid: number; ppid: number; comm: string; args: string }
+export interface Process { pid: number; ppid: number; comm: string; args: string; cpuTicks?: number; startedTicks?: number }
 export interface Detected { kind: string; pid: number; args: string; home: string | null; model: string | null; account: string | null; state: AgentState }
+
+/** Add CPU counters for the pane trees and independently attributed output holders, once per refresh. */
+export async function sampleCpu(all: Process[], roots: number[]) {
+  const byPid = new Map(all.map(proc => [proc.pid, proc]));
+  const children = new Map<number, number[]>();
+  for (const proc of all) { const row = children.get(proc.ppid) || []; row.push(proc.pid); children.set(proc.ppid, row); }
+  const seen = new Set<number>(), pending = roots.slice();
+  while (pending.length) { const pid = pending.pop()!; if (seen.has(pid)) continue; seen.add(pid); pending.push(...(children.get(pid) || [])); }
+  const ids = [...seen].filter(pid => byPid.has(pid));
+  for (let i = 0; i < ids.length; i += 128) await Promise.all(ids.slice(i, i + 128).map(async pid => {
+    try {
+      const line = await readFile(`/proc/${pid}/stat`, 'utf8');
+      const fields = line.slice(line.lastIndexOf(')') + 2).split(' ');
+      const proc = byPid.get(pid)!;
+      if (fields[0] === 'Z' || fields[0] === 'X' || Number(fields[19]) <= 0) return;
+      proc.cpuTicks = Number(fields[11]) + Number(fields[12]); proc.startedTicks = Number(fields[19]);
+    } catch { /* process exited during the snapshot */ }
+  }));
+}
 
 export async function processes(roots?: number[]): Promise<Process[]> {
   if (roots) {
-    const found: Process[] = [];
-    const seen = new Set<number>();
-    let pending = roots;
-    while (pending.length) {
-      const batch = [...new Set(pending.filter(pid => pid > 0 && !seen.has(pid)))];
-      pending = [];
-      for (const pid of batch) seen.add(pid);
-      const rows = await Promise.all(batch.map(async pid => {
-        try {
-          const [stat, command, children] = await Promise.all([
-            readFile(`/proc/${pid}/stat`, 'utf8'), readFile(`/proc/${pid}/cmdline`), readFile(`/proc/${pid}/task/${pid}/children`, 'utf8'),
-          ]);
-          const end = stat.lastIndexOf(')');
-          const fields = stat.slice(end + 2).split(' ');
-          // An exited program its parent has not reaped yet (a zombie, e.g. the program of a pane kept open by tmux
-          // remain-on-exit) still has its name but runs nothing: it is not a live process.
-          if (fields[0] === 'Z' || fields[0] === 'X') return null;
-          return { proc: { pid, ppid: Number(fields[1]), comm: stat.slice(stat.indexOf('(') + 1, end), args: command.toString().replaceAll('\0', ' ').trim() } as Process,
-            children: children.trim().split(/\s+/).map(Number).filter(Boolean) };
-        } catch { return null; }
-      }));
-      for (const row of rows) if (row) { found.push(row.proc); pending.push(...row.children); }
-    }
+    // A CLI may spawn from a non-main thread. /proc/<tgid>/task/<tgid>/children misses those processes,
+    // so use the shared parent census and then read counters only for the selected tree.
+    const all = await processes();
+    const children = new Map<number, number[]>();
+    for (const proc of all) { const row = children.get(proc.ppid) || []; row.push(proc.pid); children.set(proc.ppid, row); }
+    const seen = new Set<number>(), pending = roots.filter(pid => pid > 0);
+    while (pending.length) { const pid = pending.pop()!; if (seen.has(pid)) continue; seen.add(pid); pending.push(...(children.get(pid) || [])); }
+    const found = all.filter(proc => seen.has(proc.pid));
+    await sampleCpu(found, roots);
     return found;
   }
-  const { stdout } = await execFileAsync('ps', ['-eo', 'pid=,ppid=,comm=,args='], { timeout: 5000, maxBuffer: 8 * 1024 * 1024 });
+  const { stdout } = await execFileAsync('ps', ['-eo', 'pid=,ppid=,stat=,comm=,args='], { timeout: 5000, maxBuffer: 8 * 1024 * 1024 });
   return stdout.split('\n').flatMap(line => {
-    const match = line.match(/^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/);
-    return match ? [{ pid: Number(match[1]), ppid: Number(match[2]), comm: match[3], args: match[4] }] : [];
+    const match = line.match(/^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(.*)$/);
+    return match && !/^[ZX]/.test(match[3]) ? [{ pid: Number(match[1]), ppid: Number(match[2]), comm: match[4], args: match[5] }] : [];
   });
 }
 function isAgent(proc: Process, expected: string) {

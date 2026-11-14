@@ -125,6 +125,7 @@ export class WireAgent {
       this.emit({ type: 'delta', eventId, k, append });
     }
     if (frame.method === 'item/started' && item.id) this.emit({ type: 'item', phase: 'start', item, threadId: p.threadId });
+    if (frame.method === 'item/updated' && item.id) this.emit({ type: 'item', phase: 'detail', item, threadId: p.threadId });
     if (frame.method === 'item/completed' && item.id) {
       if ((item.type === 'agentMessage' || item.type === 'AgentMessage') && typeof item.text === 'string') this.final(item.id, item.text);
       else this.emit({ type: 'item', phase: 'end', item, threadId: p.threadId });

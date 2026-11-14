@@ -1,7 +1,9 @@
+import type { StuckMark } from './stuck.js';
+
 export type Need = 'ask' | 'stuck' | null;
 export type AgentState = 'busy' | 'idle' | 'waiting' | 'gone' | null;
 export type Turn = 'working' | 'you' | 'rest';
-export type Activity = { state: 'turn' | 'agents' | 'background' | 'none'; job?: { label: string; since: string; kind: 'shell' | 'monitor' | 'agent' | 'lane'; alive: boolean; quietMs: number | null }; count?: number };
+export type Activity = { state: 'turn' | 'agents' | 'command' | 'background' | 'none'; job?: { label: string; since: string; kind: 'shell' | 'monitor' | 'agent' | 'lane'; alive: boolean; quietMs: number | null; cpuPct: number }; count?: number };
 export type NameSource = 'first-words' | 'auto' | 'owner';
 export type Why = 'question' | 'replied' | 'finished' | 'stopped' | 'closed' | 'customer' | 'failed' | 'missed' | 'done' | 'note' | null;
 /** Iteration 13: who waits for an open question's answer and since when; `rank` orders Decisiones (0 a customer, 1 another
@@ -34,8 +36,10 @@ export interface Card {
   sessionId?: string; sessionCreated?: string;
   title: string; work: string; touches: string[]; crosses: string[]; requestedBy: string | null; startedBy?: string;
   agent: string | null; model: string | null; account: string | null; agentState: AgentState;
+  permissionMode?: 'bypassPermissions' | 'default' | 'plan' | 'acceptEdits';
   segments?: HarnessSegment[];
   harness?: { canSwitch: boolean; reason?: string; targets: { agent: string; label: string; models: string[] }[] };
+  applied?: 'now' | 'next-turn' | 'on-wake';
   limit?: { agent: string; resetsAt?: string } | null;
   workActive?: boolean;
   background: number;
@@ -44,8 +48,8 @@ export interface Card {
   runningSince?: string | null; lastStatus?: 'ok' | 'needs' | 'failed' | 'missed' | null; lastSummary?: string; dueAt?: string;
   delivery: { reason: string; result?: string; at: string; for?: string[] } | null; closedAt: string | null;
   pending?: { noteId: string; title: string; at: string; by: string }[]; closeReason?: string;
-  /** Iteration 11: why the waker counts this card as atorada (`closed`, `asleep`, `gone`, `idle`), else null. */
-  stuck?: string | null;
+  /** Verified stuck reason, including pending work and task liveness. */
+  stuck?: StuckMark | null;
   customer: CustomerStatus | null;
   links: { title: string; url: string; at: string }[]; history?: HistoryEntry[];
   /** Iteration 13: one-line notes other sessions left on this card (`forge card line --to`), oldest first, the last 20. */
@@ -55,12 +59,12 @@ export interface Card {
   turn: Turn; dot: boolean; why: Why; line: string; since: string | null; lastSaid: string; asleep: boolean; canWake: boolean; canMessage: boolean; seenAt: string | null;
   workedAt?: string | null; createdBy?: string; createdAt?: string; brief?: string; givenTo?: string; repliedAt?: string; replyWorkSeen?: boolean; replyBaselineHash?: string; replyKey?: string; replyBaselineKey?: string; replyEchoText?: string;
 }
-export interface State { boards: { id: string; name: string; columns: string[]; groups: string[]; customers?: boolean; routines?: boolean }[]; cards: Card[]; inbox: InboxItem[]; others: { session: string }[]; tool: { name: string }; features: { conversation: boolean }; stuck: number; sleepy: number; now: string; lists?: ListsView; activityCounts?: { turn: number; agents: number; background: number } }
+export interface State { boards: { id: string; name: string; columns: string[]; groups: string[]; customers?: boolean; routines?: boolean }[]; cards: Card[]; inbox: InboxItem[]; others: { session: string }[]; tool: { name: string }; features: { conversation: boolean }; stuck: number; sleepy: number; now: string; lists?: ListsView; activityCounts?: { turn: number; agents: number; command: number; background: number } }
 /** Iteración 16: the owner's order of the thread list. `pinned` is Fijados top to bottom; a folder (board id) in
  * `manual` lists every live row in the owner's order, in `priority` its `ids` is empty (the client sorts it). */
 export interface ListsView { pinned: string[]; folders: Record<string, { mode: 'priority' | 'manual'; ids: string[] }> }
 export interface AccountWindow { kind: string; usedPercent: number | null; resetsAt: string | null }
 export interface AccountView { id: string; label: string; email: string | null; active: boolean; usable: boolean; error: string | null; limitObserved: boolean; limitResetsAt: string | null; windows: AccountWindow[]; loginExpiresAt: string | null }
 export interface AccountsView { observedAt: string | null; providers: { id: 'claude' | 'codex'; activeAccountId: string | null; accounts: AccountView[] }[]; autoResumes: number }
-export interface HealthView { state: { checkedAt: string | null; mismatches24h: number }; terminal: { opens7d: number } }
-export type StoredCard = Partial<Card> & { id: string; kind: Card['kind']; updatedAt: string; lastSeenAt?: string; lastStartedAt?: string; goneSince?: string; sleptAt?: string; wokeAt?: string; resumeId?: string; resumeHome?: string; resumeCwd?: string; namingAttempted?: boolean; activityJob?: Activity['job']; stoppedNotices?: { id: string; k: 'notice'; kind: 'stopped'; by: 'owner'; at: string; text: string }[]; stoppedLatched?: boolean; pendingBriefs?: Record<string, string>; pendingHarnessSetting?: { model?: string; effort?: string }; question?: { id: string; text: string; recommendation?: string; askedAt: string } | null; laterQuestions?: { id: string; text: string; recommendation?: string; askedAt: string }[] };
+export interface HealthView { state: { checkedAt: string | null; mismatches24h: number }; terminal: { opens7d: number }; stuck: { today: { entered: number; cleared: number; nudges: number; medianDetectMs: number | null }; last7: { day: string; entered: number; nudges: number }[] } }
+export type StoredCard = Partial<Card> & { id: string; kind: Card['kind']; updatedAt: string; lastSeenAt?: string; lastStartedAt?: string; goneSince?: string; sleptAt?: string; wokeAt?: string; resumeId?: string; resumeHome?: string; resumeCwd?: string; namingAttempted?: boolean; activityJob?: Activity['job']; lastTurnAt?: string; jobDiedAt?: string; stoppedNotices?: { id: string; k: 'notice'; kind: 'stopped'; by: 'owner'; at: string; text: string }[]; stoppedLatched?: boolean; pendingBriefs?: Record<string, string>; pendingHarnessSetting?: { model?: string; effort?: string; permissionMode?: string }; pendingWakeSwitch?: { agent: string; model: string; effort?: string; transport: 'terminal' | 'protocol' }; question?: { id: string; text: string; recommendation?: string; askedAt: string } | null; laterQuestions?: { id: string; text: string; recommendation?: string; askedAt: string }[] };
