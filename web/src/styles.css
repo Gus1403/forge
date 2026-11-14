@@ -492,7 +492,8 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 .tq { flex: none; border: 1px solid var(--pri-bd); background: var(--pri-bg); border-radius: 12px; font-size: 13.5px; display: flex; flex-direction: column; min-height: 0; }
 .tq.old { border-color: var(--bd2); background: var(--bg2); }
 .tq.dock { margin: -4px 16px 14px; max-height: 42%; }
-.tq.side { width: 340px; margin: 12px 16px 14px 0; align-self: flex-start; max-height: calc(100% - 26px); }
+/* `beside`, never `side`: `.shell.noside .side` hides the sidebar, and it hid this card too (owner 2026-11-14) */
+.tq.beside { width: 340px; margin: 12px 16px 14px 0; align-self: flex-start; max-height: calc(100% - 26px); }
 .phone .tq.dock { margin: 0 8px 6px; max-height: 55%; }
 .tqh { display: flex; align-items: center; gap: 6px; padding: 0 6px 0 0; flex: none; }
 .tqt { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 8px 0 12px; border: 0; background: transparent; color: var(--pri-h); font-size: 12.5px; font-weight: 600; text-align: left; }
