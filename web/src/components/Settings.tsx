@@ -1,7 +1,7 @@
 // Forge: Configuración. Cuentas (Subswitch's accounts, read only), Dormir sesiones, Automatizaciones, Notificaciones,
 // Apariencia and Salud de Forge. Every number is the server's; a section with no route of its own shows only the real
 // values it can read and has no switches that do nothing.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { cx, relative } from '../format';
 import { currentLang, m, setLang } from '../messages';
@@ -25,6 +25,15 @@ interface Props {
 
 export function Settings({ section, state, cards, accounts, toast }: Props) {
   const sec: Section = (SECTIONS as readonly string[]).includes(section ?? '') ? (section as Section) : 'cuentas';
+  // on a phone the sections are one row that scrolls sideways: the open one is brought into it
+  const nav = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const el = nav.current;
+    const on = el?.querySelector<HTMLElement>('.on');
+    if (!el || !on || el.scrollWidth <= el.clientWidth) return;
+    const left = on.getBoundingClientRect().left - el.getBoundingClientRect().left + el.scrollLeft;
+    if (left < el.scrollLeft || left + on.offsetWidth > el.scrollLeft + el.clientWidth) el.scrollLeft = Math.max(0, left - 8);
+  }, [sec]);
   return (
     <div className="cfgv">
       <div className="oh">
@@ -33,7 +42,7 @@ export function Settings({ section, state, cards, accounts, toast }: Props) {
         </div>
       </div>
       <div className="cfg">
-        <nav className="cfgn" aria-label={c.title}>
+        <nav ref={nav} className="cfgn" aria-label={c.title}>
           {SECTIONS.map((s) => (
             <a key={s} className={cx('navrow', s === sec && 'on')} href={href.config(s)} aria-current={s === sec ? 'page' : undefined} data-cfg={s}>
               {c.sections[s]}

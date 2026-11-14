@@ -299,7 +299,9 @@ a { color: inherit; text-decoration: none; }
 .nav { flex: none; padding: 0 8px 4px; display: flex; flex-direction: column; gap: 1px; }
 /* owner 2026-11-13, like the Codex app: the entries are as compact as a thread row (its height and type) */
 .navrow { display: flex; align-items: center; gap: 8px; height: var(--row); padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--tx2); width: 100%; text-align: left; font-size: 13px; }
-.navrow:hover, .navrow.on { background: var(--bg3); color: var(--tx); }
+.navrow.on { background: var(--bg3); color: var(--tx); }
+/* only where there is a pointer that hovers: a touch screen keeps no hover after a tap */
+@media (hover: hover) { .navrow:hover { background: var(--bg3); color: var(--tx); } }
 .navrow > svg { flex: none; }
 .navrow .cnt { margin-left: auto; font-size: 11.5px; font-weight: 600; background: var(--pri); color: #fff; border-radius: 999px; padding: 1px 7px; min-width: 20px; text-align: center; font-variant-numeric: tabular-nums; }
 .navrow .cnt.bad { background: var(--red); }
@@ -456,7 +458,7 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 .chipb:hover, .chipb.on { background: var(--bg3); color: var(--tx); }
 .chipb.p { border-color: var(--pri-bd); color: var(--pri-h); }
 .tabs { display: flex; background: var(--bg3); border-radius: 9px; padding: 2px; flex: none; }
-.tabs button { height: 28px; padding: 0 10px; border: 0; border-radius: 6px; font-size: 12.5px; color: var(--tx3); background: transparent; }
+.tabs button { white-space: nowrap; height: 28px; padding: 0 10px; border: 0; border-radius: 6px; font-size: 12.5px; color: var(--tx3); background: transparent; }
 .tabs button:hover { color: var(--tx2); }
 .tabs button.on { background: var(--bg); color: var(--tx); box-shadow: 0 1px 2px var(--shadow); }
 
@@ -677,6 +679,8 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 .acc .ln span + span { flex: none; white-space: nowrap; }
 .setr { display: flex; align-items: center; gap: 16px; padding: 14px 0; border-bottom: 1px solid var(--bd); max-width: 680px; }
 .setr > div { flex: 1; min-width: 0; }
+/* a choice keeps all its options inside it; the words beside it wrap instead ("Sistema · Claro · Oscuro" at 390 px) */
+.setr > .seg { flex: none; }
 .setr small { display: block; color: var(--tx3); margin-top: 2px; font-size: 12.5px; }
 .setr .v, .setr .v b { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .setr.link:hover { background: var(--hov); }

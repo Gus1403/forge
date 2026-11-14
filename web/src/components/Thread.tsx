@@ -179,7 +179,8 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
           )}
         </div>
         {switching ? (
-          <span className="sw" role="status" data-phase={switching.phase ?? undefined}>
+          // (it gives way to the name on a narrow screen, like the other status words beside it)
+          <span className="sw hst" role="status" data-phase={switching.phase ?? undefined} title={[m.forge.harness.switching(switching.label), switching.phase ? m.forge.harness.phases[switching.phase] : ''].filter(Boolean).join(' · ')}>
             {[m.forge.harness.switching(switching.label), switching.phase ? m.forge.harness.phases[switching.phase] : ''].filter(Boolean).join(' · ')}
           </span>
         ) : (

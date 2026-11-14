@@ -99,7 +99,7 @@ export function useSwitching(cardId: string, card?: Card | null): (SwitchTarget 
   const op = card?.harness?.switching;
   if (!op) return null;
   const tg = card?.harness?.targets.find((x) => x.agent === op.to);
-  return { agent: op.to, label: tg?.label ?? op.to, model: op.model ?? '', phase: op.phase };
+  return { agent: op.to, label: tg?.label ?? agentLabel(op.to, agentOptions), model: op.model ?? '', phase: op.phase };
 }
 
 /** POST /harness for the confirmed ask; the card the server answers replaces the shown one. */
