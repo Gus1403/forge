@@ -20,6 +20,7 @@ import { hasSessionView, noSessionText, SessionView, showsConversation, WhyLine 
 import { TerminalView } from './TerminalView';
 import { UploadBar, uploadError, type UploadProgress } from './UploadBar';
 import { askSwitch, useSwitching } from './harness';
+import { useMoves, withPatch } from './actions';
 
 interface Props {
   card: Card;
@@ -116,7 +117,10 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
   const curId = cur?.q.id ?? null;
   useEffect(() => setFree(false), [curId, c.id]);
   const answerWith = free ? null : canAnswer;
-  const name = cardName(c);
+  // his own rename shows at once and stays (never a cross-fade, never the old name in between): the pending patch
+  useMoves();
+  const named = withPatch(c);
+  const name = cardName(named);
   const placeholder = !canAnswer ? undefined : free ? m.writeTo(name) : m.forge.answerPlaceholder;
   // the 10 points, 5: S, N and Esc answer it on a desk while the Conversación shows (its keys on the buttons)
   const keys = !touch && (!conv || tab === 'chat');
@@ -168,7 +172,7 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
           {renaming ? (
             <RenameBox card={c} toast={toast} upsert={upsert} className="h1" />
           ) : (
-            <CrossFade as="h1" title={name} text={name} fade={c.nameSource === 'auto'} onDoubleClick={() => rename.start(c.id, 'head')} />
+            <CrossFade as="h1" title={name} text={name} fade={named.nameSource === 'auto'} onDoubleClick={() => rename.start(c.id, 'head')} />
           )}
         </div>
         {switching ? (
