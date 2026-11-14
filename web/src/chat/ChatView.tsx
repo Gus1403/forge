@@ -635,8 +635,8 @@ function EditRow({ ev, open, toggle }: { ev: Ev<'edit'>; open: boolean; toggle: 
   );
 }
 
-/** "A, B y C" */
-const listWords = (words: string[]) => (words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} y ${words[words.length - 1]}`);
+/** "A, B y C" / "A, B, and C", in the chosen language */
+const listWords = (words: string[]) => new Intl.ListFormat(m.locale, { type: 'conjunction' }).format(words);
 /**
  * The 10 points, 6: subagents started together are one line in the turn, "Revisar diseño, Probar pagos y Buscar tests
  * empezaron a trabajar" ("terminaron" once all did), with each one's mark; it opens En segundo plano.
