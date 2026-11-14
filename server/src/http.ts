@@ -454,7 +454,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           if (req.method === 'POST' && route === 'control') {
             const input = JSON.parse((await body(req)).toString());
             if (input.op === 'permissionMode') { json(res, 200, await board.changePermissionMode(id, input.value)); return; }
-            if ((input.op === 'model' || input.op === 'effort') && (await protocolStatus(board.store, id))?.stopped) {
+            if (input.op === 'model' || input.op === 'effort') {
               const current = board.card(id)!;
               const selected = await board.switchHarness(id, current.agent, input.op === 'model' ? input.value : undefined, undefined, input.op === 'effort' ? input.value : undefined);
               json(res, 200, { accepted: true, applied: selected.applied, observed: { model: selected.model, effort: input.op === 'effort' ? input.value : null } }); return;
@@ -481,7 +481,27 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           json(res, 200, await parity.task(id, decodeURIComponent(route.slice(6)), query.get('after'), Number(query.get('limitBytes') ?? 32768), query.get('before'), Number(query.get('limitEvents') ?? 60))); return;
         }
         if (req.method === 'GET' && route.endsWith('/expand')) { json(res, 200, await parity.expand(id, decodeURIComponent(route.slice(0, -7)))); return; }
-        if (req.method === 'POST' && route === 'control') { const input = JSON.parse((await body(req)).toString()); if (input.op === 'permissionMode') { json(res, 200, await board.changePermissionMode(id, input.value)); return; } if ((input.op === 'model' || input.op === 'effort') && (board.card(id)?.asleep || board.card(id)?.agentState === 'gone')) { const card = board.card(id)!; const selected = await board.switchHarness(id, card.agent, input.op === 'model' ? input.value : undefined, undefined, input.op === 'effort' ? input.value : undefined); json(res, 200, { accepted: true, applied: selected.applied, observed: { model: selected.model, effort: input.op === 'effort' ? input.value : null } }); return; } const result = await parity.control(id, input); if (input.op === 'interrupt' && input.sendNow !== true) await board.recordStopped(id); json(res, 200, result); return; }
+        if (req.method === 'POST' && route === 'control') {
+          const input = JSON.parse((await body(req)).toString());
+          if (input.op === 'permissionMode') { json(res, 200, await board.changePermissionMode(id, input.value)); return; }
+          if (input.op === 'model' || input.op === 'effort') {
+            const card = board.card(id)!;
+            if (card.asleep || card.agentState === 'gone') {
+              const selected = await board.switchHarness(id, card.agent, input.op === 'model' ? input.value : undefined, undefined, input.op === 'effort' ? input.value : undefined);
+              json(res, 200, { accepted: true, applied: selected.applied, observed: { model: selected.model, effort: input.op === 'effort' ? input.value : null } }); return;
+            }
+            const status = await parity.status(id);
+            if (status.phase === 'working' || status.screen.kind !== 'composer') { json(res, 200, await board.queueTerminalSetting(id, input.op, input.value)); return; }
+          }
+          let result;
+          try { result = await parity.control(id, input); }
+          catch (error) {
+            if ((input.op === 'model' || input.op === 'effort') && /screen blocked|stale screen/i.test(String(error))) { json(res, 200, await board.queueTerminalSetting(id, input.op, input.value)); return; }
+            throw error;
+          }
+          if (input.op === 'interrupt' && input.sendNow !== true) await board.recordStopped(id);
+          json(res, 200, input.op === 'model' || input.op === 'effort' ? { ...result, applied: 'now' } : result); return;
+        }
       }
       const inbox = path.match(/^\/api\/inbox\/(x(?::|%3[Aa])[^/]+)\/(answer|dismiss)$/);
       if (req.method === 'POST' && inbox) {

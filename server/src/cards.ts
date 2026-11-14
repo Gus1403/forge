@@ -984,11 +984,17 @@ export class BoardService {
         await this.applyCodexTerminalSetting(id, pending.model || card.model || '', pending.effort);
         return;
       }
+      if (card.agent === 'claude' && pending.permissionMode === 'bypassPermissions') {
+        const status = await new ConversationParity(this).status(id);
+        if (status.screen.kind !== 'composer' || status.phase === 'working') return;
+        await this.applyClaudeTerminalMode(id, 'bypassPermissions', pending.model, pending.effort);
+        return;
+      }
       const parity = new ConversationParity(this);
       for (const [op, value] of [['model', pending.model], ['effort', pending.effort], ['permissionMode', pending.permissionMode]] as const) {
         if (!value || op === 'model' && value === card.model) continue;
         const status = await parity.status(id);
-        if (status.screen.kind !== 'composer') return;
+        if (status.screen.kind !== 'composer' || status.phase === 'working') return;
         await parity.control(id, { op, value, expectedSessionId: status.sessionId, expectedScreenNonce: status.screen.nonce });
       }
       await this.store.set({ ...this.store.cards[id], model: pending.model || card.model, pendingHarnessSetting: undefined });
@@ -1022,6 +1028,30 @@ export class BoardService {
       await this.store.set(original);
       await this.refresh();
       throw error;
+    }
+  }
+  private async applyClaudeTerminalMode(id: string, mode: string, requestedModel?: string, effort?: string): Promise<Card> {
+    const card = this.card(id), pane = this.pane(id), source = this.conversationSource(id), agent = this.config.agents.claude;
+    const original = { ...this.store.cards[id] };
+    const nativeId = source?.id || original.resumeId, home = source?.home || original.resumeHome;
+    if (!card || card.agent !== 'claude' || !pane || !nativeId || !home || !agent?.resume) throw new Error('conversation unavailable');
+    const cwd = pane.path || original.resumeCwd || expand(this.config.sessionCwd || '~');
+    const model = requestedModel || card.model || agent.models[0];
+    const command = (permission: string, chosen: string, level?: string) => `exec env ${permission === 'bypassPermissions' ? 'CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1' : '-u CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS'} ${agent.homeEnv}=${quote(home)} ${agent.resume!.replaceAll('{id}', quote(nativeId)).replaceAll('{model}', quote(chosen))} --permission-mode ${quote(permission)}${level ? ` --effort ${quote(level)}` : ''}`;
+    let stopped = false;
+    try {
+      await this.stopSession(card, true); stopped = true;
+      await tmux(this.config, ['respawn-pane', '-k', '-t', pane.id, '-c', cwd, command(mode, model, effort)]);
+      await waitForSessionReady(this, id, 'claude', card.session || id);
+      await this.store.set({ ...original, model, permissionMode: mode as Card['permissionMode'], resumeId: nativeId, resumeHome: home, resumeCwd: cwd, pendingHarnessSetting: undefined });
+      await this.refresh();
+      return { ...this.card(id)!, applied: 'now' } as Card;
+    } catch (error) {
+      if (stopped) try {
+        await tmux(this.config, ['respawn-pane', '-k', '-t', pane.id, '-c', cwd, command(card.permissionMode || 'default', card.model || agent.models[0])]);
+        await waitForSessionReady(this, id, 'claude', card.session || id);
+      } catch { throw new Error('setting: previous agent could not resume'); }
+      await this.store.set(original); await this.refresh(); throw error;
     }
   }
   private async enrichActivity() {
@@ -1683,11 +1713,12 @@ export class BoardService {
     return { state, interrupts: state === 'turn' || state === 'dialog', jobs, queued };
   }
   async changePermissionMode(id: string, value: unknown) {
-    if (!['bypassPermissions', 'default', 'plan', 'acceptEdits'].includes(String(value))) throw new Error('invalid mode');
+    if (!['bypassPermissions', 'default', 'plan', 'acceptEdits', 'auto'].includes(String(value))) throw new Error('invalid mode');
     const mode = value as Card['permissionMode'];
     await this.refresh();
     const card = this.card(id), saved = this.store.cards[id];
     if (!card || !saved || (card.kind !== 'session' && card.kind !== 'routine')) throw new Error('card not found');
+    if (value === 'auto' && (card.transport === 'protocol' || card.agent !== 'claude')) throw new Error('invalid mode');
     if (saved.transport === 'protocol') {
       const status = await protocolStatus(this.store, id);
       if (!status || status.stopped) {
@@ -1712,10 +1743,14 @@ export class BoardService {
     }
     const parity = new ConversationParity(this);
     const status = await parity.status(id);
-    if (status.screen.kind !== 'composer') {
+    if (status.screen.kind !== 'composer' || status.phase === 'working') {
       await this.store.set({ ...saved, permissionMode: mode, pendingHarnessSetting: { ...saved.pendingHarnessSetting, permissionMode: mode } });
       await this.refresh();
       return { accepted: true, applied: 'next-turn', observed: { permissionMode: mode } };
+    }
+    if (card.agent === 'claude' && mode === 'bypassPermissions' && saved.permissionMode !== mode) {
+      const applied = await this.applyClaudeTerminalMode(id, mode);
+      return { accepted: true, applied: applied.applied, observed: { permissionMode: mode } };
     }
     if (card.agent === 'codex') {
       await this.store.set({ ...saved, permissionMode: mode });
@@ -1732,6 +1767,14 @@ export class BoardService {
       await this.refresh();
       return { accepted: true, applied: 'next-turn', observed: { permissionMode: mode } };
     }
+  }
+  async queueTerminalSetting(id: string, op: 'model' | 'effort', value: unknown) {
+    const card = this.card(id), saved = this.store.cards[id];
+    if (!card || !saved || card.transport === 'protocol' || (card.kind !== 'session' && card.kind !== 'routine')) throw new Error('card not found');
+    if (typeof value !== 'string' || !value.trim() || value.length > 200 || op === 'effort' && !['low', 'medium', 'high', 'xhigh', 'max'].includes(value)) throw new Error(op === 'model' ? 'invalid model' : 'invalid effort');
+    await this.store.set({ ...saved, pendingHarnessSetting: { ...saved.pendingHarnessSetting, [op]: value } });
+    await this.refresh();
+    return { accepted: true, applied: 'next-turn', observed: { model: op === 'model' ? value : card.model, effort: op === 'effort' ? value : null } };
   }
   /** One request owns the switch; duplicate clicks share its result. */
   async switchHarness(id: string, requestedAgent: unknown, requestedModel?: unknown, requestedTransport?: unknown, requestedEffort?: unknown): Promise<Card> {
@@ -1818,7 +1861,7 @@ export class BoardService {
         if (card.model === model && requestedEffort === undefined) return { ...card, applied: 'now' } as Card;
         const parity = new ConversationParity(this);
         const status = await parity.status(id);
-        if (status.screen.kind !== 'composer') {
+        if (status.screen.kind !== 'composer' || status.phase === 'working') {
           await this.store.set({ ...this.store.cards[id], pendingHarnessSetting: { ...(card.model === model ? {} : { model }), ...(requestedEffort ? { effort: requestedEffort } : {}) } });
           return { ...card, applied: 'next-turn' } as Card;
         }
@@ -1830,8 +1873,15 @@ export class BoardService {
           }
           return this.applyCodexTerminalSetting(id, model, requestedEffort as string | undefined);
         }
-        if (card.model !== model) await parity.control(id, { op: 'model', value: model, expectedSessionId: status.sessionId, expectedScreenNonce: status.screen.nonce });
-        if (requestedEffort) { const current = await parity.status(id); await parity.control(id, { op: 'effort', value: requestedEffort, expectedSessionId: current.sessionId, expectedScreenNonce: current.screen.nonce }); }
+        try {
+          if (card.model !== model) await parity.control(id, { op: 'model', value: model, expectedSessionId: status.sessionId, expectedScreenNonce: status.screen.nonce });
+          if (requestedEffort) { const current = await parity.status(id); await parity.control(id, { op: 'effort', value: requestedEffort, expectedSessionId: current.sessionId, expectedScreenNonce: current.screen.nonce }); }
+        } catch (error) {
+          if (!/screen blocked|stale screen|picker|timed out/i.test(String(error))) throw error;
+          await this.store.set({ ...this.store.cards[id], pendingHarnessSetting: { ...(card.model === model ? {} : { model }), ...(requestedEffort ? { effort: requestedEffort } : {}) } });
+          await this.refresh();
+          return { ...this.card(id)!, applied: 'next-turn' } as Card;
+        }
         await this.store.set({ ...this.store.cards[id], model }); await this.refresh();
         return { ...this.card(id)!, applied: 'now' } as Card;
       }
