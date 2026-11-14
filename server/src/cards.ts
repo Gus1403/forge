@@ -21,7 +21,7 @@ import { runHook } from './hooks.js';
 import { addLink, lastSentence, linkTitle as defaultLinkTitle, ownerSaid, ownerTyped, transcriptActivity, transcriptById, transcriptFacts, codexTranscriptFacts, validManualLink } from './links.js';
 import { column, place, type Facts } from './turns.js';
 import { protocolStatus, protocolRequest, wakeProtocol, protocolDir, waitProtocolStopped, protocolLaunchKind } from './protocol/client.js';
-import { switchProtocolToProtocol, switchProtocolToTerminal, switchTerminalToProtocol, verifyTerminalHandoff } from './protocol/switch.js';
+import { handoffContinuation, handoffPrompt, switchProtocolToProtocol, switchProtocolToTerminal, switchTerminalToProtocol, verifyTerminalHandoff } from './protocol/switch.js';
 import { codexPrompt, createSession, waitForSessionReady } from './sessions.js';
 import { codexRollout } from './rollouts.js';
 import { normalizeSessionName } from './config.js';
@@ -1595,7 +1595,7 @@ export class BoardService {
           const typed = await new ConversationParity(this).switchInput(card.id);
           if (typed.screen.screen.kind !== 'composer' || typed.screen.draft !== '/exit') throw new Error('exit: screen blocked');
           await tmux(this.config, ['send-keys', '-t', pane.id, 'Enter']);
-        } else await this.sendMessageToPane(card.id, '/exit');
+        } else await this.sendMessageToPane(card.id, '/exit', 0, false, false);
       }
       catch (error) {
         const current = await same();
@@ -1855,7 +1855,7 @@ export class BoardService {
       let created = '';
       // Read the thread while its agent still runs: once the CLI exits, its process no longer points at the transcript.
       const { conversationText } = await import('./conversation.js');
-      const text = `${await conversationText(this, id, this.config.harness?.handoffBytes ?? 204800)}\n\nSwitch preflight: ${preflight.state}. Live background jobs: ${preflight.jobs.map(job => `${job.label} (${job.kind}, ${job.survives ? 'survives' : 'check after switch'})`).join('; ') || 'none'}. Continue interrupted work and unfinished steps.`;
+      const text = `${await conversationText(this, id, this.config.harness?.handoffBytes ?? 204800)}\n\nSwitch preflight: ${preflight.state}. Live background jobs: ${preflight.jobs.map(job => `${job.label} (${job.kind}, ${job.survives ? 'survives' : 'check after switch'})`).join('; ') || 'none'}. ${handoffContinuation(prepared.interrupted)}`;
       try {
         if (!stopped) {
           await this.stopSession(card, true); stopped = true;
@@ -1878,8 +1878,8 @@ export class BoardService {
         await waitForSessionReady(this, id, targetKind, sessionName);
         const current = this.pane(id);
         if (!current) throw new Error('agent did not start');
-        const prompt = `[FORGE_HARNESS_HANDOFF] The previous agent was ${oldKind}. Read ${handoff} fully as the conversation so far, then continue this same thread and finish the interrupted work.`;
-        await this.sendMessageToPane(id, prompt, 0);
+        const prompt = handoffPrompt(oldKind, handoff, prepared.interrupted);
+        await this.sendMessageToPane(id, prompt, 0, false, false);
         await verifyTerminalHandoff(this, id);
         for (const message of prepared.queued) await this.sendMessageToPane(id, message, 0, true);
         await this.refresh();
@@ -2309,6 +2309,12 @@ export class BoardService {
       await this.deliverLine(q, `[OWNER] Sobre «${short}»${pending.relayedBy ? ` (lo contestó en ${pending.relayedBy})` : ''}: ${pending.deliveredText ?? pending.text}`, pending.deliveredText ?? pending.text);
       if (q.closedAt || q.pendingAnswer !== pending) return;
       this.notifyAborts.get(id)?.abort();
+      const visible = this.card(q.cardId || this.resolveSession(q.session));
+      if (visible) {
+        visible.questions = visible.questions.filter(item => item.id !== id);
+        visible.questionsOpen = visible.questions.filter(item => !item.answerPending).length;
+      }
+      if (q.externalId && !q.cardId) this.state.inbox = this.state.inbox.filter(item => item.id !== q.id);
       q.closedAt = this.clock().toISOString(); q.closeReason = 'answered'; delete q.pendingAnswer;
       if (q.externalId && !this.store.dismissed.includes(q.externalId)) this.store.dismissed.push(q.externalId);
       await this.store.recordAnswer(q.cardId || q.session, id, pending.deliveredText ?? pending.text, pending.routed, pending.relayedBy);
