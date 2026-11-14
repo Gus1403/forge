@@ -75,6 +75,9 @@ const es = {
 
   yes: 'Sí',
   no: 'No',
+  // the keys that answer a pinned question on a desk (the first letter of each answer in the chosen language)
+  yesKey: 'S',
+  noKey: 'N',
   answer: 'Responder',
   answered: (text: string) => `Respuesta enviada: «${text}»`,
   answerFailed: 'No se pudo enviar la respuesta.',
@@ -944,6 +947,8 @@ const en: Messages = {
 
   yes: 'Yes',
   no: 'No',
+  yesKey: 'Y',
+  noKey: 'N',
   answer: 'Reply',
   answered: (text: string) => `Reply sent: “${text}”`,
   answerFailed: "Couldn't send the reply.",

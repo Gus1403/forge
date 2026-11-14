@@ -95,9 +95,10 @@ export function ParaTi({ inbox, cards, boards, stuck, touch, item, toast, upsert
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || typing(e.target) || document.querySelector('.pal, .cdlg, .cmpop')) return;
       const k = e.key.toLowerCase();
-      if ((k === 's' || k === 'n') && yesNo && q && subject) {
+      const yes = m.yesKey.toLowerCase();
+      if ((k === yes || k === m.noKey.toLowerCase()) && yesNo && q && subject) {
         e.preventDefault();
-        void acts.answer(subject, q, k === 's' ? m.yes : m.no, k === 's');
+        void acts.answer(subject, q, k === yes ? m.yes : m.no, k === yes);
       } else if (e.key === 'ArrowRight' && rows.length > 1) {
         e.preventDefault();
         skip();
@@ -247,10 +248,10 @@ function Decision({ row, card, folder, index, total, acts, touch, yesNo, onSkip 
           {yesNo && q && (
             <>
               <button className="b p yn" aria-keyshortcuts="S" onClick={() => void acts.answer(s, q, m.yes, true)}>
-                {m.yes} <kbd>S</kbd>
+                {m.yes} <kbd>{m.yesKey}</kbd>
               </button>
               <button className="b yn" aria-keyshortcuts="N" onClick={() => void acts.answer(s, q, m.no)}>
-                {m.no} <kbd>N</kbd>
+                {m.no} <kbd>{m.noKey}</kbd>
               </button>
             </>
           )}

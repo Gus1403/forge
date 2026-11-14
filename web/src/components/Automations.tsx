@@ -577,7 +577,8 @@ function ScheduleEditor({ value, presets, onSave, onCancel, live }: { value: Sch
     if (!live) box.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')?.focus();
   }, []);
   const minMinutes = presets.find((x) => x.id === 'minutes')?.minMinutes ?? 5;
-  const label = (k: string) => presets.find((x) => x.id === PRESET_OF[k])?.label ?? a.when.kinds[k];
+  // the catalogue's words in the chosen language; the server's own label only for a kind the catalogue does not name
+  const label = (k: string) => a.when.kinds[k] ?? presets.find((x) => x.id === PRESET_OF[k])?.label ?? k;
   const choose = (k: (typeof KINDS)[number] | 'custom') => {
     if (k === pick.kind) return;
     const t = timeOf(pick);

@@ -507,10 +507,11 @@ function Pinned({ item, index, total, acts, composer, free, onFree, onNext, keys
     const onKey = (e: KeyboardEvent) => {
       if (!freeForKeys(e)) return;
       const k = e.key.toLowerCase();
-      if ((k === 's' || k === 'n') && yesNo) {
+      const yes = m.yesKey.toLowerCase();
+      if ((k === yes || k === m.noKey.toLowerCase()) && yesNo) {
         e.preventDefault();
         e.stopPropagation();
-        void acts.answer(subject, q, k === 's' ? m.yes : m.no, k === 's');
+        void acts.answer(subject, q, k === yes ? m.yes : m.no, k === yes);
       } else if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
@@ -547,13 +548,13 @@ function Pinned({ item, index, total, acts, composer, free, onFree, onNext, keys
         <div className="btns">
           {yesNo && (
             <>
-              <button className="b p yn" aria-label={m.yes} aria-keyshortcuts={keys ? 'S' : undefined} onClick={() => void acts.answer(subject, q, m.yes, true)}>
+              <button className="b p yn" aria-label={m.yes} aria-keyshortcuts={keys ? m.yesKey : undefined} onClick={() => void acts.answer(subject, q, m.yes, true)}>
                 {m.yes}
-                {keys && <kbd>S</kbd>}
+                {keys && <kbd>{m.yesKey}</kbd>}
               </button>
-              <button className="b yn" aria-label={m.no} aria-keyshortcuts={keys ? 'N' : undefined} onClick={() => void acts.answer(subject, q, m.no)}>
+              <button className="b yn" aria-label={m.no} aria-keyshortcuts={keys ? m.noKey : undefined} onClick={() => void acts.answer(subject, q, m.no)}>
                 {m.no}
-                {keys && <kbd>N</kbd>}
+                {keys && <kbd>{m.noKey}</kbd>}
               </button>
             </>
           )}
