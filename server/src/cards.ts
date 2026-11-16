@@ -32,6 +32,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { expand, homes } from './config.js';
 import { limitedResponse, walkAnswers, walkApi, walkHtml, walkLinks, walkPageId } from './erp-walk.js';
 import { withCopyShim } from './page-copy.mjs';
+import { emptyCardDecision } from './empty-cleanup.js';
 
 const iso = () => new Date().toISOString();
 const replyHash = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -195,6 +196,7 @@ export class BoardService {
   private taskFacts = new Map<string, import('./activity.js').ActivityTask[]>();
   private seenRunningTasks = new Map<string, import('./activity.js').ActivityTask[]>();
   private turnSeen = new Set<string>();
+  private emptyLogged = new Set<string>();
   constructor(public config: Config, public store: Store, private clock: () => Date = () => new Date(), private pageFetch: typeof fetch = fetch, private apiFetch: typeof fetch = fetch) {
     this.stuckCounter = new StuckCounter(store.path);
     this.config.boards = config.boards.map(board => ({ ...board, columns: board.columns.filter((_, index) => board.groups[index] !== 'todo'), groups: board.groups.filter(group => group !== 'todo') }));
@@ -946,6 +948,7 @@ export class BoardService {
         cards.push(card);
       }
     }
+    if (await this.cleanupEmptyCards(cards)) dirty = true;
     for (const card of cards) if (!archivedColumn(this.config, card)) card.crosses = cards.filter(other => other.id !== card.id && !archivedColumn(this.config, other) && crosses(card.touches, other.touches)).map(other => other.title);
     // What other cards ask the owner about work this card gave them (docs/ref-api.md, Card.waiting): only the questions
     // that say so (StoredQuestion.for); one level, shown only on the open card, never in the inbox, column or dot.
@@ -1227,6 +1230,34 @@ export class BoardService {
       card.thread = [...(card.thread || []), { from: 'session' as const, text: card.lastSaid || '', at: this.clock().toISOString() }].slice(-20);
       card.awaitingReply = false; card.replyWorkSeen = false; card.replyEchoText = undefined; card.repliedAt = this.clock().toISOString();
     }
+  }
+  private async cleanupEmptyCards(cards: Card[]) {
+    const mode = this.config.cleanup?.empty ?? 'log';
+    if (mode === 'off') return false;
+    let changed = false;
+    const automated = new Set(Object.values(this.store.automations).map(item => item.session));
+    for (let index = cards.length - 1; index >= 0; index--) {
+      const card = cards[index];
+      const saved = this.store.cards[card.id];
+      if (!saved || card.kind !== 'session') continue;
+      const marker = `${card.id}\0${saved.sessionCreated || ''}\0${saved.goneSince || ''}`;
+      if (this.emptyLogged.has(marker)) continue;
+      const decision = await emptyCardDecision(this.config, saved, this.store.cards, this.store.questions, this.store.answers, this.clock().getTime(), this.livePanes.has(card.id), automated.has(card.id));
+      if (!decision.remove || this.store.cards[card.id] !== saved) continue;
+      const action = mode === 'on' ? 'remove empty session' : 'would remove empty session';
+      try {
+        await appendFile(join(dirname(this.store.path), 'audit.log'), JSON.stringify({ at: this.clock().toISOString(), action, card: card.id, reason: decision.why }) + '\n', { mode: 0o600 });
+      } catch { console.error('empty cleanup audit log failed'); continue; }
+      this.emptyLogged.add(marker);
+      if (this.emptyLogged.size > 2048) this.emptyLogged.delete(this.emptyLogged.values().next().value!);
+      if (mode !== 'on') continue;
+      delete this.store.cards[card.id];
+      delete this.store.customerDismissed[card.id];
+      for (const key of Object.keys(this.store.order)) this.store.order[key] = this.store.order[key].filter(id => id !== card.id);
+      cards.splice(index, 1);
+      changed = true;
+    }
+    return changed;
   }
   // Programs archive themselves after a week still and come back when they work again or ask something.
   private archive(card: Card) {
@@ -2037,14 +2068,40 @@ export class BoardService {
       if (q.externalId && !this.store.dismissed.includes(q.externalId)) this.store.dismissed.push(q.externalId);
     }
   }
+  private async publishSingleCardMutation(cards: Card[]) {
+    const ordered = this.orderCards(cards);
+    const lists = this.listsOf(ordered.cards);
+    if (ordered.changed || lists.changed) await this.store.save();
+    const inbox = this.makeInbox(ordered.cards);
+    this.state = { ...this.state, cards: ordered.cards, lists: lists.view, inbox, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString() };
+    const inboxIds = inbox.filter(item => item.cardId && !item.old).map(item => item.cardId!);
+    inboxIds.forEach((id, index) => this.followers.set(id, inboxIds.slice(index + 1)));
+    this.publish();
+  }
+  private async refreshMutationTarget(id: string) {
+    if (this.refreshPromise) await this.refreshPromise;
+    if (!this.card(id) || !this.store.cards[id]) { await this.refresh(); return; }
+    const card = this.card(id)!;
+    if (card.kind !== 'session' || card.transport === 'protocol') { await this.refresh(); return; }
+    // A tmux name may have been reused since the last board pass. Inspect its identity before using the cached card.
+    if (this.pane(id) || (await panes(this.config)).some(pane => pane.session === (card.session || id))) await this.refresh();
+  }
   async endCard(id: string, force = false, expected?: { sessionId: string; sessionCreated: string }) {
-    await this.refresh();
+    await this.refreshMutationTarget(id);
     const card = this.archivable(id);
     if (card.transport !== 'protocol' && (expected ? card.sessionId !== expected.sessionId || card.sessionCreated !== expected.sessionCreated : !!card.sessionId || !!this.pane(id))) throw new Error('stale session');
     if (card.workActive && !force) throw new Error('working');
+    const fast = card.agentState === 'gone' && !this.pane(id) && !this.questionsFor(id).length;
     await this.stopSession(card);
     await this.closeCardQuestions(id, 'closed');
-    await this.store.set({ ...(this.store.cards[id] || card), sessionId: card.sessionId, sessionCreated: card.sessionCreated, closedAt: this.clock().toISOString(), seenAt: this.clock().toISOString(), delivery: null, repliedAt: undefined });
+    const at = this.clock().toISOString();
+    await this.store.set({ ...(this.store.cards[id] || card), sessionId: card.sessionId, sessionCreated: card.sessionCreated, closedAt: at, seenAt: at, delivery: null, repliedAt: undefined });
+    if (fast) {
+      const board = this.config.boards.find(item => item.id === card.board)!;
+      const next = { ...card, closedAt: at, seenAt: at, delivery: null, repliedAt: undefined, column: column(board, 'archived'), turn: 'rest' as const, dot: false, why: 'closed' as const, line: '', since: at };
+      await this.publishSingleCardMutation(this.state.cards.map(item => item.id === id ? next : item));
+      return next;
+    }
     await this.refresh(); return this.card(id)!;
   }
   async closeCard(id: string, force = false, expected?: { sessionId: string; sessionCreated: string }) { return this.endCard(id, force, expected); }
@@ -2072,12 +2129,13 @@ export class BoardService {
     return this.card(id)!;
   }
   async deleteCard(id: string, force = false, expected?: { sessionId: string; sessionCreated: string }) {
-    await this.refresh();
+    await this.refreshMutationTarget(id);
     const card = this.card(id); if (!card) return;
     if (card.kind === 'note') { await this.removeNote(id); return; }
     this.archivable(id);
     if (card.transport !== 'protocol' && (expected ? card.sessionId !== expected.sessionId || card.sessionCreated !== expected.sessionCreated : !!card.sessionId || !!this.pane(id))) throw new Error('stale session');
     if (card.workActive && !force) throw new Error('working');
+    const fast = card.agentState === 'gone' && !this.pane(id) && !this.questionsFor(id).length && card.transport !== 'protocol';
     const panePid = this.pane(id)?.pid;
     await this.stopSession(card);
     if (card.transport === 'protocol') { await waitProtocolStopped(this.store, id); await rm(protocolDir(this.store, id), { recursive: true, force: true }); }
@@ -2086,7 +2144,9 @@ export class BoardService {
     delete this.store.customerDismissed[id];
     delete this.store.cards[id];
     for (const key of Object.keys(this.store.order)) this.store.order[key] = this.store.order[key].filter(item => item !== id);
-    await this.store.save(); await this.refresh();
+    await this.store.save();
+    if (fast) { await this.publishSingleCardMutation(this.state.cards.filter(item => item.id !== id)); return; }
+    await this.refresh();
   }
   async missingCard(id: string, text: unknown) { const card = this.card(id); if (!card) throw new Error('card not found'); if (typeof text !== 'string' || !text.trim()) throw new Error('text required'); const pane = this.pane(id); if (!pane) throw new Error('session not running'); await this.sendMessageToPane(id, `[owner, revisando tu entrega] ${text}`); await this.refresh(); return this.card(id)!; }
   history(id: string) { const card = this.store.cards[id]; if (card?.kind !== 'routine') throw new Error('card not found'); return card.history || []; }
