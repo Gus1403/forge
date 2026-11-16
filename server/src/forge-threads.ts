@@ -54,6 +54,23 @@ export function threadList(board: BoardService, folder?: unknown, state?: unknow
   if (folder !== undefined && typeof folder !== 'string') throw new Error('invalid folder');
   return threads(board).filter(card => (folder === undefined || fold(board.state.boards.find(item => item.id === card.board)?.name) === fold(folder) || fold(card.board) === fold(folder)) && (state === undefined || threadState(board, card) === state)).map(card => ({ id: card.id, name: label(card), folder: board.state.boards.find(item => item.id === card.board)?.name || card.board, state: threadState(board, card), agent: card.agent, model: card.model, lastActivity: [card.activityAt, card.updatedAt].filter(Boolean).sort().at(-1) || null, work: (card.work || card.line || card.summary || '').replace(/\s+/g, ' ').slice(0, 160) }));
 }
+export function folderList(board: BoardService) {
+  return board.state.boards.filter(folder => !folder.routines).map(folder => {
+    const cards = board.state.cards.filter(card => card.kind === 'session' && card.board === folder.id);
+    const archived = cards.filter(card => !!card.closedAt).length;
+    return { id: folder.id, name: folder.name, mode: board.state.lists?.folders[folder.id]?.mode || 'priority', counts: { active: cards.length - archived, archived, total: cards.length } };
+  });
+}
+export async function forgeFolderRequest(board: BoardService, action: string, args: Record<string, unknown>) {
+  if (action === 'list') return { ok: true, data: folderList(board) };
+  if (action !== 'mode') throw new Error('unknown folder action');
+  const ref = args.folder;
+  if (typeof ref !== 'string' || !ref.trim()) throw new Error('folder required');
+  const matches = board.state.boards.filter(folder => !folder.routines && [fold(folder.id), fold(folder.name)].includes(fold(ref)));
+  if (matches.length !== 1) throw new Error(matches.length ? 'ambiguous folder' : 'folder not found');
+  await board.setListMode(matches[0].id, args.mode);
+  return { ok: true, data: folderList(board).find(folder => folder.id === matches[0].id) };
+}
 export function threadShow(board: BoardService, card: Card) {
   return { id: card.id, name: label(card), nameSource: card.nameSource, activity: card.activity, state: threadState(board, card), folder: board.state.boards.find(item => item.id === card.board)?.name || card.board, agent: card.agent, model: card.model, transport: card.transport || 'terminal', work: card.work, questions: card.questions.filter(q => !q.old), lastSaid: card.lastSaid, links: card.links, delivery: card.delivery, segments: card.segments || [], automation: Object.values(board.store.automations).find(item => item.session === card.session)?.id || null, asleep: card.asleep, canWake: card.canWake, pinned: card.pinned };
 }

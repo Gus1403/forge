@@ -33,6 +33,7 @@ import { expand, homes } from './config.js';
 import { limitedResponse, walkAnswers, walkApi, walkHtml, walkLinks, walkPageId } from './erp-walk.js';
 import { withCopyShim } from './page-copy.mjs';
 import { emptyCardDecision } from './empty-cleanup.js';
+import { finishedCardDecision } from './finished-cleanup.js';
 
 const iso = () => new Date().toISOString();
 const replyHash = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -93,7 +94,7 @@ function baseCard(id: string, kind: Card['kind'], board: BoardConfig, title: str
   return { id, kind, ...(kind === 'session' ? { transport: 'terminal' as const } : {}), session: kind === 'session' ? id : null, board: board.id, column: column(board, 'rest'), conversation: false, pinned: false, name: null, nameSource: 'first-words', workingSince: null, activity: { state: 'none' }, title, work: '', touches: [], crosses: [], requestedBy: null, agent: null, model: null, account: null, agentState: null, background: 0, need: null, needReason: '', questions: [], questionsOpen: 0, thread: [], awaitingReply: false, summary: '', contextPct: null, activityAt: null, size: null, updatedAt: iso(), delivery: null, closedAt: null, customer: null, links: [], turn: 'rest', dot: false, why: null, line: '', since: null, lastSaid: '', asleep: false, canWake: false, canMessage: false, seenAt: null };
 }
 // The persisted part of a card, compared to decide whether the store needs a write.
-const STORED = ['board', 'title', 'pinned', 'name', 'nameSource', 'workingSince', 'work', 'touches', 'requestedBy', 'startedBy', 'delivery', 'closedAt', 'closeReason', 'customer', 'links', 'republishRequestedWalks', 'workedAt', 'lastSaid', 'replyKey', 'seenAt', 'resumeId', 'resumeHome', 'resumeCwd', 'segments', 'need', 'needReason', 'agent', 'model', 'permissionMode', 'account', 'sessionId', 'sessionCreated', 'createdBy', 'createdAt', 'thread', 'awaitingReply', 'replyWorkSeen', 'replyBaselineHash', 'replyBaselineKey', 'replyEchoText', 'repliedAt', 'givenTo', 'pending', 'pendingBriefs', 'sleptAt', 'lines', 'transport'] as const;
+const STORED = ['board', 'title', 'pinned', 'name', 'nameSource', 'workingSince', 'work', 'touches', 'requestedBy', 'startedBy', 'delivery', 'closedAt', 'closeReason', 'customer', 'links', 'republishRequestedWalks', 'workedAt', 'lastSaid', 'replyKey', 'seenAt', 'resumeId', 'resumeHome', 'resumeCwd', 'segments', 'need', 'needReason', 'agent', 'model', 'permissionMode', 'account', 'sessionId', 'sessionCreated', 'createdBy', 'createdAt', 'thread', 'awaitingReply', 'replyWorkSeen', 'replyBaselineHash', 'replyBaselineKey', 'replyEchoText', 'repliedAt', 'givenTo', 'pending', 'pendingBriefs', 'sleptAt', 'reopenedAt', 'lines', 'transport'] as const;
 // A refresh pass awaits tmux and transcripts between reading a stored card and writing it back; meanwhile an action
 // (seen, ask, answer, done, PATCH, wake) may have written. The pass writes only the fields it changed itself, onto the
 // latest stored card; links it found are added to the links already there.
@@ -949,6 +950,7 @@ export class BoardService {
       }
     }
     if (await this.cleanupEmptyCards(cards)) dirty = true;
+    if (await this.cleanupFinishedCards(cards)) dirty = true;
     for (const card of cards) if (!archivedColumn(this.config, card)) card.crosses = cards.filter(other => other.id !== card.id && !archivedColumn(this.config, other) && crosses(card.touches, other.touches)).map(other => other.title);
     // What other cards ask the owner about work this card gave them (docs/ref-api.md, Card.waiting): only the questions
     // that say so (StoredQuestion.for); one level, shown only on the open card, never in the inbox, column or dot.
@@ -1259,16 +1261,43 @@ export class BoardService {
     }
     return changed;
   }
-  // Programs archive themselves after a week still and come back when they work again or ask something.
+  private async cleanupFinishedCards(cards: Card[]) {
+    const mode = this.config.cleanup?.finished ?? 'log';
+    if (mode === 'off') return false;
+    const automated = new Set(Object.values(this.store.automations).map(item => item.session));
+    let changed = false;
+    for (const card of cards) {
+      const saved = this.store.cards[card.id];
+      if (!saved || card.kind !== 'session') continue;
+      const decision = finishedCardDecision(this.config, card, saved, this.store.cards, this.store.questions, this.clock().getTime(), this.livePanes.has(card.id), automated.has(card.id));
+      if (!decision.archive || this.store.cards[card.id] !== saved) continue;
+      const marker = `finished\0${card.id}\0${saved.goneSince || ''}\0${saved.reopenedAt || ''}`;
+      if (this.emptyLogged.has(marker)) continue;
+      const at = this.clock().toISOString();
+      const action = mode === 'on' ? 'archive finished session' : 'would archive finished session';
+      try { await appendFile(join(dirname(this.store.path), 'audit.log'), JSON.stringify({ at, action, card: card.id, reason: decision.why }) + '\n', { mode: 0o600 }); }
+      catch { console.error('finished cleanup audit log failed'); continue; }
+      if (mode === 'on' && this.store.cards[card.id] !== saved) continue; // an owner action won while the audit line was written
+      this.emptyLogged.add(marker);
+      if (this.emptyLogged.size > 2048) this.emptyLogged.delete(this.emptyLogged.values().next().value!);
+      if (mode !== 'on') continue;
+      const board = this.config.boards.find(item => item.id === card.board)!;
+      this.store.cards[card.id] = { ...saved, closedAt: at };
+      card.closedAt = at;
+      card.column = column(board, 'archived');
+      card.turn = 'rest'; card.dot = false; card.why = 'closed'; card.line = ''; card.since = at;
+      changed = true;
+    }
+    return changed;
+  }
+  // An archived card can come back when new work or a question reaches it.
   private archive(card: Card) {
     const board = this.config.boards.find(item => item.id === card.board);
-    if (card.kind !== 'session' || !board || board.customers || board.routines || !board.groups.includes('archived')) return;
+    if (card.kind !== 'session' || !board || board.routines || !board.groups.includes('archived')) return;
     if (card.closedAt) {
       if (this.questionsFor(card.id).length || card.workedAt && Date.parse(card.workedAt) > Date.parse(card.closedAt)) card.closedAt = null;
       return;
     }
-    const last = [card.workedAt ?? card.activityAt, card.delivery?.at, card.seenAt].filter((value): value is string => !!value).sort().at(-1);
-    if (last && this.clock().getTime() - Date.parse(last) >= (this.config.autoCloseIdleDays ?? 7) * 86400000 && !this.questionsFor(card.id).length) card.closedAt = this.clock().toISOString();
   }
   private placeCard(card: Card, live: Pick<Facts, 'running' | 'screenWorking' | 'terminalWaiting' | 'goneAt' | 'goneNoticedAt'> & { workActive?: boolean }) {
     if (!live.running) card.background = 0;
@@ -2105,7 +2134,20 @@ export class BoardService {
     await this.refresh(); return this.card(id)!;
   }
   async closeCard(id: string, force = false, expected?: { sessionId: string; sessionCreated: string }) { return this.endCard(id, force, expected); }
-  async reopenCard(id: string) { const card = this.archivable(id); if (!card.closedAt) return card; return this.wake(id, 'reabrir'); }
+  async reopenCard(id: string) {
+    const card = this.card(id);
+    if (!card || card.kind !== 'session' || !this.config.boards.find(item => item.id === card.board)?.groups.includes('archived')) throw new Error('cannot reopen');
+    if (!card.closedAt) return card;
+    const at = this.clock().toISOString();
+    if (card.canWake) {
+      const reopened = await this.wake(id, 'reabrir');
+      await this.store.set({ ...this.store.cards[id], reopenedAt: at });
+      return reopened;
+    }
+    await this.store.set({ ...this.store.cards[id], closedAt: null, reopenedAt: at, seenAt: at });
+    await this.refresh();
+    return this.card(id)!;
+  }
   async move(id: string, to: unknown, before: unknown = null, expected?: { sessionId: string; sessionCreated: string }) {
     const card = this.card(id); if (!card) throw new Error('card not found');
     if (card.kind === 'note' && to === 'working') throw new Error('invalid move');

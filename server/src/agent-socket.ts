@@ -8,7 +8,7 @@ import { send, tmux } from './tmux.js';
 import { automaticSend, routineDraftWait } from './conversation-parity.js';
 import { createSession } from './sessions.js';
 import { askFormat, askHint } from './ask-format.js';
-import { forgeThreadRequest, forgeAccountRequest, ThreadReferenceError } from './forge-threads.js';
+import { forgeThreadRequest, forgeFolderRequest, forgeAccountRequest, ThreadReferenceError } from './forge-threads.js';
 
 // $TMUX is "<socket>,<server pid>,<session number>" (the number has no "$"); $TMUX_PANE ("%N") is the most exact target.
 export function tmuxTarget(raw: string, pane?: unknown): string | null {
@@ -88,6 +88,7 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
     const own = session ? board.cardForSession(session) : undefined;
     return forgeThreadRequest(board, String(args.action || ''), args, own, own ? board.card(own) : undefined);
   }
+  if (request.cmd === 'forge-folder') return forgeFolderRequest(board, String(args.action || ''), args);
   if (request.cmd === 'forge-account') return forgeAccountRequest(board);
   const threadCommands = new Set(['card-pin', 'card-rename', 'card-archive', 'card-reopen', 'card-delete', 'card-harness', 'card-move']);
   if (request.session && (args.card !== undefined || args.session !== undefined) && !threadCommands.has(request.cmd || '') && !(request.cmd === 'done' && typeof args.card === 'string' && board.card(args.card)?.kind === 'note')) throw new Error('explicit card or session only outside tmux');

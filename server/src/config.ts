@@ -17,7 +17,7 @@ export interface Config {
   accounts?: { stateFile?: string };
   waker?: { mode?: 'log' | 'on' };
   sleeper?: { mode?: 'log' | 'on'; idleHours?: number; sessionIdleHours?: Record<string, number>; maxPerPass?: number };
-  cleanup?: { empty?: 'off' | 'log' | 'on' };
+  cleanup?: { empty?: 'off' | 'log' | 'on'; finished?: 'off' | 'log' | 'on' };
   /** Iteration 13, NEW MACHINERY (log-only first): `forge ask` records which parts of the decision format a question has;
    * `on` keeps an incomplete question off Para ti until it is asked complete. */
   askFormat?: { mode?: 'log' | 'on' };
@@ -72,7 +72,7 @@ export function validate(config: Config): Config {
   if (config.harness !== undefined && (typeof config.harness !== 'object' || config.harness === null || Object.keys(config.harness).some(key => key !== 'handoffBytes') || config.harness.handoffBytes !== undefined && (!Number.isSafeInteger(config.harness.handoffBytes) || config.harness.handoffBytes < 1024 || config.harness.handoffBytes > 1024 * 1024))) throw new Error('Invalid harness config');
   if (config.accounts !== undefined && (typeof config.accounts !== 'object' || config.accounts === null || Object.keys(config.accounts).some(key => key !== 'stateFile') || config.accounts.stateFile !== undefined && (typeof config.accounts.stateFile !== 'string' || !config.accounts.stateFile.trim()))) throw new Error('Invalid accounts config');
   if (config.automations !== undefined && (typeof config.automations !== 'object' || config.automations === null || Object.keys(config.automations).some(key => !['scheduler', 'dataDir'].includes(key)) || config.automations.scheduler !== undefined && !['off', 'log', 'on'].includes(config.automations.scheduler) || config.automations.dataDir !== undefined && (typeof config.automations.dataDir !== 'string' || !config.automations.dataDir.trim()))) throw new Error('Invalid automations config');
-  if (config.cleanup !== undefined && (typeof config.cleanup !== 'object' || config.cleanup === null || Array.isArray(config.cleanup) || Object.keys(config.cleanup).some(key => key !== 'empty') || config.cleanup.empty !== undefined && !['off', 'log', 'on'].includes(config.cleanup.empty))) throw new Error('Invalid cleanup config');
+  if (config.cleanup !== undefined && (typeof config.cleanup !== 'object' || config.cleanup === null || Array.isArray(config.cleanup) || Object.keys(config.cleanup).some(key => !['empty', 'finished'].includes(key)) || [config.cleanup.empty, config.cleanup.finished].some(value => value !== undefined && !['off', 'log', 'on'].includes(value)))) throw new Error('Invalid cleanup config');
   if (config.waker !== undefined && (typeof config.waker !== 'object' || config.waker === null || (config.waker.mode !== undefined && !['log', 'on'].includes(config.waker.mode)))) throw new Error('Invalid waker config');
   for (const key of ['askFormat', 'staleCheck'] as const) {
     const value = config[key] as Record<string, unknown> | null | undefined;

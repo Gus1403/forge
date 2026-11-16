@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 function fail(message, code = 1) { console.error(String(message).replace(/\s+/g, ' ').trim()); process.exitCode = code; }
 const commands = {
   thread: ['list', 'find', 'show', 'read', 'send', 'new', 'rename', 'pin', 'move', 'archive', 'reopen', 'delete', 'switch', 'wake', 'note', 'done'],
+  folder: ['list', 'mode'],
   automation: ['list', 'show', 'create', 'edit', 'pause', 'resume', 'run', 'runs', 'delete', 'start', 'done', 'dir'],
   ask: ['<question>', '--mine', '--close <id>'], questions: ['(list)', '--close-stale <id>'], answer: ['<text>', '--relay <words>'],
   page: ['publish', 'answers', 'close'], account: ['list'],
@@ -64,6 +65,11 @@ if (head === 'thread') {
   if (action === 'note' && !flags.work && !flags.touches) { fail('thread note needs --work or --touches'); process.exit(); }
   if (action === 'move' && ['before', 'after', 'top', 'bottom'].filter(key => flags[key] !== undefined).length !== 1) { fail('thread move needs one position'); process.exit(); }
   if (action === 'read' && args['max-bytes'] !== undefined) { args.maxBytes = args['max-bytes']; delete args['max-bytes']; }
+}
+else if (head === 'folder') {
+  if (action === 'list' && positionals.length === 2 && Object.keys(flags).every(key => key === 'json')) { cmd = 'forge-folder'; args.action = 'list'; }
+  else if (action === 'mode' && positionals.length === 4 && ['priority', 'manual'].includes(positionals[3]) && Object.keys(flags).every(key => key === 'json')) { cmd = 'forge-folder'; args.action = 'mode'; args.folder = value; args.mode = positionals[3]; }
+  else { fail('usage: forge folder list [--json] | forge folder mode <folder> priority|manual'); process.exit(); }
 }
 else if (head === 'account' && action === 'list') { cmd = 'forge-account'; }
 else if (head === 'card' && action === 'line') {
@@ -179,6 +185,11 @@ socket.on('end', () => {
       else if (action === 'rename') console.log(JSON.stringify(response.card));
       else if (action === 'delete') console.log(`deleted ${data.deletedId}`);
       else console.log(`${data.name} (${data.id}): ${data.state}`);
+    }
+    else if (cmd === 'forge-folder') {
+      if (flags.json) console.log(JSON.stringify(response.data));
+      else if (action === 'list') for (const folder of response.data) console.log([folder.id, folder.name, folder.mode, folder.counts.active, folder.counts.archived, folder.counts.total].join('\t'));
+      else console.log([response.data.id, response.data.name, response.data.mode, response.data.counts.active, response.data.counts.archived, response.data.counts.total].join('\t'));
     }
     else if (cmd === 'forge-account') {
       if (flags.json) console.log(JSON.stringify(response.data));
