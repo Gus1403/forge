@@ -25,7 +25,8 @@
 .chatwrap > .termbox { flex: 1; }
 
 .chatv { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; background: var(--bg); }
-.cscroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--bd2) transparent; }
+/* overflow-anchor: none: the view keeps what he reads in place itself (ChatView keepPlace), the same on every browser */
+.cscroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overflow-anchor: none; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--bd2) transparent; }
 .ccol { max-width: 776px; margin: 0 auto; padding: 22px 28px 16px; font-size: 15px; line-height: 1.62; color: var(--tx); }
 .phone .ccol { padding: 16px 14px 12px; font-size: 16px; }
 .cbk { margin: 0 0 14px; min-width: 0; }

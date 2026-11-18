@@ -16,6 +16,7 @@ import { askSwitch, modelMenuAsked, OLD_STATE_REASONS, useModelMenuAsk } from '.
 import { takeFirstBubble } from '../components/newSession';
 import { type UploadProgress } from '../components/UploadBar';
 import { supported, unsupported, type Feed } from './feed';
+import { useFollowEnd } from './follow';
 import { BackgroundPanel, TaskDot, CLAUDE_MODELS, ComposerControls, EFFORTS, fmtElapsed, PromptCard, TaskDrawer, taskName, taskTitle, useExpand, useTicking } from './Controls';
 import { docs, useDoc, useDocSlot, useNow } from '../store';
 import { taskStore } from '../components/tasks';
@@ -1056,7 +1057,8 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   });
   const [dropping, setDropping] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
-  const atBottom = useRef(true);
+  // following the end is his intent (follow.ts): our own scrolls go through setTop
+  const { follow, setTop, scrolled, handlers: followHandlers } = useFollowEnd(scroller);
   const prevHeight = useRef<number | null>(null);
   const placed = useRef(false);
   const wantOlder = useRef(false);
@@ -1228,29 +1230,47 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   // there), so this is what brings him back to the same place.
   const reading = useRef<{ id: string | null; offset: number; top: number; bottom: boolean } | null>(null);
   const placeBack = useRef<{ id: string; offset: number } | null>(null);
-  const measure = useCallback(() => {
+  // While it does not follow, what he reads stays where it is: the block he had first in view is put back at the place
+  // it had in the content when anything above it grew or shrank (older pages, a reflow at another width, a row that
+  // opened). The browser's own scroll anchoring is off on this view (chat.css): one mechanism, on Safari too, and an
+  // upward scroll is then always his.
+  const keepPlace = useCallback(() => {
+    const el = scroller.current;
+    const r = reading.current;
+    if (!el || !el.clientHeight || follow.current || !placed.current || placeBack.current || !r?.id) return;
+    const node = el.querySelector<HTMLElement>(`.cbk[data-id="${CSS.escape(r.id)}"]`);
+    if (!node) return;
+    const shift = node.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop - (r.offset + r.top);
+    if (Math.abs(shift) >= 0.5) setTop(el, el.scrollTop + shift);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const record = useCallback(() => {
     const el = scroller.current;
     if (!el || !el.clientHeight || placeBack.current) return;
     const bottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    atBottom.current = bottom < 80;
     const view = el.getBoundingClientRect();
     const firstShown = firstInView(el, view.top);
-    reading.current = { id: firstShown?.dataset.id ?? null, offset: firstShown ? firstShown.getBoundingClientRect().top - view.top : 0, top: el.scrollTop, bottom: atBottom.current };
-    // where he left this thread, for the next time it opens in this browser session (at the end: nothing to keep)
-    if (atBottom.current || !firstShown?.dataset.id) readPlaces.delete(card.id);
+    reading.current = { id: firstShown?.dataset.id ?? null, offset: firstShown ? firstShown.getBoundingClientRect().top - view.top : 0, top: el.scrollTop, bottom: follow.current };
+    // where he left this thread, for the next time it opens in this browser session (following the end: nothing to keep)
+    if (follow.current || !firstShown?.dataset.id) readPlaces.delete(card.id);
     else readPlaces.set(card.id, { id: firstShown.dataset.id, offset: reading.current.offset });
     const unread = [...el.querySelectorAll<HTMLElement>('[data-u="1"]')];
     const next = unread.some((n) => n.getBoundingClientRect().top > view.bottom - 24);
     const div = el.querySelector<HTMLElement>('#unread');
     const above = div && div.getBoundingClientRect().bottom < view.top ? unread.filter((n) => n.getBoundingClientRect().bottom < view.top).length : 0;
-    if (atBottom.current) {
+    if (follow.current) {
       newsRef.current = false;
       newSince.current = { count: 0, first: null };
     }
     const news = newsRef.current;
     const fresh = newSince.current.count;
     setNav((p) => (p.next === next && p.end === bottom > 400 && p.above === above && p.news === news && p.fresh === fresh ? p : { next, end: bottom > 400, above, news, fresh }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [card.id]);
+  const measure = useCallback(() => {
+    keepPlace();
+    record();
+  }, [keepPlace, record]);
 
   // first paint (round 4): at the end, always, unless the owner scrolled up in this thread earlier in this browser
   // session and left it there: then exactly that place. "Hasta aquí leíste" stays where it is, and "N nuevos ↑" leads to
@@ -1271,14 +1291,16 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     const saved = readPlaces.get(card.id);
     const at = saved ? blocks.findIndex((b) => rowId(b) === saved.id) : -1;
     if (saved && at >= 0) {
+      follow.current = false;
       placeBack.current = saved;
       setAnchor(keyOf(blocks[Math.max(0, Math.min(at - 6, initialFirst))]));
       return;
     }
     setAnchor(keyOf(blocks[initialFirst]));
-    el.scrollTop = el.scrollHeight;
-    measure();
-  }, [status, events, active, blocks, initialFirst, measure]);
+    follow.current = true;
+    setTop(el, el.scrollHeight);
+    record();
+  }, [status, events, active, blocks, initialFirst, record]);
   // the place it is restored to is drawn in the window: put that block at the height it had
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -1287,17 +1309,20 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     const node = el.querySelector<HTMLElement>(`.cbk[data-id="${CSS.escape(r.id)}"]`);
     if (!node) return;
     placeBack.current = null;
-    el.scrollTop += node.getBoundingClientRect().top - el.getBoundingClientRect().top - r.offset;
-    measure();
+    setTop(el, el.scrollTop + node.getBoundingClientRect().top - el.getBoundingClientRect().top - r.offset);
+    record();
   });
 
-  // older blocks shown: keep what is on screen where it is
+  // older blocks shown: keep what is on screen where it is (by the block he reads, not by the height that changed: the
+  // stream may have grown the end in the same commit)
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && prevHeight.current != null) {
-      el.scrollTop += el.scrollHeight - prevHeight.current;
       prevHeight.current = null;
+      if (follow.current) setTop(el, el.scrollHeight);
+      else keepPlace();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [first, blocks.length]);
 
   const reveal = useCallback(
@@ -1326,22 +1351,25 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     wasActive.current = active;
     const r = reading.current;
     if (!el || !back || !r || !placed.current) return;
-    atBottom.current = r.bottom;
+    follow.current = r.bottom;
     if (r.bottom) {
-      el.scrollTop = el.scrollHeight;
+      setTop(el, el.scrollHeight);
       // shown again, the view lays out what arrived while it was hidden over the next frames (text revealed while hidden
       // has no size until shown): it keeps following the end until that settles, unless he scrolls away
       const until = performance.now() + 600;
-      const follow = () => {
-        if (!atBottom.current || !el.clientHeight) return;
-        el.scrollTop = el.scrollHeight;
-        if (performance.now() < until) requestAnimationFrame(follow);
+      const pin = () => {
+        if (!follow.current || !el.clientHeight) return;
+        setTop(el, el.scrollHeight);
+        if (performance.now() < until) requestAnimationFrame(pin);
       };
-      requestAnimationFrame(follow);
+      requestAnimationFrame(pin);
     } else {
       const node = r.id ? el.querySelector<HTMLElement>(`.cbk[data-id="${CSS.escape(r.id)}"]`) : null;
-      el.scrollTop = node ? el.scrollTop + node.getBoundingClientRect().top - el.getBoundingClientRect().top - r.offset : r.top;
+      setTop(el, node ? el.scrollTop + node.getBoundingClientRect().top - el.getBoundingClientRect().top - r.offset : r.top);
+      // the place he reads, as it is now (its offset from the content's top changed with the hidden view's)
+      record();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
 
   // at the end, the end stays in view while what is drawn grows (a table, an image, the live line), not only when an
@@ -1350,21 +1378,18 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     const el = scroller.current;
     const body = el?.firstElementChild;
     if (!el || !body) return;
-    let width = el.clientWidth;
     const ro = new ResizeObserver(() => {
-      if (placed.current && !placeBack.current && atBottom.current && el.clientHeight) el.scrollTop = el.scrollHeight;
-      // narrower or wider (the sidebar toggled, the window): the text reflows; what he reads above stays where it was
-      else if (el.clientWidth !== width && placed.current && !placeBack.current && reading.current?.id) {
-        const r = reading.current;
-        const node = el.querySelector<HTMLElement>(`.cbk[data-id="${CSS.escape(r.id!)}"]`);
-        if (node) el.scrollTop += node.getBoundingClientRect().top - el.getBoundingClientRect().top - r.offset;
-      }
-      width = el.clientWidth;
+      if (!placed.current || placeBack.current || !el.clientHeight) return;
+      if (follow.current) setTop(el, el.scrollHeight);
+      // reading above: what he reads stays where it was (a reflow at another width, a row above that grew), and the
+      // end's distance is read again for Ir a lo último
+      else measure();
     });
     ro.observe(body);
     // the composer grows (a waiting message, chips, more lines): the end stays in view too
     ro.observe(el);
     return () => ro.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status]);
 
   // something new at the end: follow it when the owner is at the end, else it starts the unread part
@@ -1376,25 +1401,27 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       const before = lastSeenEnd.current;
       lastSeenEnd.current = end;
       // read above: "Ir a lo último" offers the end, and "N nuevos" counts the messages that arrived since
-      if (!atBottom.current && before) {
+      if (!follow.current && before) {
         newsRef.current = true;
         const at = events.findIndex((e) => e.id === before);
         const said = (at >= 0 ? events.slice(at + 1) : []).filter((e) => e.k === 'user' || e.k === 'text');
         newSince.current = { count: newSince.current.count + said.length, first: newSince.current.first ?? said[0]?.id ?? null };
       }
-      if (!atBottom.current && !unreadId && before) {
+      if (!follow.current && !unreadId && before) {
         const i = events.findIndex((e) => e.id === before);
         const next = events.slice(i + 1).find((e) => e.k !== 'user');
         if (i >= 0 && next) setUnreadId(next.id);
       }
     }
-    if (atBottom.current && active) el.scrollTop = el.scrollHeight;
+    if (follow.current && active) setTop(el, el.scrollHeight);
     measure();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [events, writing, pending, working, active, unreadId, measure]);
 
   const onScroll = () => {
     const el = scroller.current;
     if (!el) return;
+    if (placed.current && !placeBack.current) scrolled(el);
     if (el.scrollTop < 400 && prevHeight.current == null) {
       if (first > 0) reveal(first);
       else if (feed.hasOlder && !feed.loadingOlder) {
@@ -1410,21 +1437,29 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     if (!el) return;
     const view = el.getBoundingClientRect();
     const target = [...el.querySelectorAll<HTMLElement>('[data-u="1"]')].find((n) => n.getBoundingClientRect().top > view.bottom - 24);
+    if (target) follow.current = false;
     if (target) el.scrollTo({ top: el.scrollTop + target.getBoundingClientRect().top - view.top - 16, behavior: 'smooth' });
   };
-  const toEnd = () => scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: 'smooth' });
+  // Ir a lo último: back to the end, following it again
+  const toEnd = () => {
+    follow.current = true;
+    scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: 'smooth' });
+  };
   // "N nuevos": to the first message that arrived while he read above
   const toFirstNew = () => {
     const el = scroller.current;
     const id = newSince.current.first;
     const node = el && id ? el.querySelector<HTMLElement>(`.cbk[data-id="${CSS.escape(id)}"]`) : null;
     if (!el || !node) return toEnd();
+    follow.current = false;
     el.scrollTo({ top: el.scrollTop + node.getBoundingClientRect().top - el.getBoundingClientRect().top - 16, behavior: 'smooth' });
   };
   const toDivider = () => {
     const el = scroller.current;
     const div = el?.querySelector<HTMLElement>('#unread');
-    if (el && div) el.scrollTo({ top: div.offsetTop - 12, behavior: 'smooth' });
+    if (!el || !div) return;
+    follow.current = false;
+    el.scrollTo({ top: div.offsetTop - 12, behavior: 'smooth' });
   };
 
   // a sent message waits as a bubble until the transcript has it (the first user event after it)
@@ -1526,7 +1561,8 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     const key = nextKey('m');
     // (a message for the turn that runs leaves "Hasta aquí leíste" where it is: nothing on screen moves for it)
     if (!working) setUnreadId(null);
-    atBottom.current = true;
+    // he sent: the view follows the end again
+    follow.current = true;
     const queued = working;
     const command = claude && !protocol ? slashOf(text) : null;
     setPending((p) => [...p, { key, text, files: sending.map((a) => ({ name: a.file.name, url: a.url })), state: 'sending', users: userCount, queued, sentAt: new Date().toISOString() }]);
@@ -1788,7 +1824,13 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       openBackground: (taskId) => latest.current.openBackground(taskId),
       follow: () => {
         const el = scroller.current;
-        if (el && placed.current && !placeBack.current && atBottom.current && el.clientHeight) el.scrollTop = el.scrollHeight;
+        if (!el || !placed.current || placeBack.current || !el.clientHeight) return;
+        if (follow.current) setTop(el, el.scrollHeight);
+        // reading above: the text that streams below says something new arrives (Ir a lo último)
+        else if (!newsRef.current) {
+          newsRef.current = true;
+          measure();
+        }
       },
     }),
     // events: a Codex agent's row finds its unit in the command's own output
@@ -1866,7 +1908,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       }}
     >
       <div className="cmain">
-        <div className="cscroll" ref={scroller} onScroll={onScroll} aria-busy={feed.loadingOlder}>
+        <div className="cscroll" ref={scroller} onScroll={onScroll} {...followHandlers} aria-busy={feed.loadingOlder}>
           <div className="ccol">
             {(first > 0 || feed.hasOlder) && <div className="cmore">{feed.loadingOlder || first > 0 ? m.loading : t.olderOnScroll}</div>}
             {emptyState}

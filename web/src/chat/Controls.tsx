@@ -11,6 +11,7 @@ import { api, ApiError } from '../api';
 import { cx, modelName, relative } from '../format';
 import { m } from '../messages';
 import { supported, unsupported } from './feed';
+import { useFollowEnd } from './follow';
 import type { Slash } from './slash';
 import { markMatch, skillLabel } from './skills';
 import type { SwitchTarget } from '../components/harness';
@@ -479,7 +480,8 @@ export function TaskDrawer({ cardId, task, onClose, onBack, onTerminal, subscrib
   const [text, setText] = useState('');
   const [state, setState] = useState<{ status: Task['status']; eof: boolean; truncated: boolean; gone: boolean; failed: boolean; runs: number }>({ status: task.status, eof: false, truncated: false, gone: false, failed: false, runs: 0 });
   const body = useRef<HTMLDivElement>(null);
-  const follow = useRef(true);
+  // its output follows while he stays at its end; up by any amount, it stays where he reads (follow.ts)
+  const { follow, setTop, scrolled, handlers } = useFollowEnd(body);
   useEffect(() => {
     let off = false;
     let after: string | null = null;
@@ -526,7 +528,8 @@ export function TaskDrawer({ cardId, task, onClose, onBack, onTerminal, subscrib
   }, [cardId, task.id, subscribe, watch]);
   useLayoutEffect(() => {
     const el = body.current;
-    if (el && follow.current) el.scrollTop = el.scrollHeight;
+    if (el && follow.current) setTop(el, el.scrollHeight);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [text]);
   const Icon = TASK_ICON[task.kind] ?? SquareTerminal;
   return (
@@ -550,10 +553,8 @@ export function TaskDrawer({ cardId, task, onClose, onBack, onTerminal, subscrib
       <div
         className="cdb"
         ref={body}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-        }}
+        onScroll={(e) => scrolled(e.currentTarget)}
+        {...handlers}
       >
         {state.truncated && <p className="cenone">{t.taskTruncated}</p>}
         {state.runs > 0 && <p className="cenone">{t.taskLastRun(state.runs)}</p>}

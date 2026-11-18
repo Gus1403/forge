@@ -10,6 +10,7 @@ import { cx } from '../format';
 import { m } from '../messages';
 import { TASK_ICON, TaskState, taskName } from './Controls';
 import { upsert } from './feed';
+import { useFollowEnd } from './follow';
 import { Markdown } from './Markdown';
 import type { ChatEvent, Task, TaskChunk, TaskStatus } from './types';
 
@@ -55,7 +56,8 @@ export function ChildDrawer({ cardId, task, prompt, onClose, onBack, onTerminal,
   const [unseen, setUnseen] = useState<string[]>([]);
   const [far, setFar] = useState(false);
   const body = useRef<HTMLDivElement>(null);
-  const follow = useRef(true);
+  // its steps follow while he stays at their end; up by any amount, they stay where he reads (follow.ts)
+  const { follow, setTop, scrolled, handlers } = useFollowEnd(body);
   const before = useRef<string | null>(null);
   const olderBusy = useRef(false);
   const prevHeight = useRef<number | null>(null);
@@ -189,24 +191,25 @@ export function ChildDrawer({ cardId, task, prompt, onClose, onBack, onTerminal,
     const el = body.current;
     if (!el) return;
     const bottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    follow.current = bottom < 60;
     if (follow.current) setUnseen((u) => (u.length ? [] : u));
     setFar(bottom > 300);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   // new steps at the end: followed while the owner is at the end; older steps put before: what is shown stays put
   useLayoutEffect(() => {
     const el = body.current;
     if (!el) return;
     if (prevHeight.current != null) {
-      el.scrollTop += el.scrollHeight - prevHeight.current;
+      setTop(el, el.scrollTop + el.scrollHeight - prevHeight.current);
       prevHeight.current = null;
-    } else if (follow.current) el.scrollTop = el.scrollHeight;
+    } else if (follow.current) setTop(el, el.scrollHeight);
     measure();
   }, [steps, result, d.phase, measure]);
 
   const onScroll = () => {
     const el = body.current;
     if (!el) return;
+    scrolled(el);
     if (el.scrollTop < 200 && d.hasMore) void loadOlder();
     measure();
   };
@@ -219,8 +222,14 @@ export function ChildDrawer({ cardId, task, prompt, onClose, onBack, onTerminal,
     let target: HTMLElement | null = null;
     for (const n of el.querySelectorAll<HTMLElement>('[data-id]')) if ((order.get(n.dataset.id ?? '') ?? Infinity) <= want) target = n;
     setUnseen([]);
-    if (!target) return el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    if (!target) return toEnd();
+    follow.current = false;
     el.scrollTo({ top: el.scrollTop + target.getBoundingClientRect().top - el.getBoundingClientRect().top - 12, behavior: 'smooth' });
+  };
+
+  const toEnd = () => {
+    follow.current = true;
+    body.current?.scrollTo({ top: body.current.scrollHeight, behavior: 'smooth' });
   };
 
   const Icon = TASK_ICON[task.kind];
@@ -246,7 +255,7 @@ export function ChildDrawer({ cardId, task, prompt, onClose, onBack, onTerminal,
         </button>
       </div>
       <div className="cdbw">
-        <div className="cdb" ref={body} onScroll={onScroll} aria-busy={loadingOlder}>
+        <div className="cdb" ref={body} onScroll={onScroll} {...handlers} aria-busy={loadingOlder}>
           <div className="ccol in">
             {header && <Asked text={header} />}
             {d.hasMore && <div className="cmore">{loadingOlder ? m.loading : t.olderSteps}</div>}
@@ -270,7 +279,7 @@ export function ChildDrawer({ cardId, task, prompt, onClose, onBack, onTerminal,
         </div>
         <div className="cnav">
           {far && !unseen.length && (
-            <button className="cnb round" aria-label={t.toEnd} title={t.toEnd} onClick={() => body.current?.scrollTo({ top: body.current.scrollHeight, behavior: 'smooth' })}>
+            <button className="cnb round" aria-label={t.toEnd} title={t.toEnd} onClick={toEnd}>
               <ArrowDown size={16} />
             </button>
           )}
