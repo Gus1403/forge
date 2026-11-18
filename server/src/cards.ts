@@ -1145,7 +1145,7 @@ export class BoardService {
       } else if (previous && saved && !saved.jobDiedAt && tasks.some(task => task.label === previous.label && task.startedAt === previous.since && (task.status === 'ended' || task.status === 'running' && task.alive === false))) { saved.jobDiedAt = this.clock().toISOString(); changed = true; }
       card.stuck = stuckFromTasks(card, tasks, previous, saved?.lastTurnAt, this.clock().getTime(), saved?.jobDiedAt, this.seenRunningTasks.get(card.id)) || card.stuck || null;
     }));
-    this.state.activityCounts = { turn: this.state.cards.filter(card => card.activity.state === 'turn').length, agents: this.state.cards.filter(card => card.activity.state === 'agents').length, command: this.state.cards.filter(card => card.activity.state === 'command').length, background: this.state.cards.filter(card => card.activity.state === 'background').length };
+    this.countActivity();
     for (const card of this.state.cards) if (card.activity.state !== 'turn' && this.store.cards[card.id]?.stoppedLatched) { this.store.cards[card.id].stoppedLatched = false; changed = true; }
     if (changed) await this.store.save();
     this.state.stuck = this.state.cards.filter(card => !!card.stuck).length;
@@ -1153,6 +1153,18 @@ export class BoardService {
   }
   private async activityStamp(files: string[]) {
     return (await Promise.all(files.map(path => stat(path).then(info => `${info.ino}:${info.size}:${info.mtimeMs}`, () => '-')))).join('|');
+  }
+  private countActivity() {
+    const empty = () => ({ turn: 0, agents: 0, command: 0, background: 0 });
+    const total = empty();
+    const byBoard = Object.fromEntries(this.state.boards.map(board => [board.id, empty()]));
+    for (const card of this.state.cards) {
+      if (card.activity.state === 'none') continue;
+      total[card.activity.state]++;
+      if (byBoard[card.board]) byBoard[card.board][card.activity.state]++;
+    }
+    this.state.activityCounts = total;
+    this.state.activityCountsByBoard = byBoard;
   }
   async nudgeStuck(id: string, code: unknown) {
     if (typeof code !== 'string' || !['closed', 'asleep', 'gone', 'idle', 'job-died', 'job-finished-idle', 'silent'].includes(code)) throw new Error('invalid nudge');
@@ -1519,32 +1531,46 @@ export class BoardService {
   auditReport: { checkedAt: string | null; mismatches: { cardId: string; expected: string; actual: string; detail: string }[]; counted: { at: number; count: number }[] } = { checkedAt: null, mismatches: [], counted: [] };
   async audit() {
     const now = this.clock().getTime();
-    const found: { cardId: string; expected: string; actual: string; detail: string }[] = [];
-    for (const card of this.state.cards) {
-      const pane = this.pane(card.id); const agent = card.agent ? this.config.agents[card.agent] : undefined;
-      if (!pane) continue;
-      let text = ''; try { text = await paneText(this.config, pane.id); } catch { continue; }
-      const working = !!agent?.workingPattern && screenWork(text, agent.workingPattern);
-      const running = card.agent === 'claude' && parseClaudeScreen(text).screen.kind === 'running';
-      const worked = card.workedAt ?? card.activityAt; const still = worked ? now - Date.parse(worked) : Infinity;
-      if ((running || card.background > 0 || working) && card.turn !== 'working' && !card.questionsOpen) found.push({ cardId: card.id, expected: 'working', actual: card.turn, detail: card.background > 0 ? 'the agent has a live background shell' : 'the screen shows the agent working' });
-      if (agent?.workingPattern && !working && !card.background && card.turn === 'working' && still > 60000 && !(card.agent === 'claude' && card.agentState === 'busy')) found.push({ cardId: card.id, expected: 'you or rest', actual: 'working', detail: `the screen has been still for ${Math.round(still / 60000)} min` });
-    }
-    for (const q of Object.values(this.store.questions)) {
-      if (q.closedAt || this.oldAsk({ since: q.askedAt })) continue;
-      const card = this.state.cards.find(item => item.id === q.cardId || item.id === this.resolveSession(q.session));
-      if (card && !card.dot && card.turn !== 'working') found.push({ cardId: card.id, expected: 'dot', actual: 'no dot', detail: `pending question ${q.id}` });
-    }
-    for (const session of this.customerMembers) {
-      if (this.hiddenSessions.has(session) || this.config.routines?.some(routine => routine.session === session)) continue;
-      const card = this.state.cards.find(item => item.id === session);
-      if (!this.config.boards.find(board => board.id === card?.board)?.customers) found.push({ cardId: session, expected: 'Clientes', actual: card?.board || 'no card', detail: 'registry session' });
-    }
-    for (const pane of await panes(this.config).catch(() => [])) {
-      const id = this.cardForSession(pane.session);
-      if (!this.hiddenSessions.has(pane.session) && !this.state.cards.some(card => card.id === id) && !this.state.others.some(other => other.session === pane.session)) found.push({ cardId: pane.session, expected: 'a card', actual: 'none', detail: 'live tmux session' });
-    }
-    const unique = [...new Map(found.map(item => [`${item.cardId}:${item.expected}`, item])).values()];
+    const inspect = async () => {
+      const found: { cardId: string; expected: string; actual: string; detail: string }[] = [];
+      for (const card of this.state.cards) {
+        const pane = this.pane(card.id); const agent = card.agent ? this.config.agents[card.agent] : undefined;
+        if (!pane) continue;
+        let text = ''; try { text = await paneText(this.config, pane.id); } catch { continue; }
+        const liveAgent = card.agentState !== 'gone' && card.agentState !== null;
+        const working = liveAgent && !!agent?.workingPattern && screenWork(text, agent.workingPattern);
+        const running = liveAgent && card.agent === 'claude' && parseClaudeScreen(text).screen.kind === 'running';
+        const worked = card.workedAt ?? card.activityAt; const still = worked ? now - Date.parse(worked) : Infinity;
+        const group = this.config.boards.find(board => board.id === card.board)?.groups[card.column];
+        const display = `activity=${card.activity.state} column=${group || 'none'} turn=${card.turn} dot=${card.dot}`;
+        if ((working || running) && card.activity.state !== 'turn') found.push({ cardId: card.id, expected: 'turn', actual: card.activity.state, detail: `the screen shows the agent working; ${display}` });
+        if (card.activity.state === 'turn' && card.turn !== 'working' && !card.closedAt) found.push({ cardId: card.id, expected: 'working placement', actual: card.turn, detail: `the activity indicator shows a turn; ${display}` });
+        if (card.turn === 'working' && group !== 'working') found.push({ cardId: card.id, expected: 'working column', actual: group || 'none', detail: `the card placement and column differ; ${display}` });
+        if (agent?.workingPattern && !working && !running && card.activity.state === 'turn' && still > 60000 && !(card.agent === 'claude' && card.agentState === 'busy')) found.push({ cardId: card.id, expected: 'none or task', actual: 'turn', detail: `the screen has been still for ${Math.round(still / 60000)} min; ${display}` });
+      }
+      for (const q of Object.values(this.store.questions)) {
+        if (q.closedAt || q.pendingAnswer || this.heldOff(q.id) || this.oldAsk({ since: q.askedAt })) continue;
+        const card = this.state.cards.find(item => item.id === q.cardId || item.id === this.resolveSession(q.session));
+        if (card && !card.dot && card.turn !== 'working') found.push({ cardId: card.id, expected: 'dot', actual: 'no dot', detail: `pending question ${q.id}` });
+      }
+      for (const session of this.customerMembers) {
+        if (this.hiddenSessions.has(session) || this.store.tombstones[session] || this.config.routines?.some(routine => routine.session === session)) continue;
+        const card = this.state.cards.find(item => item.id === session);
+        if (!this.config.boards.find(board => board.id === card?.board)?.customers) found.push({ cardId: session, expected: 'Clientes', actual: card?.board || 'no card', detail: 'registry session' });
+      }
+      for (const pane of await panes(this.config).catch(() => [])) {
+        const id = this.cardForSession(pane.session);
+        const deleted = this.store.tombstones[pane.session];
+        if (deleted?.sessionId === pane.sessionId && deleted.sessionCreated === pane.sessionCreated && deleted.panePid === pane.pid) continue;
+        if (!this.hiddenSessions.has(pane.session) && !this.state.cards.some(card => card.id === id) && !this.state.others.some(other => other.session === pane.session)) found.push({ cardId: pane.session, expected: 'a card or other session', actual: 'none', detail: 'live tmux session' });
+      }
+      return [...new Map(found.map(item => [`${item.cardId}:${item.expected}`, item])).values()];
+    };
+    const first = await inspect();
+    if (first.length) await this.refresh();
+    const confirmed = first.length ? await inspect() : [];
+    const keys = new Set(first.map(item => `${item.cardId}:${item.expected}`));
+    const unique = confirmed.filter(item => keys.has(`${item.cardId}:${item.expected}`));
     this.auditReport = { checkedAt: new Date(now).toISOString(), mismatches: unique, counted: [...this.auditReport.counted.filter(item => now - item.at < 86400000), { at: now, count: unique.length }] };
     if (unique.length) {
       const lines = unique.map(item => `${new Date(now).toISOString()} ${item.cardId} expected=${item.expected} actual=${item.actual} ${item.detail}`).join('\n') + '\n';
@@ -2103,6 +2129,7 @@ export class BoardService {
     if (ordered.changed || lists.changed) await this.store.save();
     const inbox = this.makeInbox(ordered.cards);
     this.state = { ...this.state, cards: ordered.cards, lists: lists.view, inbox, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString() };
+    this.countActivity();
     const inboxIds = inbox.filter(item => item.cardId && !item.old).map(item => item.cardId!);
     inboxIds.forEach((id, index) => this.followers.set(id, inboxIds.slice(index + 1)));
     this.publish();
