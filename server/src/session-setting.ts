@@ -63,16 +63,23 @@ export async function launchSetting(pid: number | undefined, kind: 'claude' | 'c
   } catch { return { model: null, effort: null }; }
 }
 
+/** The last answer per rollout, kept while its size and mtime stay the same: status is asked often for an open thread. */
+const codexSeen = new Map<string, { size: number; mtimeMs: number; ino: number; value: Setting }>();
+
 /** Codex emits turn_context at turn start; its latest row is newer than launch and config. */
 export async function codexSetting(path: string): Promise<Setting> {
   const value: Setting = { model: null, effort: null };
   try {
     const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
-      const size = (await handle.stat()).size, start = Math.max(0, size - 8 * 1024 * 1024), bytes = Buffer.alloc(size - start);
+      const info = await handle.stat();
+      const known = codexSeen.get(path);
+      if (known && known.size === info.size && known.mtimeMs === info.mtimeMs && known.ino === info.ino) return { ...known.value };
+      const size = info.size, start = Math.max(0, size - 8 * 1024 * 1024), bytes = Buffer.alloc(size - start);
       await handle.read(bytes, 0, bytes.length, start);
       const lines = bytes.toString('utf8').split('\n');
       for (const line of lines.slice(start ? 1 : 0, -1)) {
+        if (!line.includes('"turn_context"')) continue;
         try {
           const row = JSON.parse(line);
           if (row.type !== 'turn_context') continue;
@@ -82,6 +89,7 @@ export async function codexSetting(path: string): Promise<Setting> {
           if (level) value.effort = level;
         } catch { /* partial or malformed row */ }
       }
+      codexSeen.set(path, { size: info.size, mtimeMs: info.mtimeMs, ino: info.ino, value: { ...value } });
     } finally { await handle.close(); }
   } catch { /* no complete rollout yet */ }
   return value;
