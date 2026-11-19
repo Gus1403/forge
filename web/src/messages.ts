@@ -214,6 +214,8 @@ const es = {
   waking: 'Despertando…',
   wakeRunning: 'Ya está despierta; se abre en un momento.',
   wakeCannot: 'Esta sesión no se puede despertar.',
+  wakeNoStart: 'No arrancó. Intenta de nuevo.',
+  wakeNoAccount: 'No hay una cuenta libre para despertarla.',
   fitHeld: 'Otra pantalla controla el tamaño.',
   fitClaim: 'Usar este tamaño',
   keys: [
@@ -1079,6 +1081,8 @@ const en: Messages = {
   waking: 'Waking…',
   wakeRunning: "It's already awake; it opens in a moment.",
   wakeCannot: "This session can't be woken.",
+  wakeNoStart: "It didn't start. Try again.",
+  wakeNoAccount: 'No account is free to wake it.',
   fitHeld: 'Another screen controls the size.',
   fitClaim: 'Use this size',
   keys: [

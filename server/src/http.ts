@@ -7,7 +7,7 @@ import type { JWTVerifyGetKey } from 'jose';
 import type { BoardService } from './cards.js';
 import { Auth } from './auth.js';
 import { bridge } from './term.js';
-import { createSession, options } from './sessions.js';
+import { createSessionPromptly, options } from './sessions.js';
 import { key, send, paste, guardedSend } from './tmux.js';
 import { linkedFile } from './links.js';
 import type { PushService } from './push.js';
@@ -19,7 +19,7 @@ import { AccountsReader } from './accounts.js';
 import { Dictation } from './dictation.js';
 import { discoverSkills, primeCodexPlugins } from './skills.js';
 import { homes } from './config.js';
-import { protocolRequest, protocolStatus, subscribeProtocol, wakeProtocol, protocolLog, protocolLogLine, type ProtocolEvent, type ProtocolStatus } from './protocol/client.js';
+import { protocolRequest, protocolStatus, subscribeProtocol, protocolLog, protocolLogLine, type ProtocolEvent, type ProtocolStatus } from './protocol/client.js';
 import { protocolAgentEvents, protocolTask, protocolTasks, stopProtocolTask } from './protocol/tasks.js';
 import { AutoNamer } from './naming.js';
 
@@ -329,7 +329,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         if (typeof input.title !== 'string' || !input.title.trim()) throw new Error('title required');
         json(res, 201, await board.note(input.title, input.work === undefined ? '' : input.work, input.board)); return;
       }
-      if (req.method === 'POST' && path === '/api/sessions') { const input = JSON.parse((await body(req)).toString()); if (identity.owner.startsWith('service:') && input.transport === 'protocol') { json(res, 403, { error: 'forbidden' }); return; } json(res, 201, await createSession(board, input)); return; }
+      if (req.method === 'POST' && path === '/api/sessions') { const input = JSON.parse((await body(req)).toString()); if (identity.owner.startsWith('service:') && input.transport === 'protocol') { json(res, 403, { error: 'forbidden' }); return; } json(res, 201, await createSessionPromptly(board, input)); return; }
       const page = path.match(/^\/pages\/([\w-]+)$/);
       if (req.method === 'GET' && page) {
         const served = await board.servedPage(page[1]);
@@ -613,7 +613,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
               if (!pending || input.questionId && input.questionId !== pending.requestId) throw new Error('question not found');
               json(res, 200, await protocolRequest(board.store, id, { cmd: input.affirm === false ? 'deny' : 'answer', requestId: pending.requestId, answers: input.text })); return;
             }
-            if (match[2] === 'wake') { await wakeProtocol(board.store, id); await board.refresh(); json(res, 200, board.card(id)); return; }
+            if (match[2] === 'wake') { json(res, 200, await board.wake(id)); return; }
             if (match[2] === 'sleep') { json(res, 200, await board.sleepProtocol(id)); return; }
             if (match[2] === 'key') { json(res, 409, { error: 'read-only terminal' }); return; }
           }
@@ -691,7 +691,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       catch { file = resolve(dist, 'index.html'); }
       try { const content = await readFile(file); res.writeHead(200, { 'Content-Type': mime[extname(file)] || 'application/octet-stream', 'Cache-Control': /[\\/]assets[\\/]/.test(file) ? 'public, max-age=31536000, immutable' : 'no-cache', 'X-Content-Type-Options': 'nosniff' }); res.end(req.method === 'HEAD' ? undefined : content); }
       catch { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(req.method === 'HEAD' ? undefined : 'Forge server running'); }
-    } catch (error) { if (!res.headersSent) { const reason = error instanceof Error ? error.message : ''; json(res, badRequest(error), { error: path.endsWith('/harness') || reason === 'page not found' || reason.startsWith('invalid uploads:') || reason.startsWith('agent startup blocked:') || reason.startsWith('first message not delivered:') || ['derived board', 'working', 'has open questions', 'different column', 'invalid column', 'invalid move', 'only the session decides it is working', 'cannot archive', 'cannot delete', 'stale session', 'draft in composer', 'screen blocked', 'different folder'].includes(reason) ? reason : 'request failed', ...(reason === 'draft in composer' && typeof (error as { draft?: unknown }).draft === 'string' ? { draft: (error as { draft: string }).draft } : {}) }); } else res.end(); }
+    } catch (error) { if (!res.headersSent) { const reason = error instanceof Error ? error.message : ''; json(res, badRequest(error), { error: path.endsWith('/harness') || path.endsWith('/wake') && ['cannot wake', 'agent did not start', 'worker did not start', 'session running', 'no account home'].includes(reason) || reason === 'page not found' || reason.startsWith('invalid uploads:') || reason.startsWith('agent startup blocked:') || reason.startsWith('first message not delivered:') || ['derived board', 'working', 'has open questions', 'different column', 'invalid column', 'invalid move', 'only the session decides it is working', 'cannot archive', 'cannot delete', 'stale session', 'draft in composer', 'screen blocked', 'different folder'].includes(reason) ? reason : 'request failed', ...(reason === 'draft in composer' && typeof (error as { draft?: unknown }).draft === 'string' ? { draft: (error as { draft: string }).draft } : {}) }); } else res.end(); }
   });
   server.on('upgrade', async (req, socket, head) => {
     try {
@@ -756,7 +756,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
   let polling = false;
   let lastPoll = 0;
   const poll = setInterval(async () => {
-    if (polling || !clients.size && Date.now() - lastPoll < 5000) return;
+    if (polling || board.refreshing() || !clients.size && Date.now() - lastPoll < 5000) return;
     polling = true;
     lastPoll = Date.now();
     try { await board.refresh(); }

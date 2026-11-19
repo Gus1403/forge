@@ -28,7 +28,7 @@ export class Store {
   constructor(path = statePath()) { this.path = path; }
   async load() { try { const data = JSON.parse(await readFile(this.path, 'utf8')); this.cards = Object.assign(Object.create(null), data.cards || {}); this.questions = Object.assign(Object.create(null), data.questions || {}); this.walkPages = Object.assign(Object.create(null), data.walkPages || {}); this.answers = data.answers || []; this.subscriptions = Array.isArray(data.subscriptions) ? data.subscriptions.slice(-20) : []; this.routineDay = data.routineDay || ''; this.dismissed = Array.isArray(data.dismissed) ? data.dismissed : []; this.sessionAliases = Object.assign(Object.create(null), data.sessionAliases || {}); this.order = Object.assign(Object.create(null), data.order || {}); this.listModes = Object.assign(Object.create(null), data.listModes || {}); this.tombstones = Object.assign(Object.create(null), data.tombstones || {}); this.customerDismissed = Object.assign(Object.create(null), data.customerDismissed || {}); this.automations = Object.assign(Object.create(null), data.automations || {}); this.automationRuns = Object.assign(Object.create(null), data.automationRuns || {}); this.deletedAutomations = Array.isArray(data.deletedAutomations) ? data.deletedAutomations : []; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } }
   save() {
-    const cards = Object.fromEntries(Object.entries(this.cards).map(([id, card]) => { const { questions: _derived, waiting: _waiting, ...saved } = card; return [id, saved]; }));
+    const cards = Object.fromEntries(Object.entries(this.cards).map(([id, card]) => { const { questions: _derived, waiting: _waiting, tasks: _tasks, ...saved } = card; return [id, saved]; }));
     const data = JSON.stringify({ cards, questions: this.questions, walkPages: this.walkPages, answers: this.answers, subscriptions: this.subscriptions, routineDay: this.routineDay, dismissed: this.dismissed, sessionAliases: this.sessionAliases, order: this.order, listModes: this.listModes, tombstones: this.tombstones, customerDismissed: this.customerDismissed, automations: this.automations, automationRuns: this.automationRuns, deletedAutomations: this.deletedAutomations });
     this.pending = this.pending.catch(() => {}).then(async () => {
       await mkdir(dirname(this.path), { recursive: true });
@@ -43,7 +43,7 @@ export class Store {
   set(card: StoredCard) {
     const previous = this.cards[card.id];
     const kept = previous ? Object.fromEntries((['lastStartedAt', 'lastSeenAt', 'goneSince'] as const).filter(key => !(key in card) && previous[key] !== undefined).map(key => [key, previous[key]])) : {};
-    const { questions: _derived, waiting: _waiting, ...saved } = card;
+    const { questions: _derived, waiting: _waiting, tasks: _tasks, ...saved } = card;
     this.cards[card.id] = { ...saved, ...kept }; return this.save();
   }
   delete(id: string) { delete this.cards[id]; return this.save(); }

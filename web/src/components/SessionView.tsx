@@ -111,7 +111,9 @@ function WakeView({ card: c, waking, setWaking, upsert }: { card: Card; waking: 
       const status = err instanceof ApiError ? err.status : 0;
       if (status === 401) return;
       setWaking(false);
-      setError(status === 409 ? m.wakeRunning : status === 404 ? m.wakeCannot : m.actionFailed);
+      // the server's reason, within seconds: no free account, or the agent (or protocol worker) did not start
+      const reason = err instanceof ApiError ? err.reason : '';
+      setError(reason === 'no account home' ? m.wakeNoAccount : /did not start/.test(reason) ? m.wakeNoStart : status === 409 ? m.wakeRunning : status === 404 ? m.wakeCannot : m.actionFailed);
     }
   };
   const ago = screen?.at ? relative(screen.at, now) : '';

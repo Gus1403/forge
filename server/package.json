@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx src/main.ts",
-    "test": "node --import tsx --test --test-concurrency=1 test/*.test.ts"
+    "test": "node --import tsx --test --test-concurrency=1 test/*.test.ts test/*.test.mjs"
   },
   "dependencies": {
     "jose": "^6.1.0",

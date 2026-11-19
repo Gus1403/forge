@@ -109,6 +109,8 @@ export interface Card {
   agentState: AgentState;
   workActive?: boolean;
   background: number;
+  /** Task inventory pushed with state events; the open thread has a fresher conversation stream. */
+  tasks?: import('./chat/types').Task[];
   /** Minutes without output while the agent says it is busy; not a `need`. */
   contextPct?: number | null;
   need: Need;

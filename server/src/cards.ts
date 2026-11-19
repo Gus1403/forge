@@ -181,6 +181,9 @@ export class BoardService {
   private sleeperAt = -Infinity;
   private sleeperHistory: { at: string; card: string; key: string }[] | null = null;
   private waking = new Map<string, Promise<unknown>>();
+  private wakeStarts = new Map<string, Promise<Card>>();
+  /** The live facts each card was last placed with, so an owner action (seen) can place it again without a pass. */
+  private placedFacts = new Map<string, Parameters<BoardService['placeCard']>[1]>();
   private switching = new Set<string>();
   private applyingWakeSwitch = new Set<string>();
   private switchJobs = new Map<string, { target: string; model: string; effort?: string; transport: string; promise: Promise<Card> }>();
@@ -195,6 +198,8 @@ export class BoardService {
   private activitySampler = new ActivitySampler();
   private stuckCounter: StuckCounter;
   private taskFacts = new Map<string, import('./activity.js').ActivityTask[]>();
+  private taskListings = new Map<string, NonNullable<Card['tasks']>>();
+  private taskSampleAt = new Map<string, number>();
   private seenRunningTasks = new Map<string, import('./activity.js').ActivityTask[]>();
   private turnSeen = new Set<string>();
   private emptyLogged = new Set<string>();
@@ -278,6 +283,16 @@ export class BoardService {
   async refresh(): Promise<State> {
     if (this.refreshPromise) { this.rerun ||= this.refreshPromise.catch(() => undefined).then(() => { this.rerun = null; return this.refresh(); }); return this.rerun; }
     this.refreshPromise = this.rebuild().then(state => { void this.migratePass(); void this.wakerPass().catch(() => console.error('waker pass failed')); void this.sleeperPass().catch(() => console.error('sleeper pass failed')); void this.automations.tick().catch(() => console.error('automations pass failed')); this.retryPendingAnswers(); return state; }).finally(() => { this.refreshPromise = null; }); return this.refreshPromise;
+  }
+  refreshing() { return !!this.refreshPromise; }
+  /** What a sidebar row nests under its thread: every running task and the newest finished ones (the web shows at
+   * most eight, finished within 15 minutes). The full, paginated list stays on GET /conversation/tasks. */
+  private rememberTasks(id: string, listing: { tasks: any[] }) {
+    const shape = (task: any): NonNullable<Card['tasks']>[number] => ({ id: task.id, kind: task.kind, toolEventId: task.toolEventId ?? null, label: task.label, status: task.status, startedAt: task.startedAt, endedAt: task.endedAt ?? null, durationMs: task.durationMs ?? null, elapsedMs: task.elapsedMs ?? null, outputBytes: task.outputBytes ?? null, childId: task.childId ?? null });
+    const started = (task: any) => Date.parse(task.startedAt ?? '') || 0;
+    const running = listing.tasks.filter(task => task.status === 'running');
+    const finished = listing.tasks.filter(task => task.status !== 'running').sort((a, b) => started(b) - started(a)).slice(0, 8);
+    this.taskListings.set(id, [...running, ...finished].map(shape));
   }
   // A fresh page load (GET /api/state) reads the outside list again when the last read is older than 10 s, so a question
   // answered elsewhere leaves at once instead of after the 60 s cache; the new state reaches the page through its
@@ -646,6 +661,8 @@ export class BoardService {
     if (this.store.routineDay !== day) { this.store.routineDay = day; await this.store.save(); }
   }
   private async rebuild(): Promise<State> {
+    const profile = process.env.FORJA_PROFILE === '1' ? { started: Date.now(), last: Date.now() } : null;
+    const mark = (stage: string) => { if (profile) { const now = Date.now(); console.error(`refresh ${stage} ${now - profile.last}ms total=${now - profile.started}ms`); profile.last = now; } };
     // A session may already occupy the routine card's key when its name is "routine-<id>".
     // Keep that stored session record, while the routine takes the public card id.
     let migrated = false;
@@ -661,6 +678,7 @@ export class BoardService {
     await this.resetRoutines();
     await this.pollDerived();
     await this.syncQuestions();
+    mark('questions');
     // when this pass looked at the panes and processes: an agent it saw alive was alive then, not necessarily now
     const snapshotAt = this.clock().getTime();
     const switchEpoch = new Map(this.switchEpoch);
@@ -669,6 +687,7 @@ export class BoardService {
     const taskRoots = [...this.taskFacts.values()].flatMap(tasks => tasks.flatMap(task => task.processId ? [task.processId] : []));
     const priorOwners = [...this.outputOwners.values()].flat();
     const allProcesses = await processes([...allPanes.map(pane => pane.pid), ...protocolRoots, ...taskRoots, ...priorOwners]);
+    mark('processes');
     this.processSnapshot = allProcesses;
     const detected = await detectAgents(this.config, allPanes.map(p => ({ pid: p.pid, command: p.command, session: p.session, id: p.id })), allProcesses);
     const children = new Map<number, number[]>();
@@ -677,6 +696,7 @@ export class BoardService {
     const pending = [...candidates];
     while (pending.length) for (const pid of children.get(pending.pop()!) || []) if (!candidates.has(pid)) { candidates.add(pid); pending.push(pid); }
     this.outputOwners = await taskOutputOwners(allProcesses.filter(proc => candidates.has(proc.pid)));
+    mark('outputOwners');
     const checkedUnits = new Map<string, Promise<number | null>>();
     const active = [...new Set(allPanes.map(pane => pane.session))].map(session => allPanes.find(pane => pane.session === session && pane.windowActive && pane.paneActive) || allPanes.find(pane => pane.session === session && pane.windowActive) || allPanes.find(pane => pane.session === session)!);
     this.livePanes = new Map(active.map(pane => [pane.session, pane]));
@@ -981,6 +1001,7 @@ export class BoardService {
     this.conversationAgents = conversationAgents;
     this.liveAgents = liveAgents;
     const harnessFacts = await Promise.all(ordered.cards.map(card => this.harnessFacts(card)));
+    mark('cards+harness');
     // A question can close while the pass awaits process and harness facts. Do not publish that stale copy.
     for (const card of ordered.cards) {
       card.questions = card.questions.filter(question => !this.store.questions[question.id]?.closedAt);
@@ -990,6 +1011,8 @@ export class BoardService {
     const inboxIds = this.state.inbox.filter(item => item.cardId && !item.old).map(item => item.cardId!);
     inboxIds.forEach((id, index) => this.followers.set(id, inboxIds.slice(index + 1)));
     await this.enrichActivity();
+    for (const card of this.state.cards) card.tasks = this.taskListings.get(card.id);
+    mark('activity');
     this.publish();
     for (const card of this.state.cards) if (this.store.cards[card.id]?.pendingHarnessSetting && card.agentState === 'idle' && !this.applyingSettings.has(card.id)) setTimeout(() => { void this.applyPendingHarnessSetting(card.id); }, 0).unref();
     return this.state;
@@ -1097,14 +1120,30 @@ export class BoardService {
   private async enrichActivity() {
     const parity = new ConversationParity(this);
     let changed = false;
+    const activityCosts: { id: string; ms: number }[] = [];
+    const now = this.clock().getTime();
+    const eligible = this.state.cards.filter(card => card.conversation && card.session && (card.activity.state === 'turn' || card.transport === 'protocol' || card.workActive || card.background > 0 || this.lastJobs.has(card.id) || this.store.cards[card.id]?.activityJob || this.seenRunningTasks.has(card.id) || this.turnSeen.has(card.id) || this.store.cards[card.id]?.pendingHarnessSetting));
+    // Protocol task files are small and carry turn/command transitions; keep their existing live cadence. The costly
+    // terminal transcript inventory (seconds per card on a loaded host) is sampled for at most three cards per pass:
+    // a turn that just ended first, then the longest unsampled, each at most every 2 s while a task runs, else 30 s.
+    const live = (card: Card) => card.transport === 'protocol' || !!this.store.cards[card.id]?.pendingHarnessSetting;
+    const justEnded = (card: Card) => card.activity.state !== 'turn' && this.turnSeen.has(card.id);
+    const due = (card: Card) => justEnded(card) || now - (this.taskSampleAt.get(card.id) || 0) >= (this.taskFacts.get(card.id)?.some(task => task.status === 'running') ? 2000 : 30000);
+    const sampling = new Set([...eligible.filter(live), ...eligible.filter(card => !live(card) && due(card)).sort((a, b) => Number(justEnded(b)) - Number(justEnded(a)) || (this.taskSampleAt.get(a.id) || 0) - (this.taskSampleAt.get(b.id) || 0)).slice(0, 3)].map(card => card.id));
     await Promise.all(this.state.cards.map(async card => {
+      const sampleStarted = Date.now();
       const saved = this.store.cards[card.id];
       if (card.activity.state === 'turn') {
         if (!this.turnSeen.has(card.id) && saved) { saved.lastTurnAt = this.clock().toISOString(); delete saved.activityJob; delete saved.jobDiedAt; changed = true; }
-        this.turnSeen.add(card.id); this.lastJobs.delete(card.id); this.taskFacts.delete(card.id); this.seenRunningTasks.delete(card.id); this.activityCache.delete(card.id); card.stuck = null; return;
+        this.turnSeen.add(card.id); this.lastJobs.delete(card.id); this.taskFacts.delete(card.id); this.seenRunningTasks.delete(card.id); this.activityCache.delete(card.id); card.stuck = null;
+        if (sampling.has(card.id)) try {
+          const listing = card.transport === 'protocol' ? await protocolTasks(this.store, card.id, 0, true, this.processSnapshot, this.outputOwners) : await parity.tasks(card.id, 0, true, this.processSnapshot);
+          this.rememberTasks(card.id, listing); this.taskSampleAt.set(card.id, now);
+        } catch { this.taskSampleAt.set(card.id, now); }
+        return;
       }
       const justFinishedTurn = this.turnSeen.delete(card.id);
-      if (!card.conversation || !card.session) { card.activity = { state: 'none' }; this.lastJobs.delete(card.id); this.taskFacts.delete(card.id); this.seenRunningTasks.delete(card.id); return; }
+      if (!card.conversation || !card.session) { card.activity = { state: 'none' }; this.lastJobs.delete(card.id); this.taskFacts.delete(card.id); this.taskListings.delete(card.id); this.taskSampleAt.delete(card.id); this.seenRunningTasks.delete(card.id); return; }
       if (card.transport === 'protocol' && saved) {
         const completed = await protocolLastTurnAt(this.store, card.id);
         if (completed && Date.parse(completed) > (Date.parse(saved.lastTurnAt || '') || 0)) { saved.lastTurnAt = completed; changed = true; }
@@ -1119,10 +1158,16 @@ export class BoardService {
       let tasks = this.taskFacts.get(card.id) || [];
       const cached = this.activityCache.get(card.id);
       const staticTasks = tasks.length > 0 && !card.workActive && card.background === 0 && !tasks.some(task => task.status === 'running');
-      if (cached && staticTasks && cached.stamp === await this.activityStamp(cached.files)) card.activity = classifyActivity(false, tasks, this.lastJobs.get(card.id), this.clock().getTime());
+      if (!sampling.has(card.id) || cached && staticTasks && cached.stamp === await this.activityStamp(cached.files)) {
+        // An unchanged transcript counts as this card's sample, so it does not keep its place at the head of the line.
+        if (sampling.has(card.id)) this.taskSampleAt.set(card.id, now);
+        card.activity = classifyActivity(false, tasks, this.lastJobs.get(card.id), this.clock().getTime());
+      }
       else {
         try {
           const listing = card.transport === 'protocol' ? await protocolTasks(this.store, card.id, 0, true, this.processSnapshot, this.outputOwners) : await parity.tasks(card.id, 0, true, this.processSnapshot);
+          this.rememberTasks(card.id, listing); this.taskSampleAt.set(card.id, now);
+          activityCosts.push({ id: card.id, ms: Date.now() - sampleStarted });
           tasks = listing.tasks.map(task => this.activitySampler.observe(`${card.id}:${task.id}`, task, this.processSnapshot, this.outputOwners, this.clock().getTime()));
           this.taskFacts.set(card.id, tasks);
           card.activity = classifyActivity(false, tasks, this.lastJobs.get(card.id), this.clock().getTime());
@@ -1130,7 +1175,7 @@ export class BoardService {
             const files = [...('activityInputs' in listing && Array.isArray(listing.activityInputs) ? listing.activityInputs : [join(protocolDir(this.store, card.id), 'events.jsonl'), join(protocolDir(this.store, card.id), 'events.jsonl.1')]), ...tasks.filter(task => task.label === this.lastJobs.get(card.id)?.label && task.startedAt === this.lastJobs.get(card.id)?.since).flatMap(task => task.outputPath ? [task.outputPath] : [])];
             this.activityCache.set(card.id, { files, stamp: await this.activityStamp(files) });
           } else this.activityCache.delete(card.id);
-        } catch { card.activity = { state: 'none' }; tasks = []; this.taskFacts.delete(card.id); }
+        } catch { card.activity = { state: 'none' }; tasks = []; this.taskFacts.delete(card.id); this.taskSampleAt.set(card.id, now); }
       }
       const previous = this.lastJobs.get(card.id);
       const seenRunning = this.seenRunningTasks.get(card.id) || [];
@@ -1145,6 +1190,7 @@ export class BoardService {
       } else if (previous && saved && !saved.jobDiedAt && tasks.some(task => task.label === previous.label && task.startedAt === previous.since && (task.status === 'ended' || task.status === 'running' && task.alive === false))) { saved.jobDiedAt = this.clock().toISOString(); changed = true; }
       card.stuck = stuckFromTasks(card, tasks, previous, saved?.lastTurnAt, this.clock().getTime(), saved?.jobDiedAt, this.seenRunningTasks.get(card.id)) || card.stuck || null;
     }));
+    if (process.env.FORJA_PROFILE === '1') console.error(`activity samples=${activityCosts.length} top=${activityCosts.sort((a, b) => b.ms - a.ms).slice(0, 8).map(item => `${item.id}:${item.ms}`).join(',')}`);
     this.countActivity();
     for (const card of this.state.cards) if (card.activity.state !== 'turn' && this.store.cards[card.id]?.stoppedLatched) { this.store.cards[card.id].stoppedLatched = false; changed = true; }
     if (changed) await this.store.save();
@@ -1312,6 +1358,7 @@ export class BoardService {
     }
   }
   private placeCard(card: Card, live: Pick<Facts, 'running' | 'screenWorking' | 'terminalWaiting' | 'goneAt' | 'goneNoticedAt'> & { workActive?: boolean }) {
+    this.placedFacts.set(card.id, live);
     if (!live.running) card.background = 0;
     card.workActive = !!(live.workActive || live.screenWorking || card.agentState === 'busy');
     const board = this.config.boards.find(item => item.id === card.board)!;
@@ -1588,13 +1635,56 @@ export class BoardService {
     const saved = this.store.cards[id];
     const at = this.clock().toISOString();
     if (saved) await this.store.set({ ...saved, seenAt: at, repliedAt: undefined }); else await this.store.set({ ...card, seenAt: at, repliedAt: undefined });
-    await this.refresh(); return this.card(id)!;
+    const next = { ...card, seenAt: at, repliedAt: undefined };
+    // The same live facts the last pass placed it with: only the owner's seen moment changed.
+    const live = this.placedFacts.get(id);
+    if (live && this.config.boards.some(board => board.id === next.board)) this.placeCard(next, live);
+    else next.dot = false;
+    const cards = this.state.cards.map(item => item.id === id ? next : item);
+    this.state = { ...this.state, cards, inbox: this.makeInbox(cards.filter(item => this.config.boards.some(board => board.id === item.board))) }; this.publish();
+    return next;
   }
   /** Despertar, `forge wake` for a customer, reopening: starts it and logs the wake (iteration 12, sleeper.jsonl). */
   async wake(id: string, reason = 'despertar') {
     const started = Date.now(), slept = !!this.store.cards[id]?.sleptAt;
-    try { const card = await this.startWake(id); void this.logWake(id, reason, slept, started); return card; }
+    try { const card = await this.startWakeOnce(id); void this.logWake(id, reason, slept, started); return card; }
     catch (error) { void this.logWake(id, reason, slept, started, error); throw error; }
+  }
+  /** One start per card, whoever asks (Despertar, opening the thread, a message, `forge wake`). It answers when the
+   * tmux pane exists, or a protocol worker accepted the resume; it never waits for a board pass. */
+  private startWakeOnce(id: string): Promise<Card> {
+    let running = this.wakeStarts.get(id);
+    if (!running) { running = this.startWake(id).finally(() => this.wakeStarts.delete(id)); this.wakeStarts.set(id, running); }
+    return running;
+  }
+  private async showWoken(id: string, name: string): Promise<Card> {
+    const pane = (await panes(this.config)).find(item => item.session === name && !item.dead);
+    if (!pane) throw new Error('agent did not start');
+    this.paneByCard.set(id, pane); this.livePanes.set(name, pane);
+    const card = this.card(id)!;
+    const next: Card = { ...card, session: name, sessionId: pane.sessionId, sessionCreated: pane.sessionCreated, closedAt: null, asleep: false, canWake: false, canMessage: false, agentState: null };
+    this.state = { ...this.state, cards: this.state.cards.map(item => item.id === id ? next : item) }; this.publish();
+    void this.refresh().catch(() => console.error('board refresh failed'));
+    return next;
+  }
+  /** A browser start shows its card as soon as tmux has the pane, while the CLI starts and takes the first prompt. */
+  async showStartingSession(name: string, kind: string, model: string, account: string | null): Promise<Card> {
+    const pane = (await panes(this.config)).find(item => item.session === name && !item.dead);
+    if (!pane) throw new Error('agent did not start');
+    const folder = boardFor(this.config, name, this.customerMembers);
+    const card: Card = { ...baseCard(name, 'session', folder, name), agent: kind, model, account, agentState: null, sessionId: pane.sessionId, sessionCreated: pane.sessionCreated, createdAt: this.clock().toISOString(), updatedAt: this.clock().toISOString() };
+    await this.store.set(card);
+    this.paneByCard.set(name, pane); this.livePanes.set(name, pane);
+    this.state = { ...this.state, cards: [...this.state.cards.filter(item => item.id !== name), card] }; this.publish();
+    return card;
+  }
+  async failStartedSession(id: string, error: unknown) {
+    const card = this.card(id); if (!card) return;
+    const message = error instanceof Error && /first message not delivered|agent startup blocked|agent did not start/.test(error.message) ? error.message : 'agent did not start';
+    await this.store.set({ ...(this.store.cards[id] || card), need: 'stuck', needReason: message, updatedAt: this.clock().toISOString() });
+    const next: Card = { ...card, session: null, agentState: 'gone', need: 'stuck', needReason: message, why: 'failed', line: message, turn: 'you', dot: true };
+    const cards = this.state.cards.map(item => item.id === id ? next : item);
+    this.state = { ...this.state, cards, inbox: this.makeInbox(cards.filter(item => this.config.boards.some(board => board.id === item.board))) }; this.publish();
   }
   async sleepProtocol(id: string) {
     const card = this.card(id), saved = this.store.cards[id];
@@ -1650,7 +1740,10 @@ export class BoardService {
       const home = card.agent === 'claude' && saved?.resumeHome ? await pickHome(this.config, 'claude', saved.resumeHome) : saved?.resumeHome;
       await wakeProtocol(this.store, id, home);
       const current = this.store.cards[id]; if (current) await this.store.set({ ...current, resumeHome: home, closedAt: null, goneSince: undefined, sleptAt: undefined, wokeAt: this.clock().toISOString() });
-      await this.refresh(); return this.card(id)!;
+      const next: Card = { ...card, session: card.session || id, agentState: null, asleep: false, canWake: false, closedAt: null };
+      this.state = { ...this.state, cards: this.state.cards.map(item => item.id === id ? next : item) }; this.publish();
+      void this.refresh().catch(() => console.error('board refresh failed'));
+      return next;
     }
     const pane = card.session ? this.pane(id) : undefined;
     if (pane && card.agentState !== 'gone') throw new Error('session running');
@@ -1658,6 +1751,8 @@ export class BoardService {
     if (board.customers) {
       if (!this.config.hooks?.wakeCustomer) throw new Error('cannot wake');
       await runHook(this.config.hooks.wakeCustomer, [card.id], 180000);
+      // The hook names the session; when it is not where the card expects it, the next pass finds it.
+      return this.showWoken(id, card.session || id).catch(() => { void this.refresh().catch(() => console.error('board refresh failed')); return this.card(id)!; });
     } else {
       const saved = this.store.cards[id];
       // A routine's session resumes under the routine's session name (iteration 12).
@@ -1676,7 +1771,7 @@ export class BoardService {
       // The program exited in a pane that is still open (a shell prompt): resume it there, as the owner would type it.
       // A pane kept open after its program exited (tmux remain-on-exit) takes no input: the program starts again in it.
       if (pane?.dead) await tmux(this.config, ['respawn-pane', '-t', pane.id, '-c', cwd, `exec env ${agent.homeEnv}=${quote(home)} ${command}`]);
-      if (pane) { if (!pane.dead) await send(this.config, pane.id, `cd ${quote(cwd)} && exec env ${agent.homeEnv}=${quote(home)} ${command}`); this.resume.set(id, { id: saved.resumeId, home, cwd }); await this.store.set({ ...saved, resumeHome: home, closedAt: null, goneSince: undefined, sleptAt: undefined, wokeAt: this.clock().toISOString() }); await this.refresh(); return this.card(id)!; }
+      if (pane) { if (!pane.dead) await send(this.config, pane.id, `cd ${quote(cwd)} && exec env ${agent.homeEnv}=${quote(home)} ${command}`); this.resume.set(id, { id: saved.resumeId, home, cwd }); await this.store.set({ ...saved, resumeHome: home, closedAt: null, goneSince: undefined, sleptAt: undefined, wokeAt: this.clock().toISOString() }); return this.showWoken(id, name); }
       // The new tmux session has a new identity; the card keeps its history and follows it. The old identity goes first:
       // a board pass that sees the new pane before this write would take it for another conversation and drop the card.
       if (!routine) await this.store.set({ ...saved, sessionId: undefined, sessionCreated: undefined });
@@ -1688,7 +1783,7 @@ export class BoardService {
       const [sessionId, sessionCreated] = created.trim().split('\t');
       await this.store.set({ ...this.store.cards[id], resumeHome: home, sessionId: routine ? sessionId || undefined : undefined, sessionCreated: routine ? sessionCreated || undefined : undefined, closedAt: null, goneSince: undefined, sleptAt: undefined, wokeAt: this.clock().toISOString() });
     }
-    await this.refresh(); return this.card(id)!;
+    return this.showWoken(id, card.kind === 'routine' ? this.config.routines?.find(item => `routine-${item.id}` === id)?.session || id : id);
   }
   async deliver(id: string, reason: unknown, result?: unknown) {
     const card = this.card(id); if (!card) throw new Error('card not found');
@@ -2473,22 +2568,30 @@ export class BoardService {
     else await automaticSend(this.config, pane.id, line);
   }
   /** The board snapshot can lag an exited CLI. Recheck the bound process before any terminal delivery. */
+  private async liveTerminalAgent(id: string) {
+    const source = this.conversationSource(id);
+    if (source?.pid && (await processes([source.pid])).some(proc => proc.pid === source.pid)) return true;
+    // A new pane or a restarted CLI may not be in the last board snapshot. Check only this pane's process tree;
+    // a send must not queue behind a full refresh of unrelated sessions.
+    const pane = this.pane(id), kind = this.card(id)?.agent;
+    if (!pane || !kind) return false;
+    const current = (await panes(this.config)).find(item => item.id === pane.id && item.sessionId === pane.sessionId && !item.dead);
+    if (!current) return false;
+    const agent = (await detectAgents(this.config, [current], await processes([current.pid]))).get(current.pid);
+    if (!agent || agent.kind !== kind) return false;
+    this.paneByCard.set(id, current);
+    if (agent.home) this.conversationAgents.set(id, { home: agent.home, pid: agent.pid });
+    return true;
+  }
   async ensureLiveTerminal(id: string, reason = 'mensaje') {
-    const alive = async () => {
-      const source = this.conversationSource(id);
-      return !!source?.pid && (await processes([source.pid])).some(proc => proc.pid === source.pid);
-    };
-    if (await alive()) return;
-    await this.refresh();
-    if (await alive()) return;
+    if (await this.liveTerminalAgent(id)) return;
     const card = this.card(id);
     if (card?.agentState === 'gone' || !this.pane(id)) await this.wakeReady(id, reason);
     else throw new Error('session not running');
-    if (!(await alive())) throw new Error('session not running');
+    if (!(await this.liveTerminalAgent(id))) throw new Error('session not running');
   }
   async assertLiveTerminal(id: string) {
-    const source = this.conversationSource(id);
-    if (!source?.pid || !(await processes([source.pid])).some(proc => proc.pid === source.pid)) throw new Error('session not running');
+    if (!(await this.liveTerminalAgent(id))) throw new Error('session not running');
   }
   async sendMessageToPane(id: string, line: string, waitMs = 0, replace = false, requireSource = true) {
     const pane = this.pane(id)!;
@@ -2528,8 +2631,8 @@ export class BoardService {
         const started = Date.now(), slept = !!this.store.cards[id]?.sleptAt;
         let woken: Card;
         try {
-          try { woken = await this.startWake(id); }
-          catch (error) { if ((error as Error).message !== 'session running') throw error; await this.refresh(); woken = this.card(id)!; }
+          try { woken = await this.startWakeOnce(id); }
+          catch (error) { if ((error as Error).message !== 'session running') throw error; woken = this.card(id)!; }
           const kind = woken.agent || card.agent || routine?.agent || Object.keys(this.config.agents)[0];
           if (woken.transport !== 'protocol') await waitForSessionReady(this, id, kind, routine?.session || id);
           const settingDeadline = Date.now() + 10000;
@@ -2700,7 +2803,17 @@ export class BoardService {
     this.notifyAborts.get(id)?.abort();
     q.closedAt = this.clock().toISOString(); q.closeReason = reason.trim(); q.closedBy = by; delete q.pendingAnswer;
     if (q.externalId && !this.store.dismissed.includes(q.externalId)) this.store.dismissed.push(q.externalId);
-    await this.store.save(); await this.refresh(); return { ok: true };
+    await this.store.save();
+    const cards = this.state.cards.map(card => {
+      if (card.id !== q.cardId && card.id !== this.resolveSession(q.session)) return card;
+      // Placed again with the live facts of the last pass, now without this question.
+      const next = { ...card }, live = this.placedFacts.get(card.id);
+      if (live && this.config.boards.some(board => board.id === next.board)) this.placeCard(next, live);
+      else { next.questions = card.questions.filter(item => item.id !== id); next.questionsOpen = next.questions.filter(item => !item.answerPending).length; }
+      return next;
+    });
+    this.state = { ...this.state, cards, inbox: this.makeInbox(cards.filter(item => this.config.boards.some(board => board.id === item.board))) }; this.publish();
+    return { ok: true };
   }
   /** `forge ask --close <id> --replaced-by <newer id>`: the newer open question of the same card carries it on (a daily
    * page replaced by today's, an incomplete ask asked again complete); the board records the close as its own. */

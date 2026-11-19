@@ -23,10 +23,16 @@ export async function waitForSessionReady(board: BoardService, cardId: string, k
   const agent = board.config.agents[kind];
   const deadline = Date.now() + 30000;
   let card; let lastOutput = ''; let quietSince = 0; let trustAttempts = 0; let lastTrustAt = 0; let readySince = 0; let blocked = '';
+  let lastRefresh = 0;
   const readyPattern = agent.readyPattern ? new RegExp(agent.readyPattern) : null;
   while (Date.now() < deadline) {
     await new Promise(resolve => setTimeout(resolve, 200));
-    await board.refresh(); card = board.card(cardId);
+    // A wake already adopted its pane. A full inventory pass can take seconds under load and must not sit in this
+    // 200 ms readiness loop. New sessions still need their first binding pass.
+    if ((!board.pane(cardId) || board.card(cardId)?.agent !== kind || board.card(cardId)?.agentState === 'gone') && Date.now() - lastRefresh >= 1000) {
+      lastRefresh = Date.now(); await board.refresh();
+    }
+    card = board.card(cardId);
     const pane = board.pane(cardId);
     if (!pane) {
       const alive = await tmux(board.config, ['has-session', '-t', exactSessionTarget(sessionName)]).then(() => true, () => false);
@@ -86,7 +92,7 @@ async function initialDelivery(board: BoardService, cardId: string, task: string
   }
   throw new Error('first message not delivered: no prompt or native user event after submit');
 }
-export async function createSession(board: BoardService, input: Record<string, unknown>, routineCardId?: string, startedBy?: string) {
+export async function createSession(board: BoardService, input: Record<string, unknown>, routineCardId?: string, startedBy?: string, onStarted?: (card: Card) => void) {
   const name = normalizeSessionName(String(input.name || '')), kind = String(input.agent || ''), model = String(input.model || '');
   const sourceNote = input.fromNote === undefined ? null : board.card(String(input.fromNote));
   if (input.fromNote !== undefined && (!sourceNote || sourceNote.kind !== 'note')) throw new Error('invalid source note');
@@ -137,8 +143,10 @@ export async function createSession(board: BoardService, input: Record<string, u
   try {
     createdId = (await tmux(board.config, ['display-message', '-p', '-t', exactSessionTarget(name), '#{session_id}'])).trim();
     await tmux(board.config, ['set-option', '-t', exactSessionTarget(name), '@forja_created', '1']);
+    if (onStarted) await board.showStartingSession(name, kind, model, accountLabel(home));
     let card = await waitForSessionReady(board, routineCardId || name, kind, name);
     await send(board.config, board.pane(routineCardId || name)!.id, task);
+    if (onStarted) onStarted(board.card(name)!);
     if (agent.process === kind) await initialDelivery(board, routineCardId || name, task);
     if (!routineCardId && board.store.cards[name]) { board.store.cards[name].createdAt ||= board.now().toISOString(); await board.store.save(); }
     if (sourceNote) card = await board.patch(name, { work: sourceNote.work, touches: sourceNote.touches, requestedBy: sourceNote.createdBy || sourceNote.requestedBy });
@@ -157,4 +165,17 @@ export async function createSession(board: BoardService, input: Record<string, u
     await board.refresh().catch(() => {});
     throw error;
   }
+}
+/** A browser start answers once the first prompt is typed into the pane (the card shows as soon as the pane exists);
+ * checking that the native transcript recorded it continues after the answer and marks the card if it fails. */
+export function createSessionPromptly(board: BoardService, input: Record<string, unknown>): Promise<Card> {
+  if (input.transport === 'protocol' || input.fromNote !== undefined) return createSession(board, input);
+  return new Promise((resolve, reject) => {
+    let acknowledged = false;
+    let startedId = '';
+    void createSession(board, input, undefined, undefined, card => { acknowledged = true; startedId = card.id; resolve(card); }).catch(error => {
+      if (!acknowledged) reject(error);
+      else { console.error('session start after acknowledgement failed:', error instanceof Error ? error.message : 'unknown'); void board.failStartedSession(startedId, error).catch(() => console.error('session start failure could not be saved')); }
+    });
+  });
 }
