@@ -176,7 +176,9 @@ export function CardMenu({ card: c, board, toast, upsert, onDone, facts, where, 
   };
   const touches = c.touches.filter((t) => t && !/^(none|ninguno|-)$/i.test(t.trim()));
   const pct = typeof c.contextPct === 'number' ? Math.max(0, Math.min(100, Math.round(c.contextPct))) : null;
-  const line = facts && (!open || !c.conversation || current) ? agentLine({ ...c, model: nextModel(current, c.model) }, facts.agents) : '';
+  const shownCurrent = current?.cardId === c.id ? current : null;
+  const line = facts ? agentLine({ ...c, model: nextModel(shownCurrent, c.model) }, facts.agents) : '';
+  const effort = shownCurrent?.effort ?? c.effort;
 
   return (
     <>
@@ -318,7 +320,7 @@ export function CardMenu({ card: c, board, toast, upsert, onDone, facts, where, 
             <div className="mfacts" aria-label={m.forge.technical}>
               <div className="mh">{m.forge.technical}</div>
               {line && <p>{line}</p>}
-              {current?.effort && <p>{`${m.chat.effortLabel}: ${m.chat.effort[current.effort] ?? current.effort}`}</p>}
+              {effort && <p>{`${m.chat.effortLabel}: ${m.chat.effort[effort] ?? effort}`}</p>}
               {pct !== null && <p>{`${m.context}: ${m.contextUsed(pct)}`}</p>}
               {touches.length > 0 && <p>{`${m.touches}: ${touches.join(', ')}`}</p>}
               {c.crosses.length > 0 && (

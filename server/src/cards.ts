@@ -6,6 +6,7 @@ import { claudeBypassEnabled, detectAgents, pickHome, processes, type Detected, 
 import { backgroundShells, liveChildren, openCodexTurn, ownedLaneActive, ownedUnitLive, screenWork } from './work-active.js';
 import { panes, paneScreen, paneText, send, tmux } from './tmux.js';
 import { automaticSend, ConversationParity, parseClaudeScreen, routineDraftWait } from './conversation-parity.js';
+import { parseCodexScreen } from './codex-screen.js';
 import { protocolLastTurnAt, protocolTasks } from './protocol/tasks.js';
 import { classifyActivity } from './activity.js';
 import { ActivitySampler, taskOutputOwners } from './activity-sampler.js';
@@ -18,8 +19,9 @@ import type { AskFormat } from './ask-format.js';
 import type { ExternalAsk, CustomerStatus, InboxItem, HistoryEntry } from './types.js';
 import { Store } from './store.js';
 import { runHook } from './hooks.js';
-import { addLink, lastSentence, linkTitle as defaultLinkTitle, ownerSaid, ownerTyped, sessionId as claudeSessionId, transcriptActivity, transcriptById, transcriptFacts, codexTranscriptFacts, validManualLink } from './links.js';
+import { addLink, conversationFiles, lastSentence, linkTitle as defaultLinkTitle, ownerSaid, ownerTyped, sessionId as claudeSessionId, transcriptActivity, transcriptById, transcriptFacts, codexTranscriptFacts, validManualLink } from './links.js';
 import { isSubswitchHandoff, isUsageLimitError } from '../../shared/transcript.mjs';
+import { currentSetting } from './session-setting.js';
 import { column, place, type Facts } from './turns.js';
 import { protocolStatus, protocolRequest, wakeProtocol, protocolDir, waitProtocolStopped, protocolLaunchKind } from './protocol/client.js';
 import { handoffContinuation, handoffPrompt, switchProtocolToProtocol, switchProtocolToTerminal, switchTerminalToProtocol, verifyTerminalHandoff } from './protocol/switch.js';
@@ -177,6 +179,7 @@ export class BoardService {
   private wakerRunning = false;
   private wakerHistory: { at: string; card: string }[] | null = null;
   private liveAgents = new Map<string, Detected>();
+  private settingSources = new Map<string, { pid: number; nativeId: string | undefined; path: string | undefined; registryMtime: number; stamp?: string; setting?: { model: string | null; effort: string | null } }>();
   private sleeperRunning = false;
   private sleeperAt = -Infinity;
   private sleeperHistory: { at: string; card: string; key: string }[] | null = null;
@@ -747,7 +750,7 @@ export class BoardService {
       if (!agent && saved?.kind !== 'session') { others.push({ session: pane.session }); continue; }
       const { lastSeenAt: _lastSeenAt, resumeId: _resumeId, resumeHome: _resumeHome, resumeCwd: _resumeCwd, sleptAt: _sleptAt, ...publicSaved } = saved || {};
       const board = boardFor(this.config, pane.session, this.customerMembers);
-      const card: Card = { ...baseCard(pane.session, 'session', board, pane.session), ...publicSaved, id: pane.session, kind: 'session', board: board.id, session: pane.session, sessionId: pane.sessionId, sessionCreated: pane.sessionCreated, agent: agent?.kind || saved?.agent || null, model: agent?.model || saved?.model || null, account: agent?.account || saved?.account || null, size: { cols: pane.cols, rows: pane.rows } };
+      const card: Card = { ...baseCard(pane.session, 'session', board, pane.session), ...publicSaved, id: pane.session, kind: 'session', board: board.id, session: pane.session, sessionId: pane.sessionId, sessionCreated: pane.sessionCreated, agent: agent?.kind || saved?.agent || null, model: saved?.model || agent?.model || null, account: agent?.account || saved?.account || null, size: { cols: pane.cols, rows: pane.rows } };
       const currentCodex = agent?.kind === 'codex' && agent.home ? await codexRollout(agent.home, agent.pid, saved?.resumeId) : null;
       if (agent?.kind === 'claude' && agent.home || currentCodex && agent?.home) conversationAgents.set(card.id, { home: agent.home!, pid: agent.pid });
       if (currentCodex && agent?.home) this.resume.set(card.id, { id: currentCodex.id, home: agent.home, cwd: pane.path });
@@ -859,7 +862,7 @@ export class BoardService {
         card.sessionId = pane.sessionId; card.sessionCreated = pane.sessionCreated;
         card.size = { cols: pane.cols, rows: pane.rows };
         card.agent = agent?.kind || (sameIdentity ? saved?.agent || null : null);
-        card.model = agent?.model || (sameIdentity ? saved?.model || null : null);
+        card.model = sameIdentity && saved?.model || agent?.model || null;
         card.account = agent?.account || (sameIdentity ? saved?.account || null : null);
         card.activityAt = pane.activity > 0 ? new Date(pane.activity * 1000).toISOString() : sameIdentity ? saved?.activityAt || null : null;
         card.agentState = !agent ? card.agent ? 'gone' : null : agent.kind === 'claude' ? agent.state : Date.now() - Date.parse(card.activityAt || '') < 60000 ? 'busy' : 'idle';
@@ -923,7 +926,7 @@ export class BoardService {
         const board = boardFor(this.config, saved.id, this.customerMembers);
         const status = await protocolStatus(this.store, saved.id);
         const kind = await protocolLaunchKind(this.store, saved.id);
-        const card = { ...baseCard(saved.id, 'session', board, saved.id), ...saved, board: board.id, session: saved.id, sessionId: status?.nativeId || saved.resumeId, agent: kind || saved.agent, agentState: status?.state || 'gone', model: status?.model || saved.model, lastSaid: status?.lastSaid || saved.lastSaid || '', background: status?.background || 0, limit: status?.limit && typeof (status.limit as any).agent === 'string' ? status.limit : null, size: null, transport: 'protocol' } as Card;
+        const card = { ...baseCard(saved.id, 'session', board, saved.id), ...saved, board: board.id, session: saved.id, sessionId: status?.nativeId || saved.resumeId, agent: kind || saved.agent, agentState: status?.state || 'gone', model: status?.model || saved.model, effort: status?.effort || saved.effort || null, lastSaid: status?.lastSaid || saved.lastSaid || '', background: status?.background || 0, limit: status?.limit && typeof (status.limit as any).agent === 'string' ? status.limit : null, size: null, transport: 'protocol' } as Card;
         if (kind && saved.agent !== kind) { saved.agent = kind; dirty = true; }
         card.activity = classifyActivity(card.agentState === 'busy', []);
         const active = card.agentState === 'busy' || card.agentState === 'waiting' || card.background > 0;
@@ -992,6 +995,47 @@ export class BoardService {
       card.workingSince = workingSince;
       if (saved && saved.workingSince !== workingSince) { saved.workingSince = workingSince; dirty = true; }
     }
+    // A card is the board's model/effort fact for state, SSE, CLI and lists. Read each live native
+    // session once in this pass; the setting reader only consumes appended transcript rows.
+    const settingCards = cards.filter(card => liveAgents.has(card.id));
+    for (let offset = 0; offset < settingCards.length; offset += 8) await Promise.all(settingCards.slice(offset, offset + 8).map(async card => {
+      const agent = liveAgents.get(card.id);
+      if (!agent?.home || (agent.kind !== 'claude' && agent.kind !== 'codex') || card.transport === 'protocol') return;
+      const resume = this.resume.get(card.id);
+      const nativeId = resume?.id || this.store.cards[card.id]?.resumeId;
+      const registryMtime = agent.kind === 'claude' ? (await stat(join(agent.home, 'sessions', `${agent.pid}.json`)).catch(() => null))?.mtimeMs || 0 : 0;
+      const cached = this.settingSources.get(card.id);
+      let path = cached?.path;
+      if (!cached || cached.pid !== agent.pid || cached.nativeId !== nativeId || cached.registryMtime !== registryMtime || !path) {
+        const file = agent.kind === 'codex'
+          ? await codexRollout(agent.home, agent.pid, nativeId)
+          : (await conversationFiles(this.config, agent.home, agent.pid, nativeId)).at(-1);
+        path = file?.path;
+        this.settingSources.set(card.id, { pid: agent.pid, nativeId, path, registryMtime, stamp: cached?.stamp, setting: cached?.setting });
+      }
+      const saved = this.store.cards[card.id];
+      const [transcriptInfo, settingsInfo] = await Promise.all([
+        path ? stat(path).catch(() => null) : null,
+        stat(join(agent.home, agent.kind === 'claude' ? 'settings.json' : 'config.toml')).catch(() => null),
+      ]);
+      const fileStamp = (info: Awaited<ReturnType<typeof stat>> | null) => info ? `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}` : '-';
+      const stamp = JSON.stringify([agent.kind, agent.pid, agent.home, nativeId, path, fileStamp(transcriptInfo), fileStamp(settingsInfo), this.screenVersion.get(card.id), saved?.pendingHarnessSetting, saved?.pendingWakeSwitch]);
+      const source = this.settingSources.get(card.id)!;
+      let setting = source.stamp === stamp ? source.setting : undefined;
+      if (!setting) {
+        const screenText = this.screens.get(card.id)?.text;
+        const screen = screenText ? agent.kind === 'codex' ? parseCodexScreen(screenText) : parseClaudeScreen(screenText) : null;
+        setting = await currentSetting({ kind: agent.kind, path, home: agent.home, pid: agent.pid,
+          choices: this.config.agents[agent.kind]?.models, screen, pending: saved?.pendingHarnessSetting, desired: saved?.pendingWakeSwitch,
+          fallback: { model: card.model, effort: card.effort ?? null } });
+        source.stamp = stamp; source.setting = setting;
+      }
+      if (setting.model) card.model = setting.model;
+      card.effort = setting.effort;
+      if (saved && (saved.model !== card.model || saved.effort !== card.effort)) {
+        saved.model = card.model; saved.effort = card.effort; dirty = true;
+      }
+    }));
     const ordered = this.orderCards(cards);
     if (ordered.changed) dirty = true;
     const lists = this.listsOf(ordered.cards);
@@ -1007,7 +1051,7 @@ export class BoardService {
       card.questions = card.questions.filter(question => !this.store.questions[question.id]?.closedAt);
       card.questionsOpen = card.questions.filter(question => !question.answerPending).length;
     }
-    this.state = { ...this.state, cards: ordered.cards.map((card, index) => { const { pendingBriefs: _private, pendingHarnessSetting: _pendingSetting, pendingWakeSwitch: _pendingWake, namingAttempted: _namingAttempted, activityJob: _activityJob, stoppedNotices: _stoppedNotices, stoppedLatched: _stoppedLatched, ...publicCard } = card as StoredCard & Card; const desired = this.store.cards[card.id]?.pendingWakeSwitch; return { ...publicCard, ...harnessFacts[index], ...(desired ? { agent: desired.agent, model: desired.model, transport: desired.transport } : {}), ...(this.store.cards[card.id]?.lines ? { lines: this.store.cards[card.id].lines } : {}), stuck: legacyStuck(this.stuckReason(card), card), conversation: card.transport === 'protocol' ? this.hasConversation(card) && !!card.sessionId : this.hasConversation(card) && (card.agent === 'codex' ? !!this.conversationSource(card.id) : !!card.session || !!this.conversationSource(card.id)), canMessage: card.transport === 'protocol' || !!this.messageRoute(card), ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}) }; }), inbox: this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString(), lists: lists.view };
+    this.state = { ...this.state, cards: ordered.cards.map((card, index) => { const { pendingBriefs: _private, pendingHarnessSetting: _pendingSetting, pendingWakeSwitch: _pendingWake, namingAttempted: _namingAttempted, activityJob: _activityJob, stoppedNotices: _stoppedNotices, stoppedLatched: _stoppedLatched, ...publicCard } = card as StoredCard & Card; const desired = this.store.cards[card.id]?.pendingWakeSwitch; return { ...publicCard, ...harnessFacts[index], ...(desired ? { agent: desired.agent, model: desired.model, ...(desired.effort ? { effort: desired.effort } : {}), transport: desired.transport } : {}), ...(this.store.cards[card.id]?.lines ? { lines: this.store.cards[card.id].lines } : {}), stuck: legacyStuck(this.stuckReason(card), card), conversation: card.transport === 'protocol' ? this.hasConversation(card) && !!card.sessionId : this.hasConversation(card) && (card.agent === 'codex' ? !!this.conversationSource(card.id) : !!card.session || !!this.conversationSource(card.id)), canMessage: card.transport === 'protocol' || !!this.messageRoute(card), ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}) }; }), inbox: this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString(), lists: lists.view };
     const inboxIds = this.state.inbox.filter(item => item.cardId && !item.old).map(item => item.cardId!);
     inboxIds.forEach((id, index) => this.followers.set(id, inboxIds.slice(index + 1)));
     await this.enrichActivity();
@@ -2110,13 +2154,13 @@ export class BoardService {
         const status = await parity.status(id);
         if (status.screen.kind !== 'composer' || status.phase === 'working') {
           await this.store.set({ ...this.store.cards[id], pendingHarnessSetting: { ...(card.model === model ? {} : { model }), ...(requestedEffort ? { effort: requestedEffort } : {}) } });
-          return { ...card, applied: 'next-turn' } as Card;
+          await this.refresh(); return { ...this.card(id)!, applied: 'next-turn' } as Card;
         }
         if (card.agent === 'codex') {
           const input = await parity.switchInput(id);
           if (input.screen.screen.kind !== 'composer' || input.screen.draft) {
             await this.store.set({ ...this.store.cards[id], pendingHarnessSetting: { ...(card.model === model ? {} : { model }), ...(requestedEffort ? { effort: requestedEffort } : {}) } });
-            return { ...card, applied: 'next-turn' } as Card;
+            await this.refresh(); return { ...this.card(id)!, applied: 'next-turn' } as Card;
           }
           return this.applyCodexTerminalSetting(id, model, requestedEffort as string | undefined);
         }

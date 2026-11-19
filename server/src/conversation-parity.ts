@@ -14,7 +14,7 @@ import { claudeBypassEnabled, claudeRegistry, claudeRegistryActivity, processes,
 import { ClaudeNormalizer, normalizeClaude, normalizeCodex, claudeTaskNotice, clip, redact, queuedText } from '../../shared/transcript.mjs';
 import { parseClaudeScreen, type ClaudeScreen, type PermissionMode } from './claude-screen.js';
 import { parseCodexScreen } from './codex-screen.js';
-import { claudeSetting, codexSetting, homeSetting, launchSetting, modelId } from './session-setting.js';
+import { claudeSetting, codexSetting, currentSetting } from './session-setting.js';
 import { waitTargetFromCommand } from './stuck.js';
 
 export { parseClaudeScreen } from './claude-screen.js';
@@ -901,11 +901,12 @@ export class ConversationParity {
       const nonce = createHash('sha1').update(`${file.id}:${kind}`).digest('base64url');
       const screenText = pane ? await paneScreen(this.config, pane.id).catch(() => null) : null;
       const queued = screenText === null ? null : codexScreenQueue(screenText, working);
-      const [native, launch, defaults] = await Promise.all([codexSetting(file.path), launchSetting(source.pid, 'codex'), homeSetting(source.home, 'codex')]);
+      const native = await codexSetting(file.path);
       const shown = screenText === null ? null : parseCodexScreen(screenText);
       const pending = this.board.store.cards[id]?.pendingHarnessSetting;
       const desired = this.board.store.cards[id]?.pendingWakeSwitch;
-      return { cardId: id, sessionId: file.id, agent: 'codex', model: { configured: desired?.model || pending?.model || shown?.model || native.model || launch.model || defaults.model || card.model, actual: native.model }, effort: desired?.effort || pending?.effort || shown?.effort || native.effort || launch.effort || defaults.effort, context: { usedTokens: null, sizeTokens: null, usedPercent: null }, usage: { fiveHourPercent: null, sevenDayPercent: null }, permissionMode: null, phase: working ? 'working' : 'idle', working: working ? { verb: null, elapsedMs: null, tokens: null } : null, branch: null, cwd: pane?.path || null, queuedCount: queued?.length ?? null, queued, screen: { kind, nonce }, observedAt: new Date().toISOString() };
+      const setting = await currentSetting({ kind: 'codex', path: file.path, home: source.home, pid: source.pid, screen: shown, pending, desired, fallback: { model: card.model, effort: card.effort ?? null } });
+      return { cardId: id, sessionId: file.id, agent: 'codex', model: { configured: setting.model, actual: native.model }, effort: setting.effort, context: { usedTokens: null, sizeTokens: null, usedPercent: null }, usage: { fiveHourPercent: null, sevenDayPercent: null }, permissionMode: null, phase: working ? 'working' : 'idle', working: working ? { verb: null, elapsedMs: null, tokens: null } : null, branch: null, cwd: pane?.path || null, queuedCount: queued?.length ?? null, queued, screen: { kind, nonce }, observedAt: new Date().toISOString() };
     }
     const file = await bound(this.board, id);
     const pane = this.board.pane(id);
@@ -913,12 +914,11 @@ export class ConversationParity {
     const index = await indexed(file.path);
     // The mode comes from the screen only: the transcript's last permission-mode row can be stale.
     const queued = index.start === 0 ? index.queue.map(item => item.text).filter(Boolean) : null;
-    const [launch, defaults] = await Promise.all([launchSetting(file.pid, 'claude'), homeSetting(file.home, 'claude')]);
     const pending = this.board.store.cards[id]?.pendingHarnessSetting;
     const desired = this.board.store.cards[id]?.pendingWakeSwitch;
     const choices = this.config.agents.claude?.models || [];
-    const current = desired?.model || pending?.model || parsed.model || index.configuredModel || index.model || launch.model || defaults.model || card?.model || null;
-    return { cardId: id, sessionId: file.sessionId, agent: 'claude', model: { configured: current ? modelId(current, choices) : null, actual: index.model }, effort: desired?.effort || pending?.effort || parsed.effort || index.effort || (index.modelSelected ? defaults.effort : launch.effort || defaults.effort), context: parsed.context, usage: parsed.usage, permissionMode: parsed.permissionMode, phase: parsed.phase, working: parsed.working, branch: parsed.branch, cwd: pane?.path || null, queuedCount: queued?.length ?? null, queued, screen: parsed.screen, observedAt: new Date().toISOString() };
+    const setting = await currentSetting({ kind: 'claude', path: file.path, home: file.home, pid: file.pid, choices, screen: { model: parsed.model, effort: parsed.effort }, pending, desired, fallback: { model: card?.model || index.model, effort: card?.effort ?? null } });
+    return { cardId: id, sessionId: file.sessionId, agent: 'claude', model: { configured: setting.model, actual: index.model }, effort: setting.effort, context: parsed.context, usage: parsed.usage, permissionMode: parsed.permissionMode, phase: parsed.phase, working: parsed.working, branch: parsed.branch, cwd: pane?.path || null, queuedCount: queued?.length ?? null, queued, screen: parsed.screen, observedAt: new Date().toISOString() };
   }
 
   /** Running tasks and one page of finished ones (newest first). */

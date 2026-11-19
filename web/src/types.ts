@@ -95,6 +95,7 @@ export interface Card {
   requestedBy: string | null;
   agent: AgentKind | null;
   model: string | null;
+  effort?: string | null;
   /** Increment 5: current harness choices and pane-observed limit wall. */
   harness?: {
     canSwitch: boolean;

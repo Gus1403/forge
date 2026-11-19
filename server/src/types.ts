@@ -35,7 +35,7 @@ export interface Card {
   conversation: boolean;
   sessionId?: string; sessionCreated?: string;
   title: string; work: string; touches: string[]; crosses: string[]; requestedBy: string | null; startedBy?: string;
-  agent: string | null; model: string | null; account: string | null; agentState: AgentState;
+  agent: string | null; model: string | null; effort?: string | null; account: string | null; agentState: AgentState;
   permissionMode?: 'bypassPermissions' | 'default' | 'plan' | 'acceptEdits';
   segments?: HarnessSegment[];
   harness?: { canSwitch: boolean; reason?: string; targets: { agent: string; label: string; models: string[] }[] };
