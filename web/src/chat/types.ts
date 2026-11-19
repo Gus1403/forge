@@ -184,3 +184,6 @@ export interface SkillsPayload {
   skills: Skill[];
   commands: unknown[];
 }
+
+/** A thread's own wake (Despertar, or opening it asleep): its progress, why it failed, and the retry. */
+export interface WakeState { waking: boolean; error: string; retry: () => void }

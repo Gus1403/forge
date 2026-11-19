@@ -22,7 +22,7 @@ import { docs, useDoc, useDocSlot, useNow } from '../store';
 import { taskStore } from '../components/tasks';
 import { ChildDrawer } from './Child';
 import { pickerArg, slashOf } from './slash';
-import type { AskQuestion, ChatEvent, ControlOp, ControlResult, ConversationStatus, Hunk, ScreenKind, Task } from './types';
+import type { AskQuestion, ChatEvent, ControlOp, ControlResult, ConversationStatus, Hunk, ScreenKind, Task, WakeState } from './types';
 import { highlight, langOfFile } from './Markdown';
 import { writeClipboard } from '../clipboard';
 import { Partials, StreamText, usePartialIds, usePartialText, usePartialThinking, wordCount } from './stream';
@@ -1016,7 +1016,7 @@ const liveLine = (text: string | null) => {
   return lines.at(-1)?.slice(0, 200) ?? null;
 };
 
-export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen, onTerminal, toast, bottom, answerWith, placeholder }: { card: Card; feed: Feed; models: string[]; agents: AgentOption[]; active: boolean; touch: boolean; seenAtOpen: string | null; onTerminal: () => void; toast: (text: string) => void; bottom?: React.ReactNode; answerWith?: ((text: string) => Promise<boolean>) | null; placeholder?: string }) {
+export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen, onTerminal, toast, bottom, answerWith, placeholder, wake: thread }: { card: Card; feed: Feed; models: string[]; agents: AgentOption[]; active: boolean; touch: boolean; seenAtOpen: string | null; onTerminal: () => void; toast: (text: string) => void; bottom?: React.ReactNode; answerWith?: ((text: string) => Promise<boolean>) | null; placeholder?: string; wake?: WakeState }) {
   const { events, live, phase: status, status: line, tasks, tasksNext, taskCounts } = feed;
   // Forge: a task's steps open in the document panel; this view draws them there (it holds the stream they come by), and
   // the background panel too (the 10 points, 6: En segundo plano)
@@ -2004,8 +2004,14 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       </div>
       {asleep && (
         <p className="csleep" role="status">
-          {waking ? <Spinner size={13} /> : <Moon size={13} aria-hidden="true" />}
-          {waking ? m.waking : !canWrite ? t.endedLine : card.closedAt ? t.archivedLine : t.asleepLine}
+          {waking || thread?.waking ? <Spinner size={13} /> : <Moon size={13} aria-hidden="true" />}
+          {waking || thread?.waking ? m.waking : thread?.error || (!canWrite ? t.endedLine : card.closedAt ? t.archivedLine : t.asleepLine)}
+          {/* the thread's wake failed: its reason, and Despertar to try again (writing still wakes it too) */}
+          {!waking && !thread?.waking && !!thread?.error && canWrite && (
+            <button className="btn sm cwake" onClick={thread.retry}>
+              {m.wake}
+            </button>
+          )}
         </p>
       )}
       <Composer

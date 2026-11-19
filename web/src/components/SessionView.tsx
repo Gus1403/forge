@@ -6,7 +6,7 @@ import { Spinner } from './Glyph';
 import { api, ApiError } from '../api';
 import { relative, whyText } from '../format';
 import { m } from '../messages';
-import { useNow } from '../store';
+import { href, parseRoute, useNow } from '../store';
 import type { AgentOption, Card } from '../types';
 // Iteration 9: in the same bundle on purpose. A separate chunk imports the entry chunk by name, so a tab that outlived
 // a deploy (or a renamed entry) would load the app twice or fail to load the chunk and go blank.
@@ -40,14 +40,54 @@ interface Props {
   conv: boolean;
 }
 
+/** A thread view that unmounted while the address still named its thread (the page lost and regained the server, or
+ * the view was rebuilt in place): mounting it again is not the owner opening it. */
+let stayed: string | null = null;
+function opening(id: string) {
+  const again = stayed === id;
+  stayed = null;
+  return !again;
+}
+function leaving(id: string) {
+  const route = parseRoute(window.location.hash);
+  stayed = route.name === 'card' && (route.id === id || window.location.hash === href.card(id)) ? id : null;
+}
+
 export function SessionView({ card: c, terminal, seenAtOpen, models, touch, toast, upsert, bottom, answerWith, placeholder, agents, conv }: Props) {
   const live = !!c.session;
-  // Despertar was pressed: the card keeps saying so until the state stream brings its session.
+  // Waking (Despertar, or opening it asleep): the card keeps saying so until it has its session again.
   const [waking, setWaking] = useState(false);
+  const [wakeError, setWakeError] = useState('');
   useEffect(() => {
     if (live) setWaking(false);
   }, [live]);
-  const wakeView = <WakeView card={c} waking={waking} setWaking={setWaking} upsert={upsert} />;
+  // The server answers as soon as the tmux pane (or the protocol worker) exists, or with why it cannot wake.
+  const wake = async () => {
+    if (waking) return;
+    setWaking(true);
+    setWakeError('');
+    try {
+      upsert(await api.wake(c.id));
+    } catch (err) {
+      const status = err instanceof ApiError ? err.status : 0;
+      if (status === 401) return;
+      setWaking(false);
+      setWakeError(wakeFailure(err));
+    }
+  };
+  // The owner 2026-11-19: a thread opened while it sleeps (or its session closed) and can wake wakes at once, from
+  // wherever it was opened. Only at opening, and once: a session that ends while he watches stays at its last screen and
+  // Despertar, and a failed wake leaves its reason and Despertar, never another try by itself. An archived thread is
+  // not woken by looking at it under Archivados: Reabrir, Despertar or writing to it brings it back.
+  const openedAsleep = useRef<boolean | null>(null);
+  if (openedAsleep.current === null) openedAsleep.current = opening(c.id) && !live && !!c.canWake && !c.closedAt;
+  useEffect(() => () => leaving(c.id), [c.id]);
+  useEffect(() => {
+    if (!openedAsleep.current) return;
+    openedAsleep.current = false;
+    void wake();
+  }, []);
+  const wakeView = <WakeView card={c} waking={waking} wake={wake} error={wakeError} />;
   if (conv)
     return (
       <Conversation
@@ -69,6 +109,7 @@ export function SessionView({ card: c, terminal, seenAtOpen, models, touch, toas
         answerWith={answerWith}
         placeholder={placeholder}
         agents={agents}
+        wake={{ waking, error: wakeError, retry: () => void wake() }}
       />
     );
   if (live) return terminal(false);
@@ -82,10 +123,9 @@ const ANSI = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-
  * A card whose session is not running (iteration 7): the last screen the board saw, read-only, and
  * one way back, Despertar. The live terminal takes its place once the session is there again.
  */
-function WakeView({ card: c, waking, setWaking, upsert }: { card: Card; waking: boolean; setWaking: (w: boolean) => void; upsert: (c: Card) => void }) {
+function WakeView({ card: c, waking, wake, error }: { card: Card; waking: boolean; wake: () => Promise<void>; error: string }) {
   const now = useNow();
   const [screen, setScreen] = useState<{ text: string; at: string | null } | null>(null);
-  const [error, setError] = useState('');
   const pre = useRef<HTMLPreElement>(null);
   useEffect(() => {
     let off = false;
@@ -101,21 +141,6 @@ function WakeView({ card: c, waking, setWaking, upsert }: { card: Card; waking: 
     const el = pre.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [screen]);
-  const wake = async () => {
-    if (waking) return;
-    setWaking(true);
-    setError('');
-    try {
-      upsert(await api.wake(c.id));
-    } catch (err) {
-      const status = err instanceof ApiError ? err.status : 0;
-      if (status === 401) return;
-      setWaking(false);
-      // the server's reason, within seconds: no free account, or the agent (or protocol worker) did not start
-      const reason = err instanceof ApiError ? err.reason : '';
-      setError(reason === 'no account home' ? m.wakeNoAccount : /did not start/.test(reason) ? m.wakeNoStart : status === 409 ? m.wakeRunning : status === 404 ? m.wakeCannot : m.actionFailed);
-    }
-  };
   const ago = screen?.at ? relative(screen.at, now) : '';
   return (
     <div className="wake">
@@ -163,6 +188,15 @@ export function WhyLine({ card: c }: { card: Card }) {
       {why.quote && <span className="q"> {m.quote(why.quote)}</span>}
     </p>
   );
+}
+
+/** Why a wake failed, from the server's reason code (docs/ref-api.md, waking), in the chosen language. */
+export function wakeFailure(err: unknown) {
+  const status = err instanceof ApiError ? err.status : 0;
+  const reason = err instanceof ApiError ? err.reason : '';
+  if (reason === 'no account home') return m.wakeNoAccount;
+  if (reason === 'agent did not start' || reason === 'worker did not start') return m.wakeNoStart;
+  return status === 409 ? m.wakeRunning : status === 404 ? m.wakeCannot : m.actionFailed;
 }
 
 /** What a card with nothing for SessionView says, in one line (the open card and Para ti alike). */
