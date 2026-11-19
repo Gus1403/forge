@@ -147,8 +147,11 @@ export function parseClaudeScreen(screen: string, opts: { busy?: boolean } = {})
   } else fingerprint = { kind, tail: lines.filter(Boolean).slice(-12).map(line => line.replace(/\d+/g, '#')) };
   const nonce = createHash('sha256').update(JSON.stringify(fingerprint)).digest('hex').slice(0, 16);
   const line = statusLine(box?.footer || []);
+  // The CLI's own effort badge is the current session setting, including a change made before another turn.
+  const badge = box?.footer.map(item => /(?:^|\s)●\s*(low|medium|high|xhigh|max)\s*·\s*\/effort\b/i.exec(item)?.[1]).find(Boolean);
   return {
     ...line,
+    effort: badge?.toLowerCase() || null,
     permissionMode: mode,
     phase: kind === 'running' ? 'working' : kind === 'composer' ? 'composing' : null,
     working: work,

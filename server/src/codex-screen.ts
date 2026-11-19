@@ -20,5 +20,7 @@ export function parseCodexScreen(screen: string): ClaudeScreen {
   const dimmed = prompt < 0 ? '' : raw[prompt].replace(DIM, '').replace(ANSI, '').slice(1).trim();
   const draft = kind === 'unknown' ? null : shown === 'Ask Codex to do anything' || !dimmed && shown ? '' : shown;
   const nonce = createHash('sha256').update(JSON.stringify({ kind, draft, tail: lines.slice(-5) })).digest('hex').slice(0, 16);
-  return { model: null, context: { usedTokens: null, sizeTokens: null, usedPercent: null }, usage: { fiveHourPercent: null, sevenDayPercent: null }, branch: null, permissionMode: null, phase: kind === 'running' ? 'working' : kind === 'composer' ? 'composing' : null, working: null, screen: { kind, nonce }, draft, bodyHash: null, dialog: null };
+  const nativeStatus = lines.map(line => /^\s*│\s*model:\s*((?:gpt|o\d|codex)[\w.-]+)\s+(low|medium|high|xhigh|max)\s+\/model to change\s*│\s*$/i.exec(line)).find(Boolean);
+  const model = nativeStatus?.[1]?.toLowerCase() || (kind === 'unknown' ? null : /\b((?:gpt|o\d|codex)[\w.-]+)\s*·\s*f2\b/i.exec(tail.join(' '))?.[1] || null);
+  return { model, effort: nativeStatus?.[2]?.toLowerCase() || null, context: { usedTokens: null, sizeTokens: null, usedPercent: null }, usage: { fiveHourPercent: null, sevenDayPercent: null }, branch: null, permissionMode: null, phase: kind === 'running' ? 'working' : kind === 'composer' ? 'composing' : null, working: null, screen: { kind, nonce }, draft, bodyHash: null, dialog: null };
 }

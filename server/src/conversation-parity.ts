@@ -14,6 +14,7 @@ import { claudeBypassEnabled, claudeRegistry, claudeRegistryActivity, processes,
 import { ClaudeNormalizer, normalizeClaude, normalizeCodex, claudeTaskNotice, clip, redact, queuedText } from '../../shared/transcript.mjs';
 import { parseClaudeScreen, type ClaudeScreen, type PermissionMode } from './claude-screen.js';
 import { parseCodexScreen } from './codex-screen.js';
+import { claudeSetting, codexSetting, homeSetting, launchSetting, modelId } from './session-setting.js';
 import { waitTargetFromCommand } from './stuck.js';
 
 export { parseClaudeScreen } from './claude-screen.js';
@@ -486,7 +487,7 @@ async function laneDetail(task: Task, after: string | null, before: string | nul
  */
 class TranscriptIndex {
   dev = -1; ino = -1; start = 0; offset = 0;
-  model: string | null = null; effort: string | null = null; queue: { raw: string; text: string; at: string | null }[] = [];
+  model: string | null = null; configuredModel: string | null = null; modelSelected = false; effort: string | null = null; queue: { raw: string; text: string; at: string | null }[] = [];
   tasks = new Map<string, Task>();
   calls = new Map<string, { id: string; eventId: string; label: string; startedAt: string | null; waitTarget: string | null }>();
   stops = new Map<string, string>();
@@ -499,7 +500,7 @@ class TranscriptIndex {
   update() { if (!this.busy) this.busy = this.read().finally(() => { this.busy = null; }); return this.busy; }
 
   private reset(dev: number, ino: number, size: number) {
-    Object.assign(this, { dev, ino, start: Math.max(0, size - TAIL), model: null, effort: null, queue: [] });
+    Object.assign(this, { dev, ino, start: Math.max(0, size - TAIL), model: null, configuredModel: null, modelSelected: false, effort: null, queue: [] });
     this.offset = this.start;
     this.tasks.clear(); this.calls.clear(); this.stops.clear(); this.events.clear(); this.results.clear();
   }
@@ -551,7 +552,12 @@ class TranscriptIndex {
     let row: Row; try { row = JSON.parse(bytes.toString('utf8')); } catch { return; }
     if (!row || typeof row !== 'object') return;
     const spot = { offset, length: bytes.length };
-    if (typeof row.effort === 'string') this.effort = row.effort;
+    const changed = claudeSetting(row);
+    if (changed) {
+      if (changed.model) { this.configuredModel = changed.model; this.modelSelected = true; }
+      // A model selection can select its own effort. A bare confirmation does not prove the old level survived.
+      if ('effort' in changed) this.effort = changed.effort ?? null;
+    } else if (row.type === 'assistant' && typeof row.effort === 'string') { this.effort = row.effort; this.modelSelected = false; }
     if (row.type === 'queue-operation') {
       if (row.operation === 'enqueue' && typeof row.content === 'string') this.queue.push({ raw: row.content, text: queuedText(row.content), at: typeof row.timestamp === 'string' ? row.timestamp : null });
       if (row.operation === 'dequeue') this.queue.shift();
@@ -895,7 +901,11 @@ export class ConversationParity {
       const nonce = createHash('sha1').update(`${file.id}:${kind}`).digest('base64url');
       const screenText = pane ? await paneScreen(this.config, pane.id).catch(() => null) : null;
       const queued = screenText === null ? null : codexScreenQueue(screenText, working);
-      return { cardId: id, sessionId: file.id, agent: 'codex', model: { configured: card.model, actual: null }, effort: null, context: { usedTokens: null, sizeTokens: null, usedPercent: null }, usage: { fiveHourPercent: null, sevenDayPercent: null }, permissionMode: null, phase: working ? 'working' : 'idle', working: working ? { verb: null, elapsedMs: null, tokens: null } : null, branch: null, cwd: pane?.path || null, queuedCount: queued?.length ?? null, queued, screen: { kind, nonce }, observedAt: new Date().toISOString() };
+      const [native, launch, defaults] = await Promise.all([codexSetting(file.path), launchSetting(source.pid, 'codex'), homeSetting(source.home, 'codex')]);
+      const shown = screenText === null ? null : parseCodexScreen(screenText);
+      const pending = this.board.store.cards[id]?.pendingHarnessSetting;
+      const desired = this.board.store.cards[id]?.pendingWakeSwitch;
+      return { cardId: id, sessionId: file.id, agent: 'codex', model: { configured: desired?.model || pending?.model || shown?.model || native.model || launch.model || defaults.model || card.model, actual: native.model }, effort: desired?.effort || pending?.effort || shown?.effort || native.effort || launch.effort || defaults.effort, context: { usedTokens: null, sizeTokens: null, usedPercent: null }, usage: { fiveHourPercent: null, sevenDayPercent: null }, permissionMode: null, phase: working ? 'working' : 'idle', working: working ? { verb: null, elapsedMs: null, tokens: null } : null, branch: null, cwd: pane?.path || null, queuedCount: queued?.length ?? null, queued, screen: { kind, nonce }, observedAt: new Date().toISOString() };
     }
     const file = await bound(this.board, id);
     const pane = this.board.pane(id);
@@ -903,7 +913,12 @@ export class ConversationParity {
     const index = await indexed(file.path);
     // The mode comes from the screen only: the transcript's last permission-mode row can be stale.
     const queued = index.start === 0 ? index.queue.map(item => item.text).filter(Boolean) : null;
-    return { cardId: id, sessionId: file.sessionId, agent: 'claude', model: { configured: parsed.model, actual: index.model }, effort: index.effort, context: parsed.context, usage: parsed.usage, permissionMode: parsed.permissionMode, phase: parsed.phase, working: parsed.working, branch: parsed.branch, cwd: pane?.path || null, queuedCount: queued?.length ?? null, queued, screen: parsed.screen, observedAt: new Date().toISOString() };
+    const [launch, defaults] = await Promise.all([launchSetting(file.pid, 'claude'), homeSetting(file.home, 'claude')]);
+    const pending = this.board.store.cards[id]?.pendingHarnessSetting;
+    const desired = this.board.store.cards[id]?.pendingWakeSwitch;
+    const choices = this.config.agents.claude?.models || [];
+    const current = desired?.model || pending?.model || parsed.model || index.configuredModel || index.model || launch.model || defaults.model || card?.model || null;
+    return { cardId: id, sessionId: file.sessionId, agent: 'claude', model: { configured: current ? modelId(current, choices) : null, actual: index.model }, effort: desired?.effort || pending?.effort || parsed.effort || index.effort || (index.modelSelected ? defaults.effort : launch.effort || defaults.effort), context: parsed.context, usage: parsed.usage, permissionMode: parsed.permissionMode, phase: parsed.phase, working: parsed.working, branch: parsed.branch, cwd: pane?.path || null, queuedCount: queued?.length ?? null, queued, screen: parsed.screen, observedAt: new Date().toISOString() };
   }
 
   /** Running tasks and one page of finished ones (newest first). */

@@ -7,6 +7,8 @@ import { docs, go, href, rename, type ToastAction } from '../store';
 import { writeClipboard } from '../clipboard';
 import { api, linkHref } from '../api';
 import { setConvTab } from '../chat/Conversation';
+import { nextModel } from '../chat/Controls';
+import type { ConversationStatus } from '../chat/types';
 import type { AgentOption, Board, Card } from '../types';
 import { askWorking, deleteCard, endCard, patchCard, reopenCard, useWorkingAsk, wakeCard } from './actions';
 import { cancelSwitch, confirmSwitch, openModelMenu, targetName, useSwitchAsk } from './harness';
@@ -53,6 +55,7 @@ interface Props {
  */
 export function CardMenu({ card: c, board, toast, upsert, onDone, facts, where, className, openAt }: Props) {
   const [open, setOpen] = useState(false);
+  const [current, setCurrent] = useState<ConversationStatus | null>(null);
   const [confirm, setConfirm] = useState<'delete' | null>(null);
   const [at, setAt] = useState<{ top: number; right: number; maxHeight: number } | null>(null);
   const btn = useRef<HTMLButtonElement>(null);
@@ -72,6 +75,14 @@ export function CardMenu({ card: c, board, toast, upsert, onDone, facts, where, 
   useEffect(() => {
     if (!open) point.current = null;
   }, [open]);
+  useEffect(() => {
+    if (!open || !c.conversation) { setCurrent(null); return; }
+    let active = true;
+    const read = () => void api.conversationStatus(c.id).then(value => { if (active) setCurrent(value); }).catch(() => {});
+    read();
+    const timer = window.setInterval(read, 1000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [open, c.id, c.conversation]);
   const placeMenu = () => {
     const b = btn.current?.getBoundingClientRect();
     const p = point.current;
@@ -94,7 +105,7 @@ export function CardMenu({ card: c, board, toast, upsert, onDone, facts, where, 
   useLayoutEffect(() => {
     if (!open) return setAt(null);
     placeMenu();
-  }, [open]);
+  }, [open, current?.model?.configured, current?.effort]);
   // the first item takes the focus once the menu is in place (a hidden element cannot)
   useEffect(() => {
     if (open && at) pop.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
@@ -165,7 +176,7 @@ export function CardMenu({ card: c, board, toast, upsert, onDone, facts, where, 
   };
   const touches = c.touches.filter((t) => t && !/^(none|ninguno|-)$/i.test(t.trim()));
   const pct = typeof c.contextPct === 'number' ? Math.max(0, Math.min(100, Math.round(c.contextPct))) : null;
-  const line = facts ? agentLine(c, facts.agents) : '';
+  const line = facts && (!open || !c.conversation || current) ? agentLine({ ...c, model: nextModel(current, c.model) }, facts.agents) : '';
 
   return (
     <>
@@ -307,6 +318,7 @@ export function CardMenu({ card: c, board, toast, upsert, onDone, facts, where, 
             <div className="mfacts" aria-label={m.forge.technical}>
               <div className="mh">{m.forge.technical}</div>
               {line && <p>{line}</p>}
+              {current?.effort && <p>{`${m.chat.effortLabel}: ${m.chat.effort[current.effort] ?? current.effort}`}</p>}
               {pct !== null && <p>{`${m.context}: ${m.contextUsed(pct)}`}</p>}
               {touches.length > 0 && <p>{`${m.touches}: ${touches.join(', ')}`}</p>}
               {c.crosses.length > 0 && (
