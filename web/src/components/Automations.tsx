@@ -57,7 +57,7 @@ type Toast = (text: string) => void;
 export function useAutomationSync(cards: Card[]) {
   const sig = cards
     .filter((c) => c.kind === 'routine')
-    .map((c) => `${c.id}:${c.runningSince ?? ''}:${c.lastStatus ?? ''}:${c.lastRunAt ?? ''}:${c.title ?? ''}`)
+    .map((c) => `${c.id}:${c.runningSince ?? ''}:${c.waitingSince ?? ''}:${c.lastStatus ?? ''}:${c.lastRunAt ?? ''}:${c.title ?? ''}`)
     .join('|');
   useEffect(() => {
     const t = window.setTimeout(() => void refreshAutomations(), 250);
@@ -77,6 +77,7 @@ export function useAutomationSync(cards: Card[]) {
 /** The one fact a row (or a list line) shows: running, paused, failed last time, else the next run in words. */
 function Fact({ item, card, words }: { item: Automation; card?: Card; words?: boolean }) {
   const now = useNow();
+  if (card?.waitingSince || item.lastRun?.status === 'waiting') return <span className="afact" data-fact="waiting">{a.waiting}</span>;
   if (isRunning(item, card))
     return (
       <span className="afact" data-fact="running">
@@ -866,7 +867,7 @@ function Notes({ text }: { text: string }) {
 // ---------- Historial ----------
 function RunGlyph({ status }: { status: AutomationRun['status'] }) {
   const word = a.status[status];
-  if (status === 'running') return <Spinner size={13} label={word} />;
+  if (status === 'running' || status === 'waiting') return <Spinner size={13} label={word} />;
   if (status === 'ok') return <Check size={14} className="rok" role="img" aria-label={word} />;
   if (status === 'needs')
     return (

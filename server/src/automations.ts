@@ -8,7 +8,7 @@ import { exactSessionTarget, tmux } from './tmux.js';
 import { paneText } from './tmux.js';
 import { parseClaudeScreen } from './conversation-parity.js';
 
-export interface AutomationRun { n: number; trigger: 'schedule' | 'manual' | 'agent'; scheduledAt: string | null; startedAt: string; finishedAt: string | null; status: 'running' | 'ok' | 'needs' | 'failed' | 'timeout' | 'skipped'; summary: string; result: string; threadId: string | null }
+export interface AutomationRun { n: number; trigger: 'schedule' | 'manual' | 'agent'; scheduledAt: string | null; startedAt: string; finishedAt: string | null; status: 'waiting' | 'running' | 'ok' | 'needs' | 'failed' | 'timeout' | 'skipped'; summary: string; result: string; threadId: string | null; retryContext?: string; lastAttemptAt?: string }
 export interface Automation { id: string; name: string; enabled: boolean; schedule: Schedule; agent: string; model: string; threadMode: 'same' | 'new'; session: string; dir: string; createdBy: string; createdAt: string; nextRunAt: string | null; lastRun: AutomationRun | null; consecutiveFailures: number; pausedReason?: string; maxRunMinutes: number }
 
 const editable = new Set(['name', 'enabled', 'schedule', 'agent', 'model', 'threadMode', 'session', 'instructions', 'maxRunMinutes']);
@@ -29,6 +29,9 @@ export const cadence = (schedule: Schedule) => {
   return `${days} · ${time} · ${schedule.timezone.split('/').at(-1)!.replaceAll('_', ' ')}`;
 };
 const dueAt = (item: Automation) => item.nextRunAt ? item.nextRunAt.slice(11, 16) : undefined;
+const WAITING = 'Esperando a que la sesión esté libre';
+const transientStart = (message: string) => /(?:screen blocked|draft in composer|agent working)/i.test(message);
+const RETRY_MS = 10 * 60_000;
 
 export class Automations {
   private legacy: NonNullable<BoardService['config']['routines']>;
@@ -105,15 +108,18 @@ export class Automations {
     if (!this.store.deletedAutomations.includes(id)) this.store.deletedAutomations.push(id);
     await this.store.save(); this.sync(); await this.board.refresh();
   }
-  async list() { return { automations: await Promise.all(Object.values(this.store.automations).map(async a => ({ ...a, instructionsLength: (await readFile(join(a.dir, 'instructions.md'), 'utf8')).length }))), presets: automationPresets }; }
-  async detail(id: string) { const item = this.get(id); return { ...item, instructions: await readFile(join(item.dir, 'instructions.md'), 'utf8'), notes: await readFile(join(item.dir, 'notes.md'), 'utf8').catch(() => ''), runs: this.runs(id) }; }
-  runs(id: string, before?: number) { this.get(id); return (this.store.automationRuns[id] || []).filter(run => before === undefined || run.n < before).slice(-20).reverse(); }
-  private append(item: Automation, run: AutomationRun) { const list = this.store.automationRuns[item.id] ||= []; list.push(run); while (list.length > 100) { const at = list.findIndex(row => row.status !== 'running'); if (at < 0) break; list.splice(at, 1); } item.lastRun = run; }
+  private publicRun(run: AutomationRun) { const { retryContext: _context, lastAttemptAt: _attempt, ...visible } = run; return visible; }
+  async list() { return { automations: await Promise.all(Object.values(this.store.automations).map(async a => ({ ...a, lastRun: a.lastRun && this.publicRun(a.lastRun), instructionsLength: (await readFile(join(a.dir, 'instructions.md'), 'utf8')).length }))), presets: automationPresets }; }
+  async detail(id: string) { const item = this.get(id); return { ...item, lastRun: item.lastRun && this.publicRun(item.lastRun), instructions: await readFile(join(item.dir, 'instructions.md'), 'utf8'), notes: await readFile(join(item.dir, 'notes.md'), 'utf8').catch(() => ''), runs: this.runs(id) }; }
+  runs(id: string, before?: number) { this.get(id); return (this.store.automationRuns[id] || []).filter(run => before === undefined || run.n < before).slice(-20).reverse().map(run => this.publicRun(run)); }
+  private append(item: Automation, run: AutomationRun) { const list = this.store.automationRuns[item.id] ||= []; list.push(run); while (list.length > 100) { const at = list.findIndex(row => row.status !== 'running' && row.status !== 'waiting'); if (at < 0) break; list.splice(at, 1); } item.lastRun = run; }
   private running(item: Automation) { return [...(this.store.automationRuns[item.id] || [])].reverse().find(run => run.status === 'running') || null; }
-  private finished(item: Automation, run: AutomationRun, status: AutomationRun['status'], summary: string, result: string) {
+  private waiting(item: Automation) { return [...(this.store.automationRuns[item.id] || [])].reverse().find(run => run.status === 'waiting') || null; }
+  private finished(item: Automation, run: AutomationRun, status: AutomationRun['status'], summary: string, result: string, countFailure = true) {
     run.status = status; run.finishedAt = this.board.now().toISOString(); run.summary = summary; run.result = result; item.lastRun = run;
+    delete run.retryContext; delete run.lastAttemptAt;
     if (status === 'ok' || status === 'needs') item.consecutiveFailures = 0;
-    if (status === 'failed' || status === 'timeout') {
+    if (countFailure && (status === 'failed' || status === 'timeout')) {
       item.consecutiveFailures++;
       if (item.consecutiveFailures >= 3) { item.enabled = false; item.pausedReason = 'Tres ejecuciones fallidas seguidas'; item.nextRunAt = null; }
     }
@@ -144,23 +150,35 @@ export class Automations {
     item.session = normalizeSessionName(`automation-${item.id}-${n}`);
     this.sync(); await this.store.save(); await this.board.refresh();
   }
-  async run(id: string, trigger: AutomationRun['trigger'] = 'manual', scheduledAt: string | null = null, context?: string) {
+  async run(id: string, trigger: AutomationRun['trigger'] = 'manual', scheduledAt: string | null = null, context?: string, retry?: AutomationRun) {
     const item = this.get(id);
-    if (this.running(item)) throw new Error('automation already running');
-    const n = (this.store.automationRuns[id]?.at(-1)?.n || 0) + 1;
-    const run: AutomationRun = { n, trigger, scheduledAt, startedAt: this.board.now().toISOString(), finishedAt: null, status: 'running', summary: '', result: '', threadId: null };
-    this.append(item, run); await this.store.save();
+    if (this.running(item) || this.waiting(item) && !retry) throw new Error('automation already running');
+    const n = retry?.n ?? (this.store.automationRuns[id]?.at(-1)?.n || 0) + 1;
+    const run: AutomationRun = retry || { n, trigger, scheduledAt, startedAt: this.board.now().toISOString(), finishedAt: null, status: 'running', summary: '', result: '', threadId: null };
+    if (!retry) this.append(item, run);
+    else item.lastRun = run;
+    run.lastAttemptAt = this.board.now().toISOString();
+    await this.store.save();
     try {
       await this.rotate(item, n);
       const routine = this.board.config.routines!.find(r => r.id === id)!;
       routine.prompt = this.prompt(item, n);
       const card = await runRoutine(this.board, id, context);
+      run.status = 'running'; run.summary = ''; run.startedAt = this.board.now().toISOString();
+      delete run.retryContext; delete run.lastAttemptAt;
       run.threadId = this.store.cards[card.id]?.resumeId || card.sessionId || null;
       await this.store.save();
       return this.detail(id);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      this.finished(item, run, 'failed', `No inició: ${message}`.slice(0, 240), '');
+      if ((trigger === 'schedule' || trigger === 'agent') && transientStart(message) && this.board.now().getTime() <= Date.parse(scheduledAt || run.startedAt) + item.maxRunMinutes * 60000) {
+        run.status = 'waiting'; run.summary = WAITING; run.retryContext = context;
+        const card = this.board.card(`routine-${id}`);
+        if (card) await this.board.store.set({ ...card, need: null, needReason: '', runningSince: null, waitingSince: scheduledAt || run.startedAt, lastStatus: null, lastSummary: WAITING, updatedAt: this.board.now().toISOString() });
+        await this.store.save(); await this.board.refresh();
+        throw error;
+      }
+      this.finished(item, run, 'failed', `No inició: ${message}`.slice(0, 240), '', !transientStart(message));
       await this.store.save();
       await this.board.routine('done', id, 'failed', run.summary, '').catch(() => {});
       throw error;
@@ -168,7 +186,7 @@ export class Automations {
   }
   async start(id: string, trigger: AutomationRun['trigger'] = 'agent') {
     const item = this.get(id);
-    if (this.running(item)) throw new Error('automation already running');
+    if (this.running(item) || this.waiting(item)) throw new Error('automation already running');
     const n = (this.store.automationRuns[id]?.at(-1)?.n || 0) + 1;
     const run: AutomationRun = { n, trigger, scheduledAt: null, startedAt: this.board.now().toISOString(), finishedAt: null, status: 'running', summary: '', result: '', threadId: this.board.card(`routine-${id}`)?.sessionId || null };
     this.append(item, run); await this.store.save();
@@ -190,6 +208,7 @@ export class Automations {
     this.passing = true;
     try {
       const now = this.board.now();
+      const mode = this.board.config.automations?.scheduler || 'log';
       for (const item of Object.values(this.store.automations)) {
         const current = this.running(item);
         if (current?.status === 'running' && now.getTime() > Date.parse(current.startedAt) + item.maxRunMinutes * 60000) {
@@ -197,16 +216,25 @@ export class Automations {
           await this.store.save();
           await this.board.routine('done', item.id, 'failed', 'Empezó y no terminó', '');
         }
+        const pending = this.waiting(item);
+        if (item.enabled && pending && (mode === 'on' || pending.trigger === 'agent')) {
+          if (now.getTime() > Date.parse(pending.scheduledAt || pending.startedAt) + item.maxRunMinutes * 60000) {
+            this.finished(item, pending, 'failed', 'No inició: la sesión siguió ocupada', '', false);
+            await this.store.save();
+            await this.board.routine('done', item.id, 'failed', pending.summary, '');
+          } else if (now.getTime() >= Date.parse(pending.lastAttemptAt || pending.startedAt) + RETRY_MS) {
+            await this.run(item.id, pending.trigger, pending.scheduledAt, pending.retryContext, pending).catch(() => {});
+          }
+        }
         if (!item.enabled || !item.nextRunAt || Date.parse(item.nextRunAt) > now.getTime()) continue;
         const scheduledAt = item.nextRunAt;
         item.nextRunAt = nextRunAt(item.schedule, now);
         await this.store.save(); this.sync();
-        const mode = this.board.config.automations?.scheduler || 'log';
         if (mode === 'log') {
           await appendFile(join(dirname(this.store.path), 'automations.jsonl'), JSON.stringify({ at: now.toISOString(), id: item.id, scheduledAt, action: 'would-start' }) + '\n', { mode: 0o600 });
           continue;
         }
-        const overlap = this.running(item);
+        const overlap = this.running(item) || this.waiting(item);
         if (overlap) {
           const n = (this.store.automationRuns[item.id]?.at(-1)?.n || 0) + 1;
           const row: AutomationRun = { n, trigger: 'schedule', scheduledAt, startedAt: now.toISOString(), finishedAt: now.toISOString(), status: 'skipped', summary: 'La ejecución anterior sigue activa', result: '', threadId: overlap.threadId };

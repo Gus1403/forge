@@ -197,7 +197,7 @@ function HistoryBox({ card: c }: { card: Card }) {
   const due = dueLocal(c.dueAt, now);
   return (
     <div className="sec res hist">
-      {(c.runningSince || !history.length) && <RoutineLine card={c} />}
+      {(c.runningSince || c.waitingSince || !history.length) && <RoutineLine card={c} />}
       {!history.length && <p className="muted small">{m.historyEmpty}</p>}
       {!history.length && resultUrl && (
         <a className="btn sm result" {...linkAttrs(resultUrl)}>

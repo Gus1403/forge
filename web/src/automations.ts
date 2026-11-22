@@ -8,7 +8,7 @@ import type { Card } from './types';
 import { statusOf } from './format';
 
 export type Schedule = { kind: 'cron'; cron: string; timezone: string } | { kind: 'once'; at: string } | { kind: 'manual' };
-export type RunStatus = 'running' | 'ok' | 'needs' | 'failed' | 'timeout' | 'skipped';
+export type RunStatus = 'waiting' | 'running' | 'ok' | 'needs' | 'failed' | 'timeout' | 'skipped';
 export interface AutomationRun {
   n: number;
   trigger: 'schedule' | 'manual' | 'agent';

@@ -317,6 +317,7 @@ const overran = (c: Card) => !!c.runningSince && c.lastStatus === 'failed' && c.
 export function routineTone(c: Card): RoutineTone | null {
   if (c.kind !== 'routine' || (c.lastStatus === undefined && c.runningSince === undefined)) return null;
   if (c.lastStatus === 'missed' || overran(c)) return 'bad';
+  if (c.waitingSince) return 'run';
   if (c.runningSince) return 'run';
   if (!c.lastStatus) return 'none';
   return c.lastStatus === 'ok' ? 'ok' : c.lastStatus === 'needs' ? 'needs' : 'bad';
@@ -345,6 +346,7 @@ export function routineLine(c: Card, now: number): string {
   const tone = routineTone(c);
   if (!tone) return '';
   if (c.lastStatus === 'missed') return m.routineMissed(dueLocal(c.dueAt, now));
+  if (c.waitingSince) return m.auto.waiting;
   if (c.runningSince) {
     const since = clockTime(new Date(c.runningSince));
     return overran(c) ? m.routineSince(c.needReason || m.routineOverrun, since) : m.routineRunning(since);

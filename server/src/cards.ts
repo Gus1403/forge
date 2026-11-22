@@ -2427,7 +2427,7 @@ export class BoardService {
     const now = this.clock().toISOString();
     if (action === 'start') {
       if (status !== undefined || summary !== undefined || result !== undefined) throw new Error('invalid routine start');
-      await this.store.set({ ...card, need: null, needReason: '', runningSince: now, lastStatus: card.lastStatus === 'missed' ? null : card.lastStatus, lastStartedAt: now, resultUrl: '', updatedAt: now });
+      await this.store.set({ ...card, need: null, needReason: '', runningSince: now, waitingSince: null, lastStatus: card.lastStatus === 'missed' ? null : card.lastStatus, lastStartedAt: now, resultUrl: '', updatedAt: now });
     } else if (action === 'done') {
       if (status === undefined) status = 'ok';
       if (!['ok', 'needs', 'failed'].includes(String(status))) throw new Error('invalid status');
@@ -2438,7 +2438,7 @@ export class BoardService {
       if (result && !validManualLink(result)) throw new Error('invalid result URL');
       const need = status === 'needs' ? 'ask' : status === 'failed' ? 'stuck' : null;
       const previousStart = this.store.cards[card.id]?.lastStartedAt;
-      const next = { ...card, history: this.store.cards[card.id]?.history || card.history, need, needReason: status === 'needs' ? summary : status === 'failed' ? summary || 'Falló' : '', runningSince: null, lastRunAt: now, lastStatus: status as Card['lastStatus'], lastSummary: summary, resultUrl: result, lastStartedAt: previousStart?.slice(0, 10) === now.slice(0, 10) ? previousStart : now, updatedAt: now } as Card;
+      const next = { ...card, history: this.store.cards[card.id]?.history || card.history, need, needReason: status === 'needs' ? summary : status === 'failed' ? summary || 'Falló' : '', runningSince: null, waitingSince: null, lastRunAt: now, lastStatus: status as Card['lastStatus'], lastSummary: summary, resultUrl: result, lastStartedAt: previousStart?.slice(0, 10) === now.slice(0, 10) ? previousStart : now, updatedAt: now } as Card;
       // A file of the day becomes a card link, so the file endpoint serves it like a delivery page.
       if (result.startsWith('/')) addLink(next, result.split('/').at(-1)!, result, now);
       this.recordHistory(next, this.historyEntry(card, status as HistoryEntry['status'], summary, result, now));

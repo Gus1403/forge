@@ -47,7 +47,7 @@ export interface Card {
   tasks?: { id: string; kind: 'shell' | 'monitor' | 'agent' | 'lane'; toolEventId: string | null; label: string; status: 'running' | 'done' | 'failed' | 'stopped' | 'ended'; startedAt: string | null; endedAt?: string | null; durationMs?: number | null; elapsedMs: number | null; outputBytes: number | null; childId: string | null }[];
   need: Need; needReason: string; questions: Question[]; questionsOpen: number; waiting?: WaitingQuestion[]; thread: ThreadEntry[]; awaitingReply: boolean; cadence?: string; resultUrl?: string;
   summary: string; contextPct: number | null; lastRunAt?: string | null;
-  runningSince?: string | null; lastStatus?: 'ok' | 'needs' | 'failed' | 'missed' | null; lastSummary?: string; dueAt?: string;
+  runningSince?: string | null; waitingSince?: string | null; lastStatus?: 'ok' | 'needs' | 'failed' | 'missed' | null; lastSummary?: string; dueAt?: string;
   delivery: { reason: string; result?: string; at: string; for?: string[] } | null; closedAt: string | null;
   pending?: { noteId: string; title: string; at: string; by: string }[]; closeReason?: string;
   /** Verified stuck reason, including pending work and task liveness. */
