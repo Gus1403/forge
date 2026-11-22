@@ -169,10 +169,14 @@ export async function runWorker(dir: string) {
       default: throw new Error('unknown command');
     }
   };
-  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(socketPath, () => { server.off('error', reject); resolve(); }); });
-  await chmod(socketPath, 0o600);
-  await save();
+  // Node creates Unix sockets from 0777. Mask this bind to 0600, then restore the inherited mask
+  // before the agent makes its own directories.
+  const inheritedMask = process.umask(0o177);
+  try {
+    await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(socketPath, () => { server.off('error', reject); resolve(); }); });
+  } finally { process.umask(inheritedMask); }
   await startAgent(!!state.nativeId);
+  await save();
   return server;
 }
 

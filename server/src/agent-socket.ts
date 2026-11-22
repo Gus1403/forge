@@ -24,7 +24,7 @@ async function sessionName(board: BoardService, raw: unknown, pane?: unknown): P
   return (await tmux(board.config, ['display-message', '-p', '-t', target, '#{session_name}'])).trim();
 }
 const starting = new WeakMap<BoardService, Set<string>>();
-export async function runRoutine(board: BoardService, id: unknown, context: unknown) {
+export async function runRoutine(board: BoardService, id: unknown, context: unknown, draftWaitMs = routineDraftWait()) {
   const routine = typeof id === 'string' ? board.config.routines?.find(item => item.id === id) : undefined;
   if (!routine) throw new Error('routine not found');
   if (!routine.session) throw new Error('routine has no session');
@@ -42,7 +42,7 @@ export async function runRoutine(board: BoardService, id: unknown, context: unkn
     // Its session is gone or its pane is at a shell, and its conversation is known: resume it (iteration 12).
     if ((!pane || card.agentState === 'gone') && card.canWake) { await board.wakeReady(card.id, 'routine run'); pane = board.pane(card.id); }
     if (pane) {
-      if (card.agent === 'claude' || (routine.agent ?? Object.keys(board.config.agents)[0]) === 'claude') await automaticSend(board.config, pane.id, prompt, board.conversationSource(card.id), routineDraftWait());
+      if (card.agent === 'claude' || (routine.agent ?? Object.keys(board.config.agents)[0]) === 'claude') await automaticSend(board.config, pane.id, prompt, board.conversationSource(card.id), draftWaitMs);
       else await send(board.config, pane.id, prompt);
     }
     else await board.startRoutineSession(routine.id, prompt);

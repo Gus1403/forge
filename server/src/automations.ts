@@ -150,7 +150,7 @@ export class Automations {
     item.session = normalizeSessionName(`automation-${item.id}-${n}`);
     this.sync(); await this.store.save(); await this.board.refresh();
   }
-  async run(id: string, trigger: AutomationRun['trigger'] = 'manual', scheduledAt: string | null = null, context?: string, retry?: AutomationRun) {
+  async run(id: string, trigger: AutomationRun['trigger'] = 'manual', scheduledAt: string | null = null, context?: string, retry?: AutomationRun, draftWaitMs?: number) {
     const item = this.get(id);
     if (this.running(item) || this.waiting(item) && !retry) throw new Error('automation already running');
     const n = retry?.n ?? (this.store.automationRuns[id]?.at(-1)?.n || 0) + 1;
@@ -163,7 +163,7 @@ export class Automations {
       await this.rotate(item, n);
       const routine = this.board.config.routines!.find(r => r.id === id)!;
       routine.prompt = this.prompt(item, n);
-      const card = await runRoutine(this.board, id, context);
+      const card = await runRoutine(this.board, id, context, draftWaitMs);
       run.status = 'running'; run.summary = ''; run.startedAt = this.board.now().toISOString();
       delete run.retryContext; delete run.lastAttemptAt;
       run.threadId = this.store.cards[card.id]?.resumeId || card.sessionId || null;
@@ -223,7 +223,7 @@ export class Automations {
             await this.store.save();
             await this.board.routine('done', item.id, 'failed', pending.summary, '');
           } else if (now.getTime() >= Date.parse(pending.lastAttemptAt || pending.startedAt) + RETRY_MS) {
-            await this.run(item.id, pending.trigger, pending.scheduledAt, pending.retryContext, pending).catch(() => {});
+            await this.run(item.id, pending.trigger, pending.scheduledAt, pending.retryContext, pending, 0).catch(() => {});
           }
         }
         if (!item.enabled || !item.nextRunAt || Date.parse(item.nextRunAt) > now.getTime()) continue;
@@ -241,7 +241,7 @@ export class Automations {
           this.append(item, row); await this.store.save();
           continue;
         }
-        await this.run(item.id, 'schedule', scheduledAt).catch(() => {});
+        await this.run(item.id, 'schedule', scheduledAt, undefined, undefined, 0).catch(() => {});
       }
     } finally { this.passing = false; }
   }
