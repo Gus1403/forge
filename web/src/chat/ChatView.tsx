@@ -6,8 +6,9 @@ import { Spinner } from '../components/Glyph';
 import { createPortal } from 'react-dom';
 import { attach, Composer, draft, nextKey, type Attachment, type SendOpts } from './Composer';
 import { useThreads } from './mention';
+import { useFileDrop } from './drop';
 import { useSaveNote } from '../components/saveNote';
-import { Activity as ActivityIcon, ArrowDown, ArrowUp, Bell, Brain, TriangleAlert, Check, ChevronDown, ChevronRight, CircleAlert, Clock, Copy, FileText, Globe, Moon, Pencil, Search, SquareTerminal, Upload, Wrench, X } from 'lucide-react';
+import { Activity as ActivityIcon, ArrowDown, ArrowUp, Bell, Brain, TriangleAlert, Check, ChevronDown, ChevronRight, CircleAlert, Clock, Copy, FileText, Globe, Moon, Pencil, Search, SquareTerminal, Wrench, X } from 'lucide-react';
 import { api, ApiError } from '../api';
 import { agentLabel, chatTime, cx, modelName, waitLine } from '../format';
 import { m } from '../messages';
@@ -885,8 +886,6 @@ interface Pending {
   users: number;
 }
 
-const hasFiles = (dt: DataTransfer | null) => !!dt && Array.from(dt.types).includes('Files');
-
 /** ms since the current turn started, ticking every second while it works: the status line's own count when the
  * server read it (moved forward from when it was read), else since the card started working. */
 function useElapsed(base: { ms: number; at: string } | null, since: string | null | undefined, on: boolean): number | null {
@@ -1053,9 +1052,8 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   // round 4: a session he just started shows his first message until its transcript has it
   const [pending, setPending] = useState<Pending[]>(() => {
     const first = takeFirstBubble(card.id);
-    return first ? [{ key: 'first', text: first, files: [], state: 'sent', users: 0, queued: false }] : [];
+    return first ? [{ key: 'first', text: first.text, files: first.files, state: 'sent', users: 0, queued: false }] : [];
   });
-  const [dropping, setDropping] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   // following the end is his intent (follow.ts): our own scrolls go through setTop
   const { follow, setTop, scrolled, handlers: followHandlers } = useFollowEnd(scroller);
@@ -1071,6 +1069,8 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   const working = line ? screen === 'running' : card.activity ? card.activity.state === 'turn' : card.turn === 'working' || card.agentState === 'busy';
   // a dialog on screen: what is typed would answer it (Enter picks an option), so the composer waits
   const dialog = screen === 'question' || screen === 'permission' || screen === 'planApproval' || screen === 'menu';
+  // files dropped anywhere on the conversation go to the composer (while a dialog waits, they are not taken)
+  const drop = useFileDrop((list) => !dialog && setFiles((f) => [...f, ...list.map(attach)]));
 
   // "Escribiendo…": the pane's in-progress text, until the block it becomes is in the transcript
   const textCount = useMemo(() => events.reduce((n, e) => n + (e.k === 'text' ? 1 : 0), 0), [events]);
@@ -1885,27 +1885,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     <ChatCtx.Provider value={ctx}>
     <div
       className="chatv"
-      onDragEnter={(e) => {
-        if (!hasFiles(e.dataTransfer)) return;
-        e.preventDefault();
-        setDropping(true);
-      }}
-      onDragOver={(e) => {
-        if (!hasFiles(e.dataTransfer)) return;
-        e.preventDefault();
-        e.dataTransfer.dropEffect = 'copy';
-        if (!dropping) setDropping(true);
-      }}
-      onDragLeave={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false);
-      }}
-      onDrop={(e) => {
-        if (!hasFiles(e.dataTransfer)) return;
-        e.preventDefault();
-        setDropping(false);
-        const list = Array.from(e.dataTransfer.files);
-        if (list.length && !dialog) setFiles((f) => [...f, ...list.map(attach)]);
-      }}
+      {...drop.handlers}
     >
       <div className="cmain">
         <div className="cscroll" ref={scroller} onScroll={onScroll} {...followHandlers} aria-busy={feed.loadingOlder}>
@@ -2099,12 +2079,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
           ),
           slot,
         )}
-      {dropping && (
-        <div className="cdrop" aria-hidden="true">
-          <Upload size={22} />
-          {m.dropHere}
-        </div>
-      )}
+      {drop.overlay}
     </div>
     </ChatCtx.Provider>
     </AgentsContext.Provider>

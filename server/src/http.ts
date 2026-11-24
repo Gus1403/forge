@@ -53,7 +53,7 @@ function originAllowed(req: IncomingMessage, websocket = false, publicOrigin?: s
 const csp = "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const pageCsp = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads; default-src 'self' 'unsafe-inline' data: blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; frame-ancestors 'self'";
 function securityHeaders(res: ServerResponse) { res.setHeader('Content-Security-Policy', csp); res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('Referrer-Policy', 'no-referrer'); res.setHeader('X-Content-Type-Options', 'nosniff'); }
-function validType(req: IncomingMessage, path: string) { const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase(); return req.method === 'POST' && path === '/api/dictation' ? true : req.method === 'PUT' && /^\/api\/(?:cards|pages)\/[^/]+\/uploads\/[^/]+$/.test(path) ? type === 'application/octet-stream' : type === 'application/json'; }
+function validType(req: IncomingMessage, path: string) { const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase(); return req.method === 'POST' && path === '/api/dictation' ? true : req.method === 'PUT' && /^\/api\/(?:(?:cards|pages)\/[^/]+\/)?uploads\/[^/]+$/.test(path) ? type === 'application/octet-stream' : type === 'application/json'; }
 function sessionMatches(board: BoardService, id: string, given: unknown) { const current = board.card(id); const pane = board.pane(id); if (current?.session && typeof given === 'string' && (given !== current.sessionId || (pane && given !== pane.sessionId))) throw new Error('stale session'); }
 function destructiveMatches(board: BoardService, id: string, input: Record<string, unknown>) {
   const card = board.card(id);
@@ -116,6 +116,8 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
   };
   const pendingUploads = new Map<string, { cardId: string; sessionId: string; path: string; at: number; composed: boolean }>();
   const pendingPageUploads = new Map<string, { questionId: string; path: string; at: number }>();
+  // files for a session not started yet (a new chat's first message), kept for that owner's POST /api/sessions
+  const pendingNewUploads = new Map<string, { owner: string; path: string; at: number }>();
   const server = createServer(async (req, res) => {
     const start = Date.now(); let path = '/'; let emailHash = '-';
     const dictationMeasured = { bytes: 0, seconds: 0 };
@@ -329,7 +331,42 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         if (typeof input.title !== 'string' || !input.title.trim()) throw new Error('title required');
         json(res, 201, await board.note(input.title, input.work === undefined ? '' : input.work, input.board)); return;
       }
-      if (req.method === 'POST' && path === '/api/sessions') { const input = JSON.parse((await body(req)).toString()); if (identity.owner.startsWith('service:') && input.transport === 'protocol') { json(res, 403, { error: 'forbidden' }); return; } json(res, 201, await createSessionPromptly(board, input)); return; }
+      if (req.method === 'POST' && path === '/api/sessions') {
+        const input = JSON.parse((await body(req)).toString());
+        if (identity.owner.startsWith('service:') && input.transport === 'protocol') { json(res, 403, { error: 'forbidden' }); return; }
+        // the first message's files (a new chat's attachments, uploaded on /api/uploads): their paths go with the task
+        if (input.uploadIds !== undefined && (!Array.isArray(input.uploadIds) || input.uploadIds.length > 20 || input.uploadIds.some((value: unknown) => typeof value !== 'string') || new Set(input.uploadIds).size !== input.uploadIds.length)) throw new Error('invalid uploadIds');
+        const ids: string[] = input.uploadIds || [];
+        const files = ids.map(uploadId => {
+          const item = pendingNewUploads.get(uploadId);
+          if (!item || item.owner !== identity.owner || Date.now() - item.at > 3600000) throw new Error('stale upload');
+          return item.path;
+        });
+        const card = await createSessionPromptly(board, input, files);
+        for (const uploadId of ids) pendingNewUploads.delete(uploadId);
+        json(res, 201, card); return;
+      }
+      // A file for a session that does not exist yet (docs/ref-api.md §6): the same three steps as a card's uploads,
+      // bound to the owner instead of a pane; finish only saves it, and its id goes with POST /api/sessions.
+      const newUpload = path.match(/^\/api\/uploads(?:\/([\w-]+)(\/finish)?)?$/);
+      if (newUpload) {
+        const uploadId = newUpload[1], owner = `new:${identity.owner}`;
+        if (req.method === 'POST' && !uploadId) {
+          const input = JSON.parse((await body(req)).toString());
+          const day = board.now().toISOString().slice(0, 10).replace(/-/g, '');
+          json(res, 201, await uploads.start({ cardId: owner, sessionId: owner, name: input?.name, size: input?.size, composeOnly: true }, day)); return;
+        }
+        if (req.method === 'PUT' && uploadId && !newUpload[2]) { await uploads.write(uploadId, owner, new URL(req.url || '/', 'http://localhost').searchParams.get('offset'), req); json(res, 200, { ok: true }); return; }
+        if (req.method === 'DELETE' && uploadId && !newUpload[2]) { await uploads.cancel(uploadId, owner); if (pendingNewUploads.get(uploadId)?.owner === identity.owner) pendingNewUploads.delete(uploadId); res.writeHead(204); res.end(); return; }
+        if (req.method === 'POST' && uploadId && newUpload[2]) {
+          const day = board.now().toISOString().slice(0, 10).replace(/-/g, '');
+          const { file } = await uploads.finish(uploadId, owner, owner, join(uploadsRoot(), day));
+          pendingNewUploads.set(uploadId, { owner: identity.owner, path: file, at: Date.now() });
+          for (const [key, item] of pendingNewUploads) if (Date.now() - item.at > 3600000) pendingNewUploads.delete(key);
+          json(res, 200, { path: file, uploadId }); return;
+        }
+        json(res, 404, { error: 'not found' }); return;
+      }
       const page = path.match(/^\/pages\/([\w-]+)$/);
       if (req.method === 'GET' && page) {
         const served = await board.servedPage(page[1]);

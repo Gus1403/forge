@@ -92,7 +92,9 @@ async function initialDelivery(board: BoardService, cardId: string, task: string
   }
   throw new Error('first message not delivered: no prompt or native user event after submit');
 }
-export async function createSession(board: BoardService, input: Record<string, unknown>, routineCardId?: string, startedBy?: string, onStarted?: (card: Card) => void) {
+/** `files`: saved uploads that go with the first message, in order, exactly as a thread's composer sends them (a
+ * terminal gets their paths typed before the task, a protocol worker gets them as the send's files). */
+export async function createSession(board: BoardService, input: Record<string, unknown>, routineCardId?: string, startedBy?: string, onStarted?: (card: Card) => void, files: string[] = []) {
   const name = normalizeSessionName(String(input.name || '')), kind = String(input.agent || ''), model = String(input.model || '');
   const sourceNote = input.fromNote === undefined ? null : board.card(String(input.fromNote));
   if (input.fromNote !== undefined && (!sourceNote || sourceNote.kind !== 'note')) throw new Error('invalid source note');
@@ -102,7 +104,9 @@ export async function createSession(board: BoardService, input: Record<string, u
   const binding = board.config.routines?.find(routine => routine.session === name);
   if (binding && routineCardId !== `routine-${binding.id}` || routineCardId && !binding) throw new Error('session exists');
   const agent = board.config.agents[kind];
-  if (!agent || !agent.models.includes(model) || !task || task.length > 60000) throw new Error('invalid session options');
+  // the terminal's first message: the files' paths, then the task, in one submission (the thread's /send form)
+  const first = files.length ? `${files.join('\n')}${task ? '\n' : ''}${task}` : task;
+  if (!agent || !agent.models.includes(model) || !first || first.length > 60000) throw new Error('invalid session options');
   if (board.state.cards.some(card => card.id === name && card.kind !== 'routine') || board.state.others.some(other => other.session === name)) throw new Error('session exists');
   let home: string | undefined;
   const account = String(input.account || 'auto');
@@ -122,7 +126,7 @@ export async function createSession(board: BoardService, input: Record<string, u
       const status = await startProtocol(board.store, name, { kind: kind as 'claude' | 'codex', cwd, home, homeEnv: agent.homeEnv, model, permissionMode: input.permissionMode as 'bypassPermissions' | 'default' | 'plan' | 'acceptEdits' | undefined, command: agent.process, agentSocket: socketPath(board.config) });
       board.store.cards[name].resumeId = status.nativeId;
       await board.store.save();
-      await protocolRequest(board.store, name, { cmd: 'send', text: task });
+      await protocolRequest(board.store, name, { cmd: 'send', text: task, ...(files.length ? { files } : {}) });
       await board.refresh();
       let card = board.card(name)!;
       if (sourceNote) card = await board.patch(name, { work: sourceNote.work, touches: sourceNote.touches, requestedBy: sourceNote.createdBy || sourceNote.requestedBy });
@@ -145,9 +149,9 @@ export async function createSession(board: BoardService, input: Record<string, u
     await tmux(board.config, ['set-option', '-t', exactSessionTarget(name), '@forja_created', '1']);
     if (onStarted) await board.showStartingSession(name, kind, model, accountLabel(home));
     let card = await waitForSessionReady(board, routineCardId || name, kind, name);
-    await send(board.config, board.pane(routineCardId || name)!.id, task);
+    await send(board.config, board.pane(routineCardId || name)!.id, first);
     if (onStarted) onStarted(board.card(name)!);
-    if (agent.process === kind) await initialDelivery(board, routineCardId || name, task);
+    if (agent.process === kind) await initialDelivery(board, routineCardId || name, first);
     if (!routineCardId && board.store.cards[name]) { board.store.cards[name].createdAt ||= board.now().toISOString(); await board.store.save(); }
     if (sourceNote) card = await board.patch(name, { work: sourceNote.work, touches: sourceNote.touches, requestedBy: sourceNote.createdBy || sourceNote.requestedBy });
     if (startedBy) card = await board.recordStartedBy(name, startedBy);
@@ -168,12 +172,12 @@ export async function createSession(board: BoardService, input: Record<string, u
 }
 /** A browser start answers once the first prompt is typed into the pane (the card shows as soon as the pane exists);
  * checking that the native transcript recorded it continues after the answer and marks the card if it fails. */
-export function createSessionPromptly(board: BoardService, input: Record<string, unknown>): Promise<Card> {
-  if (input.transport === 'protocol' || input.fromNote !== undefined) return createSession(board, input);
+export function createSessionPromptly(board: BoardService, input: Record<string, unknown>, files: string[] = []): Promise<Card> {
+  if (input.transport === 'protocol' || input.fromNote !== undefined) return createSession(board, input, undefined, undefined, undefined, files);
   return new Promise((resolve, reject) => {
     let acknowledged = false;
     let startedId = '';
-    void createSession(board, input, undefined, undefined, card => { acknowledged = true; startedId = card.id; resolve(card); }).catch(error => {
+    void createSession(board, input, undefined, undefined, card => { acknowledged = true; startedId = card.id; resolve(card); }, files).catch(error => {
       if (!acknowledged) reject(error);
       else { console.error('session start after acknowledgement failed:', error instanceof Error ? error.message : 'unknown'); void board.failStartedSession(startedId, error).catch(() => console.error('session start failure could not be saved')); }
     });

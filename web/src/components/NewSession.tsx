@@ -1,7 +1,8 @@
 // Round 4: a new session is an empty conversation (like starting a new chat): one quiet line, "¿Qué hacemos en
 // Programas?", and the same composer a thread has. Its bar: "+" (attach files or images, Guardar como nota), the folder,
 // the agent and model (the account, rarely needed, at the foot of that menu), and send. Enter sends; the session opens
-// at once as its thread (newSession.ts). Esc with nothing written goes back.
+// at once as its thread (newSession.ts). Esc with nothing written goes back. Files attach as in a thread (the "+",
+// a paste, a drop anywhere on it) and go in the first message; files alone start it too.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, Folder } from 'lucide-react';
 import { cx, modelName } from '../format';
@@ -10,9 +11,10 @@ import { go, href, stored } from '../store';
 import { Menu } from '../chat/Menu';
 import { ModelPill } from '../chat/Controls';
 import { useSaveNote } from './saveNote';
-import { Composer, draft, type Attachment } from '../chat/Composer';
+import { attach, Composer, draft, type Attachment } from '../chat/Composer';
+import { useFileDrop } from '../chat/drop';
 import { Logo } from './Glyph';
-import { clearRefused, lastFolder, newChoice, refusedStart, setNewChoice, startSession, useStarting } from './newSession';
+import { clearRefused, lastFolder, newChoice, refusedStart, setNewChoice, startSession, takeRefusedFiles, useStarting } from './newSession';
 import type { Board, Card, Options } from '../types';
 
 interface Props {
@@ -52,6 +54,12 @@ export function NewSession({ options, reloadOptions, boards, board: wanted, card
   const [keyN, setKeyN] = useState(0);
   const refused = refusedStart();
   const restore = useMemo(() => (refused ? { text: refused.text, seq: refused.seq } : null), [refused?.seq]);
+  // a start that did not happen gives its files back too, ahead of anything attached since
+  useEffect(() => {
+    const back = takeRefusedFiles();
+    if (back.length) setFiles((f) => [...back, ...f]);
+  }, [refused?.seq]);
+  const drop = useFileDrop((list) => setFiles((f) => [...f, ...list.map(attach)]));
   useEffect(() => {
     if (!options) reloadOptions().catch(() => setFailed(true));
   }, [options, reloadOptions]);
@@ -81,10 +89,10 @@ export function NewSession({ options, reloadOptions, boards, board: wanted, card
   }, []);
 
   const send = (text: string) => {
-    if (!ag || !target || !text.trim()) return false;
+    if (!ag || !target || (!text.trim() && !files.length)) return false;
     clearRefused();
-    const picked = files.map((f) => f.file);
-    for (const f of files) if (f.url) URL.revokeObjectURL(f.url);
+    // the thumbnails go with the first message's bubble (it lets them go once the transcript has it)
+    const picked = files;
     setFiles([]);
     void startSession({ text: text.trim(), files: picked, agent: ag.id, model: mo, account: ac, board: target, taken: new Set(cards.map((c) => c.id)), upsert, toast, ...(liveOffered && live ? { transport: 'protocol' as const } : {}) });
     return true;
@@ -113,7 +121,7 @@ export function NewSession({ options, reloadOptions, boards, board: wanted, card
   );
 
   return (
-    <div className="chatv newv" ref={box}>
+    <div className="chatv newv" ref={box} {...drop.handlers}>
       <div className="nsempty">
         <span className="nsg" aria-hidden="true">
           <Logo />
@@ -139,7 +147,7 @@ export function NewSession({ options, reloadOptions, boards, board: wanted, card
             </span>
           ) : undefined
         }
-        above={refused ? <p className="nserr" role="alert">{refused.error}</p> : undefined}
+        above={refused?.error ? <p className="nserr" role="alert">{refused.error}</p> : undefined}
         placeholder={s.placeholder}
         slashes={false}
         onSend={send}
@@ -152,6 +160,7 @@ export function NewSession({ options, reloadOptions, boards, board: wanted, card
         plus={[{ label: s.saveNote, act: 'note', run: (text) => void note.save(text) }]}
       />
       {note.dialog}
+      {drop.overlay}
     </div>
   );
 }

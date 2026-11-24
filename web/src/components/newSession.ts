@@ -2,25 +2,43 @@
 // new thread, his message is its first bubble and its row spins in its folder while the server opens the session
 // (POST /api/sessions, the same route as before). Its technical name comes from his first words, its readable name is
 // those words; if the server refuses, his text goes back to the empty conversation with the reason.
+// Files he attached go in that first message, as a thread's composer sends them: each is saved first (POST /api/uploads,
+// with its bar in the opening thread and a cancel), then their ids go with the start. If it does not start, the text
+// and the files go back to the empty conversation.
 import { useSyncExternalStore } from 'react';
 import { api, ApiError } from '../api';
+import type { Attachment } from '../chat/Composer';
+import { uploadError, type UploadProgress } from './UploadBar';
 import { normalizeName, proposeName } from '../format';
 import { m } from '../messages';
 import { go, href } from '../store';
 import type { Board, Card } from '../types';
 import { ownerNamed } from './actions';
 
+interface Queued {
+  text: string;
+  files: Attachment[];
+}
 interface Starting {
   card: Card;
   text: string;
-  /** What he wrote while it was still opening, sent once it is open. */
-  queued: string[];
+  /** The first message's files (their thumbnails in its bubble). */
+  files: Attachment[];
+  /** What he wrote (and attached) while it was still opening, sent once it is open. */
+  queued: Queued[];
+  /** Stops the first message's uploads: the start does not happen, and what he wrote goes back. */
+  stop: AbortController;
+}
+export interface BubbleFile {
+  name: string;
+  url?: string;
 }
 const starting = new Map<string, Starting>();
 /** The first message a new thread shows until its transcript has it (ChatView takes it once). */
-const firstBubbles = new Map<string, string>();
-/** A start the server refused: the text comes back to the empty conversation, with why. */
-let refused: { text: string; error: string; board: string; seq: number } | null = null;
+const firstBubbles = new Map<string, { text: string; files: BubbleFile[] }>();
+/** A start that did not happen: the text and the files come back to the empty conversation, with why (no reason when
+ * he cancelled it himself). */
+let refused: { text: string; files: Attachment[]; error: string | null; board: string; seq: number } | null = null;
 let version = 0;
 const listeners = new Set<() => void>();
 const bump = () => {
@@ -39,21 +57,47 @@ export function useStarting(): number {
 export const startingCards = (): Card[] => [...starting.values()].map((s) => s.card);
 export const startingOf = (id: string) => starting.get(id) ?? null;
 export const takeFirstBubble = (id: string) => {
-  const text = firstBubbles.get(id);
+  const first = firstBubbles.get(id);
   firstBubbles.delete(id);
-  return text ?? null;
+  return first ?? null;
 };
 export const refusedStart = () => refused;
+/** The files of the start that did not happen, once (the empty conversation puts them back in its composer). */
+export const takeRefusedFiles = (): Attachment[] => {
+  const files = refused?.files ?? [];
+  if (refused) refused.files = [];
+  return files;
+};
 export const clearRefused = () => {
   refused = null;
   bump();
 };
-export function queueOnStarting(id: string, text: string) {
+export function queueOnStarting(id: string, text: string, files: Attachment[] = []) {
   const s = starting.get(id);
   if (!s) return false;
-  s.queued.push(text);
+  s.queued.push({ text, files });
   bump();
   return true;
+}
+/** Cancel on the opening thread's upload bar. */
+export const cancelStarting = (id: string) => starting.get(id)?.stop.abort();
+
+/** The first message's file on its way, per opening thread (its own store: a bar that moves redraws only the bar). */
+const progress = new Map<string, UploadProgress>();
+const progressListeners = new Set<() => void>();
+const setProgress = (id: string, p: UploadProgress | null) => {
+  if (p) progress.set(id, p);
+  else progress.delete(id);
+  for (const fn of progressListeners) fn();
+};
+export function useStartingUpload(id: string): UploadProgress | null {
+  return useSyncExternalStore(
+    (fn) => {
+      progressListeners.add(fn);
+      return () => progressListeners.delete(fn);
+    },
+    () => progress.get(id) ?? null,
+  );
 }
 
 /** The agent, model and account he chose last for a new session (this browser session): they stay chosen. */
@@ -87,7 +131,7 @@ export function readableName(text: string): string {
 
 interface Start {
   text: string;
-  files: File[];
+  files: Attachment[];
   agent: string;
   model: string;
   account: string;
@@ -116,28 +160,48 @@ export async function startSession(s: Start): Promise<void> {
   let id = base;
   for (let n = 2; s.taken.has(id) || starting.has(id); n++) id = `${base}-${n}`;
   const name = readableName(s.text) || m.forge.start.fallbackName;
-  starting.set(id, { card: shellCard(id, s, name), text: s.text, queued: [] });
-  firstBubbles.set(id, s.text);
+  const stop = new AbortController();
+  const entry: Starting = { card: shellCard(id, s, name), text: s.text, files: s.files, queued: [], stop };
+  starting.set(id, entry);
+  const bubble = { text: s.text, files: s.files.map((a) => ({ name: a.file.name, url: a.url })) };
+  firstBubbles.set(id, bubble);
   refused = null;
   bump();
   go(href.card(id));
   let card: Card;
+  let uploading = true;
   try {
+    // the files first, one after another, with the bar in the opening thread; their ids go with the start
+    const uploadIds: string[] = [];
     try {
-      card = await api.createSession({ name: id, task: s.text, agent: s.agent, model: s.model, account: s.account, board: s.board.id, ...(s.transport ? { transport: s.transport } : {}) });
+      for (const a of s.files) {
+        const fileName = a.file.name || 'archivo';
+        setProgress(id, { name: fileName, sent: 0, total: a.file.size });
+        uploadIds.push((await api.newUpload(a.file, { signal: stop.signal, onProgress: (sent, total) => setProgress(id, { name: fileName, sent, total }) })).uploadId);
+      }
+    } finally {
+      setProgress(id, null);
+    }
+    uploading = false;
+    const body = { task: s.text, agent: s.agent, model: s.model, account: s.account, board: s.board.id, ...(s.transport ? { transport: s.transport } : {}), ...(uploadIds.length ? { uploadIds } : {}) };
+    try {
+      card = await api.createSession({ name: id, ...body });
     } catch (err) {
       // the name was taken meanwhile: the next free one, once
-      if (!(err instanceof ApiError && err.status === 409)) throw err;
+      if (!(err instanceof ApiError && err.status === 409 && err.reason !== 'stale upload')) throw err;
       const again = `${id}-${Math.floor(Math.random() * 90 + 10)}`;
-      card = await api.createSession({ name: again, task: s.text, agent: s.agent, model: s.model, account: s.account, board: s.board.id, ...(s.transport ? { transport: s.transport } : {}) });
-      firstBubbles.set(again, s.text);
+      card = await api.createSession({ name: again, ...body });
+      firstBubbles.set(again, bubble);
       firstBubbles.delete(id);
     }
   } catch (err) {
     starting.delete(id);
     firstBubbles.delete(id);
-    if (err instanceof ApiError && err.status === 401) return bump();
-    refused = { text: s.text, error: m.forge.start.failed, board: s.board.id, seq: Date.now() };
+    // his message, what he queued while it opened and every file go back to the empty conversation
+    const status = err instanceof ApiError ? err.status : 0;
+    const error = stop.signal.aborted || status === 401 ? null : uploading ? uploadError(status) : m.forge.start.failed;
+    const text = [s.text, ...entry.queued.map((q) => q.text)].filter(Boolean).join('\n');
+    refused = { text, files: [...s.files, ...entry.queued.flatMap((q) => q.files)], error, board: s.board.id, seq: Date.now() };
     bump();
     go(href.create(s.board.id));
     return;
@@ -156,13 +220,12 @@ export async function startSession(s: Start): Promise<void> {
       const named = await api.patchCard(card.id, { name, provisional: true }).catch(() => null);
       if (named && !ownerNamed.has(card.id)) s.upsert(named);
     }
-    // files he attached, then what he wrote while it opened, go in as the thread's next messages
-    if (s.files.length) {
+    // what he wrote (and attached) while it opened goes in as the thread's next messages, each like a thread's send
+    for (const q of left?.queued ?? []) {
       const ids: string[] = [];
-      for (const f of s.files) ids.push((await api.upload(card.id, f, { composeOnly: true })).uploadId);
-      await api.compose(card.id, '', ids);
+      for (const a of q.files) ids.push((await api.upload(card.id, a.file, { composeOnly: true })).uploadId);
+      await api.compose(card.id, q.text, ids);
     }
-    for (const text of left?.queued ?? []) await api.compose(card.id, text, []);
   } catch (err) {
     if (!(err instanceof ApiError && err.status === 401)) s.toast(m.forge.start.followFailed);
   }

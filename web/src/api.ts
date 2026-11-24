@@ -293,9 +293,13 @@ export const api = {
   },
   /** An outside question with no card (it has no session to write to). */
   dismissMany: (ids: string[]) => request<unknown>('POST', '/api/inbox/dismiss', { ids }),
-  /** `transport: "protocol"` (docs/ref-api.md "Protocol sessions"): only when the owner turned on Texto en vivo. */
-  createSession: (body: { name: string; task: string; agent: string; model: string; account: string; board: string; fromNote?: string; transport?: 'protocol' }) =>
+  /** `transport: "protocol"` (docs/ref-api.md "Protocol sessions"): only when the owner turned on Texto en vivo.
+   * `uploadIds`: the first message's files, already saved with `newUpload`, in the order he attached them. */
+  createSession: (body: { name: string; task: string; agent: string; model: string; account: string; board: string; fromNote?: string; transport?: 'protocol'; uploadIds?: string[] }) =>
     request<Card>('POST', '/api/sessions', body),
+  /** A file for a session that does not exist yet (a new chat's first message; same chunks as `upload`, no pane). */
+  newUpload: (file: File, options: Omit<UploadOptions, 'composeOnly'> = {}) =>
+    uploadTo<{ path: string; uploadId: string }>('/api/uploads', undefined, file, { name: file.name || 'archivo' }, options),
   /** Dictation (docs/ref-api.md): the recording as raw bytes; the thread's name is the vocabulary hint. */
   dictate: (audio: Blob, seconds: number, prompt: string) =>
     request<{ text: string; seconds: number | null; language: string | null }>('POST', `/api/dictation${prompt ? `?prompt=${encodeURIComponent(prompt.slice(0, 400))}` : ''}`, undefined, { blob: audio, headers: { 'X-Audio-Seconds': String(Math.max(0, Math.round(seconds * 10) / 10)) } }),
