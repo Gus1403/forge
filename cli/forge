@@ -95,7 +95,16 @@ else if (head === 'card' && action === 'line') {
   if (action === 'done' && !flags.reason) { fail('card done needs --reason'); process.exit(); }
   if (action === 'link' && (!flags.title || !flags.url)) { fail('card link needs --title and --url'); process.exit(); }
   if (args['requested-by'] !== undefined) { args.requestedBy = args['requested-by']; delete args['requested-by']; }
-} else if (head === 'ask') { cmd = flags.mine ? 'ask-mine' : flags.close ? 'ask-close' : 'ask'; if (flags.mine) { delete args.mine; delete args.json; } else if (flags.close) { args.questionId = flags.close; delete args.close; } else args.text = positionals.slice(1).join(' '); }
+} else if (head === 'ask') {
+  cmd = flags.mine ? 'ask-mine' : flags.close ? 'ask-close' : 'ask';
+  if (flags.mine) { delete args.mine; delete args.json; }
+  else if (flags.close) { args.questionId = flags.close; delete args.close; }
+  else {
+    args.text = positionals.slice(1).join(' ');
+    if (typeof flags.context === 'string' && (flags.context.length > 420 || /\n\s*\n/.test(flags.context)))
+      console.error('El contexto en WhatsApp se recorta a un párrafo; el detalle va en --page');
+  }
+}
 else if (head === 'page' && action === 'publish') {
   if (!flags.file || !flags.title) { fail('page publish needs --file and --title'); process.exit(); }
   cmd = 'page-publish';

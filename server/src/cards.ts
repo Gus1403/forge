@@ -173,6 +173,7 @@ export class BoardService {
   private migrating = false;
   private migrationRetry = new Map<string, number>();
   private notifying = new Set<string>();
+  private noticeTimers = new Map<string, NodeJS.Timeout>();
   private notifyQueue: StoredQuestion[] = [];
   private notifyRunning = 0;
   private notifyAborts = new Map<string, AbortController>();
@@ -209,7 +210,7 @@ export class BoardService {
   constructor(public config: Config, public store: Store, private clock: () => Date = () => new Date(), private pageFetch: typeof fetch = fetch, private apiFetch: typeof fetch = fetch) {
     this.stuckCounter = new StuckCounter(store.path);
     this.config.boards = config.boards.map(board => ({ ...board, columns: board.columns.filter((_, index) => board.groups[index] !== 'todo'), groups: board.groups.filter(group => group !== 'todo') }));
-    this.legacyQuestions = new Set(Object.values(store.questions).filter(q => q.via === 'board' && !q.notifyId && !q.notifyError && !q.notifyAttempts).map(q => q.id));
+    this.legacyQuestions = new Set(Object.values(store.questions).filter(q => q.via === 'board' && !q.notifyId && !q.notifyAfter && !q.notifyError && !q.notifyAttempts).map(q => q.id));
     this.state = { boards: config.boards.map(({ id, name, columns, groups, routines, customers }) => ({ id, name, columns, groups, ...(routines ? { routines } : {}), ...(customers ? { customers } : {}) })), cards: [], inbox: [], others: [], tool: { name: config.toolName || 'Forge' }, features: { conversation: !!config.conversation?.enabled }, stuck: 0, sleepy: 0, now: this.clock().toISOString() };
     this.automations = new Automations(this);
   }
@@ -2458,7 +2459,17 @@ export class BoardService {
   async archiveNote(id: string, givenTo: string) { const note = this.card(id); if (note?.kind !== 'note') throw new Error('not a note'); await this.store.set({ ...(this.store.cards[id] || note), givenTo, closedAt: this.clock().toISOString() }); await this.refresh(); }
   async removeNote(id: string) { if (this.card(id)?.kind !== 'note') throw new Error('not a note'); await this.store.delete(id); await this.refresh(); }
   private notifyQuestion(q: StoredQuestion) {
-    if (!this.config.hooks?.notifyQuestion || q.closedAt || q.notifyId || this.notifying.has(q.id) || (q.notifyAttempts || 0) >= 3 || q.notifyLastAttemptAt && this.clock().getTime() - Date.parse(q.notifyLastAttemptAt) < 600000) return;
+    if (!this.config.hooks?.notifyQuestion || q.closedAt || q.notifyId || q.notifyError?.startsWith('silent') || this.notifying.has(q.id) || (q.notifyAttempts || 0) >= 3 || q.notifyLastAttemptAt && this.clock().getTime() - Date.parse(q.notifyLastAttemptAt) < 600000) return;
+    const wait = q.notifyAfter ? Date.parse(q.notifyAfter) - this.clock().getTime() : 0;
+    if (wait > 0) {
+      if (!this.noticeTimers.has(q.id)) {
+        const timer = setTimeout(() => { this.noticeTimers.delete(q.id); this.notifyQuestion(q); }, wait);
+        timer.unref(); this.noticeTimers.set(q.id, timer);
+      }
+      return;
+    }
+    const timer = this.noticeTimers.get(q.id);
+    if (timer) { clearTimeout(timer); this.noticeTimers.delete(q.id); }
     this.notifying.add(q.id);
     this.notifyQueue.push(q);
     this.drainNotices();
@@ -2471,15 +2482,16 @@ export class BoardService {
     }
   }
   private async runNotice(q: StoredQuestion) {
-    if (q.closedAt || q.notifyId) return;
+    if (q.closedAt || q.notifyId || q.notifyError?.startsWith('silent')) return;
     const controller = new AbortController(); this.notifyAborts.set(q.id, controller);
     try {
       q.notifyAttempts = (q.notifyAttempts || 0) + 1; q.notifyLastAttemptAt = this.clock().toISOString(); q.notifyError = 'pending';
       await this.store.save();
       if (q.closedAt || q.notifyId) return;
-      // the notice always names who asks: the question's label, else the card's name, else the session name
-      const asker = this.card(this.questionCard(q.id) || '');
-      const payload = { ...q, label: q.label || (asker ? name(asker) : '') || q.session, question: this.publicQuestion(q), boardUrl: `${this.config.auth.publicOrigin || ''}/#/card/${q.cardId || q.session}` };
+      const origin = this.config.publicUrl || this.config.auth.publicOrigin;
+      if (!origin) throw new Error('public board URL required for question notices');
+      const route = q.storedPage ? `pagina/${q.id}` : `card/${q.cardId || q.session}`;
+      const payload = { ...q, label: q.label || '', question: this.publicQuestion(q), boardUrl: `${origin}/#/${route}` };
       const receipt = JSON.parse(await runHook(this.config.hooks!.notifyQuestion!, [JSON.stringify(payload)], 15000, controller.signal));
       if (q.closedAt) return;
       if (q.notifyId) { delete q.notifyError; await this.store.save(); return; }
@@ -2511,13 +2523,18 @@ export class BoardService {
     if (typeof text !== 'string' || !text.trim() || text.length > 10000 || [recommendation, context, label].some(value => value !== undefined && (typeof value !== 'string' || value.length > 10000))) throw new Error('invalid question');
     const pageBody = page === undefined ? undefined : await this.pageBytes(page);
     const forCard = this.questionFor(id, options.for);
-    const question: StoredQuestion = { id: randomUUID(), cardId: this.card(id) ? id : null, ...(forCard ? { for: forCard } : {}), session: this.card(id)?.session || id, text: text.trim(), recommendation, context, askedAt: new Date(askedAt).toISOString(), ...(page ? { storedPage: true, pageDrafts: pageBody!.includes('walkSync') && !pageBody!.includes('forja-page-answer') } : {}), ...(options.pageKey ? { pageKey: options.pageKey } : {}), ...(label ? { label } : {}), ...(options.silent ? { notifyError: 'silent migration' } : {}), ...(typeof options.notifyId === 'string' ? { notifyId: options.notifyId } : {}), ...(legacyId ? { legacyId } : {}), via: 'board' };
+    const question: StoredQuestion = { id: randomUUID(), cardId: this.card(id) ? id : null, ...(forCard ? { for: forCard } : {}), session: this.card(id)?.session || id, text: text.trim(), recommendation, context, askedAt: new Date(askedAt).toISOString(), ...(page ? { storedPage: true, pageDrafts: pageBody!.includes('walkSync') && !pageBody!.includes('forja-page-answer') } : {}), ...(options.pageKey ? { pageKey: options.pageKey } : {}), ...(label ? { label } : {}), ...(options.silent ? { notifyError: 'silent migration' } : { notifyAfter: new Date(this.clock().getTime() + 60000).toISOString() }), ...(typeof options.notifyId === 'string' ? { notifyId: options.notifyId } : {}), ...(legacyId ? { legacyId } : {}), via: 'board' };
     // reading a page awaited: a concurrent rerun with the same legacyId may have landed meanwhile
     const landed = legacyId === undefined ? undefined : Object.values(this.store.questions).find(q => q.legacyId === legacyId);
     if (landed) return this.publicQuestion(landed);
     if (page) {
       await mkdir(dirname(this.pagePath(question.id)), { recursive: true, mode: 0o700 });
       await writeFile(this.pagePath(question.id), pageBody!, { flag: 'wx', mode: 0o600 });
+    }
+    if (!options.silent) for (const previous of Object.values(this.store.questions)) {
+      if (previous.session !== question.session || previous.closedAt || !previous.notifyAfter || previous.notifyAttempts || previous.notifyId || previous.notifyError) continue;
+      if (Date.parse(previous.notifyAfter) <= this.clock().getTime()) this.notifyQuestion(previous);
+      else { previous.notifyError = 'silent superseded'; const timer = this.noticeTimers.get(previous.id); if (timer) clearTimeout(timer); this.noticeTimers.delete(previous.id); }
     }
     this.store.questions[question.id] = question;
     await this.store.save(); await this.refresh();
@@ -2745,6 +2762,7 @@ export class BoardService {
       visible.questionsOpen = visible.questions.filter(item => !item.answerPending).length;
     }
     this.notifyAborts.get(id)?.abort();
+    const timer = this.noticeTimers.get(id); if (timer) clearTimeout(timer); this.noticeTimers.delete(id);
     void this.deliverPendingAnswer(id).catch(() => console.error(`answer ${id} to ${q.session} pending: retry failed`));
     void this.refresh().catch(() => console.error('board refresh failed'));
     return q.cardId ? this.card(q.cardId) : { ok: true };
@@ -2845,6 +2863,7 @@ export class BoardService {
     }
     if (q.closedAt) throw new Error('question not found');
     this.notifyAborts.get(id)?.abort();
+    const timer = this.noticeTimers.get(id); if (timer) clearTimeout(timer); this.noticeTimers.delete(id);
     q.closedAt = this.clock().toISOString(); q.closeReason = reason.trim(); q.closedBy = by; delete q.pendingAnswer;
     if (q.externalId && !this.store.dismissed.includes(q.externalId)) this.store.dismissed.push(q.externalId);
     await this.store.save();
