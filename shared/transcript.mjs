@@ -291,21 +291,34 @@ function lifecycle(raw) {
   if (!tag) return null;
   const after = text.slice(text.indexOf(']') + 1).trim();
   const stage = /(?:^|\s)etapa=([a-z][a-z0-9_-]*)\b/i.exec(after)?.[1];
+  // A wrapper event (a new lead's assignment) quotes the person's own line as a later tagged line: show that line.
+  const inner = /\n\s*(\[[A-ZÁÉÍÓÚÑ][A-ZÁÉÍÓÚÑ0-9-]{1,30}\][^\n]*)\s*$/u.exec(after)?.[1];
+  const quoted = inner ? lifecycle(inner) : null;
+  const card = quoted ? { who: quoted.who, body: quoted.body } : lifecycleBody(tag, after);
+  return { tag, ...(card.who ? { who: short(card.who, 100) } : {}), body: card.body, ...(stage ? { stage } : {}), text: redact(text.slice(0, 4000)).slice(0, 4000) };
+}
+
+const JID = /<[^<>]+@(?:s\.whatsapp\.net|g\.us|lid|newsletter|broadcast)>/i;
+const FIELDS = /^(?:[a-z_]+=\S*\s+)*/i;
+
+function lifecycleBody(tag, after) {
   const contact = /(?:^|[|)]\s*)([^\n|<>]{2,100})\s*<[^<>]+@(?:s\.whatsapp\.net|g\.us|lid|newsletter|broadcast)>/i.exec(after);
-  let who = contact?.[1]?.replace(/^.*\)\s*/, '').replace(/^.*\bUTC\s+/, '').replace(/^[\w-]+:\s*/, '').trim();
+  let who = contact?.[1]?.replace(/^.*\)\s*/, '').replace(/^.*\bUTC\s+/, '').replace(/^[\w-]+:\s*/, '').replace(FIELDS, '').trim();
   let content = after.replace(/\s+etapa=\S+\s*$/, '');
   if (tag === 'WAITING') {
     // The alert puts its useful words after the contact id; the timestamp precedes it.
     content = /<[^<>]+@(?:s\.whatsapp\.net|g\.us|lid|newsletter|broadcast)>(?:\s+account=\S+)?:\s*([^;\n]+)/i.exec(content)?.[1] ?? content;
   } else if (tag === 'FOLLOW-UP') {
     const scheduled = /^([^:\n|]{2,100}):\s*([^\n]+?)(?:\s+\|\s+[^\n]+)?$/.exec(content);
-    if (scheduled) { who = scheduled[1].trim(); content = scheduled[2]; }
+    // The chat facts the lifecycle appends ("(nuestro último mensaje: …; el suyo: …)") stay in "show all".
+    if (scheduled) { who = scheduled[1].trim(); content = scheduled[2].replace(/\s+\((?:nuestro último mensaje|el suyo|una semana después del nuestro):[\s\S]*\)$/, ''); }
   } else if (contact && content.includes(' | ')) {
-    // Incoming lead and customer lines put the message before the timestamp/contact suffix.
-    content = content.split(/\s+\|\s+/)[0].replace(/^(?:(?:account|canal)=\S+\s+)*/, '');
+    const head = content.split(/\s+\|\s+/)[0];
+    const jid = JID.exec(head);
+    // Incoming lines put the message before the contact; notices about our own message put it after (id=… («…») detail).
+    content = jid ? head.slice(jid.index + jid[0].length).replace(/^\s*id=\S+\s*/, '').replace(/^\((«[\s\S]*?»)\)/, '$1') : head.replace(FIELDS, '');
   }
-  const body = redact(content.replace(/\s+/g, ' ').trim()).slice(0, 300);
-  return { tag, ...(who ? { who: short(who, 100) } : {}), body, ...(stage ? { stage } : {}), text: redact(text.slice(0, 4000)).slice(0, 4000) };
+  return { who, body: redact(content.replace(/\s+/g, ' ').trim()).slice(0, 300) };
 }
 
 const TAG = (name, s) => new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(s)?.[1]?.trim();
