@@ -93,10 +93,10 @@ function boardFor(config: Config, name: string, customers?: Set<string>): BoardC
 // The owner names a card by its customer, what the session works on, or its title (same rule as the web's cardName).
 const name = (card: Card) => (card.customer?.name || (card.kind === 'session' ? card.work || card.summary : '') || card.title).split('\n')[0].slice(0, 120);
 function baseCard(id: string, kind: Card['kind'], board: BoardConfig, title: string): Card {
-  return { id, kind, ...(kind === 'session' ? { transport: 'terminal' as const } : {}), session: kind === 'session' ? id : null, board: board.id, column: column(board, 'rest'), conversation: false, pinned: false, name: null, nameSource: 'first-words', workingSince: null, activity: { state: 'none' }, title, work: '', touches: [], crosses: [], requestedBy: null, agent: null, model: null, account: null, agentState: null, background: 0, need: null, needReason: '', questions: [], questionsOpen: 0, thread: [], awaitingReply: false, summary: '', contextPct: null, activityAt: null, size: null, updatedAt: iso(), delivery: null, closedAt: null, customer: null, links: [], turn: 'rest', dot: false, why: null, line: '', since: null, lastSaid: '', asleep: false, canWake: false, canMessage: false, seenAt: null };
+  return { id, kind, host: 'local', ...(kind === 'session' ? { transport: 'terminal' as const } : {}), session: kind === 'session' ? id : null, board: board.id, column: column(board, 'rest'), conversation: false, pinned: false, name: null, nameSource: 'first-words', workingSince: null, activity: { state: 'none' }, title, work: '', touches: [], crosses: [], requestedBy: null, agent: null, model: null, account: null, agentState: null, background: 0, need: null, needReason: '', questions: [], questionsOpen: 0, thread: [], awaitingReply: false, summary: '', contextPct: null, activityAt: null, size: null, lastSaid: '', updatedAt: iso(), delivery: null, closedAt: null, customer: null, links: [], turn: 'rest', dot: false, why: null, line: '', since: null, asleep: false, canWake: false, canMessage: false, seenAt: null };
 }
 // The persisted part of a card, compared to decide whether the store needs a write.
-const STORED = ['board', 'title', 'pinned', 'name', 'nameSource', 'workingSince', 'work', 'touches', 'requestedBy', 'startedBy', 'delivery', 'closedAt', 'closeReason', 'customer', 'links', 'republishRequestedWalks', 'workedAt', 'lastSaid', 'replyKey', 'seenAt', 'resumeId', 'resumeHome', 'resumeCwd', 'segments', 'need', 'needReason', 'agent', 'model', 'permissionMode', 'account', 'sessionId', 'sessionCreated', 'createdBy', 'createdAt', 'thread', 'awaitingReply', 'replyWorkSeen', 'replyBaselineHash', 'replyBaselineKey', 'replyEchoText', 'repliedAt', 'givenTo', 'pending', 'pendingBriefs', 'sleptAt', 'reopenedAt', 'lines', 'transport'] as const;
+const STORED = ['board', 'title', 'pinned', 'name', 'nameSource', 'workingSince', 'work', 'touches', 'requestedBy', 'startedBy', 'delivery', 'closedAt', 'closeReason', 'movedTo', 'customer', 'links', 'republishRequestedWalks', 'workedAt', 'lastSaid', 'replyKey', 'seenAt', 'resumeId', 'resumeHome', 'resumeCwd', 'segments', 'need', 'needReason', 'agent', 'model', 'permissionMode', 'account', 'sessionId', 'sessionCreated', 'createdBy', 'createdAt', 'thread', 'awaitingReply', 'replyWorkSeen', 'replyBaselineHash', 'replyBaselineKey', 'replyEchoText', 'repliedAt', 'givenTo', 'pending', 'pendingBriefs', 'sleptAt', 'reopenedAt', 'lines', 'transport'] as const;
 // A refresh pass awaits tmux and transcripts between reading a stored card and writing it back; meanwhile an action
 // (seen, ask, answer, done, PATCH, wake) may have written. The pass writes only the fields it changed itself, onto the
 // latest stored card; links it found are added to the links already there.
@@ -138,6 +138,24 @@ function hook(command: string, args: string[] = [], timeout = 10000): Promise<st
   });
 }
 export class BoardService {
+  hosts?: import('./hosts.js').Hosts;
+  remoteCards = new Map<string, Card[]>();
+  remoteStates = new Map<string, State>();
+  publicState(): State {
+    const cards = [...this.state.cards.map(card => ({ ...card, host: 'local' })), ...[...this.remoteCards.values()].flat()];
+    const inbox = [...this.state.inbox, ...[...this.remoteStates.values()].flatMap(state => state.inbox)];
+    const empty = () => ({ turn: 0, agents: 0, command: 0, background: 0 });
+    const activityCounts = empty(), activityCountsByBoard = Object.fromEntries(this.state.boards.map(board => [board.id, empty()]));
+    for (const card of cards) {
+      const state = card.activity?.state;
+      if (!state || state === 'none') continue;
+      activityCounts[state]++;
+      if (activityCountsByBoard[card.board]) activityCountsByBoard[card.board][state]++;
+    }
+    return { ...this.state, cards, inbox, activityCounts, activityCountsByBoard, stuck: cards.filter(card => !!card.stuck).length, sleepy: this.state.sleepy + [...this.remoteStates.values()].reduce((sum, state) => sum + state.sleepy, 0) };
+  }
+  setRemoteState(host: string, state: State) { this.remoteStates.set(host, state); this.setRemoteCards(host, state.cards); }
+  setRemoteCards(host: string, cards: Card[]) { this.remoteCards.set(host, cards.map(card => ({ ...card, host }))); this.publish(); }
   readonly automations: Automations;
   state: State;
   private paneByCard = new Map<string, Pane>();
@@ -219,6 +237,8 @@ export class BoardService {
   card(id: string) {
     const visible = this.state.cards.find(card => card.id === id);
     if (visible) return visible;
+    const remote = [...this.remoteCards.values()].flat().find(card => card.id === id);
+    if (remote) return remote;
     const saved = this.store.cards[id];
     if (saved?.kind !== 'note') return undefined;
     const board = this.config.boards.find(item => item.id === saved.board) || this.config.boards[0];
@@ -281,7 +301,7 @@ export class BoardService {
     return q ? this.questionCard(q.id) : null;
   }
   subscribe(listener: (state: State) => void) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
-  private publish() { for (const listener of this.listeners) listener(this.state); }
+  private publish() { const state = this.publicState(); for (const listener of this.listeners) listener(state); }
   // A pass already running may have read the store before the caller's write: callers wait for one more pass.
   private rerun: Promise<State> | null = null;
   async refresh(): Promise<State> {
@@ -1937,6 +1957,25 @@ export class BoardService {
       }
       await tmux(this.config, ['kill-session', '-t', card.sessionId]);
     }
+  }
+  async sleepForMove(id: string) {
+    await this.refresh();
+    const card = this.card(id), saved = this.store.cards[id];
+    if (!card || card.kind !== 'session' || !saved) throw new Error('card not found');
+    if (card.activity.state !== 'none' || card.workActive || card.agentState === 'busy' || card.agentState === 'waiting' || card.background > 0 || card.questionsOpen > 0) throw new Error('agent working');
+    const before = { ...saved };
+    const awake = card.agentState !== 'gone' && (card.transport === 'protocol' || !!this.pane(id));
+    if (awake) await this.stopSession(card);
+    await this.store.set({ ...this.store.cards[id], sleptAt: this.clock().toISOString() });
+    await this.refresh();
+    return { card: this.card(id)!, saved: before, awake };
+  }
+  async discardMoveTarget(id: string) {
+    const saved = this.store.cards[id], card = this.card(id);
+    if (!saved || !card) return;
+    await this.stopSession(card);
+    if (card.transport === 'protocol') { await waitProtocolStopped(this.store, id); await rm(protocolDir(this.store, id), { recursive: true, force: true }); }
+    delete this.store.cards[id]; await this.store.save(); await this.refresh();
   }
   async switchPreflight(id: string, requestedAgent: unknown, requestedModel?: unknown) {
     const card = this.card(id);

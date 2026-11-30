@@ -29,6 +29,8 @@ export interface ExternalAsk { id: string; session: string; label: string; text:
 export interface CustomerStatus { name: string; lastFrom: 'customer' | 'us'; lastAt: string; lastText: string; waitingSince?: string }
 export interface Card {
   id: string; kind: 'session' | 'note' | 'routine'; session: string | null; board: string; column: number;
+  host?: string;
+  movedTo?: { host: string; id: string };
   transport?: 'terminal' | 'protocol';
   pinned: boolean; name: string | null; nameSource: NameSource; workingSince: string | null;
   activity: Activity;

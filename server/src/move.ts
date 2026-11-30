@@ -1,0 +1,74 @@
+import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { basename, dirname, join, relative } from 'node:path';
+import type { BoardService } from './cards.js';
+import type { StoredCard } from './types.js';
+import { conversationFiles } from './links.js';
+import { codexRollout } from './rollouts.js';
+import { protocolDir, protocolStatus, startProtocol } from './protocol/client.js';
+import { socketPath } from './config.js';
+
+export type MoveExport = { id: string; card: StoredCard; awake: boolean; cwd: string; home: string; nativeId: string; nativeFile: string; protocolDir?: string; nativePath?: string };
+
+export async function prepareMove(board: BoardService, id: string): Promise<MoveExport> {
+  const { card, saved, awake } = await board.sleepForMove(id);
+  try {
+    const cwd = saved.resumeCwd, home = saved.resumeHome, nativeId = saved.resumeId;
+    if (!cwd || !home || !nativeId || !cwd.startsWith('/') || !home.startsWith('/')) throw new Error('native session unavailable');
+    const nativeFile = card.agent === 'codex' ? (await codexRollout(home, undefined, nativeId))?.path : (await conversationFiles(board.config, home, undefined, nativeId))[0]?.path;
+    if (!nativeFile) throw new Error('native transcript unavailable');
+    const status = card.transport === 'protocol' ? await protocolStatus(board.store, id) : null;
+    return { id, card: { ...saved }, awake, cwd, home, nativeId, nativeFile, ...(card.transport === 'protocol' ? { protocolDir: protocolDir(board.store, id), nativePath: status?.nativePath } : {}) };
+  } catch (error) {
+    await board.store.set(saved).catch(() => {});
+    if (awake) await board.wake(id, 'move rollback').catch(() => {});
+    throw error;
+  }
+}
+
+export async function rollbackMove(board: BoardService, move: MoveExport) {
+  if (board.store.cards[move.id]) await board.store.set({ ...move.card });
+  if (move.awake) await board.wake(move.id, 'move rollback');
+  await board.refresh();
+}
+
+export async function importMove(board: BoardService, input: { move: MoveExport; id: string; cwd: string; home: string; nativeFile: string; nativePath?: string }) {
+  const { move, id, cwd, home, nativeFile } = input;
+  if (!/^[a-zA-Z0-9_-]{1,100}$/.test(id) || board.store.cards[id] || board.card(id)) throw new Error('session exists');
+  if (!cwd.startsWith('/') || !home.startsWith('/') || !nativeFile.startsWith('/')) throw new Error('invalid path');
+  const agent = move.card.agent;
+  if (!agent || !board.config.agents[agent]?.models.includes(move.card.model || '')) throw new Error('invalid agent');
+  const copy = { ...move.card, id, session: id, host: 'local', sessionId: undefined, sessionCreated: undefined, resumeCwd: cwd, resumeHome: home, resumeId: move.nativeId, sleptAt: new Date().toISOString(), movedTo: undefined, closedAt: null, updatedAt: new Date().toISOString() } as StoredCard;
+  if (agent === 'claude') {
+    const raw = await readFile(nativeFile, 'utf8');
+    if (cwd !== move.cwd) {
+      const rewritten = raw.split('\n').map(line => {
+        if (!line) return line;
+        try { const row = JSON.parse(line); if (row.cwd === move.cwd) { row.cwd = cwd; return JSON.stringify(row); } }
+        catch { /* preserve a partial tail */ }
+        return line;
+      }).join('\n');
+      await writeFile(nativeFile, rewritten, { mode: 0o600 });
+    }
+  }
+  if (move.protocolDir) {
+    const dir = protocolDir(board.store, id);
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const launch = { kind: agent, cwd, home, homeEnv: board.config.agents[agent].homeEnv, model: copy.model, effort: copy.effort, permissionMode: copy.permissionMode, command: board.config.agents[agent].process, agentSocket: socketPath(board.config) };
+    await writeFile(join(dir, 'launch.json'), JSON.stringify(launch), { mode: 0o600 });
+    const prior = JSON.parse(await readFile(join(dir, 'state.json'), 'utf8').catch(() => '{}'));
+    await writeFile(join(dir, 'state.json'), JSON.stringify({ ...prior, nativeId: move.nativeId, nativePath: input.nativePath || nativeFile, state: 'gone', stopped: true, pid: 0, model: copy.model, partials: {}, partialKinds: {} }), { mode: 0o600 });
+  }
+  await board.store.set(copy);
+  try { await board.refresh(); await board.wake(id, 'move'); return board.card(id)!; }
+  catch (error) { await abortImportedMove(board, id).catch(async () => { delete board.store.cards[id]; await board.store.save(); await board.refresh(); }); throw error; }
+}
+
+export async function commitMove(board: BoardService, id: string, to: string, newId: string) {
+  const card = board.store.cards[id]; if (!card) throw new Error('card not found');
+  await board.store.set({ ...card, movedTo: { host: to, id: newId }, closedAt: new Date().toISOString(), closeReason: 'moved', links: [...(card.links || []), { title: `Moved to ${to}`, url: `/#/card/${encodeURIComponent(newId)}`, at: new Date().toISOString() }] });
+  await board.refresh();
+  return board.card(id);
+}
+export async function abortImportedMove(board: BoardService, id: string) {
+  await board.discardMoveTarget(id);
+}

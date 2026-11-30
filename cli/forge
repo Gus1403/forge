@@ -59,11 +59,12 @@ if (head === 'thread') {
     if (!values.length || values.length > 2) { fail('thread switch needs an agent and optionally a reference'); process.exit(); }
     args.ref = values.length === 2 ? values[0] : undefined; args.agent = values.at(-1);
   }
+  else if (action === 'move' && values.length === 2) { args.ref = values[0]; args.host = values[1]; }
   else { if (values.length > 1) { fail(`thread ${action} takes at most one reference`); process.exit(); } args.ref = values[0]; }
   if (action === 'delete' && !flags.yes) { fail('thread delete needs --yes'); process.exit(); }
   if (action === 'done' && !flags.reason) { fail('thread done needs --reason'); process.exit(); }
   if (action === 'note' && !flags.work && !flags.touches) { fail('thread note needs --work or --touches'); process.exit(); }
-  if (action === 'move' && ['before', 'after', 'top', 'bottom'].filter(key => flags[key] !== undefined).length !== 1) { fail('thread move needs one position'); process.exit(); }
+  if (action === 'move' && !args.host && ['before', 'after', 'top', 'bottom'].filter(key => flags[key] !== undefined).length !== 1) { fail('thread move needs a host or one position'); process.exit(); }
   if (action === 'read' && args['max-bytes'] !== undefined) { args.maxBytes = args['max-bytes']; delete args['max-bytes']; }
 }
 else if (head === 'folder') {
@@ -189,10 +190,11 @@ socket.on('end', () => {
       else if (action === 'list') for (const item of data) console.log([item.name, item.id, item.folder, item.state, [item.agent, item.model, item.effort].filter(Boolean).join('·'), item.lastActivity || '-', item.work].join('\t'));
       else if (action === 'find') for (const item of data) console.log([item.id, item.name, item.why].join('\t'));
       else if (action === 'read') { if (data.text) console.log(data.text); if (data.notice) console.error(data.notice); }
-      else if (action === 'show') console.log([`${data.name} (${data.id})`, `${data.state} · ${data.folder} · ${[data.agent, data.model, data.effort].filter(Boolean).join('·')}`, data.work && `Work: ${data.work}`, data.lastSaid && `Last: ${data.lastSaid}`, ...(data.questions || []).map(q => `Question: ${q.text}`), ...(data.links || []).map(link => `Link: ${link.title} ${link.url}`), data.delivery && `Delivery: ${JSON.stringify(data.delivery)}`, ...(data.segments || []).map(segment => `Segment: ${segment.agent} ${segment.id}`), data.automation && `Automation: ${data.automation}`].filter(Boolean).join('\n'));
+      else if (action === 'show') console.log([`${data.name} (${data.id})`, `${data.state} · ${data.folder} · ${data.host || 'local'} · ${[data.agent, data.model, data.effort].filter(Boolean).join('·')}`, data.work && `Work: ${data.work}`, data.lastSaid && `Last: ${data.lastSaid}`, ...(data.questions || []).map(q => `Question: ${q.text}`), ...(data.links || []).map(link => `Link: ${link.title} ${link.url}`), data.delivery && `Delivery: ${JSON.stringify(data.delivery)}`, ...(data.segments || []).map(segment => `Segment: ${segment.agent} ${segment.id}`), data.automation && `Automation: ${data.automation}`].filter(Boolean).join('\n'));
       else if (action === 'send') console.log(`delivered to ${data.id}`);
       else if (action === 'rename') console.log(JSON.stringify(response.card));
       else if (action === 'delete') console.log(`deleted ${data.deletedId}`);
+      else if (action === 'move' && data.newId) console.log(`${data.id} → ${data.newId} (${data.to})`);
       else console.log(`${data.name} (${data.id}): ${data.state}`);
     }
     else if (cmd === 'forge-folder') {
