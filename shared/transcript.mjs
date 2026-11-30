@@ -290,11 +290,22 @@ function lifecycle(raw) {
   const tag = /^\[([A-ZÁÉÍÓÚÑ][A-ZÁÉÍÓÚÑ0-9-]{1,30})(?:\s[^\]]*)?\]/u.exec(text)?.[1];
   if (!tag) return null;
   const after = text.slice(text.indexOf(']') + 1).trim();
+  const stage = /(?:^|\s)etapa=([a-z][a-z0-9_-]*)\b/i.exec(after)?.[1];
   const contact = /(?:^|[|)]\s*)([^\n|<>]{2,100})\s*<[^<>]+@(?:s\.whatsapp\.net|g\.us|lid|newsletter|broadcast)>/i.exec(after);
-  const who = contact?.[1]?.replace(/^.*\)\s*/, '').replace(/^.*\bUTC\s+/, '').trim();
-  const content = tag === 'NEW-REQUEST' ? after.replace(/^account=\S+\s*/, '').split(/\s+\|\s+/)[0] : after;
+  let who = contact?.[1]?.replace(/^.*\)\s*/, '').replace(/^.*\bUTC\s+/, '').replace(/^[\w-]+:\s*/, '').trim();
+  let content = after.replace(/\s+etapa=\S+\s*$/, '');
+  if (tag === 'WAITING') {
+    // The alert puts its useful words after the contact id; the timestamp precedes it.
+    content = /<[^<>]+@(?:s\.whatsapp\.net|g\.us|lid|newsletter|broadcast)>(?:\s+account=\S+)?:\s*([^;\n]+)/i.exec(content)?.[1] ?? content;
+  } else if (tag === 'FOLLOW-UP') {
+    const scheduled = /^([^:\n|]{2,100}):\s*([^\n]+?)(?:\s+\|\s+[^\n]+)?$/.exec(content);
+    if (scheduled) { who = scheduled[1].trim(); content = scheduled[2]; }
+  } else if (contact && content.includes(' | ')) {
+    // Incoming lead and customer lines put the message before the timestamp/contact suffix.
+    content = content.split(/\s+\|\s+/)[0].replace(/^(?:(?:account|canal)=\S+\s+)*/, '');
+  }
   const body = redact(content.replace(/\s+/g, ' ').trim()).slice(0, 300);
-  return { tag, ...(who ? { who: short(who, 100) } : {}), body, text: redact(text.slice(0, 4000)).slice(0, 4000) };
+  return { tag, ...(who ? { who: short(who, 100) } : {}), body, ...(stage ? { stage } : {}), text: redact(text.slice(0, 4000)).slice(0, 4000) };
 }
 
 const TAG = (name, s) => new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(s)?.[1]?.trim();
