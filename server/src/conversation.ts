@@ -23,18 +23,18 @@ type Source = { id: string; home: string; pid?: number; session?: string; agent:
 type PublicEvent = ConversationEvent;
 export type ConversationListener = (event: 'conversation' | 'conversation-reset', value: unknown) => void;
 const safe = (events: ConversationEvent[]): PublicEvent[] => events.map(event => {
-  const { out: _out, cmd: _cmd, prompt: _prompt, pending: _pending, text: thinkingText, ...rest } = event;
+  const { pending: _pending, text: thinkingText, ...rest } = event;
   if (event.k === 'thinking') return rest;
-  if (event.k === 'tool' || event.k === 'edit' || event.k === 'agent') return { ...rest, ...(event.k === 'tool' || event.k === 'edit' ? { status: event.error ? 'failed' : event.ms === undefined ? 'running' : 'done' } : {}), ...(typeof _out === 'string' && _out ? { summary: clip(_out.split('\n')[0], 160, 1) } : {}) };
+  if (event.k === 'tool' || event.k === 'edit' || event.k === 'agent') return { ...rest, ...(event.k === 'tool' || event.k === 'edit' ? { status: event.error ? 'failed' : event.ms === undefined ? 'running' : 'done' } : {}), ...(typeof event.out === 'string' && event.out ? { summary: clip(event.out.split('\n')[0], 160, 1) } : {}) };
   return { ...rest, ...(thinkingText === undefined ? {} : { text: thinkingText }) };
 });
 function parse(line: Buffer): unknown | null { try { return JSON.parse(line.toString('utf8')); } catch { return null; } }
 // A human turn starts at a person's message: a user row, or a message typed while the session was busy (queued).
 function isHuman(row: any, agent = 'claude') {
-  if (agent === 'codex') return row?.type === 'event_msg' && row.payload?.type === 'item_completed' && row.payload?.item?.type === 'UserMessage' && normalizeCodex([row]).events.some(event => event.k === 'user');
-  if (row?.type === 'attachment') return row.attachment?.type === 'queued_command' && row.attachment.commandMode === 'prompt' && normalizeClaude([row]).events.some(event => event.k === 'user');
+  if (agent === 'codex') return row?.type === 'event_msg' && row.payload?.type === 'item_completed' && row.payload?.item?.type === 'UserMessage' && normalizeCodex([row]).events.some(event => event.k === 'user' || event.k === 'event');
+  if (row?.type === 'attachment') return row.attachment?.type === 'queued_command' && row.attachment.commandMode === 'prompt' && normalizeClaude([row]).events.some(event => event.k === 'user' || event.k === 'event');
   if (row?.type !== 'user' || row.isMeta || row.isCompactSummary || Array.isArray(row.message?.content) && row.message.content.some((part: any) => part?.type === 'tool_result')) return false;
-  return normalizeClaude([row]).events.some(event => event.k === 'user');
+  return normalizeClaude([row]).events.some(event => event.k === 'user' || event.k === 'event');
 }
 function encode(cursor: Cursor) { return Buffer.from(JSON.stringify(cursor)).toString('base64url'); }
 function decode(value: string): Cursor {
@@ -487,14 +487,15 @@ export async function conversationRead(board: BoardService, id: string, byteBudg
       const page = await service.page(id, before, 40, true);
       const grouped: ConversationEvent[][] = [];
       for (const event of page.events) {
-        if (event.k === 'user' || !grouped.length) grouped.push([]);
+        if (event.k === 'user' || event.k === 'event' || !grouped.length) grouped.push([]);
         grouped.at(-1)!.push(event);
       }
       for (const [index, group] of grouped.reverse().entries()) {
-        const at = group.find(event => event.k === 'user')?.at || group[0]?.at;
+        const at = group.find(event => event.k === 'user' || event.k === 'event')?.at || group[0]?.at;
         if (since !== null && at && Date.parse(at) < since) return { text: turns.reverse().join('\n\n'), turns: turns.length, truncated: false };
         const lines = group.flatMap(event => {
           if (event.k === 'user') return [`user: ${event.text || ''}`];
+          if (event.k === 'event') return [`event: ${event.text || ''}`];
           if (event.k === 'text') return [`assistant: ${event.md || ''}`];
           if (event.k === 'tool' || event.k === 'edit' || event.k === 'agent') return [`tool: ${event.label || event.file || event.description || event.name || event.tool || event.k}`];
           return [];

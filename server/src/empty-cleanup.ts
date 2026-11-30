@@ -16,7 +16,7 @@ const keep = (why: string): EmptyDecision => ({ remove: false, why });
 export function probeEvents(events: { k: string; text?: unknown; md?: unknown; images?: unknown; pasted?: unknown }[]): EmptyDecision {
   const users = events.filter(event => event.k === 'user');
   const assistant = events.filter(event => event.k === 'text');
-  if (events.some(event => ['tool', 'edit', 'agent', 'question', 'command', 'error', 'compact'].includes(event.k))) return keep('transcript has work or a question');
+  if (events.some(event => ['tool', 'edit', 'agent', 'question', 'command', 'error', 'compact', 'event'].includes(event.k))) return keep('transcript has work or a question');
   if (users.length > 1 || assistant.length > 1) return keep('transcript has an exchange');
   if (users.some(event => typeof event.text !== 'string' || !GREETING.test(event.text.trim()) || event.images || event.pasted)) return keep('transcript has a substantive user turn');
   if (assistant.some(event => typeof event.md !== 'string' || !GREETING.test(event.md.trim()))) return keep('transcript has a substantive reply');

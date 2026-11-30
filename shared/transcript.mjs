@@ -14,7 +14,7 @@
 
 const OUT_CHARS = 700;
 const OUT_LINES = 12;
-const CMD_CHARS = 400;
+const CMD_CHARS = 2000;
 const THINK_CHARS = 1600;
 const TEXT_CHARS = 24000;
 const DIFF_LINES = 80;
@@ -77,9 +77,14 @@ function awsLike(s) {
 /** Hide what looks like a secret, an e-mail or a phone number. */
 export function redact(text) {
   if (typeof text !== 'string' || !text) return text ?? '';
-  let out = text;
+  // A WhatsApp address is an opaque conversation id, even when its local part looks like a phone number.
+  const ids = [];
+  let out = text.replace(/\b[A-Za-z0-9._+-]+@(?:s\.whatsapp\.net|g\.us|lid|newsletter|broadcast)\b/gi, value => {
+    ids.push(value);
+    return `\u0001${ids.length - 1}\u0002`;
+  });
   for (const [re, to] of SECRET_PATTERNS) out = out.replace(re, to);
-  return out;
+  return out.replace(/\u0001(\d+)\u0002/g, (_match, index) => ids[Number(index)]);
 }
 
 // eslint-disable-next-line no-control-regex
@@ -204,7 +209,7 @@ function toolSummary(name, input) {
   const i = input ?? {};
   switch (name) {
     case 'Bash':
-      return { label: short(i.description || String(i.command ?? '').split('\n')[0], 140), cmd: clip(String(i.command ?? ''), CMD_CHARS, 8), bg: !!i.run_in_background };
+      return { label: short(i.description || String(i.command ?? '').split('\n')[0], 140), cmd: clip(String(i.command ?? ''), CMD_CHARS, 80).slice(0, CMD_CHARS), bg: !!i.run_in_background };
     case 'Read':
       return { label: base(i.file_path), path: short(i.file_path, 240) };
     case 'Grep':
@@ -212,9 +217,9 @@ function toolSummary(name, input) {
     case 'Glob':
       return { label: short(i.pattern, 120) };
     case 'WebSearch':
-      return { label: short(i.query, 140) };
+      return { label: short(i.query, 140), query: short(i.query, 2000) };
     case 'WebFetch':
-      return { label: short(i.url, 140) };
+      return { label: short(i.url, 140), url: short(i.url, 2000) };
     case 'Monitor':
       return { label: short(i.description || i.until || i.command || 'Monitor', 140) };
     case 'Skill':
@@ -232,6 +237,64 @@ function resultText(content) {
   if (typeof content === 'string') return content;
   if (Array.isArray(content)) return content.map((b) => (b?.type === 'text' ? b.text : b?.type === 'image' ? '[imagen]' : '')).filter(Boolean).join('\n');
   return '';
+}
+
+function detailOutput(value, limit = 1500, tail = false) {
+  const raw = String(value ?? '').replace(ANSI, '').replace(/\r/g, '');
+  if (raw.length <= limit) return redact(raw).slice(0, limit);
+  const marker = '\n… [recortado] …\n';
+  return redact(tail ? raw.slice(0, 1500) + marker + raw.slice(-(limit - 1500 - marker.length)) : raw.slice(0, limit)).slice(0, limit);
+}
+
+function webResults(value) {
+  if (Array.isArray(value) && value.some(link => typeof link?.url === 'string')) {
+    const seen = new Set();
+    return value.filter(link => typeof link?.url === 'string' && /^https?:\/\//.test(link.url)).flatMap(link => {
+      const url = short(link.url, 2000);
+      if (seen.has(url)) return [];
+      seen.add(url);
+      return [{ title: short(link.title || url, 240), url }];
+    }).slice(0, 8);
+  }
+  const raw = resultText(value);
+  const results = [];
+  const seen = new Set();
+  // Claude WebSearch writes a one-line JSON "Links: [...]" section before its text summary.
+  const encoded = /(?:^|\n)Links:\s*(\[[^\n]*\])/.exec(raw)?.[1];
+  if (encoded) {
+    try {
+      const links = JSON.parse(encoded);
+      if (Array.isArray(links)) for (const link of links) {
+        if (typeof link?.url !== 'string' || !/^https?:\/\//.test(link.url)) continue;
+        const url = short(link.url, 2000);
+        if (seen.has(url)) continue;
+        seen.add(url);
+        results.push({ title: short(link.title || url, 240), url });
+        if (results.length === 8) return results;
+      }
+    } catch { /* Older tool results have plain links; scan those below. */ }
+  }
+  for (const match of raw.matchAll(/\[([^\]\n]{1,240})\]\((https?:\/\/[^\s)]+)\)|(?<![\w"'=])(https?:\/\/[^\s<>"')]+)/g)) {
+    const url = short(match[2] || match[3], 2000);
+    if (seen.has(url)) continue;
+    seen.add(url);
+    results.push({ title: short(match[1] || url, 240), url });
+    if (results.length === 8) break;
+  }
+  return results;
+}
+
+function lifecycle(raw) {
+  const outer = /^\s*<pasted_content\b[^>]*>\s*([\s\S]*?)\s*<\/pasted_content\b[^>]*>\s*$/i.exec(raw);
+  const text = (outer ? outer[1] : raw).trim();
+  const tag = /^\[([A-ZÁÉÍÓÚÑ][A-ZÁÉÍÓÚÑ0-9-]{1,30})(?:\s[^\]]*)?\]/u.exec(text)?.[1];
+  if (!tag) return null;
+  const after = text.slice(text.indexOf(']') + 1).trim();
+  const contact = /(?:^|[|)]\s*)([^\n|<>]{2,100})\s*<[^<>]+@(?:s\.whatsapp\.net|g\.us|lid|newsletter|broadcast)>/i.exec(after);
+  const who = contact?.[1]?.replace(/^.*\)\s*/, '').replace(/^.*\bUTC\s+/, '').trim();
+  const content = tag === 'NEW-REQUEST' ? after.replace(/^account=\S+\s*/, '').split(/\s+\|\s+/)[0] : after;
+  const body = redact(content.replace(/\s+/g, ' ').trim()).slice(0, 300);
+  return { tag, ...(who ? { who: short(who, 100) } : {}), body, text: redact(text.slice(0, 4000)).slice(0, 4000) };
 }
 
 const TAG = (name, s) => new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(s)?.[1]?.trim();
@@ -417,7 +480,7 @@ export class ClaudeNormalizer {
             ev = { k: 'agent', id: id('a'), at, description: short(input.description, 120), subagent: short(input.subagent_type || 'general-purpose', 40), model: input.model ? short(input.model, 40) : undefined, prompt: clip(String(input.prompt ?? ''), 900, 16), background: !!input.run_in_background, status: 'running' };
           } else {
             const kind = TOOL_KIND[name] ?? (name.startsWith('mcp__') ? 'mcp' : 'other');
-            ev = { k: 'tool', id: id('c'), at, kind, name, ...toolSummary(name, input) };
+            ev = { k: 'tool', id: id('c'), at, kind, name, status: 'running', ...toolSummary(name, input) };
           }
           this.byTool.set(b.id, ev);
           this.toolOf.set(ev, b.id);
@@ -437,7 +500,9 @@ export class ClaudeNormalizer {
           const tr = r.toolUseResult;
           const took = ms(ev.at, at);
           if (ev.k === 'tool') {
-            Object.assign(ev, { out: clip(text), error: !!b.is_error, ms: took });
+            const limit = ev.name === 'Bash' || ev.kind === 'mcp' ? 4000 : 1500;
+            Object.assign(ev, { out: detailOutput(text, limit, ev.name === 'Bash'), error: !!b.is_error, status: b.is_error ? 'failed' : 'done', ms: took });
+            if (ev.name === 'WebSearch') ev.results = webResults(b.content);
           } else if (ev.k === 'edit') {
             const input = this.pending.get(ev) ?? {};
             let d;
@@ -455,9 +520,9 @@ export class ClaudeNormalizer {
             if (answers) ev.answers = Object.fromEntries(Object.entries(answers).map(([k, v]) => [redact(k), short(Array.isArray(v) ? v.join(', ') : v, 300)]));
             else if (b.is_error || /declined|rejected|dismiss/i.test(text)) ev.answers = {};
           } else if (ev.k === 'agent') {
-            if (tr && typeof tr === 'object' && tr.status === 'async_launched') ev.status = 'running';
+            if (tr && typeof tr === 'object' && tr.status === 'async_launched') ev.status = ev.status === 'failed' || b.is_error ? 'failed' : 'running';
             else {
-              ev.status = b.is_error ? 'failed' : 'done';
+              ev.status = b.is_error || /\[Request interrupted by user\]|Tool result missing due to internal error/i.test(text) ? 'failed' : 'done';
               ev.result = clip(text, 1400, 24);
               ev.ms = took;
             }
@@ -538,15 +603,18 @@ export class ClaudeNormalizer {
       return false;
     }
     if (/^\[Request interrupted by user/.test(raw)) {
+      for (const ev of this.events) if (ev.k === 'agent' && ev.status === 'running') { ev.status = 'failed'; touch(ev); }
       add({ k: 'notice', id: id('n'), at, text: 'Interrumpido' });
       return false;
     }
+    const event = lifecycle(raw);
+    if (event && event.tag !== 'owner') { add({ k: 'event', id: id('v'), at, ...event }); return true; }
     const { text, images, pasted } = humanText(content);
     if (!text && !images && !pasted.length) return false;
     if (text === '/compact') return false;
     // a message another session sent into this pane ("[king 21:07Z] (prog-tablero) …")
-    const from = /^\[([a-z0-9][\w-]{1,40})(?: \d{1,2}:\d{2}Z?)?\]/i.exec(text)?.[1];
-    add({ k: 'user', id: id('u'), at, text: redact(text.slice(0, TEXT_CHARS)), ...(images ? { images } : {}), ...(pasted.length ? { pasted } : {}), ...(from && from !== 'Image' ? { from } : {}) });
+    const from = event?.tag === 'owner' ? 'owner' : /^\[([a-z][\w-]{1,40})(?: \d{1,2}:\d{2}Z?)?\]/.exec(text)?.[1];
+    add({ k: 'user', id: id('u'), at, text: redact(event?.tag === 'owner' ? event.text : text.slice(0, TEXT_CHARS)), ...(images ? { images } : {}), ...(pasted.length && !event ? { pasted } : {}), ...(from ? { from } : {}) });
     return true;
   }
 }
@@ -562,10 +630,6 @@ export function normalizeClaude(records) {
 }
 
 // ---------- Codex TUI ----------
-
-function codexText(content) {
-  return (content ?? []).map((b) => (typeof b?.text === 'string' ? b.text : '')).filter(Boolean).join('\n');
-}
 
 /** Codex rollout records (parsed JSONL objects, file order) → { events, model, effort }. */
 export function normalizeCodex(records) {
@@ -611,14 +675,18 @@ export function normalizeCodex(records) {
           else if (/image/i.test(b?.type ?? '')) images++;
         }
         const human = humanText(text);
+        const event = lifecycle(text);
         text = human.text;
         if (/^\[(?:FORGE|FORJA)_HARNESS_HANDOFF\]/.test(text)) break;
-        if (text || images || human.pasted.length) events.push({ k: 'user', id: id('u'), at: start, text: redact(text.slice(0, TEXT_CHARS)), ...(images ? { images } : {}), ...(human.pasted.length ? { pasted: human.pasted } : {}) });
+        if (event && event.tag !== 'owner') events.push({ k: 'event', id: id('v'), at: start, ...event });
+        else if (text || images || human.pasted.length) events.push({ k: 'user', id: id('u'), at: start, text: event?.tag === 'owner' ? event.text : redact(text.slice(0, TEXT_CHARS)), ...(images ? { images } : {}), ...(human.pasted.length && !event ? { pasted: human.pasted } : {}), ...(event?.tag === 'owner' ? { from: 'owner' } : {}) });
         break;
       }
       case 'AgentMessage': {
-        const t = codexText(it.content).trim();
-        if (t) events.push({ k: 'text', id: id('t'), at: start, md: redact(t.slice(0, TEXT_CHARS)), ...(it.phase ? { phase: it.phase } : {}) });
+        for (const block of it.content ?? []) {
+          const t = String(block?.text ?? '').trim();
+          if (t) events.push({ k: 'text', id: id('t'), at: start, md: redact(t.slice(0, TEXT_CHARS)), ...(it.phase ? { phase: it.phase } : {}) });
+        }
         if (Array.isArray(it.questions) && it.questions.length) {
           events.push({ k: 'question', id: id('q'), at: start, questions: it.questions.map((q) => ({ q: redact(q.title ?? q.question ?? ''), header: short(q.header ?? '', 40), multi: !!q.multi_select, options: (q.options ?? []).map((o) => (typeof o === 'string' ? { label: short(o, 120), description: '' } : { label: short(o.label ?? o.title, 120), description: short(o.description ?? '', 240) })) })) });
         }
@@ -634,7 +702,7 @@ export function normalizeCodex(records) {
         const dur = it.duration ? Math.round((it.duration.secs ?? 0) * 1000 + (it.duration.nanos ?? 0) / 1e6) : took;
         const lane = /\bsystemd-run\b[^\n]*--unit(?:=|\s+)(cx-[\w-]+)/.exec(cmd)?.[1];
         if (lane) events.push({ k: 'agent', id: id('a'), at: start, description: short(lane, 120), subagent: 'lane', status: p.type === 'item_completed' && it.exit_code !== 0 ? 'failed' : 'running', ms: p.type === 'item_completed' ? dur : undefined });
-        else events.push({ k: 'tool', id: id('c'), at: start, kind, name: 'exec', label: short(cmd.split('\n')[0], 140), cmd: clip(cmd, CMD_CHARS, 8), out: clip(it.aggregated_output ?? it.formatted_output ?? it.stdout ?? ''), error: it.status === 'failed' || typeof it.exit_code === 'number' && it.exit_code !== 0, ms: p.type === 'item_completed' ? dur ?? 0 : undefined });
+        else events.push({ k: 'tool', id: id('c'), at: start, kind, name: 'exec', label: short(cmd.split('\n')[0], 140), cmd: clip(cmd, CMD_CHARS, 80).slice(0, CMD_CHARS), ...(p.type === 'item_completed' ? { out: detailOutput(it.aggregated_output ?? it.formatted_output ?? it.stdout ?? '', 4000, true) } : {}), error: it.status === 'failed' || typeof it.exit_code === 'number' && it.exit_code !== 0, status: p.type !== 'item_completed' ? 'running' : it.status === 'failed' || typeof it.exit_code === 'number' && it.exit_code !== 0 ? 'failed' : 'done', ms: p.type === 'item_completed' ? dur ?? 0 : undefined });
         break;
       }
       case 'FileChange':
@@ -645,11 +713,11 @@ export function normalizeCodex(records) {
         break;
       case 'McpToolCall':
         if (/^(?:spawn_agent|collaboration\.spawn_agent)$/.test(String(it.tool ?? ''))) events.push({ k: 'agent', id: id('a'), at: start, description: short(it.arguments?.task_name || it.name || 'Agente', 120), subagent: 'agent', status: p.type !== 'item_completed' ? 'running' : it.status === 'failed' ? 'failed' : 'done', ms: p.type === 'item_completed' ? took ?? 0 : undefined });
-        else events.push({ k: 'tool', id: id('c'), at: start, kind: 'mcp', name: `${it.server ?? ''}.${it.tool ?? ''}`, label: short(`${it.server ?? ''} · ${it.tool ?? ''}`, 120), out: clip(typeof it.result === 'string' ? it.result : JSON.stringify(it.result ?? '')), error: it.status === 'failed', ms: p.type === 'item_completed' ? took ?? 0 : undefined });
+        else events.push({ k: 'tool', id: id('c'), at: start, kind: 'mcp', name: `${it.server ?? ''}.${it.tool ?? ''}`, label: short(`${it.server ?? ''} · ${it.tool ?? ''}`, 120), ...(p.type === 'item_completed' ? { out: detailOutput(typeof it.result === 'string' ? it.result : JSON.stringify(it.result ?? ''), 4000, true) } : {}), error: it.status === 'failed', status: p.type !== 'item_completed' ? 'running' : it.status === 'failed' ? 'failed' : 'done', ms: p.type === 'item_completed' ? took ?? 0 : undefined });
         break;
       case 'Extension':
         if (it.kind === 'clock.sleep') events.push({ k: 'tool', id: id('c'), at: start, kind: 'wait', name: 'sleep', label: 'Esperar', ms: p.type === 'item_completed' ? it.durationMs ?? took ?? 0 : undefined });
-        else if (it.kind === 'web.search') events.push({ k: 'tool', id: id('c'), at: start, kind: 'web', name: 'web.search', label: short(it.query ?? 'Búsqueda web', 140), ms: p.type === 'item_completed' ? it.durationMs ?? took ?? 0 : undefined });
+        else if (it.kind === 'web.search') events.push({ k: 'tool', id: id('c'), at: start, kind: 'web', name: 'web.search', label: short(it.query ?? 'Búsqueda web', 140), query: short(it.query ?? '', 2000), ...(p.type === 'item_completed' ? { results: webResults(it.result ?? it.results ?? ''), out: detailOutput(resultText(it.result ?? it.results ?? ''), 1500) } : {}), status: p.type === 'item_completed' ? 'done' : 'running', ms: p.type === 'item_completed' ? it.durationMs ?? took ?? 0 : undefined });
         break;
       case 'ImageView':
         events.push({ k: 'tool', id: id('c'), at: start, kind: 'read', name: 'image', label: base(it.path) || 'imagen', ms: p.type === 'item_completed' ? took ?? 0 : undefined });
@@ -709,7 +777,7 @@ export class CodexNormalizer {
 export function lastTurns(events, turns) {
   let count = 0;
   for (let i = events.length - 1; i >= 0; i--) {
-    if (events[i].k === 'user' && ++count === turns) return events.slice(i);
+    if ((events[i].k === 'user' || events[i].k === 'event') && ++count === turns) return events.slice(i);
   }
   return events;
 }
