@@ -87,7 +87,9 @@ export async function forgeThreadRequest(board: BoardService, action: string, ar
     const model = typeof args.model === 'string' ? args.model : board.config.agents[agent]?.models[0];
     const expectedFolder = board.config.boards.find(item => item.match?.some(pattern => new RegExp(pattern).test(id))) || board.config.boards.find(item => item.default) || board.config.boards[0];
     if (args.folder !== undefined && ![fold(expectedFolder.id), fold(expectedFolder.name)].includes(fold(args.folder))) throw new Error('folder cannot be selected for this session name');
-    let card = await createSession(board, { name: id, task: message, agent, model, account: 'auto', transport: args.transport }, undefined, sender?.id);
+    // a new Claude or Codex thread uses Texto en vivo unless the caller names a transport (owner GO 2026-11-30)
+    const transport = args.transport ?? (agent === 'claude' || agent === 'codex' ? 'protocol' : undefined);
+    let card = await createSession(board, { name: id, task: message, agent, model, account: 'auto', transport }, undefined, sender?.id);
     if (typeof args.name === 'string' && args.name.trim()) card = await board.patch(card.id, { name: args.name });
     return { ok: true, data: threadShow(board, card) };
   }
