@@ -1,6 +1,7 @@
 // Iteration 9: the conversation's events as the server sends them (docs/ref-api.md, "Iteration 9: Claude
-// conversation"; built by shared/transcript.mjs and made public by server/src/conversation.ts). Raw tool output,
-// commands, briefs and thinking text never reach the web: a tool carries a one-line `summary` and a `status`.
+// conversation"; built by shared/transcript.mjs and made public by server/src/conversation.ts). Since the steps contract
+// (2026-11-30) a tool carries what it did, redacted and capped: its command (`cmd`), its output (`out`), a web search's
+// query and result links, a fetched URL; lifecycle notices injected into the session are their own `event` kind.
 
 export interface Hunk {
   oldStart: number;
@@ -28,13 +29,16 @@ export type ChatEvent =
   | (Base & { k: 'user'; text: string; images?: number; from?: string; /** Round 4: text he pasted, one entry per block (docs/ref-api.md). */ pasted?: { text: string; lines: number }[] })
   | (Base & { k: 'text'; md: string; phase?: string })
   | (Base & { k: 'thinking'; ms?: number; text?: string })
-  | (Base & { k: 'tool'; kind: ToolKind; name: string; label: string; path?: string; summary?: string; status?: ToolStatus; error?: boolean; ms?: number; bg?: boolean; cmd?: string; out?: string })
+  | (Base & { k: 'tool'; kind: ToolKind; name: string; label: string; path?: string; summary?: string; status?: ToolStatus; error?: boolean; ms?: number; bg?: boolean; cmd?: string; out?: string; /** WebSearch: its query and, once in, its result links. */ query?: string; results?: { title: string; url: string }[]; /** WebFetch: the page it read. */ url?: string })
   | (Base & { k: 'edit'; tool: string; path: string; file: string; add: number; del: number; hunks: Hunk[]; cut?: boolean; created?: boolean; rewrote?: boolean; error?: boolean; summary?: string; status?: ToolStatus; ms?: number; out?: string })
   | (Base & { k: 'question'; questions: AskQuestion[]; answers?: Record<string, string> })
   | (Base & { k: 'agent'; description: string; subagent: string; model?: string; prompt?: string; result?: string; status: ToolStatus; background?: boolean; ms?: number; summary?: string })
   | (Base & { k: 'compact'; trigger: 'auto' | 'manual'; tokens?: number; summary?: string })
   | (Base & { k: 'notice'; text: string; error?: boolean; /** Increment 5: the thread switched agents here. */ from?: string; to?: string; model?: string; /** The 10 points, 4: the owner stopped the turn from Forge (`by: 'owner'`). */ kind?: 'stopped' | 'switched'; by?: string; /** Owner 2026-11-13: a switch that stopped a running turn. */ interrupted?: boolean })
   | (Base & { k: 'command'; text: string })
+  /** A lifecycle notice injected into the session (`[NEW-REQUEST] …`): never the owner's words. `body` is one line,
+   * `text` the whole notice. */
+  | (Base & { k: 'event'; tag: string; who?: string; body: string; text: string })
   | (Base & { k: 'error'; text: string })
   | (Base & { k: 'turn'; ms: number });
 

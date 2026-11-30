@@ -95,13 +95,12 @@
 .hljs-deletion { color: var(--c-del-tx); background: var(--c-del); }
 
 /* ---------- tool rows, thinking, edits ---------- */
-.ca, .ce { color: var(--tx2); font-size: 13.5px; line-height: 1.4; }
+.ce { color: var(--tx2); font-size: 13.5px; line-height: 1.4; }
 .cah { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; min-height: 30px; padding: 4px 8px; margin-left: -8px; border: 0; border-radius: 8px; background: transparent; color: var(--tx2); text-align: left; }
 .cah:hover { background: var(--bg3); color: var(--tx); }
 .cah > svg { flex: none; color: var(--txq); }
 .cah:hover > svg { color: var(--tx2); }
 .cat { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.caerr { flex: none; font-size: 12px; color: var(--red); }
 .pa, .pr { flex: none; font: 500 12.5px/1 "Geist Mono", ui-monospace, monospace; }
 .pa { color: var(--c-add-tx); } .pr { color: var(--c-del-tx); }
 .x { flex: none; color: var(--red) !important; }
@@ -205,18 +204,38 @@ button.cwork:focus-visible { outline: 2px solid var(--pri); outline-offset: 2px;
 /* what a finished turn folds, opened: in order, under a quiet line on its left */
 /* (no margin between them, whatever kinds they are: the line on their left is one) */
 .ccol > .cbk.mid[class] { margin: 0 0 0 7px; padding: 0 0 12px 14px; border-left: 1px solid var(--bd); }
-.cal.live { margin: 0; padding: 0; border: 0; }
-.cal.live .cai { animation: cin .28s ease both; }
-.cal.live .caib { min-height: 26px; padding: 2px 6px; margin-left: -6px; width: calc(100% + 6px); font-size: 13px; color: var(--tx3); }
-.cal.live .caib > svg { opacity: .8; }
-.cal.live .caio { margin-left: 24px; }
 .cthink { display: flex; align-items: center; font-size: 13.5px; }
-/* the live turn's foot: "N pasos ›" over one line of fixed height that changes its words in place (never removed
-   while it runs); everything above it stays where it is */
+/* the steps contract (owner 2026-11-30): every step one compact row, in order: its icon, what it did, how long, its
+   state; consecutive reads and searches are one "Explorado" row with them listed under it */
+.cal.steps { margin: 0; padding: 0; border: 0; }
+.cal.steps .caib { min-height: 28px; padding: 3px 8px; margin-left: -8px; width: calc(100% + 8px); }
+.cal.steps .caib .ok { flex: none; color: var(--txq); }
+.cal.steps .caib .fspin { flex: none; color: var(--tx3); }
+.cexp > .cal { margin: 0 0 4px 6px; padding: 0 0 0 12px; border-left: 1px solid var(--bd); }
+.phone .cal.steps .caib { min-height: 40px; }
+.clinks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.clinks a { display: flex; flex-direction: column; min-height: 36px; justify-content: center; padding: 4px 10px; border-radius: 8px; color: var(--tx); text-decoration: none; font-size: 13px; line-height: 1.4; }
+.clinks a:hover { background: var(--bg3); }
+.clinks .tt { overflow-wrap: anywhere; }
+.clinks .u { font-size: 12px; color: var(--txq); overflow-wrap: anywhere; }
+.phone .clinks a { min-height: 44px; }
+.curl { font-size: 13px; color: var(--pri-h); overflow-wrap: anywhere; }
+/* a lifecycle notice injected into the session: a compact card on the session's side, never his bubble */
+.cev { padding: 8px 12px; border: 1px solid var(--bd); border-radius: 10px; background: var(--sf); color: var(--tx2); font-size: 13.5px; line-height: 1.45; }
+.cevh { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.cevk { flex: none; padding: 1px 7px; border-radius: 6px; background: var(--bg3); color: var(--tx3); font-size: 11.5px; font-weight: 600; letter-spacing: .02em; }
+.cevl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--tx); }
+.cevt { flex: none; font-size: 12px; color: var(--txq); font-variant-numeric: tabular-nums; }
+.cevm { height: 26px; margin: 4px 0 0 -8px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--pri-h); font-size: 12.5px; font-weight: 550; }
+.cevm:hover { background: var(--pri-s); }
+.phone .cevm { height: 40px; }
+.phone .cevh { flex-wrap: wrap; row-gap: 4px; }
+.phone .cevl { order: 3; flex-basis: 100%; }
+.phone .cevt { margin-left: auto; }
+.cevx { margin: 6px 0 0; max-height: 320px; overflow: auto; padding: 8px 10px; border-radius: 8px; background: var(--bg); font: 12.5px/1.5 "Geist Mono", ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--tx2); }
+.cbk.k-event { margin-top: 18px; }
+/* the live turn's last line: one line of fixed height that changes its words in place (never removed while it runs) */
 .cbk.k-foot { margin: 0 0 10px; }
-.cbk.k-foot .csteps { margin: 0 0 2px; }
-.cbk.k-foot .csteps .cal.live { margin: 2px 0 4px 6px; padding-left: 12px; border-left: 1px solid var(--bd); }
-.phone .cbk.k-foot .cstb { height: 40px; }
 .cturnf { height: 28px; display: flex; align-items: center; min-width: 0; overflow: hidden; color: var(--tx3); font-size: 13.5px; }
 .cturnf .lbl { flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 8px; }
 .cturnf .lbl > svg { flex: none; color: var(--tx3); }
@@ -247,7 +266,7 @@ button.cwork:focus-visible { outline: 2px solid var(--pri); outline-offset: 2px;
 @keyframes cblink { 50% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
   .shim { animation: none; background: none; color: var(--tx3); }
-  .w, .cal.live .cai { animation: none; }
+  .w { animation: none; }
   .cworkb .chev { transition: none; }
 }
 .cw .cwt { color: var(--tx); }

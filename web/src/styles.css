@@ -536,12 +536,6 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 .thread.on-term .tbot { padding-top: 0; }
 .dock .keys { padding: 6px 14px; }
 
-/* the live turn's steps, one quiet line that opens them (the 10 points, 1) */
-.csteps > .cstb { display: inline-flex; align-items: center; gap: 8px; height: 28px; color: var(--tx3); border: 0; background: transparent; border-radius: 6px; padding: 0 6px; margin-left: -6px; font-size: 13px; }
-.csteps > .cstb:hover { color: var(--tx2); background: var(--hov); }
-.csteps .chev { transition: transform .15s; }
-.csteps.open .chev { transform: rotate(90deg); }
-
 /* ---------- the document panel ---------- */
 .dp { position: relative; grid-column: 3; grid-row: 1; border-left: 1px solid var(--bd); background: var(--side); display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .dh { flex: none; display: flex; align-items: center; gap: 8px; min-height: calc(56px + var(--sat)); padding: var(--sat) 10px 0 18px; border-bottom: 1px solid var(--bd); }

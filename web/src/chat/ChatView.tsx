@@ -23,7 +23,7 @@ import { docs, useDoc, useDocSlot, useNow } from '../store';
 import { taskStore } from '../components/tasks';
 import { ChildDrawer } from './Child';
 import { pickerArg, slashOf } from './slash';
-import type { AskQuestion, ChatEvent, ControlOp, ControlResult, ConversationStatus, Hunk, ScreenKind, Task, WakeState } from './types';
+import type { AskQuestion, ChatEvent, ControlOp, ControlResult, ConversationStatus, Hunk, ScreenKind, Task, ToolStatus, WakeState } from './types';
 import { highlight, langOfFile } from './Markdown';
 import { writeClipboard } from '../clipboard';
 import { Partials, StreamText, usePartialIds, usePartialText, usePartialThinking, wordCount } from './stream';
@@ -31,7 +31,7 @@ import { Partials, StreamText, usePartialIds, usePartialText, usePartialThinking
 const t = m.chat;
 const WINDOW = 70;
 /** What "Siguiente sin leer" stops at: what the session said or asked, not its tool rows. */
-const UNREAD_STOPS = new Set<ChatEvent['k']>(['text', 'question', 'agent', 'error']);
+const UNREAD_STOPS = new Set<ChatEvent['k']>(['text', 'question', 'agent', 'error', 'event']);
 /** Round 4: where the owner left each thread he scrolled up in, in this browser session (the first block he saw and its
  * height). Opening it again puts him there; at the end, or after a reload, it opens at the end. */
 const readPlaces = new Map<string, { id: string; offset: number }>();
@@ -120,8 +120,9 @@ function buildBlocks(events: ChatEvent[], unreadId: string | null, keys?: Map<st
 const firstId = (b: Block | undefined): string | null => (!b ? null : b.t === 'act' || b.t === 'agents' ? b.evs[0].id : b.t === 'one' || b.t === 'switch' ? b.ev.id : null);
 
 const evsOf = (b: Block): ChatEvent[] => (b.t === 'act' || b.t === 'agents' ? b.evs : b.t === 'one' || b.t === 'switch' ? [b.ev] : []);
-const isUserBlock = (b: Block) => b.t === 'one' && b.ev.k === 'user';
-/** A step of the turn (counted in "N pasos", folded with it): tool calls, notices and edits. */
+/** What starts a turn: his message, or a lifecycle notice injected into the session (it reacts to it the same way). */
+const isUserBlock = (b: Block) => b.t === 'one' && (b.ev.k === 'user' || b.ev.k === 'event');
+/** A step of the turn (folded with it): tool calls, notices and edits. */
 const isStepBlock = (b: Block) => b.t === 'act' || (b.t === 'one' && b.ev.k === 'edit');
 
 /**
@@ -197,7 +198,8 @@ function splitTurns(blocks: Block[], starts: Set<string> = new Set()): Turn[] {
 /** What the conversation draws, in order: each of these is one `.cbk` element, keyed, so a turn that ends folds by
  * removing its intermediate rows around the ones that stay (the head and the final answer never remount). */
 type Row =
-  | { t: 'block'; key: string; b: Block; mid?: boolean }
+  /** `live`: a block of the turn that runs now (its running steps spin). */
+  | { t: 'block'; key: string; b: Block; mid?: boolean; live?: boolean }
   | { t: 'head'; key: string; turn: TurnInfo }
   | { t: 'foot'; key: string; turn: TurnInfo }
   | { t: 'pend'; key: string; p: Bubble }
@@ -222,9 +224,8 @@ interface TurnInfo {
   /** Folded: its intermediate part is behind the head. */
   open: boolean;
   canOpen: boolean;
-  /** The finished steps of a running turn ("N pasos"), and what it does now. */
-  steps: (ActEv | Ev<'edit'>)[];
-  current: ChatEvent | null;
+  /** A step of the running turn runs now (its own row spins, so the status line says nothing). */
+  busy: boolean;
   /** The final answer's text (Copiar), or "" when it has none. */
   copy: string;
   /** Its head is drawn (a turn with only an answer, never watched running, has none). */
@@ -247,9 +248,10 @@ function spanOf(startedAt: string | null, body: Block[]): number | null {
 }
 
 /**
- * The turns as rows. A running turn (the newest, while the session works): his message, the head, the foot right under
- * it ("N pasos" and what it does now: one fixed slot that the growing text can never push, P01), then its text and his
- * messages as they come (its steps only count). A finished turn: his
+ * The turns as rows. A running turn (the newest, while the session works): his message, the head, then every block in
+ * transcript order as it comes (its text, each step as its own row, his messages read mid-turn: the steps contract,
+ * owner 2026-11-30, like the Codex app), then the status line ("Pensando", or the line the terminal writes), then what
+ * he sent that waits in its queue. A finished turn: his
  * message, the head that folds everything intermediate ("Trabajó 25 s ›"), the final answer and its Copiar row; with no
  * final answer (or stopped) the intermediate part shows open, so there is never an empty answer. A turn with only its
  * answer has no head unless it ran in this view.
@@ -272,25 +274,12 @@ function layoutRows(turns: Turn[], o: { working: boolean; open: Set<string>; liv
     const lastContent = content[content.length - 1];
     const textLast = lastContent?.t === 'one' && lastContent.ev.k === 'text';
     if (running) {
-      const steps: (ActEv | Ev<'edit'>)[] = [];
-      let current: ChatEvent | null = null;
-      for (const b of body) {
-        if (b.t === 'act') for (const e of b.evs) {
-          if (e.k === 'thinking') continue;
-          if (e.k === 'tool' && e.status === 'running') current = e;
-          else steps.push(e);
-        }
-        else if (b.t === 'one' && b.ev.k === 'edit') {
-          if (b.ev.status === 'running') current = b.ev;
-          else steps.push(b.ev);
-        }
-      }
-      const info: TurnInfo = { key: turn.key, running: true, stopped: false, startedAt, ms: null, open: true, canOpen: false, steps, current, copy: '', headed: true, textLast };
-      // the status line sits under the head, which never moves while the turn works: text and his messages grow below
-      // it, so nothing already on screen is pushed (a slot at the end would move with every new block)
+      const busy = body.some((b) => (b.t === 'act' ? b.evs.some((e) => e.k === 'tool' && e.status === 'running') : b.t === 'one' && b.ev.k === 'edit' && b.ev.status === 'running'));
+      const info: TurnInfo = { key: turn.key, running: true, stopped: false, startedAt, ms: null, open: true, canOpen: false, busy, copy: '', headed: true, textLast };
       rows.push({ t: 'head', key: `h:${turn.key}`, turn: info });
+      for (const b of body) rows.push({ t: 'block', key: b.key, b, live: true });
+      // the status line ends the turn, like the Codex app's: it only grows downwards, nothing above it moves
       rows.push({ t: 'foot', key: `f:${turn.key}`, turn: info });
-      for (const b of body) if (!isStepBlock(b)) rows.push({ t: 'block', key: b.key, b });
       for (const q of o.queued) rows.push({ t: 'pend', key: q.key, p: q });
       return;
     }
@@ -300,7 +289,7 @@ function layoutRows(turns: Turn[], o: { working: boolean; open: Set<string>; liv
     const hasMiddle = middle.some((b) => b.t !== 'divider');
     const headed = hasMiddle || turn.stopped || o.live.has(turn.key);
     const isOpen = hasMiddle && !final !== o.open.has(`turn:${turn.key}`);
-    const info: TurnInfo = { key: turn.key, running: false, stopped: turn.stopped, startedAt, ms: turn.ms ?? spanOf(startedAt, body), open: isOpen, canOpen: hasMiddle, steps: [], current: null, copy: final?.ev.k === 'text' ? final.ev.md : '', headed, textLast };
+    const info: TurnInfo = { key: turn.key, running: false, stopped: turn.stopped, startedAt, ms: turn.ms ?? spanOf(startedAt, body), open: isOpen, canOpen: hasMiddle, busy: false, copy: final?.ev.k === 'text' ? final.ev.md : '', headed, textLast };
     if (headed) {
       // "Hasta aquí leíste" inside what folds goes before the head, so what is new still starts at it
       if (!isOpen && middle.some((b) => b.t === 'divider')) rows.push({ t: 'block', key: 'divider', b: { t: 'divider', key: 'divider' } });
@@ -322,7 +311,7 @@ function layoutRows(turns: Turn[], o: { working: boolean; open: Set<string>; liv
   // his message on its way, and the turn it starts
   if (o.sending.length) {
     for (const p of o.sending) rows.push({ t: 'pend', key: p.key, p });
-    const info: TurnInfo = { key: 'ahead', running: true, stopped: false, startedAt: o.sentAt, ms: null, open: true, canOpen: false, steps: [], current: null, copy: '', headed: true, textLast: false };
+    const info: TurnInfo = { key: 'ahead', running: true, stopped: false, startedAt: o.sentAt, ms: null, open: true, canOpen: false, busy: false, copy: '', headed: true, textLast: false };
     rows.push({ t: 'head', key: 'h:ahead', turn: info }, { t: 'foot', key: 'f:ahead', turn: info });
   }
   return rows;
@@ -410,48 +399,187 @@ export function dur(ms: number | undefined): string {
   return min % 60 ? `${u.h(h)} ${u.min(min % 60)}` : u.h(h);
 }
 
-const span = (evs: ActEv[]) => {
-  const a = Date.parse(evs[0].at ?? '');
-  const lastEv = evs[evs.length - 1];
-  const b = Date.parse(lastEv.at ?? '') + ((lastEv as { ms?: number }).ms ?? 0);
-  return Number.isFinite(a) && Number.isFinite(b) && b > a ? b - a : evs.reduce((s, e) => s + ((e as { ms?: number }).ms ?? 0), 0);
-};
+const KIND_ICON = { bash: SquareTerminal, read: FileText, search: Search, web: Globe, wait: Clock, mcp: Wrench, other: Wrench, edit: Pencil } as const;
 
-function actSummary(evs: ActEv[]): { text: string; errors: number; onlyThinking: boolean } {
-  const n = { bash: 0, read: 0, search: 0, web: 0, wait: 0, tool: 0, notice: 0, think: 0, thinkMs: 0 };
-  let errors = 0;
-  for (const e of evs) {
-    if (e.k === 'thinking') {
-      n.think++;
-      n.thinkMs += e.ms ?? 0;
-    } else if (e.k === 'notice') {
-      n.notice++;
-      if (e.error) errors++;
-    } else {
-      if (e.error || e.status === 'failed') errors++;
-      if (e.kind === 'bash') n.bash++;
-      else if (e.kind === 'read') n.read++;
-      else if (e.kind === 'search') n.search++;
-      else if (e.kind === 'web') n.web++;
-      else if (e.kind === 'wait') n.wait++;
-      else n.tool++;
-    }
-  }
-  const parts: string[] = [];
-  if (n.bash) parts.push(t.ran(n.bash));
-  if (n.read) parts.push(t.read(n.read));
-  if (n.search) parts.push(t.searched(n.search));
-  if (n.web) parts.push(t.web(n.web));
-  if (n.tool) parts.push(t.used(n.tool));
-  if (n.wait) parts.push(t.waited);
-  if (n.notice) parts.push(t.notices(n.notice));
-  const onlyThinking = !parts.length;
-  if (onlyThinking) return { text: t.thought(dur(n.thinkMs)), errors, onlyThinking };
-  const d = dur(span(evs));
-  return { text: [parts.slice(0, 3).join(' · '), d].filter(Boolean).join(' · '), errors, onlyThinking };
+/** A protocol session names some items only by their type (`commandExecution`): their icon and words, or what they ran. */
+const PROTOCOL: [RegExp, keyof typeof KIND_ICON][] = [[/^(commandExecution|exec|Bash)$/i, 'bash'], [/^(fileChange|apply_patch)$/i, 'edit'], [/^webSearch$/i, 'web']];
+function stepLook(ev: Ev<'tool'>): { Icon: typeof Wrench; label: string } {
+  let kind: keyof typeof KIND_ICON = ev.kind;
+  let label = ev.label || ev.name;
+  if (ev.kind === 'other')
+    for (const [re, k] of PROTOCOL)
+      if (re.test(ev.name)) {
+        kind = k;
+        if (label === ev.name) label = ev.cmd || ev.query || t.protocolStep[k] || label;
+      }
+  return { Icon: KIND_ICON[kind] ?? Wrench, label };
 }
 
-const KIND_ICON = { bash: SquareTerminal, read: FileText, search: Search, web: Globe, wait: Clock, mcp: Wrench, other: Wrench, edit: Pencil } as const;
+/** A web link the server parsed out of a tool's result: only http(s) is a link. */
+const webHref = (url: string | undefined) => (url && /^https?:\/\//i.test(url) ? url : undefined);
+const hostOf = (url: string) => {
+  try {
+    return new URL(url).host.replace(/^www\./, '');
+  } catch {
+    return url;
+  }
+};
+
+// ---------- steps (the steps contract, owner 2026-11-30: every step in order, like the Codex app) ----------
+
+/** A run of tool calls, thinking and notices as rows: each one its own row, in order; consecutive reads and searches
+ * are one "Explorado" row (Codex's "Explored") that lists them. */
+type Step = { t: 'ev'; ev: ActEv } | { t: 'explore'; key: string; evs: Ev<'tool'>[] };
+const isExplore = (e: ActEv): e is Ev<'tool'> => e.k === 'tool' && (e.kind === 'read' || e.kind === 'search');
+function stepsOf(evs: ActEv[]): Step[] {
+  const out: Step[] = [];
+  for (const e of evs) {
+    const last = out[out.length - 1];
+    if (!isExplore(e)) out.push({ t: 'ev', ev: e });
+    else if (last?.t === 'explore') last.evs.push(e);
+    else out.push({ t: 'explore', key: `x:${e.id}`, evs: [e] });
+  }
+  return out;
+}
+
+/** A step's state at the row's end: the ring while it runs (only in the turn that runs now), a check once done, the
+ * warning when it failed. */
+function StatusMark({ status, failed, live }: { status?: ToolStatus; failed: boolean; live: boolean }) {
+  if (failed) return <CircleAlert size={13} className="x" aria-label={t.failedTool} />;
+  if (status === 'running') return live ? <Spinner size={13} label={t.running} /> : null;
+  return <Check size={13} className="ok" aria-label={t.stepDone} />;
+}
+
+function StepList({ b, open, toggle, live }: { b: Extract<Block, { t: 'act' }>; open: Set<string>; toggle: (k: string) => void; live: boolean }) {
+  return (
+    <ul className="cal steps">
+      {stepsOf(b.evs).map((s) =>
+        s.t === 'explore' ? (
+          <ExploreItem key={s.key} evs={s.evs} shut={open.has(`shut:${s.key}`)} toggleShut={() => toggle(`shut:${s.key}`)} open={open} toggle={toggle} live={live} />
+        ) : (
+          <ActItem key={s.ev.id} ev={s.ev} live={live} open={open.has(s.ev.id)} toggle={() => toggle(s.ev.id)} />
+        ),
+      )}
+    </ul>
+  );
+}
+
+/** "Explorado · 2 archivos, 1 búsqueda": its reads and searches listed under it (open by default; a click folds it). */
+function ExploreItem({ evs, shut, toggleShut, open, toggle, live }: { evs: Ev<'tool'>[]; shut: boolean; toggleShut: () => void; open: Set<string>; toggle: (k: string) => void; live: boolean }) {
+  const files = evs.filter((e) => e.kind === 'read').length;
+  const what = [files ? t.nFiles(files) : '', evs.length - files ? t.nSearches(evs.length - files) : ''].filter(Boolean).join(', ');
+  const running = evs.some((e) => e.status === 'running');
+  const failed = evs.some((e) => e.error || e.status === 'failed');
+  const ms = evs.reduce((n, e) => n + (e.ms ?? 0), 0);
+  return (
+    <li className={cx('cai cexp', !shut && 'open')} data-kind="explore" data-status={running ? 'running' : failed ? 'failed' : 'done'}>
+      <button className="caib" aria-expanded={!shut} onClick={toggleShut}>
+        <Search size={14} aria-hidden="true" />
+        <span className="l">{running && live ? t.exploring(what) : t.explored(what)}</span>
+        <span className="d">{running ? '' : dur(ms)}</span>
+        <StatusMark status={running ? 'running' : 'done'} failed={failed && !running} live={live} />
+      </button>
+      {!shut && (
+        <ul className="cal">
+          {evs.map((e) => (
+            <ToolItem key={e.id} ev={e} open={open.has(e.id)} toggle={() => toggle(e.id)} live={live} />
+          ))}
+        </ul>
+      )}
+    </li>
+  );
+}
+
+function ActItem({ ev, open, toggle, live }: { ev: ActEv; open: boolean; toggle: () => void; live: boolean }) {
+  if (ev.k === 'thinking') {
+    return (
+      <li className="cai think" data-kind="thinking">
+        <button className="caib" aria-expanded={ev.text ? open : undefined} onClick={toggle} disabled={!ev.text}>
+          <Brain size={14} aria-hidden="true" />
+          <span className="l">{t.thought(dur(ev.ms))}</span>
+        </button>
+        {open && ev.text && <div className="cathink">{ev.text}</div>}
+      </li>
+    );
+  }
+  if (ev.k === 'notice') {
+    return (
+      <li className={cx('cai', ev.error && 'err')} data-kind="notice">
+        <div className="caib static">
+          <Bell size={14} aria-hidden="true" />
+          <span className="l">{ev.text}</span>
+        </div>
+      </li>
+    );
+  }
+  return <ToolItem ev={ev} open={open} toggle={toggle} live={live} />;
+}
+
+/** One step: its icon, what it did, how long, its state; opened, what it ran and what came back (a web search: its
+ * query and result links; a fetched page: its address and the start of the page). */
+function ToolItem({ ev, open, toggle, live }: { ev: Ev<'tool'>; open: boolean; toggle: () => void; live: boolean }) {
+  const ctx = useContext(ChatCtx);
+  const { Icon, label } = stepLook(ev);
+  const failed = !!ev.error || ev.status === 'failed';
+  const running = ev.status === 'running';
+  const search = ev.kind === 'web' && (ev.query != null || ev.results != null);
+  const page = ev.kind === 'web' && !search ? webHref(ev.url) : undefined;
+  // the event carries the command and its output (capped, redacted); opening the row reads the longer version from
+  // the expand route where the server has one
+  const full = useExpand(ctx.cardId, ev.id, open && ctx.expand && !search);
+  const cmd = full?.command || ev.cmd;
+  const out = full?.output || ev.out || ev.summary;
+  const loading = full === undefined && ctx.expand && supported('expand') && !search;
+  return (
+    <li className={cx('cai', failed && 'err')} data-kind={ev.kind} data-status={ev.status}>
+      <button className="caib" aria-expanded={open} onClick={toggle}>
+        <Icon size={14} aria-hidden="true" />
+        <span className="l">{label}</span>
+        {ev.bg && <span className="bgk">{t.background}</span>}
+        <span className="d">{running ? '' : dur(ev.ms)}</span>
+        <StatusMark status={ev.status} failed={failed} live={live} />
+      </button>
+      {open && (
+        <div className="caio">
+          {search ? (
+            <>
+              <pre className="cmd">{ev.query ?? ev.label}</pre>
+              {ev.results?.length ? (
+                <ul className="clinks">
+                  {ev.results.map((r, i) => (
+                    <li key={`${i}:${r.url}`}>
+                      <a href={webHref(r.url)} target="_blank" rel="noreferrer noopener">
+                        <span className="tt">{r.title || r.url}</span>
+                        <span className="u">{hostOf(r.url)}</span>
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="cenone">{running && live ? t.noResults : t.noOutput}</p>
+              )}
+            </>
+          ) : (
+            <>
+              {page ? (
+                <a className="curl" href={page} target="_blank" rel="noreferrer noopener">
+                  {page}
+                </a>
+              ) : cmd ? (
+                ev.kind === 'bash' ? <pre className="cmd" dangerouslySetInnerHTML={{ __html: highlight(cmd, 'bash') }} /> : <pre className="cmd">{cmd}</pre>
+              ) : (
+                <pre className="cmd">{ev.path || label}</pre>
+              )}
+              {out ? <pre className="out">{out}</pre> : loading ? <p className="cenone">{m.loading}</p> : <p className="cenone">{running && live ? t.noOutputYet : t.noOutput}</p>}
+              {full?.truncated && <p className="cenone">{t.outputCut}</p>}
+            </>
+          )}
+          <Progress eventId={ev.id} />
+        </div>
+      )}
+    </li>
+  );
+}
 
 // ---------- pieces ----------
 
@@ -468,6 +596,34 @@ function UserBubble({ ev }: { ev: Ev<'user'> }) {
   );
 }
 
+/**
+ * A lifecycle notice injected into the session (`[NEW-REQUEST] …`, the steps contract §2): a compact card on the
+ * session's side, never his bubble: its tag as a small label, who and what on one line, the time; "Mostrar todo" opens
+ * the whole notice.
+ */
+function EventCard({ ev }: { ev: Ev<'event'> }) {
+  const [open, setOpen] = useState(false);
+  const label = t.eventTag[ev.tag] ?? ev.tag.toLowerCase().replace(/-/g, ' ').replace(/^./, (c) => c.toUpperCase());
+  const line = [ev.who, ev.body].filter(Boolean).join(' · ');
+  const time = ev.at ? chatTime(ev.at, Date.now()) : '';
+  const more = !!ev.text && ev.text.trim() !== ev.body.trim();
+  return (
+    <div className={cx('cev', open && 'open')} data-tag={ev.tag}>
+      <div className="cevh">
+        <span className="cevk">{label}</span>
+        <span className="cevl">{line}</span>
+        {time && <span className="cevt">{time}</span>}
+      </div>
+      {more && (
+        <button className="lnk cevm" data-act="event-all" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+          {open ? t.eventLess : t.eventAll}
+        </button>
+      )}
+      {open && <pre className="cevx">{ev.text}</pre>}
+    </div>
+  );
+}
+
 /** Text the owner pasted into his message: a quiet line "Texto pegado · N líneas" that opens to the text itself. */
 function Pasted({ text, lines }: { text: string; lines: number }) {
   const [open, setOpen] = useState(false);
@@ -480,93 +636,6 @@ function Pasted({ text, lines }: { text: string; lines: number }) {
       </button>
       {open && <pre className="cpt">{text}</pre>}
     </div>
-  );
-}
-
-function Activity({ b, open, toggle, live }: { b: Extract<Block, { t: 'act' }>; open: Set<string>; toggle: (k: string) => void; live: boolean }) {
-  const s = actSummary(b.evs);
-  const isOpen = open.has(b.key);
-  const running = live && b.evs.some((e) => e.k === 'tool' && e.status === 'running');
-  const thinkText = s.onlyThinking ? b.evs.map((e) => (e.k === 'thinking' ? e.text : '')).filter(Boolean).join('\n\n') : '';
-  const Icon = s.onlyThinking ? Brain : b.evs.every((e) => e.k !== 'tool' || e.kind === 'wait') && b.evs.some((e) => e.k === 'notice') ? Bell : SquareTerminal;
-  return (
-    <div className={cx('ca', isOpen && 'open')}>
-      <button className="cah" aria-expanded={isOpen} onClick={() => toggle(b.key)}>
-        {running ? <Spinner size={15} /> : <Icon size={15} aria-hidden="true" />}
-        <span className="cat">{s.text}</span>
-        {s.errors > 0 && <span className="caerr">{t.withError(s.errors)}</span>}
-        {isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-      </button>
-      {isOpen &&
-        (s.onlyThinking ? (
-          <div className="cathink">{thinkText || t.thoughtHidden}</div>
-        ) : (
-          <ul className="cal">
-            {b.evs.map((e) => (
-              <ActItem key={e.id} ev={e} live={live} open={open.has(e.id)} toggle={() => toggle(e.id)} />
-            ))}
-          </ul>
-        ))}
-    </div>
-  );
-}
-
-function ActItem({ ev, open, toggle, live }: { ev: ActEv; open: boolean; toggle: () => void; live: boolean }) {
-  if (ev.k === 'thinking') {
-    return (
-      <li className="cai think">
-        <button className="caib" aria-expanded={open} onClick={toggle} disabled={!ev.text}>
-          <Brain size={14} aria-hidden="true" />
-          <span className="l">{t.thought(dur(ev.ms))}</span>
-        </button>
-        {open && ev.text && <div className="cathink">{ev.text}</div>}
-      </li>
-    );
-  }
-  if (ev.k === 'notice') {
-    return (
-      <li className={cx('cai', ev.error && 'err')}>
-        <div className="caib static">
-          <Bell size={14} aria-hidden="true" />
-          <span className="l">{ev.text}</span>
-        </div>
-      </li>
-    );
-  }
-  return <ToolItem ev={ev} open={open} toggle={toggle} live={live} />;
-}
-
-function ToolItem({ ev, open, toggle, live }: { ev: Ev<'tool'>; open: boolean; toggle: () => void; live: boolean }) {
-  const ctx = useContext(ChatCtx);
-  const Icon = KIND_ICON[ev.kind] ?? Wrench;
-  const failed = ev.error || ev.status === 'failed';
-  const running = live && ev.status === 'running';
-  // The public feed carries the command's description, its file and the first line of its output; opening the row
-  // reads the full (capped, redacted) command and output from the expand route.
-  const full = useExpand(ctx.cardId, ev.id, open && ctx.expand);
-  const cmd = full?.command || ev.cmd;
-  const out = full?.output || ev.out || ev.summary;
-  const has = true;
-  return (
-    <li className={cx('cai', failed && 'err')} data-status={ev.status}>
-      <button className="caib" aria-expanded={open} onClick={toggle} disabled={!has}>
-        {running ? <Spinner size={14} /> : <Icon size={14} aria-hidden="true" />}
-        <span className="l">{ev.label || ev.name}</span>
-        {ev.bg && <span className="bgk">{t.background}</span>}
-        {failed && <CircleAlert size={13} className="x" aria-label={t.failedTool} />}
-        <span className="d">{running ? t.running : dur(ev.ms)}</span>
-      </button>
-      {open && has && (
-        <div className="caio">
-          {cmd && (ev.kind === 'bash' ? <pre className="cmd" dangerouslySetInnerHTML={{ __html: highlight(cmd, 'bash') }} /> : <pre className="cmd">{cmd}</pre>)}
-          {!cmd && ev.path && <pre className="cmd">{ev.path}</pre>}
-          {!cmd && !ev.path && <pre className="cmd">{ev.label || ev.name}</pre>}
-          {out ? <pre className="out">{out}</pre> : full === undefined && ctx.expand && supported('expand') ? <p className="cenone">{m.loading}</p> : <p className="cenone">{running ? t.noOutputYet : t.noOutput}</p>}
-          {full?.truncated && <p className="cenone">{t.outputCut}</p>}
-          <Progress eventId={ev.id} />
-        </div>
-      )}
-    </li>
   );
 }
 
@@ -611,7 +680,7 @@ function Diff({ hunks, created, file }: { hunks: Hunk[]; created?: boolean; file
   );
 }
 
-function EditRow({ ev, open, toggle }: { ev: Ev<'edit'>; open: boolean; toggle: () => void }) {
+function EditRow({ ev, open, toggle, live }: { ev: Ev<'edit'>; open: boolean; toggle: () => void; live: boolean }) {
   const label = ev.created ? t.created(ev.file) : ev.rewrote ? t.rewrote(ev.file) : t.edited(ev.file);
   const failed = ev.error || ev.status === 'failed';
   const note = ev.out || ev.summary;
@@ -624,6 +693,7 @@ function EditRow({ ev, open, toggle }: { ev: Ev<'edit'>; open: boolean; toggle: 
         {ev.add > 0 && <span className="pa">+{ev.add}</span>}
         {ev.del > 0 && <span className="pr">−{ev.del}</span>}
         {failed && <CircleAlert size={13} className="x" aria-label={t.failedTool} />}
+        {live && ev.status === 'running' && <Spinner size={13} label={t.running} />}
         {has && (open ? <ChevronDown size={14} /> : <ChevronRight size={14} />)}
       </button>
       {open && (
@@ -721,16 +791,18 @@ const BlockView = memo(function BlockView({ b, open, toggle, pendingQ, live, onT
     );
   if (b.t === 'end' || b.t === 'stop') return null;
   if (b.t === 'switch') return <SwitchLine ev={b.ev} />;
-  if (b.t === 'act') return <Activity b={b} open={open} toggle={toggle} live={live} />;
+  if (b.t === 'act') return <StepList b={b} open={open} toggle={toggle} live={live} />;
   if (b.t === 'agents') return <AgentsLine evs={b.evs} />;
   const ev = b.ev;
   switch (ev.k) {
     case 'user':
       return <UserBubble ev={ev} />;
+    case 'event':
+      return <EventCard ev={ev} />;
     case 'text':
       return <TextBlock ev={ev} />;
     case 'edit':
-      return <EditRow ev={ev} open={open.has(ev.id)} toggle={() => toggle(ev.id)} />;
+      return <EditRow ev={ev} open={open.has(ev.id)} toggle={() => toggle(ev.id)} live={live} />;
     case 'question':
       return <QuestionCard ev={ev} pending={pendingQ === ev.id} onTerminal={onTerminal} />;
     case 'compact':
@@ -937,75 +1009,24 @@ function TurnHead({ turn, status, toggle }: { turn: TurnInfo; status: Conversati
   );
 }
 
-/** What the turn does now, in the owner's words: "Leyendo auth.ts", "Ejecutando npm test", "Editando store.ts". */
-function doing(ev: ChatEvent): { Icon: typeof Wrench; text: string } | null {
-  if (ev.k === 'edit') return { Icon: Pencil, text: t.doing.edit(ev.file) };
-  if (ev.k !== 'tool') return null;
-  const label = ev.label || ev.name;
-  // a protocol session names its items by their type
-  if (ev.kind === 'other') {
-    if (/^(commandExecution|exec|Bash)$/i.test(ev.name)) return { Icon: SquareTerminal, text: t.doingCommand };
-    if (/^(fileChange|apply_patch)$/i.test(ev.name)) return { Icon: Pencil, text: t.doingEdit };
-    if (/^webSearch$/i.test(ev.name)) return { Icon: Globe, text: t.doingWeb };
-  }
-  const Icon = KIND_ICON[ev.kind] ?? Wrench;
-  return { Icon, text: (t.doing[ev.kind] ?? t.doing.other)(label) };
-}
-
 /**
- * The live turn's foot: "N pasos ›" (each finished step adds one; closed by default, open it lists them as one line
- * each) over one line of fixed height that says what it does now (a step running, the line the terminal writes, or
- * "Pensando") and changes its words in place. Nothing above it moves while the turn runs: it only grows at its end.
+ * The running turn's last line: the line the terminal writes now, or "Pensando" while no step runs and no text is being
+ * written (a step that runs spins in its own row). One line of fixed height, so the turn never gets shorter.
  */
-function TurnFoot({ turn, label, quiet, open, toggle }: { turn: TurnInfo; label: string | null; quiet: boolean; open: Set<string>; toggle: (k: string) => void }) {
-  const k = `steps:${turn.key}`;
-  const isOpen = open.has(k);
-  const now = turn.current ? doing(turn.current) : null;
+function TurnFoot({ label, quiet }: { label: string | null; quiet: boolean }) {
   return (
-    <>
-      {turn.steps.length > 0 && (
-        <div className={cx('csteps', isOpen && 'open')}>
-          <button className="cstb" aria-expanded={isOpen} onClick={() => toggle(k)} data-steps={turn.steps.length}>
-            <span>{t.steps(turn.steps.length)}</span>
-            <ChevronRight size={13} className="chev" aria-hidden="true" />
-          </button>
-          {isOpen && (
-            <ul className="cal live">
-              {turn.steps.map((e) =>
-                e.k === 'edit' ? (
-                  <li key={e.id} className="cai">
-                    <div className="caib static">
-                      <Pencil size={14} aria-hidden="true" />
-                      <span className="l">{e.created ? t.created(e.file) : t.edited(e.file)}</span>
-                      <span className="d">{dur(e.ms)}</span>
-                    </div>
-                  </li>
-                ) : (
-                  <ActItem key={e.id} ev={e} live={false} open={open.has(e.id)} toggle={() => toggle(e.id)} />
-                ),
-              )}
-            </ul>
-          )}
-        </div>
+    <div className="cturnf" role="status" aria-live="polite">
+      {label ? (
+        <span className="lbl" title={label}>
+          <SquareTerminal size={14} aria-hidden="true" />
+          <span>{label}</span>
+        </span>
+      ) : quiet ? null : (
+        <span className="cthink">
+          <span className="shim">{t.thinkingShort}</span>
+        </span>
       )}
-      <div className="cturnf" role="status" aria-live="polite">
-        {now ? (
-          <span className="lbl" title={now.text}>
-            <now.Icon size={14} aria-hidden="true" />
-            <span className="shim">{now.text}</span>
-          </span>
-        ) : label ? (
-          <span className="lbl" title={label}>
-            <SquareTerminal size={14} aria-hidden="true" />
-            <span>{label}</span>
-          </span>
-        ) : quiet ? null : (
-          <span className="cthink">
-            <span className="shim">{t.thinkingShort}</span>
-          </span>
-        )}
-      </div>
-    </>
+    </div>
   );
 }
 /** The line the terminal is writing now, as one short line (its last line with words; the bullet the CLI draws left out). */
@@ -1118,10 +1139,10 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       seenIds.current.add(e.id);
       // (a text whose words were streamed was already read word by word: it is not revealed again)
       if (from >= 0 && i > from && e.k === 'text' && Date.now() - writingAt.current > 3000 && !feed.partials.has(e.id) && !feed.streamed.has(e.id)) freshIds.current.add(e.id);
-      if (from >= 0 && i > from && e.k === 'user' && !working) turnStarts.current.add(e.id);
+      if (from >= 0 && i > from && (e.k === 'user' || e.k === 'event') && !working) turnStarts.current.add(e.id);
       // his message that reached this view after what answered it (another device, a late stream) went back to its place
       // in time: it starts the turn that answers it
-      if (e.k === 'user' && firstSeen >= 0 && i > firstSeen && (from < 0 || i <= from)) turnStarts.current.add(e.id);
+      if ((e.k === 'user' || e.k === 'event') && firstSeen >= 0 && i > firstSeen && (from < 0 || i <= from)) turnStarts.current.add(e.id);
     }
     lastKnown.current = events.at(-1)?.id ?? lastKnown.current;
   }
@@ -1902,7 +1923,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
               if (r.t === 'foot')
                 return (
                   <div key={r.key} className={cx('cbk', r.turn.running ? 'k-foot' : 'k-copy')} data-running={r.turn.running ? '1' : '0'}>
-                    {r.turn.running ? <TurnFoot turn={r.turn} label={label} quiet={r.turn.textLast && !thinkingNow} open={open} toggle={toggle} /> : <CopyRow ms={r.turn.headed ? null : r.turn.ms} copy={r.turn.copy} />}
+                    {r.turn.running ? <TurnFoot label={label} quiet={r.turn.busy || (r.turn.textLast && !thinkingNow)} /> : <CopyRow ms={r.turn.headed ? null : r.turn.ms} copy={r.turn.copy} />}
                   </div>
                 );
               if (r.t === 'pend') return <PendBubble key={r.key} p={r.p} onSendNow={() => void control('interrupt', undefined, true)} />;
@@ -1917,7 +1938,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
               const b = r.b;
               return (
                 <div key={r.key} className={cx('cbk', `k-${b.t === 'one' ? b.ev.k : b.t}`, r.mid && 'mid')} data-u={b.t === 'one' && b.u && UNREAD_STOPS.has(b.ev.k) ? '1' : undefined} data-id={firstId(b) ?? undefined}>
-                  <BlockView b={b} open={open} toggle={toggle} pendingQ={pendingQ} live={false} onTerminal={onTerminal} />
+                  <BlockView b={b} open={open} toggle={toggle} pendingQ={pendingQ} live={!!r.live} onTerminal={onTerminal} />
                 </div>
               );
             })}
@@ -2086,18 +2107,12 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   );
 }
 
-/** A subagent's or Codex agent's own steps, drawn with the Conversación's blocks (in the task drawer): its groups of
- * tool calls start open so each step shows, a group that is only thinking starts closed; a click flips one. */
+/** A subagent's or Codex agent's own steps, drawn with the Conversación's blocks (in the task drawer): each step its
+ * own row, in order; a click opens one. */
 function Steps({ events, running, ctx }: { events: ChatEvent[]; running: boolean; ctx: Ctx }) {
-  const [flipped, setFlipped] = useState<Set<string>>(() => new Set());
-  const toggle = useCallback((k: string) => setFlipped((s) => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; }), []);
+  const [open, setOpen] = useState<Set<string>>(() => new Set());
+  const toggle = useCallback((k: string) => setOpen((s) => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; }), []);
   const { blocks } = useMemo(() => buildBlocks(events, null), [events]);
-  const open = useMemo(() => {
-    const out = new Set<string>();
-    for (const b of blocks) if (b.t === 'act' && b.evs.some((e) => e.k !== 'thinking') !== flipped.has(b.key)) out.add(b.key);
-    for (const k of flipped) if (!k.startsWith('g:')) out.add(k);
-    return out;
-  }, [blocks, flipped]);
   // its rows are not the main transcript's: no expand route, no "Ver progreso" of the main session's tasks
   const inner = useMemo<Ctx>(() => ({ ...ctx, expand: false, taskOf: () => undefined }), [ctx]);
   return (
