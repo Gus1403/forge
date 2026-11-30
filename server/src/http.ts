@@ -233,6 +233,8 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
             else if (event.type === 'final') { flush(); write(`event: conversation\ndata: ${JSON.stringify({ cardId, events: [{ id: event.eventId, k: event.k, ...(event.k === 'thinking' ? { text: event.text } : { md: event.md }), at: event.at }] })}\n\n`); }
             else if (event.type === 'item' && event.phase !== 'detail') {
               const item = event.item && typeof event.item === 'object' ? event.item as Record<string, any> : {};
+              // These native items already have user, thinking, or text frames. They are not tool steps.
+              if (/^(?:userMessage|agentMessage|reasoning)$/i.test(String(item.type || ''))) return;
               if (item.type === 'subAgentActivity') {
                 if (event.phase === 'start' && item.kind === 'started' && typeof item.agentThreadId === 'string') {
                   agentIds.set(item.agentThreadId, item.id);
