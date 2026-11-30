@@ -551,6 +551,9 @@ class TranscriptIndex {
     if (!bytes.length) return;
     let row: Row; try { row = JSON.parse(bytes.toString('utf8')); } catch { return; }
     if (!row || typeof row !== 'object') return;
+    if (row.type === 'user' && /^\[Request interrupted by user/.test(typeof row.message?.content === 'string' ? row.message.content : '')) {
+      for (const task of this.tasks.values()) if (task.status === 'running' && task.kind === 'agent') { task.status = 'failed'; task.endedAt = row.timestamp || null; }
+    }
     const spot = { offset, length: bytes.length };
     const changed = claudeSetting(row);
     if (changed) {
@@ -602,7 +605,7 @@ class TranscriptIndex {
       if (bg && task) { this.tasks.delete(call.id); task.id = bg; task.childId = task.kind === 'agent' ? bg : null; this.tasks.set(bg, task); }
       const item = bg ? this.tasks.get(bg) : task;
       if (item && typeof result.outputFile === 'string') item.outputFile = result.outputFile;
-      if (item && (part.is_error || result.status === 'completed' || result.status === 'failed' || result.status === 'killed')) { item.status = part.is_error || result.status === 'failed' ? 'failed' : result.status === 'killed' ? 'stopped' : 'done'; item.endedAt = row.timestamp || null; }
+      if (item && (part.is_error || result.status === 'completed' || result.status === 'failed' || result.status === 'killed')) { item.status = part.is_error || result.status === 'failed' || /\[Request interrupted by user\]|Tool result missing due to internal error/i.test(typeof part.content === 'string' ? part.content : JSON.stringify(part.content ?? '')) ? 'failed' : result.status === 'killed' ? 'stopped' : 'done'; item.endedAt = row.timestamp || null; }
     }
     const notice = claudeTaskNotice(row);
     if (notice) {
@@ -725,6 +728,25 @@ async function shellExit(path: string, root: string): Promise<0 | 1 | null> {
   } finally { await handle.close(); }
 }
 
+async function sidechainInterrupted(path: string, root: string): Promise<boolean> {
+  const handle = await safeFile(path, root);
+  if (!handle) return false;
+  try {
+    const size = (await handle.stat()).size;
+    const length = Math.min(size, 64 * 1024);
+    const bytes = Buffer.alloc(length);
+    await handle.read(bytes, 0, length, size - length);
+    const lines = bytes.toString('utf8').split('\n').slice(-8);
+    return lines.some(line => {
+      try {
+        const row = JSON.parse(line);
+        const content = row?.message?.content;
+        return row.type === 'user' && (typeof content === 'string' ? /\[Request interrupted by user\]/.test(content) : Array.isArray(content) && content.some(part => part?.type === 'tool_result' && part.is_error && /Tool result missing due to internal error/i.test(typeof part.content === 'string' ? part.content : JSON.stringify(part.content ?? ''))));
+      } catch { return false; }
+    });
+  } finally { await handle.close(); }
+}
+
 /** Every task of the session, the transcript's first; finished ones newest first. */
 async function inventory(file: Bound, config: Config, snapshot?: Process[]) {
   const index = await indexed(file.path);
@@ -738,6 +760,7 @@ async function inventory(file: Bound, config: Config, snapshot?: Process[]) {
     const taskStart = Date.parse(task.startedAt || '');
     let status = task.status, endedAt = task.endedAt || null;
     const path = task.kind === 'agent' ? join(childRoot(file), `agent-${task.childId || task.id}.jsonl`) : task.outputFile && dirname(task.outputFile) === taskRoot(file) ? task.outputFile : join(taskRoot(file), `${task.id}.output`);
+    if (status === 'running' && task.kind === 'agent' && entry && await sidechainInterrupted(path, childRoot(file))) { status = 'failed'; endedAt = new Date(entry.mtimeMs).toISOString(); }
     const shellLive = (task.kind === 'shell' || task.kind === 'monitor') && activeShells.has(path);
     if (shellLive) { status = 'running'; endedAt = null; }
     if (status === 'running') {
