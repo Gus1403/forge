@@ -487,6 +487,20 @@ export class ClaudeNormalizer {
           add(ev);
         }
       }
+    } else if (r.type === 'api-request-blob' && r.message?.role === 'user' && Array.isArray(r.message.content)) {
+      // The CLI's copy of what it sent the model. A step whose result never reached the transcript (a foreground
+      // subagent cut by a new message, measured 2026-11-30) has its only result here: "[Tool result missing due to
+      // internal error]" with is_error. It ended, failed; nothing else in a blob changes a step.
+      for (const b of r.message.content) {
+        if (b?.type !== 'tool_result' || !b.is_error) continue;
+        const ev = this.byTool.get(b.tool_use_id);
+        const text = resultText(b.content);
+        if (!ev || !/Tool result missing due to internal error|\[Request interrupted by user/i.test(text)) continue;
+        if (ev.k === 'agent' && ev.status === 'running') ev.status = 'failed';
+        else if (ev.k === 'tool' && ev.status === 'running') Object.assign(ev, { error: true, status: 'failed', out: detailOutput(text, 1500) });
+        else continue;
+        touch(ev);
+      }
     } else if (r.type === 'user') {
       const msg = r.message ?? {};
       const content = msg.content;

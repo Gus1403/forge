@@ -493,6 +493,8 @@ class TranscriptIndex {
   stops = new Map<string, string>();
   events = new Map<string, Spot>();
   results = new Map<string, Spot>();
+  /** The newest row time seen (a blob row has none of its own). */
+  lastAt: string | null = null;
   dirs = new Map<string, { mtimeMs: number; entries: Map<string, Entry> }>();
   private busy: Promise<void> | null = null;
   constructor(readonly path: string) {}
@@ -553,6 +555,15 @@ class TranscriptIndex {
     if (!row || typeof row !== 'object') return;
     if (row.type === 'user' && /^\[Request interrupted by user/.test(typeof row.message?.content === 'string' ? row.message.content : '')) {
       for (const task of this.tasks.values()) if (task.status === 'running' && task.kind === 'agent') { task.status = 'failed'; task.endedAt = row.timestamp || null; }
+    }
+    if (typeof row.timestamp === 'string') this.lastAt = row.timestamp;
+    // The CLI's copy of what it sent the model: a foreground subagent cut by a new message has its only result here,
+    // "[Tool result missing due to internal error]" with is_error (measured 2026-11-30); it ended, failed.
+    if (row.type === 'api-request-blob' && row.message?.role === 'user') for (const part of Array.isArray(row.message.content) ? row.message.content : []) {
+      if (part?.type !== 'tool_result' || !part.is_error || !/Tool result missing due to internal error|\[Request interrupted by user/i.test(typeof part.content === 'string' ? part.content : JSON.stringify(part.content ?? ''))) continue;
+      const call = this.calls.get(part.tool_use_id);
+      const task = call ? this.tasks.get(call.id) : undefined;
+      if (task?.status === 'running') { task.status = 'failed'; task.endedAt = this.lastAt; }
     }
     const spot = { offset, length: bytes.length };
     const changed = claudeSetting(row);
@@ -741,7 +752,8 @@ async function sidechainInterrupted(path: string, root: string): Promise<boolean
       try {
         const row = JSON.parse(line);
         const content = row?.message?.content;
-        return row.type === 'user' && (typeof content === 'string' ? /\[Request interrupted by user\]/.test(content) : Array.isArray(content) && content.some(part => part?.type === 'tool_result' && part.is_error && /Tool result missing due to internal error/i.test(typeof part.content === 'string' ? part.content : JSON.stringify(part.content ?? ''))));
+        // (the CLI writes the interruption as a text block in a real sidechain, measured 2026-11-30)
+        return row.type === 'user' && (typeof content === 'string' ? /\[Request interrupted by user\]/.test(content) : Array.isArray(content) && content.some(part => part?.type === 'text' && /\[Request interrupted by user\]/.test(String(part.text ?? '')) || part?.type === 'tool_result' && part.is_error && /Tool result missing due to internal error/i.test(typeof part.content === 'string' ? part.content : JSON.stringify(part.content ?? ''))));
       } catch { return false; }
     });
   } finally { await handle.close(); }

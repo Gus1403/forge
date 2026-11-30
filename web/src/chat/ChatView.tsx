@@ -583,12 +583,18 @@ function ToolItem({ ev, open, toggle, live }: { ev: Ev<'tool'>; open: boolean; t
 
 // ---------- pieces ----------
 
+/** `[OWNER]`: his own words, relayed from WhatsApp or the board (the steps contract §2): his bubble, on his side,
+ * with a quiet line saying where they came from and without the tag. */
+const relayedText = (text: string) => text.replace(/^\s*\[OWNER]]*\]\s*/, '');
+
 function UserBubble({ ev }: { ev: Ev<'user'> }) {
+  const relayed = ev.from === 'owner';
+  const text = relayed ? relayedText(ev.text) : ev.text;
   return (
-    <div className={cx('cu', ev.from && 'from')}>
-      {ev.from && <div className="cuf">{t.fromSession(ev.from)}</div>}
+    <div className={cx('cu', ev.from && !relayed && 'from', relayed && 'relayed')}>
+      {ev.from && <div className="cuf">{relayed ? t.relayed : t.fromSession(ev.from)}</div>}
       <div className="cub">
-        {ev.text && <div className="cut">{ev.text}</div>}
+        {text && <div className="cut">{text}</div>}
         {ev.pasted?.map((p, i) => <Pasted key={i} text={p.text} lines={p.lines} />)}
         {!!ev.images && <div className="cuimg">{t.images(ev.images)}</div>}
       </div>

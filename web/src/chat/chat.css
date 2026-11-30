@@ -52,6 +52,7 @@
 .cuth img { width: 96px; height: 72px; object-fit: cover; border-radius: 8px; display: block; }
 .cu.from { align-items: flex-start; }
 .cu.from .cub { background: transparent; border: 1px solid var(--bd); border-radius: 12px; color: var(--tx2); font-size: 14px; }
+.cu.relayed .cuf { margin: 0 2px 4px 0; text-transform: none; letter-spacing: 0; font-weight: 500; }
 .cuf { font-size: 11.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--txq); margin: 0 0 4px 2px; }
 
 /* ---------- the session's prose ---------- */

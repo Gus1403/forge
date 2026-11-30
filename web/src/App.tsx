@@ -35,9 +35,9 @@ const ownerName = (email: string) => {
   return first ? first.charAt(0).toUpperCase() + first.slice(1) : m.forge.owner;
 };
 
-export function App() {
+/** `forja`: the live board, kept by the root so a language change (which draws the app again) keeps it and its stream. */
+export function App({ forja }: { forja: ReturnType<typeof useForja> }) {
   const { toast, show } = useToast();
-  const forja = useForja();
   const { state, inbox, phase, offline, options } = forja;
   // the agents' labels for what a failed switch says ("El hilo sigue en Codex")
   useEffect(() => setAgentOptions(options?.agents ?? []), [options]);
