@@ -2,7 +2,7 @@
 // navigator.clipboard.writeText (Safari, or a board without the frame's clipboard permission). Every served page gets
 // this script before its own: writeText tries the native call, then a hidden textarea with execCommand('copy'), then
 // asks the board (`{type:'forja-page-copy', text, id}` to the parent, answered by `{type:'forja-page-copied', ok, id}`).
-// Plain JS (no build step): the server and the web mock (web/mock/server.mjs) serve the same script.
+// Plain JS (no build step): the server and the sample web API serve the same script.
 const SHIM = "(()=>{const nav=navigator,clip=nav.clipboard,native=clip&&typeof clip.writeText==='function'?clip.writeText.bind(clip):null;"
   + "const local=text=>{const area=document.createElement('textarea'),active=document.activeElement;area.value=text;area.setAttribute('readonly','');"
   + "area.style.cssText='position:fixed;top:0;left:0;opacity:0;pointer-events:none;font-size:16px';(document.body||document.documentElement).appendChild(area);"

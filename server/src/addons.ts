@@ -24,8 +24,8 @@ export function addonDisplay(config: Config) {
   return {
     ownerLabel: ownerLabel(config), ownerTag: ownerTag(config),
     tagLabels: addon?.lifecycle?.tagLabels || {},
-    folders: addon?.boards?.folders || [],
-    namingPrefixes: addon?.boards?.namingPrefixes || [],
+    folders: addon?.boards?.folders || config.boards.filter(board => !board.routines).map(board => ({ id: board.id, label: board.name, prefixes: board.match || [] })),
+    namingPrefixes: addon?.boards?.namingPrefixes || config.boards.flatMap(board => board.match || []),
     questionChannel: addon?.questions?.channel || null,
     questionDescription: addon?.questions?.description || null,
   };

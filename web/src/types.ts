@@ -55,7 +55,7 @@ export interface Question {
   page?: QuestionPage;
   /** Asked more than 7 days ago: shown under Antiguas, no dot. */
   old: boolean;
-  via: 'board' | 'whatsapp';
+  via: string;
   answerable: boolean;
   /** Answered; Forge delivers it as soon as the session can take it (docs/ref-api.md, owner answers). */
   answerPending?: boolean;
@@ -286,6 +286,7 @@ export interface GiveOption {
 
 export interface State {
   boards: Board[];
+  addon?: { ownerLabel: string; ownerTag: string; tagLabels: Record<string, string>; folders: { id: string; label: string; prefixes: string[] }[]; namingPrefixes: string[]; questionChannel: string | null; questionDescription: string | null };
   cards: Card[];
   /** Everything that waits for the owner, the one waiting longest first. */
   inbox: InboxItem[];

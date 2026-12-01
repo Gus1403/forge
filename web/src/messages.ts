@@ -350,6 +350,9 @@ const es = {
     thinkingShort: 'Pensando',
     // a lifecycle notice injected into the session (the steps contract, 2026-11-30): its tag as a small label
     eventTag: {
+      'NEW-REQUEST': 'Solicitud nueva',
+      WAITING: 'En espera',
+      'FOLLOW-UP': 'Seguimiento',
       'NEW-REQUEST': 'Lead de anuncio',
       'WAITING': 'Sin respuesta',
       'FOLLOW-UP': 'Acción programada',
@@ -1215,6 +1218,9 @@ const en: Messages = {
     working: (d: string) => (d ? `Working · ${d}` : 'Working'),
     thinkingShort: 'Thinking',
     eventTag: {
+      'NEW-REQUEST': 'New request',
+      WAITING: 'Waiting',
+      'FOLLOW-UP': 'Follow-up',
       'NEW-REQUEST': 'Ad lead',
       'WAITING': 'No reply',
       'FOLLOW-UP': 'Scheduled action',
