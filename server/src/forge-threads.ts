@@ -90,7 +90,8 @@ export async function forgeThreadRequest(board: BoardService, action: string, ar
     const host = args.host === undefined ? board.store.lastHost === 'local' || board.config.hosts?.some(item => item.id === board.store.lastHost) ? board.store.lastHost : 'local' : String(args.host);
     if (host !== 'local') {
       if (!board.hosts) throw new Error('host registry unavailable');
-      const card = await board.hosts.call(host, 'POST', '/api/sessions', { name: id, task: message, agent, model, account: 'auto', transport: args.transport });
+      let card = await board.hosts.call(host, 'POST', '/api/sessions', { name: id, task: message, agent, model, account: 'auto', transport: args.transport });
+      if (typeof args.name === 'string' && args.name.trim()) card = await board.hosts.call(host, 'PATCH', `/api/cards/${id}`, { name: args.name });
       board.store.lastHost = host; await board.store.save();
       board.setRemoteCards(host, [...(board.remoteCards.get(host) || []).filter(item => item.id !== id), card as Card]);
       return { ok: true, data: threadShow(board, { ...(card as Card), host }) };
