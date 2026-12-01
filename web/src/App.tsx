@@ -29,7 +29,7 @@ import { SwitchConfirm, WorkingConfirm } from './components/CardMenu';
 const MAQUETA = import.meta.env.MODE === 'maqueta';
 const ownsKeys = (el: EventTarget | null) => el instanceof Element && !!el.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), .xterm, iframe, [role="dialog"], [role="menu"], [role="listbox"]');
 
-/** "owner.owner@…" -> "owner": how the owner's button names him. */
+/** "owner@…" -> "owner": how the owner's button names him. */
 const ownerName = (email: string) => {
   const first = email.split('@')[0]?.split(/[._+-]/)[0] ?? '';
   return first ? first.charAt(0).toUpperCase() + first.slice(1) : m.forge.owner;

@@ -114,7 +114,7 @@ export const noteLastBoard = (board: string | null) => {
 };
 export const lastFolder = () => lastBoard;
 
-/** "Revisa el cálculo del IVA de octubre" → "Revisa el cálculo del IVA" (his own first words, at most four). */
+/** "Revisa el parser de archivos grandes" → "Revisa el parser" (his own first words, at most four). */
 export function readableName(text: string): string {
   const all = text.replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
   const words = all.slice(0, 4).map((w) => w.replace(/[.,;:!?¿¡…]+$/u, ''));
