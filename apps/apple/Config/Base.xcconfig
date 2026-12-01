@@ -1,0 +1,5 @@
+// Put the Apple Team ID in Config/Local.xcconfig (git-ignored): FORGE_TEAM_ID = XXXXXXXXXX
+FORGE_TEAM_ID =
+FORGE_BUNDLE_ID = ai.example.forge
+FORGE_APP_GROUP = group.ai.example.forge
+#include? "Local.xcconfig"
