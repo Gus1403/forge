@@ -583,9 +583,8 @@ function ToolItem({ ev, open, toggle, live }: { ev: Ev<'tool'>; open: boolean; t
 
 // ---------- pieces ----------
 
-/** `[OWNER]`: his own words, relayed from WhatsApp or the board (the steps contract §2): his bubble, on his side,
- * with a quiet line saying where they came from and without the tag. */
-const relayedText = (text: string) => text.replace(/^\s*\[OWNER]]*\]\s*/, '');
+/** A message normalized as the owner's own words keeps its source tag in stored text; hide that tag in the bubble. */
+const relayedText = (text: string) => text.replace(/^\s*\[[A-Z][A-Z0-9-]{1,30}\]\s*/, '');
 
 function UserBubble({ ev }: { ev: Ev<'user'> }) {
   const relayed = ev.from === 'owner';
