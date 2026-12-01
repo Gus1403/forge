@@ -33,7 +33,7 @@ final class ShareViewController: UIViewController {
 
     private func show(_ content: some View) {
         children.forEach { $0.view.removeFromSuperview(); $0.removeFromParent() }
-        let host = UIHostingController(rootView: content)
+        let host = UIHostingController(rootView: content.tint(Color("AccentColor")))
         addChild(host)
         host.view.frame = view.bounds
         host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
