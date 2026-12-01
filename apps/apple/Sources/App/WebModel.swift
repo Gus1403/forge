@@ -175,10 +175,11 @@ extension WebModel: WKUIDelegate {
 struct PageWebView: PlatformViewRepresentable {
     let url: URL
     let host: DeviceHost
+    let locked: Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(host: host) }
 
-    private func make(_ context: Context) -> ForgeWebView {
+    private func make(_ context: Context) -> WebContainer {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = WebModel.dataStore
         config.applicationNameForUserAgent = "ForgeApp/1.0"
@@ -186,15 +187,15 @@ struct PageWebView: PlatformViewRepresentable {
         view.navigationDelegate = context.coordinator
         view.uiDelegate = context.coordinator
         view.load(URLRequest(url: url))
-        return view
+        return WebContainer(view)
     }
 
     #if os(iOS)
-    func makeUIView(context: Context) -> ForgeWebView { make(context) }
-    func updateUIView(_ view: ForgeWebView, context: Context) {}
+    func makeUIView(context: Context) -> WebContainer { make(context) }
+    func updateUIView(_ view: WebContainer, context: Context) { view.show(!locked) }
     #else
-    func makeNSView(context: Context) -> ForgeWebView { make(context) }
-    func updateNSView(_ view: ForgeWebView, context: Context) {}
+    func makeNSView(context: Context) -> WebContainer { make(context) }
+    func updateNSView(_ view: WebContainer, context: Context) { view.show(!locked) }
     #endif
 
     @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
@@ -241,13 +242,38 @@ struct PageWebView: PlatformViewRepresentable {
 
 struct BoardWebView: PlatformViewRepresentable {
     let view: ForgeWebView
+    let locked: Bool
     #if os(iOS)
-    func makeUIView(context: Context) -> ForgeWebView { view }
-    func updateUIView(_ view: ForgeWebView, context: Context) {}
+    func makeUIView(context: Context) -> WebContainer { WebContainer(view) }
+    func updateUIView(_ view: WebContainer, context: Context) { view.show(!locked) }
     #else
-    func makeNSView(context: Context) -> ForgeWebView { view }
-    func updateNSView(_ view: ForgeWebView, context: Context) {}
+    func makeNSView(context: Context) -> WebContainer { WebContainer(view) }
+    func updateNSView(_ view: WebContainer, context: Context) { view.show(!locked) }
     #endif
+}
+
+/// Takes the web view out of the window while locked, still loaded. Covering or hiding it is not enough: the page's
+/// accessibility tree comes from WebKit's own process, and VoiceOver would read it behind the lock.
+final class WebContainer: PlatformView {
+    private let web: ForgeWebView
+
+    init(_ web: ForgeWebView) {
+        self.web = web
+        super.init(frame: .zero)
+    }
+    required init?(coder: NSCoder) { nil }
+
+    func show(_ shown: Bool) {
+        guard shown else { if web.superview === self { web.removeFromSuperview() }; return }
+        guard web.superview !== self else { return }
+        web.frame = bounds
+        #if os(iOS)
+        web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        #else
+        web.autoresizingMask = [.width, .height]
+        #endif
+        addSubview(web)
+    }
 }
 
 /// Downloads go to a temporary file first; each platform then hands it over (Downloads folder, or the share sheet).

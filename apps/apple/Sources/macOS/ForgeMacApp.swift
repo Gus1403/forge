@@ -38,7 +38,7 @@ private struct PageWindow: View {
 
     var body: some View {
         if let request, let device = model.device, device.host.owns(request.url) {
-            PageWebView(url: request.url, host: device.host).modifier(LockCover(model: model))
+            PageWebView(url: request.url, host: device.host, locked: model.locked).modifier(LockCover(model: model))
         } else { Text("Not paired").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity) }
     }
 }

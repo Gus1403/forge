@@ -5,12 +5,14 @@ import WebKit
 import ForgeCore
 
 typealias PlatformViewRepresentable = UIViewRepresentable
+typealias PlatformView = UIView
 
 enum PlatformColor { static let background = Color(uiColor: .systemBackground) }
 
 @MainActor var deviceName: String { UIDevice.current.name }
 let devicePlatform = DevicePlatform.ios
 @MainActor var isFrontmost: Bool { UIApplication.shared.applicationState == .active }
+@MainActor func endEditing() { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
 @MainActor func registerForRemoteNotifications() { UIApplication.shared.registerForRemoteNotifications() }
 func setBadge(_ count: Int) { UNUserNotificationCenter.current().setBadgeCount(count) }
 

@@ -41,7 +41,7 @@ targets:
     platform: iOS
     sources: [Sources/App, Sources/Shared, Sources/iOS, Resources]
     dependencies:
-      - target: ForgeCore-iOS
+      - { target: ForgeCore-iOS, embed: false }
       - target: ForgeShare
     settings:
       base:
@@ -81,7 +81,7 @@ targets:
     type: app-extension
     platform: iOS
     sources: [Sources/Share, Sources/Shared, { path: Resources/Localizable.xcstrings }, { path: Resources/Assets.xcassets }]
-    dependencies: [{ target: ForgeCore-iOS }]
+    dependencies: [{ target: ForgeCore-iOS, embed: false }]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(FORGE_BUNDLE_ID).share
@@ -117,7 +117,7 @@ targets:
     type: application
     platform: macOS
     sources: [Sources/App, Sources/Shared, Sources/macOS, Resources]
-    dependencies: [{ target: ForgeCore-macOS }]
+    dependencies: [{ target: ForgeCore-macOS, embed: false }]
     settings:
       base:
         PRODUCT_NAME: Forge
@@ -148,7 +148,7 @@ targets:
     type: bundle.unit-test
     platform: iOS
     sources: [Tests]
-    dependencies: [{ target: ForgeCore-iOS }]
+    dependencies: [{ target: ForgeCore-iOS, embed: false }]
     settings:
       base:
         PRODUCT_NAME: ForgeTests
@@ -160,7 +160,7 @@ targets:
   ForgeTests-macOS:
     <<: *tests
     platform: macOS
-    dependencies: [{ target: ForgeCore-macOS }]
+    dependencies: [{ target: ForgeCore-macOS, embed: false }]
 
 schemes:
   Forge-iOS:

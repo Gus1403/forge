@@ -5,12 +5,14 @@ import WebKit
 import ForgeCore
 
 typealias PlatformViewRepresentable = NSViewRepresentable
+typealias PlatformView = NSView
 
 enum PlatformColor { static let background = Color(nsColor: .windowBackgroundColor) }
 
 @MainActor var deviceName: String { Host.current().localizedName ?? "Mac" }
 let devicePlatform = DevicePlatform.macos
 @MainActor var isFrontmost: Bool { NSApp.isActive }
+@MainActor func endEditing() { NSApp.windows.forEach { $0.makeFirstResponder(nil) } }
 @MainActor func registerForRemoteNotifications() { NSApp.registerForRemoteNotifications() }
 @MainActor func setBadge(_ count: Int) { NSApp.dockTile.badgeLabel = count > 0 ? String(count) : nil }
 

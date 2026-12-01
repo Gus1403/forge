@@ -128,7 +128,11 @@ final class AppModel: ObservableObject {
 
     // MARK: lock
 
-    func lock() { if lockEnabled, device != nil { locked = true } }
+    func lock() {
+        guard lockEnabled, device != nil else { return }
+        locked = true
+        endEditing() // a keyboard must not keep writing in the page behind the lock
+    }
 
     func unlock() async {
         guard locked, !unlocking else { return }

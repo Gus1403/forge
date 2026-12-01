@@ -22,7 +22,8 @@ struct RootView: View {
         .alert("Forge", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
             Button("OK") {}
         } message: { Text(model.notice ?? "") }
-        .confirmationDialog("Pair this device?", isPresented: Binding(get: { model.pendingLink != nil && !model.covered }, set: { if !$0 { model.pendingLink = nil } }), titleVisibility: .visible, presenting: model.pendingLink) { link in
+        // an alert: iOS shows a confirmation dialog without its Cancel
+        .alert("Pair this device?", isPresented: Binding(get: { model.pendingLink != nil && !model.covered }, set: { if !$0 { model.pendingLink = nil } }), presenting: model.pendingLink) { link in
             Button("Pair with \(link.host.name)") { Task { await model.claim(link) } }
             Button("Cancel", role: .cancel) {}
         } message: { link in
@@ -32,7 +33,7 @@ struct RootView: View {
     }
 
     private var board: some View {
-        BoardWebView(view: web.view)
+        BoardWebView(view: web.view, locked: model.locked)
             .ignoresSafeArea()
             .overlay {
                 if let failure = web.failure {
@@ -43,7 +44,7 @@ struct RootView: View {
             .sheet(item: $model.page) { request in
                 if let device = model.device {
                     NavigationStack {
-                        PageWebView(url: request.url, host: device.host)
+                        PageWebView(url: request.url, host: device.host, locked: model.locked)
                             .ignoresSafeArea(edges: .bottom)
                             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { model.page = nil } } }
                     }
@@ -96,6 +97,13 @@ struct LockView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(PlatformColor.background)
         .ignoresSafeArea()
+        #if os(macOS)
+        .dropDestination(for: URL.self) { urls, _ in
+            let files = urls.filter(\.isFileURL)
+            model.send(files: files)
+            return !files.isEmpty
+        }
+        #endif
     }
 }
 
