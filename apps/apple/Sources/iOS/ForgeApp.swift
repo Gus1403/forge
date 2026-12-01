@@ -64,9 +64,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 }
 
 final class SceneDelegate: NSObject, UIWindowSceneDelegate {
-    func windowScene(_ scene: UIWindowScene, performActionFor item: UIApplicationShortcutItem) async -> Bool {
-        guard item.type == AppDelegate.settingsAction, let app = AppDelegate.current else { return false }
-        app.model.settingsShown = true
-        return true
+    func windowScene(_ scene: UIWindowScene, performActionFor item: UIApplicationShortcutItem, completionHandler done: @escaping (Bool) -> Void) {
+        let mine = item.type == AppDelegate.settingsAction
+        if mine { AppDelegate.current?.model.settingsShown = true }
+        done(mine)
     }
 }

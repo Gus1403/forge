@@ -39,6 +39,8 @@ final class AppModel: ObservableObject {
     private var board: Board?
     private var unlocking = false
     private var routeKey: String?
+    /// Dropped while locked: they wait for the unlock.
+    private var waitingFiles: [URL] = []
     private var verifying = false
     private var refreshing: Task<Void, Never>?
 
@@ -104,7 +106,7 @@ final class AppModel: ObservableObject {
     private func forget() async {
         do { try store.clear() } catch { notice = error.forgeMessage; return }
         Preferences.forgetDevice()
-        sending = nil; page = nil; settingsShown = false
+        sending = nil; page = nil; settingsShown = false; waitingFiles = []
         needs = []; needsCount = 0; board = nil; currentThread = nil; routeKey = nil
         phase = .unpaired
         locked = false
@@ -132,7 +134,11 @@ final class AppModel: ObservableObject {
         guard locked, !unlocking else { return }
         unlocking = true
         defer { unlocking = false }
-        if await Unlock.ask(String(localized: "Open Forge")) == .unlocked { locked = false }
+        guard await Unlock.ask(String(localized: "Open Forge")) == .unlocked else { return }
+        locked = false
+        let files = waitingFiles
+        waitingFiles = []
+        send(files: files)
     }
 
     func setLock(_ on: Bool) async {
@@ -203,8 +209,9 @@ final class AppModel: ObservableObject {
 
     /// Files dropped on the window or the Dock icon: they go to the thread on screen, after one confirmation.
     func send(files: [URL]) {
-        guard let device, !covered, !files.isEmpty else { return }
+        guard let device, !files.isEmpty else { return }
         showWindow()
+        if covered { waitingFiles += files; return }
         if let sending, !sending.busy { return sending.add(files: files) }
         guard sending == nil else { return }
         sending = SendModel(device: device, files: files, thread: currentThread?.id) { [weak self] in self?.sessionRejected() }

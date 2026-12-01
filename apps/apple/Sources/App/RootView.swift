@@ -22,7 +22,7 @@ struct RootView: View {
         .alert("Forge", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
             Button("OK") {}
         } message: { Text(model.notice ?? "") }
-        .confirmationDialog("Pair this device?", isPresented: Binding(get: { model.pendingLink != nil }, set: { if !$0 { model.pendingLink = nil } }), titleVisibility: .visible, presenting: model.pendingLink) { link in
+        .confirmationDialog("Pair this device?", isPresented: Binding(get: { model.pendingLink != nil && !model.covered }, set: { if !$0 { model.pendingLink = nil } }), titleVisibility: .visible, presenting: model.pendingLink) { link in
             Button("Pair with \(link.host.name)") { Task { await model.claim(link) } }
             Button("Cancel", role: .cancel) {}
         } message: { link in
