@@ -208,7 +208,7 @@ export async function transcriptLaunchedUnits(config: Config, home: string, pid?
             for (const match of run[1].matchAll(/--unit(?:=|\s+)(cx-[A-Za-z0-9][A-Za-z0-9_-]*)(?=\s|["']|$)/g)) named.push(match[1]);
           }
           const arg = (flag: string) => command.match(new RegExp(`(?:^|\\s)--${flag}(?:=|\\s+)["']?([^"'\\s;]+)`))?.[1] || null;
-          if (named.length && typeof block.id === 'string') cached!.attempted.set(block.id, { named, calledAt: Date.parse(item.timestamp), name: arg('name'), log: arg('log'), answer: arg('answer'), runId: command.match(/FORGE_LANE_RUN_ID=([A-Za-z0-9_-]+)/)?.[1] || null });
+          if (named.length && typeof block.id === 'string') cached!.attempted.set(block.id, { named, calledAt: Date.parse(item.timestamp), name: arg('name'), log: arg('log'), answer: arg('answer'), runId: command.match(/\bFORGE_LANE_RUN_ID=([A-Za-z0-9_-]+)/)?.[1] || null });
         } else if (item.type === 'user' && block?.type === 'tool_result' && cached!.attempted.has(block.tool_use_id)) {
           const text = typeof block.content === 'string' ? block.content : Array.isArray(block.content) ? block.content.map((part: any) => typeof part?.text === 'string' ? part.text : '').join('\n') : '';
           const { named, calledAt, name, log, answer, runId } = cached!.attempted.get(block.tool_use_id)!;
@@ -426,7 +426,7 @@ export async function transcriptActivity(config: Config, home: string, pid: numb
 
 // The owner's own words in a conversation (docs/ref-api.md, iteration 13): what he typed in that session's prompts,
 // which is the proof `forge answer --relay` needs. A pasted block, a system reminder and a prompt that another session or
-// Forge delivered ([COORD] …, [CLIENTE] …, [OWNER] …, `prog-x: …`, a task notice, a slash command) are not his words.
+// Forge delivered (bracketed sender tags, `work-x: …`, a task notice, a slash command) are not his words.
 const OWNER_LIMIT = 32 * 1024 * 1024;
 export function ownerText(text: string) {
   const own = text.replace(/<pasted_content\b[^>]*>[\s\S]*?<\/pasted_content\b[^>]*>/g, ' ').replace(/<pasted_content\b[\s\S]*$/, ' ')

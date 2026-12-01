@@ -284,41 +284,21 @@ function webResults(value) {
   return results;
 }
 
-function lifecycle(raw) {
-  const outer = /^\s*<pasted_content\b[^>]*>\s*([\s\S]*?)\s*<\/pasted_content\b[^>]*>\s*$/i.exec(raw);
-  const text = (outer ? outer[1] : raw).trim();
-  const tag = /^\[([A-ZÁÉÍÓÚÑ][A-ZÁÉÍÓÚÑ0-9-]{1,30})(?:\s[^\]]*)?\]/u.exec(text)?.[1];
-  if (!tag) return null;
-  const after = text.slice(text.indexOf(']') + 1).trim();
-  const stage = /(?:^|\s)etapa=([a-z][a-z0-9_-]*)\b/i.exec(after)?.[1];
-  // A wrapper event (a new lead's assignment) quotes the person's own line as a later tagged line: show that line.
-  const inner = /\n\s*(\[[A-ZÁÉÍÓÚÑ][A-ZÁÉÍÓÚÑ0-9-]{1,30}\][^\n]*)\s*$/u.exec(after)?.[1];
-  const quoted = inner ? lifecycle(inner) : null;
-  const card = quoted ? { who: quoted.who, body: quoted.body } : lifecycleBody(tag, after);
-  return { tag, ...(card.who ? { who: short(card.who, 100) } : {}), body: card.body, ...(stage ? { stage } : {}), text: redact(text.slice(0, 4000)).slice(0, 4000) };
+let lifecycleParser = null;
+let ownerTag = 'OWNER';
+/** Register an optional v1 add-on before reading transcripts. */
+export function configureLifecycle(options = {}) {
+  lifecycleParser = options.parse || null;
+  ownerTag = String(options.ownerTag || '[OWNER]').replace(/^\[|\]$/g, '');
 }
-
-const JID = /<[^<>]+@(?:s\.whatsapp\.net|g\.us|lid|newsletter|broadcast)>/i;
-const FIELDS = /^(?:[a-z_]+=\S*\s+)*/i;
-
-function lifecycleBody(tag, after) {
-  const contact = /(?:^|[|)]\s*)([^\n|<>]{2,100})\s*<[^<>]+@(?:s\.whatsapp\.net|g\.us|lid|newsletter|broadcast)>/i.exec(after);
-  let who = contact?.[1]?.replace(/^.*\)\s*/, '').replace(/^.*\bUTC\s+/, '').replace(/^[\w-]+:\s*/, '').replace(FIELDS, '').trim();
-  let content = after.replace(/\s+etapa=\S+\s*$/, '');
-  if (tag === 'WAITING') {
-    // The alert puts its useful words after the contact id; the timestamp precedes it.
-    content = /<[^<>]+@(?:s\.whatsapp\.net|g\.us|lid|newsletter|broadcast)>(?:\s+account=\S+)?:\s*([^;\n]+)/i.exec(content)?.[1] ?? content;
-  } else if (tag === 'FOLLOW-UP') {
-    const scheduled = /^([^:\n|]{2,100}):\s*([^\n]+?)(?:\s+\|\s+[^\n]+)?$/.exec(content);
-    // The chat facts the lifecycle appends ("(nuestro último mensaje: …; el suyo: …)") stay in "show all".
-    if (scheduled) { who = scheduled[1].trim(); content = scheduled[2].replace(/\s+\((?:nuestro último mensaje|el suyo|una semana después del nuestro):[\s\S]*\)$/, ''); }
-  } else if (contact && content.includes(' | ')) {
-    const head = content.split(/\s+\|\s+/)[0];
-    const jid = JID.exec(head);
-    // Incoming lines put the message before the contact; notices about our own message put it after (id=… («…») detail).
-    content = jid ? head.slice(jid.index + jid[0].length).replace(/^\s*id=\S+\s*/, '').replace(/^\((«[\s\S]*?»)\)/, '$1') : head.replace(FIELDS, '');
-  }
-  return { who, body: redact(content.replace(/\s+/g, ' ').trim()).slice(0, 300) };
+function lifecycle(raw) {
+  if (lifecycleParser) return lifecycleParser(raw, { redact, short });
+  const outer = /^\s*<pasted_content\b[^>]*>\s*([\s\S]*?)\s*<\/pasted_content\b[^>]*>\s*$/i.exec(String(raw));
+  const text = (outer ? outer[1] : String(raw)).trim();
+  const match = /^\[([A-Z][A-Z0-9-]{1,30})\]\s*([^\n]*)/.exec(text);
+  if (!match) return null;
+  const stage = /(?:^|\s)stage=([a-z][a-z0-9_-]*)\b/i.exec(match[2])?.[1];
+  return { tag: match[1], body: short(match[2].replace(/\s+stage=\S+\s*$/, ''), 300), ...(stage ? { stage } : {}), text: redact(text.slice(0, 4000)) };
 }
 
 const TAG = (name, s) => new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(s)?.[1]?.trim();
@@ -646,13 +626,13 @@ export class ClaudeNormalizer {
       return false;
     }
     const event = lifecycle(raw);
-    if (event && event.tag !== 'owner') { add({ k: 'event', id: id('v'), at, ...event }); return true; }
+    if (event && event.tag !== ownerTag) { add({ k: 'event', id: id('v'), at, ...event }); return true; }
     const { text, images, pasted } = humanText(content);
     if (!text && !images && !pasted.length) return false;
     if (text === '/compact') return false;
     // a message another session sent into this pane ("[king 21:07Z] (prog-tablero) …")
-    const from = event?.tag === 'owner' ? 'owner' : /^\[([a-z][\w-]{1,40})(?: \d{1,2}:\d{2}Z?)?\]/.exec(text)?.[1];
-    add({ k: 'user', id: id('u'), at, text: redact(event?.tag === 'owner' ? event.text : text.slice(0, TEXT_CHARS)), ...(images ? { images } : {}), ...(pasted.length && !event ? { pasted } : {}), ...(from ? { from } : {}) });
+    const from = event?.tag === ownerTag ? 'owner' : /^\[([a-z][\w-]{1,40})(?: \d{1,2}:\d{2}Z?)?\]/.exec(text)?.[1];
+    add({ k: 'user', id: id('u'), at, text: redact(event?.tag === ownerTag ? event.text : text.slice(0, TEXT_CHARS)), ...(images ? { images } : {}), ...(pasted.length && !event ? { pasted } : {}), ...(from ? { from } : {}) });
     return true;
   }
 }
@@ -716,8 +696,8 @@ export function normalizeCodex(records) {
         const event = lifecycle(text);
         text = human.text;
         if (/^\[(?:FORGE|FORJA)_HARNESS_HANDOFF\]/.test(text)) break;
-        if (event && event.tag !== 'owner') events.push({ k: 'event', id: id('v'), at: start, ...event });
-        else if (text || images || human.pasted.length) events.push({ k: 'user', id: id('u'), at: start, text: event?.tag === 'owner' ? event.text : redact(text.slice(0, TEXT_CHARS)), ...(images ? { images } : {}), ...(human.pasted.length && !event ? { pasted: human.pasted } : {}), ...(event?.tag === 'owner' ? { from: 'owner' } : {}) });
+        if (event && event.tag !== ownerTag) events.push({ k: 'event', id: id('v'), at: start, ...event });
+        else if (text || images || human.pasted.length) events.push({ k: 'user', id: id('u'), at: start, text: event?.tag === ownerTag ? event.text : redact(text.slice(0, TEXT_CHARS)), ...(images ? { images } : {}), ...(human.pasted.length && !event ? { pasted: human.pasted } : {}), ...(event?.tag === ownerTag ? { from: 'owner' } : {}) });
         break;
       }
       case 'AgentMessage': {

@@ -1,12 +1,15 @@
 import { glob, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, resolve } from 'node:path';
+import { basename, isAbsolute, resolve } from 'node:path';
+import { clearAddon, loadAddon, type ForgeAddon } from './addons.js';
 
 export type Group = 'you' | 'working' | 'rest' | 'todo' | 'archived';
 export const GROUPS: Group[] = ['you', 'working', 'rest', 'todo', 'archived'];
 export interface BoardConfig { id: string; name: string; columns: string[]; groups: Group[]; default?: boolean; customers?: boolean; match?: string[]; routines?: boolean }
 export interface AgentConfig { label: string; process: string; models: string[]; homesGlob: string; homeEnv: string; defaultHome?: string; launch: string; readyPattern?: string; workingPattern?: string; resume?: string }
 export interface Config {
+  addons?: { path: string };
+  addon?: ForgeAddon;
   listen: { host: string; port: number };
   auth: { mode: 'none' | 'cloudflare-access'; teamDomain?: string; audience?: string; allowEmails?: string[]; allowServiceTokens?: string[]; certsUrl?: string; publicOrigin?: string };
   push?: { vapidFile?: string; subject?: string };
@@ -31,7 +34,7 @@ export interface Config {
   linkHosts?: string[]; fileRoots?: string[];
   pageCheck?: { pattern: string };
   publicUrl?: string;
-  erpWalk?: { keyFile?: string; keyName?: string; apiUrl?: string; registryFile?: string };
+  pageProvider?: { pattern: string; pathIdPattern?: string; apiPath?: string; actor?: string; keyFile?: string; keyName?: string; apiUrl?: string; apiUrlEnv?: string; registryFile?: string; syncObject?: string };
   hooks?: { pendingQuestions?: string; answerQuestion?: string; pickAccount?: string; externalAsks?: string; answerExternalAsk?: string; customerStatus?: string; wakeCustomer?: string; messageSession?: string; notifyQuestion?: string };
   timezone?: string;
   sessionCwd?: string;
@@ -54,6 +57,7 @@ export const socketPath = (config: Config) => expand(config.agentSocket || '~/.l
 export const tmuxArgs = (config: Config) => process.env.FORJA_TMUX_SOCKET ? ['-L', process.env.FORJA_TMUX_SOCKET] : config.tmuxArgs || [];
 export const normalizeSessionName = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48).replace(/-$/g, '');
 export function validate(config: Config): Config {
+  if (config.addons !== undefined && (!config.addons || typeof config.addons.path !== 'string' || !isAbsolute(config.addons.path))) throw new Error('addons.path must be an absolute path');
   if (config.listen.host !== '127.0.0.1' && config.listen.host !== '::1') throw new Error('Forge only listens on loopback');
   if (config.auth.mode === 'none' && process.env.FORJA_ALLOW_NO_AUTH !== '1') throw new Error('Unauthenticated mode requires FORJA_ALLOW_NO_AUTH=1');
   if (config.conversation !== undefined && (typeof config.conversation !== 'object' || config.conversation === null || ['enabled', 'shadow'].some(key => (config.conversation as Record<string, unknown>)[key] !== undefined && typeof (config.conversation as Record<string, unknown>)[key] !== 'boolean'))) throw new Error('Invalid conversation config');
@@ -98,13 +102,13 @@ export function validate(config: Config): Config {
     if (typeof config.pageCheck?.pattern !== 'string' || !config.pageCheck.pattern.trim()) throw new Error('Invalid pageCheck.pattern');
     try { new RegExp(config.pageCheck.pattern, 'i'); } catch { throw new Error('Invalid pageCheck.pattern'); }
   }
+  if (config.pageProvider?.syncObject !== undefined && !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(config.pageProvider.syncObject)) throw new Error('Invalid pageProvider.syncObject');
   if (config.publicUrl !== undefined) {
     if (typeof config.publicUrl !== 'string') throw new Error('Invalid publicUrl');
     let url: URL;
     try { url = new URL(config.publicUrl); } catch { throw new Error('Invalid publicUrl'); }
     if (url.protocol !== 'https:' || !url.hostname || url.username || url.password || url.pathname !== '/' || url.search || url.hash || config.publicUrl.endsWith('/')) throw new Error('Invalid publicUrl');
   }
-  if (config.erpWalk !== undefined && (typeof config.erpWalk !== 'object' || config.erpWalk === null || Object.entries(config.erpWalk).some(([key, value]) => !['keyFile', 'keyName', 'apiUrl', 'registryFile'].includes(key) || typeof value !== 'string' || !value))) throw new Error('Invalid erpWalk config');
   const bound = new Set<string>();
   for (const routine of config.routines || []) {
     if (routine.session !== undefined) {
@@ -128,5 +132,20 @@ export function validate(config: Config): Config {
 }
 export async function loadConfig(): Promise<Config> {
   const path = expand(process.env.FORJA_CONFIG || '~/.config/forja/config.json');
-  return validate(JSON.parse(await readFile(path, 'utf8')) as Config);
+  const config = JSON.parse(await readFile(path, 'utf8')) as Config;
+  if (config.addons?.path) {
+    const addon = await loadAddon(config.addons.path);
+    config.addon = addon;
+    if (addon.boards?.definitions) config.boards = addon.boards.definitions;
+    if (addon.boards?.routines) config.routines = addon.boards.routines;
+    if (addon.questions?.hooks) config.hooks = { ...config.hooks, ...addon.questions.hooks };
+    if (addon.notifier?.notifyQuestion) config.hooks = { ...config.hooks, notifyQuestion: addon.notifier.notifyQuestion };
+    if (addon.sessionPolicy?.pickAccount || addon.sessionPolicy?.messageSession) config.hooks = { ...config.hooks, ...(addon.sessionPolicy.pickAccount ? { pickAccount: addon.sessionPolicy.pickAccount } : {}), ...(addon.sessionPolicy.messageSession ? { messageSession: addon.sessionPolicy.messageSession } : {}) };
+    if (addon.pageProvider) {
+      config.pageProvider = addon.pageProvider;
+      config.pageCheck = { pattern: addon.pageProvider.pattern };
+    }
+  }
+  else clearAddon();
+  return validate(config);
 }

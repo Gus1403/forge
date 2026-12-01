@@ -32,7 +32,8 @@ import { appendFile, mkdir, open, readFile, readdir, rename, rm, stat, unlink, w
 import { constants } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { expand, homes } from './config.js';
-import { limitedResponse, walkAnswers, walkApi, walkHtml, walkLinks, walkPageId } from './erp-walk.js';
+import { limitedResponse, walkAnswers, walkApi, walkHtml, walkLinks, walkPageId } from './page-provider.js';
+import { addonDisplay, ownerLabel, ownerTag } from './addons.js';
 import { withCopyShim } from './page-copy.mjs';
 import { emptyCardDecision } from './empty-cleanup.js';
 import { finishedCardDecision } from './finished-cleanup.js';
@@ -83,7 +84,7 @@ export function pageAsk(text: string): { text: string; url?: string } {
   const name = page[1].trim();
   return { text: `Página para decidir: ${/\s/.test(name) ? name : name.replace(/(?<=\p{L})-(?=\p{L})/gu, ' ')}`, url: page[2] };
 }
-const DEFAULT_PAGE_PATTERN = '^https://erp\\.example\.com/w/[^\\s/]+';
+const DEFAULT_PAGE_PATTERN = '^https://example\\.org/pages/[^\\s/]+';
 export function crosses(a: string[], b: string[]) { return a.some(one => b.some(two => { const x = normalized(one), y = normalized(two); return !!x && !!y && (x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`)); })); }
 function boardFor(config: Config, name: string, customers?: Set<string>): BoardConfig {
   // The customer registry says who is a customer; the name pattern is only the fallback for a session it does not list.
@@ -123,9 +124,9 @@ export function noteBrief(card: Card) {
   return [
     `Tarea: ${card.title}`,
     card.work ? `\n${card.work}` : '',
-    from ? `\nLa pidió: ${from === 'owner' ? 'owner' : from}${created ? ` (${created})` : ''}.` : '',
+    from ? `\nLa pidió: ${from === 'owner' ? ownerLabel() : from}${created ? ` (${created})` : ''}.` : '',
     card.links.length ? `\nEvidencia:\n${card.links.map(link => `- ${link.title}: ${link.url}`).join('\n')}` : '',
-    '\nCuando termines, entrega con: forge card done --reason "<una frase>" --result <página o enlace>. Si necesitas algo de owner, pregúntalo con forge ask.',
+    `\nCuando termines, entrega con: forge card done --reason "<una frase>" --result <página o enlace>. Si necesitas algo de ${ownerLabel()}, pregúntalo con forge ask.`,
   ].filter(Boolean).join('\n');
 }
 function hook(command: string, args: string[] = [], timeout = 10000): Promise<string> {
@@ -211,7 +212,7 @@ export class BoardService {
     this.stuckCounter = new StuckCounter(store.path);
     this.config.boards = config.boards.map(board => ({ ...board, columns: board.columns.filter((_, index) => board.groups[index] !== 'todo'), groups: board.groups.filter(group => group !== 'todo') }));
     this.legacyQuestions = new Set(Object.values(store.questions).filter(q => q.via === 'board' && !q.notifyId && !q.notifyAfter && !q.notifyError && !q.notifyAttempts).map(q => q.id));
-    this.state = { boards: config.boards.map(({ id, name, columns, groups, routines, customers }) => ({ id, name, columns, groups, ...(routines ? { routines } : {}), ...(customers ? { customers } : {}) })), cards: [], inbox: [], others: [], tool: { name: config.toolName || 'Forge' }, features: { conversation: !!config.conversation?.enabled }, stuck: 0, sleepy: 0, now: this.clock().toISOString() };
+    this.state = { boards: config.boards.map(({ id, name, columns, groups, routines, customers }) => ({ id, name, columns, groups, ...(routines ? { routines } : {}), ...(customers ? { customers } : {}) })), addon: addonDisplay(config), cards: [], inbox: [], others: [], tool: { name: config.toolName || 'Forge' }, features: { conversation: !!config.conversation?.enabled }, stuck: 0, sleepy: 0, now: this.clock().toISOString() };
     this.automations = new Automations(this);
   }
   pane(id: string) { return this.paneByCard.get(id); }
@@ -327,7 +328,7 @@ export class BoardService {
         const result = JSON.parse(await runHook(this.config.hooks.customerStatus, [], 20000));
         if (!result?.sessions || typeof result.sessions !== 'object' || Array.isArray(result.sessions)) throw new Error('invalid customer status');
         this.customerStatuses = Object.fromEntries(Object.entries(result.sessions).filter(([, value]) => { const row = value as CustomerStatus; return row && typeof row.name === 'string' && ['customer', 'us'].includes(row.lastFrom) && Number.isFinite(Date.parse(row.lastAt)) && typeof row.lastText === 'string' && (row.waitingSince === undefined || Number.isFinite(Date.parse(row.waitingSince))); }).map(([key, value]) => [key, { ...(value as CustomerStatus), lastText: (value as CustomerStatus).lastText.replace(/[\r\n\u2028\u2029]/g, ' ').slice(0, 140) }]));
-        // Every registry session belongs on Clientes, awake or asleep; synthetic ones never show.
+        // Every registry session belongs on a customer board, awake or asleep; synthetic ones never show.
         const names = (value: unknown) => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string' && !!item) : [];
         this.customerMembers = new Set([...Object.keys(this.customerStatuses), ...names(result.members)]);
         this.hiddenSessions = new Set(names(result.hidden));
@@ -345,6 +346,7 @@ export class BoardService {
     return { id: q.id, ...(q.label ? { label: q.label } : {}), text: pageAsk(q.text).text, ...(q.recommendation ? { recommendation: q.recommendation } : {}), ...(q.context ? { context: q.context } : {}), askedAt: q.askedAt, ...(page ? { page } : {}), old: this.oldAsk({ since: q.askedAt }), via: q.via, answerable: !q.pendingAnswer && this.canAnswer(q), ...(q.pendingAnswer ? { answerPending: true } : {}) };
   }
   private pagePattern() { return new RegExp(this.config.pageCheck?.pattern || DEFAULT_PAGE_PATTERN, 'i'); }
+  private pageSyncObject() { return this.config.pageProvider?.syncObject || 'pageSync'; }
   private questionUrl(q: StoredQuestion) { return q.storedPage ? `/pages/${q.pageId || q.id}` : q.url || pageAsk(q.text).url || q.text.match(/https?:\/\/\S+/g)?.find(url => this.pagePattern().test(url)); }
   private canAnswer(q: StoredQuestion) {
     if (q.externalId) return !!this.config.hooks?.answerExternalAsk;
@@ -362,7 +364,7 @@ export class BoardService {
     }
     for (const q of Object.values(this.store.questions)) if (q.storedPage && !q.pageId && q.pageDrafts === undefined) {
       const html = await readFile(this.pagePath(q.id), 'utf8').catch(() => '');
-      if (html) { q.pageDrafts = html.includes('walkSync') && !html.includes('forja-page-answer'); changed = true; }
+      if (html) { q.pageDrafts = html.includes(this.pageSyncObject()) && !html.includes('forja-page-answer'); changed = true; }
     }
     // One-time migration of stored board questions and the old queue.
     for (const card of Object.values(this.store.cards)) {
@@ -378,9 +380,9 @@ export class BoardService {
       const existing = this.store.questions[`x:${ask.id}`];
       if (existing?.closeReason === 'answered outside') { delete existing.closedAt; delete existing.closeReason; changed = true; }
       if (this.store.dismissed.includes(ask.id) || this.store.questions[`x:${ask.id}`] || this.store.answers.some(answer => answer.questionId === `x:${ask.id}`)) continue;
-      this.store.questions[`x:${ask.id}`] = { id: `x:${ask.id}`, cardId: this.store.cards[this.resolveSession(ask.session)] ? this.resolveSession(ask.session) : null, session: ask.session, label: ask.label, text: ask.text, recommendation: ask.recommendation, context: ask.context, askedAt: ask.since, url: ask.url, via: 'whatsapp', externalId: ask.id }; changed = true;
+      this.store.questions[`x:${ask.id}`] = { id: `x:${ask.id}`, cardId: this.store.cards[this.resolveSession(ask.session)] ? this.resolveSession(ask.session) : null, session: ask.session, label: ask.label, text: ask.text, recommendation: ask.recommendation, context: ask.context, askedAt: ask.since, url: ask.url, via: this.config.addon?.questions?.channel || 'external', externalId: ask.id }; changed = true;
     }
-    // An outside ask answered or closed elsewhere (its session, or a WhatsApp reply) leaves the open list, so it leaves the board too.
+    // An outside ask answered or closed elsewhere leaves the open list and the board.
     if (this.externalFetched) {
       this.externalFetched = false;
       const open = new Set(this.externalAsks.map(ask => ask.id));
@@ -474,14 +476,15 @@ export class BoardService {
       return rendered.replace(/<script\b/i, tag => redirect + tag);
     };
     // every stored page copies through the copy script, placed before its own scripts
-    const bridgeNeeded = content.includes('walkSync') && (question?.pageDrafts || this.store.walkPages[id]?.nativeSubmit === false);
+    const bridgeNeeded = content.includes(this.pageSyncObject()) && (question?.pageDrafts || this.store.walkPages[id]?.nativeSubmit === false);
     const state = question ? this.pageAnswers(question.id).state : 'closed';
     if (!bridgeNeeded) return { status: 200 as const, state, content: Buffer.from(serve(content.toString('utf8'))) };
     // The frame has an opaque origin. Its parent verifies the source window and saves drafts through the board API.
     const savedJson = JSON.stringify(saved).replace(/[<>&\u2028\u2029]/g, char => `\\u${char.codePointAt(0)!.toString(16).padStart(4, '0')}`);
-    const bridge = `<script>let __forjaSaves=0;window.walkSync={load:async()=>window.__forjaWalkAnswers,save:value=>(__forjaSaves++,new Promise((resolve,reject)=>{const done=e=>{if(e.source!==parent||e.data?.type!=='forja-page-drafted')return;removeEventListener('message',done);clearTimeout(timer);e.data.ok?(window.__forjaWalkAnswers=value,resolve(value)):reject(new Error('No se guardó el borrador'))};const timer=setTimeout(()=>{removeEventListener('message',done);reject(new Error('El borrador tardó demasiado'))},15000);addEventListener('message',done);parent.postMessage({type:'forja-page-draft',text:typeof value==='string'?value:JSON.stringify(value)},'*')}))};window.__forjaWalkAnswers=${savedJson};addEventListener('message',e=>{if(e.source!==parent||e.data?.type!=='forja-page-flush')return;const before=__forjaSaves,own=Object.getOwnPropertyDescriptor(document,'hidden');try{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'))}finally{if(own)Object.defineProperty(document,'hidden',own);else delete document.hidden}parent.postMessage({type:'forja-page-flushed',saved:__forjaSaves>before},'*')});</script>`;
-    // The public ERP page appends its own sync script near </body>. Remove that copy and install ours before page code runs.
-    const html = content.toString('utf8').replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, script => /window\.walkSync\s*=/.test(script) ? '' : script);
+    const bridge = `<script>let __forjaSaves=0;window.${this.pageSyncObject()}={load:async()=>window.__forjaWalkAnswers,save:value=>(__forjaSaves++,new Promise((resolve,reject)=>{const done=e=>{if(e.source!==parent||e.data?.type!=='forja-page-drafted')return;removeEventListener('message',done);clearTimeout(timer);e.data.ok?(window.__forjaWalkAnswers=value,resolve(value)):reject(new Error('No se guardó el borrador'))};const timer=setTimeout(()=>{removeEventListener('message',done);reject(new Error('El borrador tardó demasiado'))},15000);addEventListener('message',done);parent.postMessage({type:'forja-page-draft',text:typeof value==='string'?value:JSON.stringify(value)},'*')}))};window.__forjaWalkAnswers=${savedJson};addEventListener('message',e=>{if(e.source!==parent||e.data?.type!=='forja-page-flush')return;const before=__forjaSaves,own=Object.getOwnPropertyDescriptor(document,'hidden');try{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'))}finally{if(own)Object.defineProperty(document,'hidden',own);else delete document.hidden}parent.postMessage({type:'forja-page-flushed',saved:__forjaSaves>before},'*')});</script>`;
+    // The external page appends its own sync script near </body>. Remove that copy and install ours before page code runs.
+    const originalSync = new RegExp(`window\\.${this.pageSyncObject()}\\s*=`);
+    const html = content.toString('utf8').replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, script => originalSync.test(script) ? '' : script);
     return { status: 200 as const, state, content: Buffer.from(serve(/<script\b/i.test(html) ? html.replace(/<script\b/i, tag => `${bridge}${tag}`) : /<\/body\s*>/i.test(html) ? html.replace(/<\/body\s*>/i, tag => `${bridge}${tag}`) : `${html}${bridge}`)) };
   }
   savedPageAnswers(id: string) {
@@ -579,8 +582,8 @@ export class BoardService {
     return { questions, cards, routines };
   }
   private async migratePass() {
-    // ERP pages move only when this server is configured for the ERP (a copy of the config without it never reaches it)
-    if (this.migrating || !this.config.erpWalk) return;
+    // External pages move only when a provider is configured (a copy of the config without it never reaches it)
+    if (this.migrating || !this.config.pageProvider) return;
     const found = this.walkCandidates();
     const pendingDelete = Object.values(this.store.walkPages).find(page => !page.deletedAt && this.walkPageReferenced(page.id) && (this.migrationRetry.get(page.erpId) || 0) <= this.clock().getTime());
     const candidate = pendingDelete ? { id: pendingDelete.erpId, url: found.get(pendingDelete.erpId) || '' } : [...found].map(([id, url]) => ({ id, url })).find(item => (this.migrationRetry.get(item.id) || 0) <= this.clock().getTime() && (!Object.values(this.store.questions).some(q => !q.closedAt && [q.text, q.context, q.recommendation, q.url].some(value => walkLinks(value || '', this.config).some(link => link.id === item.id))) || this.pageChecks.get(item.url)?.state !== 'unknown' && !!this.pageChecks.get(item.url)));
@@ -606,8 +609,8 @@ export class BoardService {
         let savedAnswers: unknown;
         try { savedAnswers = await walkAnswers(id, this.config, this.apiFetch); }
         catch (error) {
-          if ((error as Error).message === 'ERP answers missing' && await this.walkGone(id, url)) { savedAnswers = null; alreadyGone = true; }
-          else { if ((error as Error).message === 'ERP answers missing') await this.migrationLog('blocked', id, counts); throw error; }
+          if ((error as Error).message === 'Page answers missing' && await this.walkGone(id, url)) { savedAnswers = null; alreadyGone = true; }
+          else { if ((error as Error).message === 'Page answers missing') await this.migrationLog('blocked', id, counts); throw error; }
         }
         await mkdir(dirname(this.pagePath(pageId)), { recursive: true, mode: 0o700 });
         await this.adoptWalkCopy(pageId, html.body!);
@@ -625,7 +628,7 @@ export class BoardService {
         let latest: unknown;
         try { latest = await walkAnswers(id, this.config, this.apiFetch); }
         catch (error) {
-          if ((error as Error).message === 'ERP answers missing' && await this.walkGone(id, sourceUrl)) {
+          if ((error as Error).message === 'Page answers missing' && await this.walkGone(id, sourceUrl)) {
             page.deletedAt = this.clock().toISOString(); await this.store.save(); await this.migrationLog('deleted', id, counts); return;
           }
           await this.migrationLog('blocked', id, counts); throw error;
@@ -637,9 +640,9 @@ export class BoardService {
           await this.store.save();
         }
         const stable = await walkAnswers(id, this.config, this.apiFetch);
-        if (JSON.stringify(stable) !== JSON.stringify(latest)) { await this.migrationLog('blocked', id, counts); throw new Error('ERP answers changed after merge'); }
+        if (JSON.stringify(stable) !== JSON.stringify(latest)) { await this.migrationLog('blocked', id, counts); throw new Error('Page answers changed after merge'); }
         const response = await walkApi(id, 'DELETE', this.config, this.apiFetch);
-        if (response.status !== 204 && response.status !== 404) throw new Error('ERP delete failed');
+        if (response.status !== 204 && response.status !== 404) throw new Error('Page delete failed');
         page.deletedAt = this.clock().toISOString();
         await this.store.save();
         await this.migrationLog('deleted', id, counts);
@@ -1330,7 +1333,7 @@ export class BoardService {
     const textChanged = card.replyBaselineHash ? replyHash(card.lastSaid) !== card.replyBaselineHash : card.lastSaid !== previousSaid;
     const echoKey = (value: string) => value.normalize('NFKD').replace(/[^\p{L}\p{N}]/gu, '');
     const echoed = !!card.replyEchoText && echoKey(card.replyEchoText).includes(echoKey(card.lastSaid.replace(/^ECHO:/, '')));
-    const newReply = !!card.lastSaid && (identityChanged && (card.replyWorkSeen || card.replyKey?.startsWith('t:')) || textChanged) && !card.lastSaid.includes('[OWNER]') && !echoed;
+    const newReply = !!card.lastSaid && (identityChanged && (card.replyWorkSeen || card.replyKey?.startsWith('t:')) || textChanged) && !card.lastSaid.includes(ownerTag(this.config)) && !echoed;
     if (!working && newReply) {
       card.thread = [...(card.thread || []), { from: 'session' as const, text: card.lastSaid || '', at: this.clock().toISOString() }].slice(-20);
       card.awaitingReply = false; card.replyWorkSeen = false; card.replyEchoText = undefined; card.repliedAt = this.clock().toISOString();
@@ -1570,7 +1573,7 @@ export class BoardService {
     return { cardId: ordered[index + 1] || null };
   }
   /**
-   * Who waits for an open question's answer and since when (iteration 13): the customer of a Clientes card, the card that
+   * Who waits for an open question's answer and since when: the customer of a customer card, the card that
    * gave the work it is about (`for`), else the asking session, blocked unless it is still working.
    */
   private questionWaits(card: Card, q: Question, cards: Card[]): QuestionWaits {
@@ -1648,7 +1651,7 @@ export class BoardService {
       for (const session of this.customerMembers) {
         if (this.hiddenSessions.has(session) || this.store.tombstones[session] || this.config.routines?.some(routine => routine.session === session)) continue;
         const card = this.state.cards.find(item => item.id === session);
-        if (!this.config.boards.find(board => board.id === card?.board)?.customers) found.push({ cardId: session, expected: 'Clientes', actual: card?.board || 'no card', detail: 'registry session' });
+        if (!this.config.boards.find(board => board.id === card?.board)?.customers) found.push({ cardId: session, expected: this.config.boards.find(board => board.customers)?.name || 'customer board', actual: card?.board || 'no card', detail: 'registry session' });
       }
       for (const pane of await panes(this.config).catch(() => [])) {
         const id = this.cardForSession(pane.session);
@@ -2357,7 +2360,7 @@ export class BoardService {
     if (fast) { await this.publishSingleCardMutation(this.state.cards.filter(item => item.id !== id)); return; }
     await this.refresh();
   }
-  async missingCard(id: string, text: unknown) { const card = this.card(id); if (!card) throw new Error('card not found'); if (typeof text !== 'string' || !text.trim()) throw new Error('text required'); const pane = this.pane(id); if (!pane) throw new Error('session not running'); await this.sendMessageToPane(id, `[owner, revisando tu entrega] ${text}`); await this.refresh(); return this.card(id)!; }
+  async missingCard(id: string, text: unknown) { const card = this.card(id); if (!card) throw new Error('card not found'); if (typeof text !== 'string' || !text.trim()) throw new Error('text required'); const pane = this.pane(id); if (!pane) throw new Error('session not running'); await this.sendMessageToPane(id, `${ownerTag(this.config).slice(0, -1)}, revisando tu entrega] ${text}`); await this.refresh(); return this.card(id)!; }
   history(id: string) { const card = this.store.cards[id]; if (card?.kind !== 'routine') throw new Error('card not found'); return card.history || []; }
   async answerExternal(id: string, text: unknown) { await this.answerQuestion(id, text); }
   async dismissExternal(ids: unknown) { if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string')) throw new Error('invalid ids'); for (const id of ids) await this.closeQuestion(id, 'dismissed', 'owner'); }
@@ -2501,7 +2504,7 @@ export class BoardService {
     finally { this.notifyAborts.delete(q.id); }
   }
   // `askedAt`, `silent`, `notifyId` and `legacyId` serve the one-time move of open ask-owner questions: they keep
-  // their original time, send no WhatsApp notice (the owner already got one when they were asked), keep that notice's
+  // their original time, send no new notice (the owner already got one when they were asked), keep that notice's
   // id so a reply quoting it closes the moved question, and make a rerun return the question already moved.
   async ask(id: string, text: string, recommendation?: string, context?: string, page?: string, label?: string, options: { askedAt?: string; silent?: boolean; notifyId?: unknown; legacyId?: unknown; pageKey?: string; for?: unknown } = {}) {
     if (this.card(id)?.kind === 'note') throw new Error('notes cannot ask');
@@ -2523,7 +2526,7 @@ export class BoardService {
     if (typeof text !== 'string' || !text.trim() || text.length > 10000 || [recommendation, context, label].some(value => value !== undefined && (typeof value !== 'string' || value.length > 10000))) throw new Error('invalid question');
     const pageBody = page === undefined ? undefined : await this.pageBytes(page);
     const forCard = this.questionFor(id, options.for);
-    const question: StoredQuestion = { id: randomUUID(), cardId: this.card(id) ? id : null, ...(forCard ? { for: forCard } : {}), session: this.card(id)?.session || id, text: text.trim(), recommendation, context, askedAt: new Date(askedAt).toISOString(), ...(page ? { storedPage: true, pageDrafts: pageBody!.includes('walkSync') && !pageBody!.includes('forja-page-answer') } : {}), ...(options.pageKey ? { pageKey: options.pageKey } : {}), ...(label ? { label } : {}), ...(options.silent ? { notifyError: 'silent migration' } : { notifyAfter: new Date(this.clock().getTime() + 60000).toISOString() }), ...(typeof options.notifyId === 'string' ? { notifyId: options.notifyId } : {}), ...(legacyId ? { legacyId } : {}), via: 'board' };
+    const question: StoredQuestion = { id: randomUUID(), cardId: this.card(id) ? id : null, ...(forCard ? { for: forCard } : {}), session: this.card(id)?.session || id, text: text.trim(), recommendation, context, askedAt: new Date(askedAt).toISOString(), ...(page ? { storedPage: true, pageDrafts: pageBody!.includes(this.pageSyncObject()) && !pageBody!.includes('forja-page-answer') } : {}), ...(options.pageKey ? { pageKey: options.pageKey } : {}), ...(label ? { label } : {}), ...(options.silent ? { notifyError: 'silent migration' } : { notifyAfter: new Date(this.clock().getTime() + 60000).toISOString() }), ...(typeof options.notifyId === 'string' ? { notifyId: options.notifyId } : {}), ...(legacyId ? { legacyId } : {}), via: 'board' };
     // reading a page awaited: a concurrent rerun with the same legacyId may have landed meanwhile
     const landed = legacyId === undefined ? undefined : Object.values(this.store.questions).find(q => q.legacyId === legacyId);
     if (landed) return this.publicQuestion(landed);
@@ -2558,7 +2561,7 @@ export class BoardService {
       existing.text = (text as string | undefined)?.trim() || title.trim();
       existing.label = title.trim(); existing.recommendation = recommendation as string | undefined;
       existing.context = context as string | undefined;
-      existing.pageDrafts = body.includes('walkSync') && !body.includes('forja-page-answer');
+      existing.pageDrafts = body.includes(this.pageSyncObject()) && !body.includes('forja-page-answer');
       await this.store.save(); await this.refresh();
       return { questionId: existing.id, url: this.pageUrl(existing.id), updated: true };
     }
@@ -2720,7 +2723,7 @@ export class BoardService {
     const pending = q.pendingAnswer;
     const short = q.text.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 160);
     try {
-      await this.deliverLine(q, `[OWNER] Sobre «${short}»${pending.relayedBy ? ` (lo contestó en ${pending.relayedBy})` : ''}: ${pending.deliveredText ?? pending.text}`, pending.deliveredText ?? pending.text);
+      await this.deliverLine(q, `${ownerTag(this.config)} Sobre «${short}»${pending.relayedBy ? ` (lo contestó en ${pending.relayedBy})` : ''}: ${pending.deliveredText ?? pending.text}`, pending.deliveredText ?? pending.text);
       if (q.closedAt || q.pendingAnswer !== pending) return;
       this.notifyAborts.get(id)?.abort();
       const visible = this.card(q.cardId || this.resolveSession(q.session));
@@ -2748,7 +2751,7 @@ export class BoardService {
       if (!q.closedAt && retry && Date.parse(retry) <= this.clock().getTime()) queueMicrotask(() => void this.deliverPendingAnswer(id).catch(() => console.error(`answer ${id} to ${q.session} pending: retry failed`)));
     }
   }
-  async answerQuestion(id: string, value: unknown, deliveredText?: string, via: 'board' | 'page' | 'whatsapp' | 'relay' = 'board', relayedBy?: string) {
+  async answerQuestion(id: string, value: unknown, deliveredText?: string, via = 'board', relayedBy?: string) {
     const q = this.store.questions[id]; if (!q) throw new Error('question not found');
     if (q.closedAt || q.pendingAnswer || this.answering.has(id)) throw new Error('question already answered');
     if (typeof value !== 'string' || !value.trim() || value.length > 65536) throw new Error('text required');
@@ -2786,12 +2789,12 @@ export class BoardService {
     const source = this.conversationSource(relayer);
     const typed = source ? await ownerTyped(this.config, source.home, source.pid, source.id, this.clock().getTime() - 12 * 3600000) : [];
     const name = card?.session || relayer;
-    if (!ownerSaid(typed, words)) throw new Error(`relay not verified: owner did not type those words in ${name} in the last 12 h; pass his exact words (a fragment is enough), not a summary`);
+    if (!ownerSaid(typed, words)) throw new Error(`relay not verified: ${ownerLabel(this.config)} did not type those words in ${name} in the last 12 h; pass his exact words (a fragment is enough), not a summary`);
     return this.answerQuestion(q.id, words, undefined, 'relay', name);
   }
   async answerByNotice(questionId: unknown, notifyId: unknown, text: unknown) {
     const q = typeof questionId === 'string' ? this.store.questions[questionId] : Object.values(this.store.questions).find(item => !item.closedAt && item.notifyId && item.notifyId === notifyId);
-    if (!q) throw new Error('question not found'); return this.answerQuestion(q.id, text, undefined, 'whatsapp');
+    if (!q) throw new Error('question not found'); return this.answerQuestion(q.id, text, undefined, this.config.addon?.questions?.channel || 'external');
   }
   openStoredPage(id: string) {
     const q = this.store.questions[id];
@@ -2850,8 +2853,8 @@ export class BoardService {
     const page = q.pageId ? this.store.walkPages[q.pageId] : undefined; if (page) page.savedAnswers = saved;
     await this.store.save();
   }
-  /** A question the owner was already told about on WhatsApp (an imported outside ask, or a silent move): no Web Push. */
-  quietQuestion(id: string) { const q = this.store.questions[id]; return !!q && (q.via === 'whatsapp' || !!q.notifyError?.startsWith('silent')); }
+  /** An outside ask or silent move already reached the owner through its transport: no Web Push. */
+  quietQuestion(id: string) { const q = this.store.questions[id]; return !!q && (q.via !== 'board' || !!q.notifyError?.startsWith('silent')); }
   async closeQuestion(id: string, reason: unknown, by: QuestionCloser = 'system') {
     const q = this.store.questions[id]; if (!q || q.closedAt) throw new Error('question not found');
     if (typeof reason !== 'string' || !reason.trim() || reason.length > 10000) throw new Error('reason required');
@@ -2969,7 +2972,7 @@ export class BoardService {
   }
   async message(id: string, value: unknown) {
     if (typeof value !== 'string' || !value.trim() || value.length > 10000) throw new Error('text required');
-    const text = value.trim(); await this.messageToSession(id, `[OWNER] ${text}`, 0, true);
+    const text = value.trim(); await this.messageToSession(id, `${ownerTag(this.config)} ${text}`, 0, true);
     await this.recordOwnerMessage(id, text, text);
     await this.refresh(); return this.card(id)!;
   }
@@ -2984,14 +2987,14 @@ export class BoardService {
     const creator = routine ? `routine-${routine.id}` : note.createdBy ? this.cardForSession(this.resolveSession(note.createdBy)) : '';
     return this.state.cards.filter(card => card.kind === 'session' || card.kind === 'routine' && !!card.session).sort((a, b) => Number(b.id === creator) - Number(a.id === creator) || Number(crosses(b.touches, note.touches)) - Number(crosses(a.touches, note.touches)) || Date.parse(b.activityAt || b.updatedAt) - Date.parse(a.activityAt || a.updatedAt)).map(card => ({ cardId: card.id, title: (card.work || card.summary || card.title).split('\n')[0].slice(0, 120), session: card.session, activityAt: card.activityAt, creator: card.id === creator }));
   }
-  /** `from`: the session that gives it (`forge note start --to`); only the owner's own give from the board says [OWNER]. */
+  /** `from`: the session that gives it (`forge note start --to`); only the owner's own give from the board uses the configured owner tag. */
   async give(id: string, target: unknown, from?: string) {
     const note = this.card(id); if (note?.kind !== 'note') throw new Error('not a note');
     if (typeof target !== 'string' || !this.card(target) || !['session', 'routine'].includes(this.card(target)!.kind)) throw new Error('card not found');
     const brief = note.brief || noteBrief(note);
-    await this.messageToSession(target, `${from ? `[NOTA de ${from}]` : '[OWNER]'} ${brief}`);
+    await this.messageToSession(target, `${from ? `[NOTA de ${from}]` : ownerTag(this.config)} ${brief}`);
     await this.recordOwnerMessage(target, brief.split('\n')[0], brief);
-    await this.addPending(target, note, from || 'owner');
+    await this.addPending(target, note, from || ownerLabel(this.config));
     await this.store.set({ ...(this.store.cards[id] || note), givenTo: target, closedAt: this.clock().toISOString() });
     await this.refresh(); return this.card(id)!;
   }
@@ -3008,7 +3011,7 @@ export class BoardService {
     const [only] = owners;
     return owners.size === 1 && card?.startedBy && this.cardForSession(this.resolveSession(card.startedBy)) === only && only !== id && this.card(only) ? only : undefined;
   }
-  async addPending(target: string, note: Card, by = note.createdBy || note.requestedBy || 'owner') {
+  async addPending(target: string, note: Card, by = note.createdBy || note.requestedBy || ownerLabel(this.config)) {
     const card = this.card(target); if (!card || !['session', 'routine'].includes(card.kind)) throw new Error('card not found');
     const saved = this.store.cards[target] || card;
     const at = this.clock().toISOString();
@@ -3018,10 +3021,10 @@ export class BoardService {
       await this.store.set({ ...other, pending: other.pending.filter(item => item.noteId !== note.id), pendingBriefs: briefs });
     }
     const giver = this.cardForSession(this.resolveSession(by));
-    await this.store.set({ ...saved, ...(giver !== target && this.card(giver) ? { requestedBy: giver } : {}), pending: [...(saved.pending || []).filter(item => item.noteId !== note.id), { noteId: note.id, title: note.title, at, by: by === 'owner' ? 'owner' : by }], pendingBriefs: { ...saved.pendingBriefs, [note.id]: note.brief || noteBrief(note) } });
+    await this.store.set({ ...saved, ...(giver !== target && this.card(giver) ? { requestedBy: giver } : {}), pending: [...(saved.pending || []).filter(item => item.noteId !== note.id), { noteId: note.id, title: note.title, at, by: by === 'owner' ? ownerLabel(this.config) : by }], pendingBriefs: { ...saved.pendingBriefs, [note.id]: note.brief || noteBrief(note) } });
     await this.refresh();
   }
-  async closeNote(id: unknown, reason: unknown, givenTo?: unknown, by = 'owner') {
+  async closeNote(id: unknown, reason: unknown, givenTo?: unknown, by = ownerLabel(this.config)) {
     const note = typeof id === 'string' ? this.card(id) : undefined;
     if (note?.kind !== 'note') throw new Error('not a note');
     if (typeof reason !== 'string' || !reason.trim() || reason.length > 240 || /[\r\n\u2028\u2029]/.test(reason)) throw new Error('invalid reason');

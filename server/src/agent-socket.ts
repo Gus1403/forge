@@ -1,3 +1,4 @@
+import { ownerLabel } from './addons.js';
 import { createServer, createConnection, type Server as NetServer } from 'node:net';
 import { chmod, mkdir, unlink, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -122,13 +123,13 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
   }
   if (request.cmd === 'answer') {
     if (typeof args.questionId !== 'string' && typeof args.notifyId !== 'string') throw new Error('questionId or notifyId and text required');
-    // owner answered in this session's pane: it passes his exact words on (iteration 13).
+    // The owner answered in this session's pane: it passes his exact words on (iteration 13).
     if (args.relay !== undefined) {
       if (!request.session) throw new Error('relay only from a session');
       await board.relayAnswer(board.cardForSession(await sessionName(board, request.session, request.pane)), args.questionId, args.notifyId, args.relay); return { ok: true };
     }
     if (typeof args.text !== 'string') throw new Error('questionId or notifyId and text required');
-    if (request.session && board.questionCardByNotice(args.questionId, args.notifyId) !== board.cardForSession(await sessionName(board, request.session, request.pane))) throw new Error('question belongs to another card; if owner answered it here, pass his exact words with: forge answer --question-id <id> --relay "<his words>"');
+    if (request.session && board.questionCardByNotice(args.questionId, args.notifyId) !== board.cardForSession(await sessionName(board, request.session, request.pane))) throw new Error('question belongs to another card; if the owner answered it here, pass his exact words with: forge answer --question-id <id> --relay "<his words>"');
     await board.answerByNotice(args.questionId, args.notifyId, args.text); return { ok: true };
   }
   // The board refreshes on its own; a full pass here made every command wait 6–20 s under load (2026-10-31).
@@ -197,7 +198,7 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
   }
   if (request.cmd === 'note-start') return startNote(board, request, args, args.noteId);
   if (request.cmd === 'note-close') {
-    const by = request.session ? await sessionName(board, request.session, request.pane) : 'owner';
+    const by = request.session ? await sessionName(board, request.session, request.pane) : ownerLabel(board.config);
     return { ok: true, card: await board.closeNote(args.noteId, args.reason, args.givenTo, by) };
   }
   if (request.cmd === 'ask-close') {

@@ -478,7 +478,7 @@ const es = {
       '/review': 'Revisar el código',
       '/security-review': 'Revisión de seguridad',
       '/simplify': 'Simplificar lo cambiado',
-      '/rewind': 'Regresar a un punto anterior',
+      '/rewind': 'Regresar a un customer-047 anterior',
       '/resume': 'Retomar otra conversación',
       '/clear': 'Conversación nueva (borra el contexto)',
       '/background': 'Mandar a segundo plano',

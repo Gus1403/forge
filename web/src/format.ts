@@ -113,7 +113,7 @@ export const humanTitle = (c: Card) => (c.kind === 'session' ? c.work || c.summa
 
 /** A technical name made readable: no `prog-`/`customer-`/`routine-` prefix, dashes as spaces, first letter capital. */
 export function readableId(id: string): string {
-  const t = id.replace(/^(prog|customer-a|cust|routine)-/, '').replace(/-s-whatsapp-net$/, '').replace(/[-_]+/g, ' ').trim();
+  const t = id.replace(/^(prog|customer-021|cust|routine)-/, '').replace(/-s-whatsapp-net$/, '').replace(/[-_]+/g, ' ').trim();
   return t ? t.charAt(0).toUpperCase() + t.slice(1) : id;
 }
 
@@ -130,7 +130,7 @@ export function cardName(c: Pick<Card, 'name' | 'customer' | 'title' | 'id'>): s
 
 /**
  * The card's readable address: its name label (the customer, else the title shown on the tile, e.g.
- * `prog-tablero` for session `customer-a`) as a URL-safe slug. Not what a session works on: that line
+ * `prog-tablero` for session `customer-043`) as a URL-safe slug. Not what a session works on: that line
  * changes every turn and would break a copied link. "" when nothing readable is left (store.ts then uses the id).
  */
 export const cardSlug = (c: Card) =>

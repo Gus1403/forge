@@ -1,6 +1,6 @@
 // The maqueta's API: the same exports as ../api.ts, answered in the browser by the shared mock engine
-// (mock/engine.mjs) over data generated at build time (maqueta-seed.json). Nothing leaves the page.
-import { createEngine, type Engine, type Result } from '../../mock/engine.mjs';
+// (sample/engine.mjs) over data generated at build time (maqueta-seed.json). Nothing leaves the page.
+import { createEngine, type Engine, type Result } from '../../sample/engine.mjs';
 import type { AccountsView, Card, GiveOption, HealthView, KeyName, ListMode, Lists, Options, Place, State } from '../types';
 import type { ConversationHandlers, PageRouted, PageUpload } from '../api';
 import { boardRoute, type Link } from '../links';

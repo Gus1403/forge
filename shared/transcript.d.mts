@@ -25,3 +25,4 @@ export class CodexNormalizer {
 export function lastTurns(events: ConversationEvent[], turns: number): ConversationEvent[];
 export function redact(text: string): string;
 export function clip(text: string, chars?: number, lines?: number): string;
+export function configureLifecycle(options?: { ownerTag?: string; parse?: (raw: string, helpers: { redact: (text: string) => string; short: (text: string, length?: number) => string }) => Record<string, unknown> | null }): void;

@@ -1,3 +1,4 @@
+import { ownerLabel } from './addons.js';
 import { homedir } from 'node:os';
 import { basename } from 'node:path';
 import { execFile } from 'node:child_process';
@@ -141,7 +142,7 @@ export async function createSession(board: BoardService, input: Record<string, u
       let card = board.card(name)!;
       if (sourceNote) card = await board.patch(name, { work: sourceNote.work, touches: sourceNote.touches, requestedBy: sourceNote.createdBy || sourceNote.requestedBy });
       if (startedBy) card = await board.recordStartedBy(name, startedBy);
-      if (sourceNote) { await board.addPending(name, sourceNote, startedBy || sourceNote.createdBy || 'owner'); await board.archiveNote(sourceNote.id, name); }
+      if (sourceNote) { await board.addPending(name, sourceNote, startedBy || sourceNote.createdBy || ownerLabel(board.config)); await board.archiveNote(sourceNote.id, name); }
       return card;
     } catch (error) {
       await protocolRequest(board.store, name, { cmd: 'stop' }).catch(() => {});
@@ -166,7 +167,7 @@ export async function createSession(board: BoardService, input: Record<string, u
     if (sourceNote) card = await board.patch(name, { work: sourceNote.work, touches: sourceNote.touches, requestedBy: sourceNote.createdBy || sourceNote.requestedBy });
     if (startedBy) card = await board.recordStartedBy(name, startedBy);
     if (sourceNote) {
-      await board.addPending(name, sourceNote, startedBy || sourceNote.createdBy || 'owner');
+      await board.addPending(name, sourceNote, startedBy || sourceNote.createdBy || ownerLabel(board.config));
       await board.archiveNote(sourceNote.id, name);
     }
     return board.card(routineCardId || name)!;

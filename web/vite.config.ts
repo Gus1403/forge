@@ -3,7 +3,7 @@ import react from '@vitejs/plugin-react';
 import path from 'node:path';
 import { readFileSync } from 'node:fs';
 
-// The API lives in server/. For development and verification it is the mock in mock/server.mjs.
+// The API lives in server/. For development and verification it is the mock in sample/server.mjs.
 const api = `http://127.0.0.1:${process.env.FORJA_API_PORT || process.env.MOCK_PORT || 8787}`;
 const proxy = {
   '/api': { target: api, changeOrigin: false },

@@ -1,3 +1,4 @@
+import { ownerLabel } from './addons.js';
 // Iteration 13, NEW MACHINERY (log-only first): which parts of the owner's decision format a `forge ask` carries
 // (docs/ref-api.md, "Iteración 13" §3). It reads only what the asking session wrote in its own question, never an agent's
 // product output, and it never refuses: it names what is missing.
@@ -60,5 +61,5 @@ export function askHint(format: AskFormat, questionId: string, held: boolean) {
   const parts = format.missing.map(part => WORDS[part]).join(', ');
   const lead = held ? 'forge: pregunta guardada fuera de Para ti hasta que esté completa' : 'forge: pregunta guardada';
   const fix = held ? ` Vuelve a preguntar completa y cierra esta con forge ask --close ${questionId} --replaced-by <id nueva> --reason "Reemplazada por la versión completa".` : '';
-  return `${lead}; para que owner la conteste sin abrirla le falta: ${parts}. Contexto: --context "Qué pasó: … Quién pidió: … Qué nota el cliente: … Sí: … No: …".${fix}`;
+  return `${lead}; para que ${ownerLabel()} la conteste sin abrirla le falta: ${parts}. Contexto: --context "Qué pasó: … Quién pidió: … Qué nota el cliente: … Sí: … No: …".${fix}`;
 }

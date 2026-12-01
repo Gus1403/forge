@@ -36,7 +36,7 @@ export type ChatEvent =
   | (Base & { k: 'compact'; trigger: 'auto' | 'manual'; tokens?: number; summary?: string })
   | (Base & { k: 'notice'; text: string; error?: boolean; /** Increment 5: the thread switched agents here. */ from?: string; to?: string; model?: string; /** The 10 points, 4: the owner stopped the turn from Forge (`by: 'owner'`). */ kind?: 'stopped' | 'switched'; by?: string; /** Owner 2026-11-13: a switch that stopped a running turn. */ interrupted?: boolean })
   | (Base & { k: 'command'; text: string })
-  /** A lifecycle notice injected into the session (`[NEW-REQUEST] …`): never the owner's words. `body` is one line,
+  /** A lifecycle notice injected into the session (`[CUSTOMER-EVENT] …`): never the owner's words. `body` is one line,
    * `text` the whole notice. */
   | (Base & { k: 'event'; tag: string; who?: string; body: string; text: string })
   | (Base & { k: 'error'; text: string })

@@ -73,7 +73,7 @@ export class PushService {
       const freshQuestions = item.questions.filter(q => !q.old && !this.pushedQuestions.has(q.id));
       for (const q of freshQuestions) {
         this.pushedQuestions.add(q.id);
-        // the owner already got a WhatsApp notice for an imported outside ask or a silently moved question
+        // The owner already got a notice for an imported outside ask or a silently moved question.
         if (this.board.quietQuestion(q.id)) continue;
         for (const subscription of [...this.board.store.subscriptions]) void this.deliver(subscription, payload(item, q), true);
       }

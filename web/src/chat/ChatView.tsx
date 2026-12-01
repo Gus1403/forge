@@ -603,7 +603,7 @@ function UserBubble({ ev }: { ev: Ev<'user'> }) {
 }
 
 /**
- * A lifecycle notice injected into the session (`[NEW-REQUEST] …`, the steps contract §2): a compact card on the
+ * A lifecycle notice injected into the session (`[CUSTOMER-EVENT] …`, the steps contract §2): a compact card on the
  * session's side, never his bubble: its tag as a small label, who and what on one line, the time; "Mostrar todo" opens
  * the whole notice.
  */

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "mock": "node mock/server.mjs",
+    "mock": "node sample/server.mjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "verify": "npm run build && node verify.mjs"

@@ -3,6 +3,20 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+
+async function questionDescription() {
+  try {
+    const file = process.env.FORJA_CONFIG || path.join(os.homedir(), '.config/forja/config.json');
+    const config = JSON.parse(readFileSync(file, 'utf8'));
+    const addonPath = config.addons?.path || process.env.FORJA_ADDON_PATH;
+    if (addonPath && path.isAbsolute(addonPath)) {
+      const addon = (await import(pathToFileURL(path.join(addonPath, 'index.mjs')).href)).default;
+      if (addon?.version === 1 && typeof addon.questions?.description === 'string') return addon.questions.description;
+    }
+  } catch { /* The server reports invalid configuration. */ }
+  return 'The context is shortened to one paragraph; put details on the page.';
+}
 
 function fail(message, code = 1) { console.error(String(message).replace(/\s+/g, ' ').trim()); process.exitCode = code; }
 const commands = {
@@ -102,7 +116,7 @@ else if (head === 'card' && action === 'line') {
   else {
     args.text = positionals.slice(1).join(' ');
     if (typeof flags.context === 'string' && (flags.context.length > 420 || /\n\s*\n/.test(flags.context)))
-      console.error('El contexto en WhatsApp se recorta a un párrafo; el detalle va en --page');
+      console.error(await questionDescription());
   }
 }
 else if (head === 'page' && action === 'publish') {
