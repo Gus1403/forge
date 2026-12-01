@@ -8,9 +8,18 @@ import ForgeCore
 final class ShareViewController: UIViewController {
     private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("share-\(UUID().uuidString)")
 
+    private var started = false
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
+    }
+
+    /// Not before it is on screen: Face ID refuses at once, and the share sheet just stayed there.
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard !started else { return }
+        started = true
         Task { await start() }
     }
 
