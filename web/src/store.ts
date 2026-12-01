@@ -23,7 +23,13 @@ export function cardKeys(cards: Card[]): Map<string, string> {
 let keys = new Map<string, string>();
 
 /** Keeps the previous object for every card that did not change (address included), so memoized tiles skip the event. */
+// What the configured add-on shows (docs/ref-addons.md): owner label and tag, event tag labels. Refreshed with
+// every state, read by components that render outside the state's props.
+let addon: State['addon'] = undefined;
+export const addonView = () => addon;
+
 function share(prev: State | null, next: State): State {
+  if (next.addon) addon = next.addon;
   if (!prev) return next;
   const old = new Map(prev.cards.map((c) => [c.id, c]));
   const before = cardKeys(prev.cards);

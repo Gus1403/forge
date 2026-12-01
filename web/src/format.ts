@@ -113,7 +113,7 @@ export const humanTitle = (c: Card) => (c.kind === 'session' ? c.work || c.summa
 
 /** A technical name made readable: no `prog-`/`customer-`/`routine-` prefix, dashes as spaces, first letter capital. */
 export function readableId(id: string): string {
-  const t = id.replace(/^(prog|customer-021|cust|routine)-/, '').replace(/-s-whatsapp-net$/, '').replace(/[-_]+/g, ' ').trim();
+  const t = id.replace(/^(prog|cust|routine)-/, '').replace(/-s-whatsapp-net$/, '').replace(/[-_]+/g, ' ').trim();
   return t ? t.charAt(0).toUpperCase() + t.slice(1) : id;
 }
 

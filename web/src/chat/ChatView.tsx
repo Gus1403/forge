@@ -19,7 +19,7 @@ import { type UploadProgress } from '../components/UploadBar';
 import { supported, unsupported, type Feed } from './feed';
 import { useFollowEnd } from './follow';
 import { BackgroundPanel, TaskDot, CLAUDE_MODELS, ComposerControls, EFFORTS, fmtElapsed, PromptCard, TaskDrawer, taskName, taskTitle, useExpand, useTicking } from './Controls';
-import { docs, useDoc, useDocSlot, useNow } from '../store';
+import { addonView, docs, useDoc, useDocSlot, useNow } from '../store';
 import { taskStore } from '../components/tasks';
 import { ChildDrawer } from './Child';
 import { pickerArg, slashOf } from './slash';
@@ -608,7 +608,7 @@ function UserBubble({ ev }: { ev: Ev<'user'> }) {
  */
 function EventCard({ ev }: { ev: Ev<'event'> }) {
   const [open, setOpen] = useState(false);
-  const label = t.eventTag[ev.tag] ?? ev.tag.toLowerCase().replace(/-/g, ' ').replace(/^./, (c) => c.toUpperCase());
+  const label = addonView()?.tagLabels[ev.tag] ?? t.eventTag[ev.tag] ?? ev.tag.toLowerCase().replace(/-/g, ' ').replace(/^./, (c) => c.toUpperCase());
   const line = [ev.who, ev.body].filter(Boolean).join(' · ');
   const time = ev.at ? chatTime(ev.at, Date.now()) : '';
   const more = !!ev.text && ev.text.trim() !== ev.body.trim();
