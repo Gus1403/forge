@@ -1147,6 +1147,20 @@ export class ConversationParity {
   }
 
   async control(id: string, input: Row) {
+    if (this.board.card(id)?.agent === 'codex') {
+      const pane = this.board.pane(id);
+      const before = await this.status(id);
+      if (!pane || input.expectedSessionId !== before.sessionId) throw new Error('stale session');
+      if (input.expectedScreenNonce !== before.screen.nonce) throw new Error('stale screen');
+      if (input.op !== 'interrupt' || before.screen.kind !== 'running') throw new Error('screen blocked');
+      await guardedKey(this.config, pane.id, 'Escape', async () => {
+        const actualSession = (await tmux(this.config, ['display-message', '-p', '-t', pane.id, '#{session_id}'])).trim();
+        const current = await this.status(id);
+        if (actualSession !== pane.sessionId || current.sessionId !== input.expectedSessionId) throw new Error('stale session');
+        if (current.screen.nonce !== input.expectedScreenNonce || current.screen.kind !== 'running') throw new Error('stale screen');
+      });
+      return { accepted: true, observed: { model: before.model, effort: before.effort, screenKind: before.screen.kind } };
+    }
     const file = await bound(this.board, id);
     const pane = this.board.pane(id);
     if (!pane || input.expectedSessionId !== file.sessionId) throw new Error('stale session');

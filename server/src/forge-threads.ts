@@ -87,16 +87,18 @@ export async function forgeThreadRequest(board: BoardService, action: string, ar
     const model = typeof args.model === 'string' ? args.model : board.config.agents[agent]?.models[0];
     const expectedFolder = board.config.boards.find(item => item.match?.some(pattern => new RegExp(pattern).test(id))) || board.config.boards.find(item => item.default) || board.config.boards[0];
     if (args.folder !== undefined && ![fold(expectedFolder.id), fold(expectedFolder.name)].includes(fold(args.folder))) throw new Error('folder cannot be selected for this session name');
+    // Claude and Codex CLI threads use Texto en vivo unless a transport is given.
+    const transport = args.transport ?? (agent === 'claude' || agent === 'codex' ? 'protocol' : undefined);
     const host = args.host === undefined ? board.store.lastHost === 'local' || board.config.hosts?.some(item => item.id === board.store.lastHost) ? board.store.lastHost : 'local' : String(args.host);
     if (host !== 'local') {
       if (!board.hosts) throw new Error('host registry unavailable');
-      let card = await board.hosts.call(host, 'POST', '/api/sessions', { name: id, task: message, agent, model, account: 'auto', transport: args.transport });
+      let card = await board.hosts.call(host, 'POST', '/api/sessions', { name: id, task: message, agent, model, account: 'auto', transport });
       if (typeof args.name === 'string' && args.name.trim()) card = await board.hosts.call(host, 'PATCH', `/api/cards/${id}`, { name: args.name });
       board.store.lastHost = host; await board.store.save();
       board.setRemoteCards(host, [...(board.remoteCards.get(host) || []).filter(item => item.id !== id), card as Card]);
       return { ok: true, data: threadShow(board, { ...(card as Card), host }) };
     }
-    let card = await createSession(board, { name: id, task: message, agent, model, account: 'auto', transport: args.transport }, undefined, sender?.id);
+    let card = await createSession(board, { name: id, task: message, agent, model, account: 'auto', transport }, undefined, sender?.id);
     board.store.lastHost = 'local'; await board.store.save();
     if (typeof args.name === 'string' && args.name.trim()) card = await board.patch(card.id, { name: args.name });
     return { ok: true, data: threadShow(board, card) };

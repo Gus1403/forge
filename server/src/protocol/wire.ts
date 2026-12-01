@@ -44,7 +44,7 @@ export class WireAgent {
     const permissionMode = this.launch.permissionMode || 'bypassPermissions';
     const executable = command || kind;
     const argv = args || (kind === 'claude'
-      ? ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--forward-subagent-text', '--include-hook-events', '--permission-mode', permissionMode, '--permission-prompt-tool', 'stdio', '--permission-prompts', permissionMode === 'bypassPermissions' ? 'none' : 'host', '--model', model, ...(effort ? ['--effort', effort] : []), ...(this.resuming ? ['--resume', this.nativeId] : ['--session-id', this.nativeId])]
+      ? ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--forward-subagent-text', '--include-hook-events', '--permission-mode', permissionMode, '--permission-prompt-tool', 'stdio', '--permission-prompts', 'host', '--model', model, ...(effort ? ['--effort', effort] : []), ...(this.resuming ? ['--resume', this.nativeId] : ['--session-id', this.nativeId])]
       : ['-c', 'check_for_update_on_startup=false', 'app-server', '--listen', 'stdio://']);
     const env = { ...process.env, [homeEnv]: home, FORJA_AGENT_SOCKET: agentSocket || '', FORJA_SESSION: card, FORJA_SESSION_TOKEN: token, FORJA_NATIVE_ID: this.nativeId, FORJA_RESUME: this.resuming ? '1' : '0' };
     if (kind === 'claude' && permissionMode === 'bypassPermissions') env.CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS = '1';

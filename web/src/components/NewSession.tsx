@@ -68,10 +68,11 @@ export function NewSession({ options, reloadOptions, boards, board: wanted, card
   const ac = account === 'auto' || ag?.accounts.some((a) => a.id === account) ? account : 'auto';
   const target = choices.find((b) => b.id === board) ?? choices[0];
   const folderName = (b: Board) => (b.customers ? m.forge.customersFolder : b.name);
-  // Texto en vivo (beta): offered when the server creates protocol sessions for this agent; remembered in this browser
+  // Texto en vivo (beta): offered when the server creates protocol sessions for this agent; on unless this browser
+  // turned it off (owner GO 2026-11-30), and remembered in this browser
   const liveOffered = !!options?.transports?.includes('protocol') && (ag?.id === 'claude' || ag?.id === 'codex');
-  const [live, setLiveState] = useState(() => stored.get(LIVE_KEY) === '1');
-  const setLive = (on: boolean) => (setLiveState(on), stored.set(LIVE_KEY, on ? '1' : null));
+  const [live, setLiveState] = useState(() => stored.get(LIVE_KEY) !== '0');
+  const setLive = (on: boolean) => (setLiveState(on), stored.set(LIVE_KEY, on ? '1' : '0'));
 
   // Esc with nothing written goes back where he was
   const box = useRef<HTMLDivElement>(null);

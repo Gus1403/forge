@@ -39,7 +39,7 @@ if (head === 'thread') {
   const values = positionals.slice(2);
   if (action === 'list') { if (values.length) { fail('thread list takes no reference'); process.exit(); } }
   else if (action === 'find') { if (values.length !== 1) { fail('thread find needs text'); process.exit(); } args.ref = values[0]; }
-  else if (action === 'new') { if (values.length !== 1) { fail('thread new needs a first message'); process.exit(); } args.text = values[0]; }
+  else if (action === 'new') { if (values.length !== 1) { fail('usage: forge thread new <first message> [--agent id] [--model id] [--name display] [--folder name] [--transport protocol|terminal] (Claude and Codex default to protocol)'); process.exit(); } args.text = values[0]; }
   else if (action === 'send') {
     if (flags['from-file'] !== undefined) {
       try { args.text = readFileSync(flags['from-file'], 'utf8'); } catch (error) { fail(error.message); process.exit(); }

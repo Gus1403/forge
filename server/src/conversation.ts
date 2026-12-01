@@ -128,6 +128,9 @@ export function liveText(screen: string): string | null {
     break;
   }
   if (start < 0) return null;
+  // Claude draws a running tool as a ● block too, with an ⎿ command/result line.
+  // It is already a step in the native transcript, so it must not become assistant prose in `live`.
+  if (lines.slice(start + 1, status).some(line => /^\s*⎿/.test(line))) return null;
   const body = lines.slice(start, status).map((line, i) => i === 0 ? line.replace(/^●\s*/, '') : line.replace(/^\s{2}/, '')).join('\n').trim();
   return body ? clip(redact(body), 4000, 80) : null;
 }

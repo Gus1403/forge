@@ -62,6 +62,16 @@ export async function waitForSessionReady(board: BoardService, cardId: string, k
       blocked = parsed.screen.kind;
     } else if (kind === 'codex') {
       const screen = await paneScreen(board.config, pane.id);
+      // Codex can show its folder-trust choice below enough explanation that the title is outside `tail`.
+      // The selected first choice is the only one Forge may accept automatically on a newly created session.
+      if (/›\s*1\.\s*Trust and continue/i.test(screen) && /enter continue/i.test(screen)) {
+        blocked = 'folder trust prompt'; readySince = 0;
+        if (trustAttempts < 3 && Date.now() - lastTrustAt >= 1500) {
+          trustAttempts++; lastTrustAt = Date.now();
+          await tmux(board.config, ['send-keys', '-t', pane.id, 'Enter']);
+        }
+        continue;
+      }
       if (codexPrompt(screen) !== null) { readySince ||= Date.now(); if (Date.now() - readySince >= 1500) return card; continue; }
       readySince = 0;
       blocked = tail.split('\n').at(-1)?.slice(0, 100) || 'composer unavailable';
