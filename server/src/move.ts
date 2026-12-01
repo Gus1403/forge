@@ -1,5 +1,7 @@
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
-import { basename, dirname, join, relative } from 'node:path';
+import { readFile, writeFile, mkdir, stat } from 'node:fs/promises';
+import { basename, dirname, join, relative, resolve } from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import type { BoardService } from './cards.js';
 import type { StoredCard } from './types.js';
 import { conversationFiles } from './links.js';
@@ -7,7 +9,8 @@ import { codexRollout } from './rollouts.js';
 import { protocolDir, protocolStatus, startProtocol } from './protocol/client.js';
 import { socketPath } from './config.js';
 
-export type MoveExport = { id: string; card: StoredCard; awake: boolean; cwd: string; home: string; nativeId: string; nativeFile: string; protocolDir?: string; nativePath?: string };
+const run = promisify(execFile);
+export type MoveExport = { id: string; card: StoredCard; awake: boolean; cwd: string; home: string; nativeId: string; nativeFile: string; protocolDir?: string; nativePath?: string; git?: { commonDir: string; privateDir: string } };
 
 export async function prepareMove(board: BoardService, id: string): Promise<MoveExport> {
   const { card, saved, awake } = await board.sleepForMove(id);
@@ -16,8 +19,16 @@ export async function prepareMove(board: BoardService, id: string): Promise<Move
     if (!cwd || !home || !nativeId || !cwd.startsWith('/') || !home.startsWith('/')) throw new Error('native session unavailable');
     const nativeFile = card.agent === 'codex' ? (await codexRollout(home, undefined, nativeId))?.path : (await conversationFiles(board.config, home, undefined, nativeId))[0]?.path;
     if (!nativeFile) throw new Error('native transcript unavailable');
+    let git: MoveExport['git'];
+    const dotGit = join(cwd, '.git'), gitInfo = await stat(dotGit).catch(() => null);
+    if (gitInfo?.isFile() && gitInfo.size <= 4096 && (await readFile(dotGit, 'utf8')).startsWith('gitdir:')) {
+      const { stdout } = await run('git', ['-C', cwd, 'rev-parse', '--git-dir', '--git-common-dir'], { timeout: 10000 });
+      const [privatePath, commonPath] = stdout.trim().split('\n');
+      if (!privatePath || !commonPath) throw new Error('git worktree metadata unavailable');
+      git = { privateDir: resolve(cwd, privatePath), commonDir: resolve(cwd, commonPath) };
+    }
     const status = card.transport === 'protocol' ? await protocolStatus(board.store, id) : null;
-    return { id, card: { ...saved }, awake, cwd, home, nativeId, nativeFile, ...(card.transport === 'protocol' ? { protocolDir: protocolDir(board.store, id), nativePath: status?.nativePath } : {}) };
+    return { id, card: { ...saved }, awake, cwd, home, nativeId, nativeFile, git, ...(card.transport === 'protocol' ? { protocolDir: protocolDir(board.store, id), nativePath: status?.nativePath } : {}) };
   } catch (error) {
     await board.store.set(saved).catch(() => {});
     if (awake) await board.wake(id, 'move rollback').catch(() => {});

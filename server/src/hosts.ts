@@ -68,9 +68,9 @@ export class Hosts {
     if (!/^[a-zA-Z0-9_-]+$/.test(user)) throw new Error('invalid SSH user');
     return `${user}@${url.hostname}:${path}`;
   }
-  private async rsync(source: string, target: string, excludes: string[] = []) {
+  private async rsync(source: string, target: string, excludes: string[] = [], timeout = 120000) {
     const args = ['-a', '--protect-args', SSH, ...excludes.flatMap(name => [`--exclude=${name}`]), source, target];
-    await run('rsync', args, { timeout: 120000 });
+    await run('rsync', args, { timeout });
   }
   private async copySafe(source: string, target: string, excludes: string[] = []) {
     const list = await run('rsync', ['--list-only', SSH, target], { timeout: 30000 }).then(() => true, () => false);
@@ -112,6 +112,16 @@ export class Hosts {
       const temp = await mkdtemp(join(tmpdir(), 'forja-move-'));
       try {
         await this.rsync(this.spec(source, `${prepared.cwd}/`), `${temp}/work/`, ['node_modules', 'dist', 'build', '.next', 'coverage']);
+        if (prepared.git) {
+          // A linked worktree's .git file points to its source host. Make the copied folder a standalone repository.
+          await rm(join(temp, 'work', '.git'));
+          await this.rsync(this.spec(source, `${prepared.git.commonDir}/`), `${temp}/work/.git/`, ['worktrees', 'logs'], 600000);
+          await this.rsync(this.spec(source, `${prepared.git.privateDir}/`), `${temp}/work/.git/`, ['commondir', 'gitdir', 'logs'], 600000);
+          if (await stat(join(temp, 'work', '.git', 'objects', 'info', 'alternates')).catch(() => null)) throw new Error('linked git object store unsupported');
+          const { stdout } = await run('git', ['-C', join(temp, 'work'), 'rev-parse', '--show-toplevel']);
+          if (stdout.trim() !== join(temp, 'work')) throw new Error('copied git worktree invalid');
+          await run('git', ['-C', join(temp, 'work'), 'cat-file', '-e', 'HEAD^{commit}']);
+        }
         await this.copySafe(`${temp}/work/`, this.spec(to, `${targetCwd}/`), ['node_modules', 'dist', 'build', '.next', 'coverage']);
         await this.rsync(this.spec(source, prepared.nativeFile), `${temp}/native.jsonl`);
         await this.copySafe(`${temp}/native.jsonl`, this.spec(to, targetNative));
