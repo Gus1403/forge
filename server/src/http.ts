@@ -1,8 +1,8 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { readFile, stat, unlink, realpath, appendFile, writeFile } from 'node:fs/promises';
+import { readFile, stat, unlink, realpath, appendFile, writeFile, mkdir } from 'node:fs/promises';
 import { resolve, extname, dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { WebSocketServer } from 'ws';
+import { WebSocket, WebSocketServer } from 'ws';
 import type { JWTVerifyGetKey } from 'jose';
 import type { BoardService } from './cards.js';
 import { Auth } from './auth.js';
@@ -18,10 +18,16 @@ import type { State } from './types.js';
 import { AccountsReader } from './accounts.js';
 import { Dictation } from './dictation.js';
 import { discoverSkills, primeCodexPlugins } from './skills.js';
-import { homes } from './config.js';
+import { homes, normalizeSessionName } from './config.js';
 import { protocolRequest, protocolStatus, subscribeProtocol, protocolLog, protocolLogLine, type ProtocolEvent, type ProtocolStatus } from './protocol/client.js';
 import { protocolAgentEvents, protocolTask, protocolTasks, stopProtocolTask } from './protocol/tasks.js';
 import { AutoNamer } from './naming.js';
+import { Hosts } from './hosts.js';
+import { noteBrief } from './cards.js';
+import { prepareMove, rollbackMove, importMove, commitMove, abortImportedMove } from './move.js';
+import { protocolDir } from './protocol/client.js';
+import { conversationRead } from './conversation.js';
+import { forgeThreadRequest } from './forge-threads.js';
 
 const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' };
 function json(res: ServerResponse, status: number, value: unknown) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); }
@@ -40,7 +46,7 @@ async function body(req: IncomingMessage, max = 64 * 1024): Promise<Buffer> {
   for await (const chunk of req) { length += chunk.length; if (length > max) throw new Error('body too large'); chunks.push(chunk); }
   return Buffer.concat(chunks);
 }
-function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /task gone/.test(message) ? 410 : /task not running|task group not isolated/.test(message) ? 409 : /upload quota/.test(message) ? 507 : /body too large|file too large/.test(message) ? 413 : /not found|not running|not a note|cannot wake/.test(message) ? 404 : /^(?:idle|dismiss|interrupt|draft):|exists|already answered|stale session|stale upload|incomplete upload|stale screen|screen blocked|draft in composer|stale cursor|session running|automation running|automation already running|session not created by Forge|conversation unavailable|working|has open questions|different column|different folder|cannot place|invalid column|invalid move|only the session decides it is working|cannot archive|cannot delete|cannot reopen|same agent|no pane|not a session|dialog open|switch in progress|agent working|cannot resume previous agent|agent did not stop|no account home/.test(message) ? 409 : /^handoff:|hook unavailable|did not start|agent startup blocked|first message not delivered|hook failed/.test(message) ? 502 : 400; }
+function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /task gone/.test(message) ? 410 : /task not running|task group not isolated/.test(message) ? 409 : /upload quota/.test(message) ? 507 : /body too large|file too large/.test(message) ? 413 : /not found|not running|not a note|cannot wake/.test(message) ? 404 : /^(?:idle|dismiss|interrupt|draft):|exists|already on host|already answered|stale session|stale upload|incomplete upload|stale screen|screen blocked|draft in composer|stale cursor|session running|automation running|automation already running|session not created by Forge|conversation unavailable|working|has open questions|different column|different folder|cannot place|invalid column|invalid move|only the session decides it is working|cannot archive|cannot delete|cannot reopen|same agent|no pane|not a session|dialog open|switch in progress|agent working|cannot resume previous agent|agent did not stop|no account home/.test(message) ? 409 : /^handoff:|hook unavailable|did not start|agent startup blocked|first message not delivered|hook failed/.test(message) ? 502 : 400; }
 function originAllowed(req: IncomingMessage, websocket = false, publicOrigin?: string) {
   try {
     if (!req.headers.origin) return !websocket && (!req.headers['sec-fetch-site'] || ['same-origin', 'none'].includes(String(req.headers['sec-fetch-site'])));
@@ -90,6 +96,8 @@ export const stateChangeKey = (state: State) => JSON.stringify({ ...state, now: 
 const stampsKey = (state: State) => JSON.stringify(state.cards.map(card => [card.id, card.activityAt, card.since, card.workedAt ?? null, card.activity?.job?.quietMs == null ? null : Math.floor(card.activity.job.quietMs / 30000)]));
 export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, push?: PushService) {
   const auth = new Auth(board.config, keySource);
+  const hosts = new Hosts(board);
+  board.hosts = hosts;
   const conversation = new ConversationService(board);
   const refreshCodexPlugins = () => {
     if (board.config.agents.codex?.process === 'codex') void homes(board.config.agents.codex.homesGlob).then(paths => {
@@ -135,8 +143,82 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       if (!identity) { json(res, forbidden ? 403 : 401, { error: forbidden ? 'forbidden' : 'unauthorized' }); return; }
       emailHash = createHash('sha256').update(identity.email).digest('hex').slice(0, 10);
       if (forbidden) { json(res, 403, { error: 'forbidden' }); return; }
+      if (board.config.hostMode) {
+        const prep = path.match(/^\/api\/host\/prepare\/([\w-]+)$/);
+        const rollback = path.match(/^\/api\/host\/rollback\/([\w-]+)$/);
+        const commit = path.match(/^\/api\/host\/commit\/([\w-]+)$/);
+        const protocolPath = path.match(/^\/api\/host\/protocol-path\/([\w-]+)$/);
+        const abortImport = path.match(/^\/api\/host\/abort-import\/([\w-]+)$/);
+        const threadRead = path.match(/^\/api\/host\/thread-read\/([\w-]+)$/);
+        const importPath = path.match(/^\/api\/host\/import-path\/([a-f0-9-]{36})$/);
+        const started = path.match(/^\/api\/host\/started\/([\w-]+)$/);
+        if (req.method === 'POST' && prep) { json(res, 200, await prepareMove(board, prep[1])); return; }
+        if (req.method === 'POST' && rollback) { await rollbackMove(board, JSON.parse((await body(req, 512 * 1024)).toString())); json(res, 200, { ok: true }); return; }
+        if (req.method === 'POST' && commit) { const input = JSON.parse((await body(req)).toString()); json(res, 200, await commitMove(board, commit[1], input.to, input.id)); return; }
+        if (req.method === 'GET' && protocolPath) { json(res, 200, { path: protocolDir(board.store, protocolPath[1]) }); return; }
+        if (req.method === 'POST' && abortImport) { await abortImportedMove(board, abortImport[1]); json(res, 200, { ok: true }); return; }
+        if (req.method === 'POST' && threadRead) { const input = JSON.parse((await body(req)).toString()); json(res, 200, await conversationRead(board, threadRead[1], input.maxBytes, { last: input.last, since: input.since })); return; }
+        if (req.method === 'POST' && started) { json(res, 200, await board.patch(started[1], JSON.parse((await body(req)).toString()))); return; }
+        if (req.method === 'POST' && path === '/api/host/thread-action') { const input = JSON.parse((await body(req)).toString()); json(res, 200, await forgeThreadRequest(board, input.action, input.args)); return; }
+        if (req.method === 'GET' && importPath) { const dir = join(dirname(board.store.path), 'host-uploads'); const name = new URL(req.url || '/', 'http://localhost').searchParams.get('name') || 'file'; if (!/^[\w. -]{1,160}$/.test(name) || name.includes('..')) throw new Error('invalid name'); await mkdir(dir, { recursive: true, mode: 0o700 }); json(res, 200, { path: join(dir, `${importPath[1]}-${name}`) }); return; }
+        if (req.method === 'POST' && path === '/api/host/create-session') {
+          const input = JSON.parse((await body(req)).toString());
+          if (!Array.isArray(input.files) || input.files.length > 20 || input.files.some((file: unknown) => typeof file !== 'string' || !file.startsWith(join(dirname(board.store.path), 'host-uploads') + '/'))) throw new Error('invalid files');
+          json(res, 201, await createSessionPromptly(board, input.input, input.files)); return;
+        }
+        if (req.method === 'POST' && path === '/api/host/prepare-paths') {
+          const input = JSON.parse((await body(req)).toString());
+          if (![input.cwd, input.home, input.nativeFile].every((item: unknown) => typeof item === 'string' && item.startsWith('/')) || !input.cwd.startsWith(input.home.slice(0, input.home.lastIndexOf('/')) + '/') || !input.nativeFile.startsWith(input.home + '/')) throw new Error('invalid path');
+          await mkdir(dirname(input.cwd), { recursive: true }); await mkdir(dirname(input.nativeFile), { recursive: true });
+          if (input.protocolDir) { if (!String(input.protocolDir).startsWith(dirname(board.store.path) + '/protocol/')) throw new Error('invalid path'); await mkdir(dirname(input.protocolDir), { recursive: true }); }
+          json(res, 200, { ok: true }); return;
+        }
+        if (req.method === 'POST' && path === '/api/host/import') { json(res, 201, await importMove(board, JSON.parse((await body(req, 512 * 1024)).toString()))); return; }
+      }
+      if (!board.config.hostMode) {
+        const move = path.match(/^\/api\/cards\/([^/]+)\/move$/);
+        const moveAll = path.match(/^\/api\/hosts\/([^/]+)\/move-all$/);
+        if (req.method === 'POST' && move) {
+          if (identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; }
+          const id = decodeURIComponent(move[1]), input = JSON.parse((await body(req)).toString());
+          if (input.host !== undefined) { json(res, 200, await hosts.move(id, input.host)); return; }
+          const remote = hosts.cardHost(id);
+          if (remote) { json(res, 200, await hosts.call(remote, 'POST', path, input)); return; }
+          const expected = input.to === 'archived' ? destructiveMatches(board, id, input) : undefined;
+          json(res, 200, await board.move(id, input.to, input.before, expected)); return;
+        }
+        if (req.method === 'POST' && moveAll) {
+          if (identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; }
+          const input = JSON.parse((await body(req)).toString());
+          const source = decodeURIComponent(moveAll[1]);
+          if (source !== 'local') hosts.host(source);
+          if (source !== 'local') { const remote = await hosts.call(source, 'GET', '/api/state') as State; board.setRemoteState(source, remote); }
+          const cards = (source === 'local' ? board.state.cards : board.remoteCards.get(source) || []).filter(card => card.kind === 'session' && !card.movedTo);
+          const results = [];
+          for (const card of cards) {
+            if (card.activity.state !== 'none') { results.push({ id: card.id, ok: false, error: 'agent working' }); continue; }
+            try { results.push({ id: card.id, ok: true, result: await hosts.move(card.id, input.to) }); }
+            catch (error) { results.push({ id: card.id, ok: false, error: error instanceof Error ? error.message : 'move failed' }); }
+          }
+          json(res, 200, { results }); return;
+        }
+      }
+      if (!board.config.hostMode) {
+        const remoteEvent = path === '/api/events' ? new URL(req.url || '/', 'http://localhost').searchParams.get('conversation') : null;
+        const remoteCard = /^\/api\/cards\/([^/]+)/.exec(path)?.[1];
+        const remoteId = remoteCard ? decodeURIComponent(remoteCard) : remoteEvent;
+        const remoteHost = remoteId ? hosts.cardHost(remoteId) : undefined;
+        if (remoteHost) { await hosts.proxy(remoteHost, req, res); return; }
+        const remoteQuestion = /^\/api\/questions\/([^/]+)\/(?:answer|dismiss|reopen)$/.exec(path)?.[1];
+        const questionHost = remoteQuestion ? hosts.questionHost(decodeURIComponent(remoteQuestion)) : undefined;
+        if (questionHost) { await hosts.proxy(questionHost, req, res); return; }
+        const remotePage = /^\/(?:api\/)?pages\/([^/]+)/.exec(path)?.[1];
+        const pageHost = remotePage ? hosts.pageHost(decodeURIComponent(remotePage)) : undefined;
+        if (pageHost) { await hosts.proxy(pageHost, req, res); return; }
+      }
       if (req.method === 'GET' && path === '/api/me') { json(res, 200, { email: identity.email }); return; }
-      if (req.method === 'GET' && path === '/api/state') { void board.freshenOutside(); json(res, 200, board.state); return; }
+      if (req.method === 'GET' && path === '/api/state') { void board.freshenOutside(); json(res, 200, board.publicState()); return; }
+      if (req.method === 'GET' && path === '/api/hosts') { json(res, 200, { hosts: hosts.list(), default: board.store.lastHost === 'local' || board.config.hosts?.some(host => host.id === board.store.lastHost) ? board.store.lastHost : 'local' }); return; }
       if (req.method === 'GET' && path === '/api/next') { json(res, 200, board.next(new URL(req.url || '/', 'http://localhost').searchParams.get('after'))); return; }
       if (req.method === 'GET' && path === '/api/audit') { json(res, 200, board.auditSummary()); return; }
       if (req.method === 'GET' && path === '/api/accounts') { json(res, 200, await accounts.read()); return; }
@@ -264,7 +346,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         if (closed || res.destroyed) { unwatch?.(); return; }
         let parityTimer: NodeJS.Timeout | undefined;
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
-        const state = board.state;
+        const state = board.publicState();
         const timer = expiryTimer(identity.exp, () => res.end());
         const cleanup = () => { closed = true; if (timer) clearTimeout(timer.timer); if (parityTimer) clearInterval(parityTimer); clients.delete(res); unwatch?.(); unwatch = null; unwatchProtocol?.(); unwatchProtocol = null; };
         clients.set(res, only === 'conversation' ? { stable: '', stamps: '', sentAt: 0, timer, only: true, cleanup } : { stable: stateChangeKey(state), stamps: stampsKey(state), sentAt: Date.now(), timer, cleanup });
@@ -336,6 +418,9 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       if (req.method === 'POST' && path === '/api/sessions') {
         const input = JSON.parse((await body(req)).toString());
         if (identity.owner.startsWith('service:') && input.transport === 'protocol') { json(res, 403, { error: 'forbidden' }); return; }
+        const selected = board.config.hostMode ? 'local' : input.host === undefined ? board.store.lastHost === 'local' || board.config.hosts?.some(host => host.id === board.store.lastHost) ? board.store.lastHost : 'local' : input.host;
+        if (!board.config.hostMode && board.card(normalizeSessionName(String(input.name || '')))) throw new Error('session exists');
+        if (input.host !== undefined && selected !== 'local' && board.config.hostMode) throw new Error('invalid host');
         // the first message's files (a new chat's attachments, uploaded on /api/uploads): their paths go with the task
         if (input.uploadIds !== undefined && (!Array.isArray(input.uploadIds) || input.uploadIds.length > 20 || input.uploadIds.some((value: unknown) => typeof value !== 'string') || new Set(input.uploadIds).size !== input.uploadIds.length)) throw new Error('invalid uploadIds');
         const ids: string[] = input.uploadIds || [];
@@ -344,7 +429,25 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           if (!item || item.owner !== identity.owner || Date.now() - item.at > 3600000) throw new Error('stale upload');
           return item.path;
         });
+        if (selected !== 'local' && !board.config.hostMode) {
+          if (typeof selected !== 'string') throw new Error('invalid host');
+          const note = input.fromNote === undefined ? null : board.card(String(input.fromNote));
+          if (input.fromNote !== undefined && note?.kind !== 'note') throw new Error('invalid source note');
+          const remoteInput = { ...input, host: undefined, uploadIds: undefined, fromNote: undefined, task: input.task || (note ? noteBrief(note) : input.task) };
+          const remoteFiles = files.length ? await hosts.transferNewFiles(selected, files) : [];
+          let card = remoteFiles.length ? await hosts.call(selected, 'POST', '/api/host/create-session', { input: remoteInput, files: remoteFiles }) : await hosts.call(selected, 'POST', '/api/sessions', remoteInput);
+          if (note) {
+            card = await hosts.call(selected, 'POST', `/api/host/started/${(card as import('./types.js').Card).id}`, { work: note.work, touches: note.touches, requestedBy: note.createdBy || note.requestedBy });
+            await board.archiveNote(note.id, (card as import('./types.js').Card).id);
+          }
+          board.store.lastHost = selected; await board.store.save();
+          const remote = card as import('./types.js').Card;
+          board.setRemoteCards(selected, [...(board.remoteCards.get(selected) || []).filter(item => item.id !== remote.id), remote]);
+          for (const uploadId of ids) pendingNewUploads.delete(uploadId);
+          json(res, 201, { ...remote, host: selected }); return;
+        }
         const card = await createSessionPromptly(board, input, files);
+        if (!board.config.hostMode) { board.store.lastHost = 'local'; await board.store.save(); }
         for (const uploadId of ids) pendingNewUploads.delete(uploadId);
         json(res, 201, card); return;
       }
@@ -730,16 +833,31 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       catch { file = resolve(dist, 'index.html'); }
       try { const content = await readFile(file); res.writeHead(200, { 'Content-Type': mime[extname(file)] || 'application/octet-stream', 'Cache-Control': /[\\/]assets[\\/]/.test(file) ? 'public, max-age=31536000, immutable' : 'no-cache', 'X-Content-Type-Options': 'nosniff' }); res.end(req.method === 'HEAD' ? undefined : content); }
       catch { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(req.method === 'HEAD' ? undefined : 'Forge server running'); }
-    } catch (error) { if (!res.headersSent) { const reason = error instanceof Error ? error.message : ''; json(res, badRequest(error), { error: path.endsWith('/harness') || path.endsWith('/wake') && ['cannot wake', 'agent did not start', 'worker did not start', 'session running', 'no account home'].includes(reason) || reason === 'page not found' || reason.startsWith('invalid uploads:') || reason.startsWith('agent startup blocked:') || reason.startsWith('first message not delivered:') || ['derived board', 'working', 'has open questions', 'different column', 'invalid column', 'invalid move', 'only the session decides it is working', 'cannot archive', 'cannot delete', 'stale session', 'draft in composer', 'screen blocked', 'different folder'].includes(reason) ? reason : 'request failed', ...(reason === 'draft in composer' && typeof (error as { draft?: unknown }).draft === 'string' ? { draft: (error as { draft: string }).draft } : {}) }); } else res.end(); }
+    } catch (error) { if (!res.headersSent) { const reason = error instanceof Error ? error.message : ''; json(res, badRequest(error), { error: path.endsWith('/harness') || path.endsWith('/wake') && ['cannot wake', 'agent did not start', 'worker did not start', 'session running', 'no account home'].includes(reason) || reason === 'page not found' || reason.startsWith('invalid uploads:') || reason.startsWith('agent startup blocked:') || reason.startsWith('first message not delivered:') || ['derived board', 'working', 'agent working', 'target path exists with different content', 'already on host', 'invalid host', 'has open questions', 'different column', 'invalid column', 'invalid move', 'only the session decides it is working', 'cannot archive', 'cannot delete', 'stale session', 'draft in composer', 'screen blocked', 'different folder'].includes(reason) ? reason : 'request failed', ...(reason === 'draft in composer' && typeof (error as { draft?: unknown }).draft === 'string' ? { draft: (error as { draft: string }).draft } : {}) }); } else res.end(); }
   });
   server.on('upgrade', async (req, socket, head) => {
     try {
     const identity = await auth.identity(req);
     if (!identity) { sendUpgradeError(socket, 401); return; }
-    if (!originAllowed(req, true, board.config.auth.publicOrigin)) { sendUpgradeError(socket, 403); return; }
+    if (!board.config.hostMode && !originAllowed(req, true, board.config.auth.publicOrigin)) { sendUpgradeError(socket, 403); return; }
     const url = new URL(req.url || '/', 'http://localhost');
     if (url.pathname !== '/ws/term') { sendUpgradeError(socket, 403); return; }
     const id = url.searchParams.get('card') || '';
+    const remoteHost = !board.config.hostMode ? hosts.cardHost(id) : undefined;
+    if (remoteHost) {
+      const host = hosts.host(remoteHost), token = await hosts.token(host);
+      const target = new URL(req.url || '/', host.url); target.protocol = 'ws:';
+      wss.handleUpgrade(req, socket, head, client => {
+        const peer = new WebSocket(target, { headers: { authorization: `Bearer ${token}` }, maxPayload: 64 * 1024 });
+        const queued: { message: import('ws').RawData; binary: boolean }[] = [];
+        peer.on('open', () => { for (const item of queued.splice(0)) peer.send(item.message, { binary: item.binary }); });
+        peer.on('message', (message, binary) => { if (client.readyState === WebSocket.OPEN) client.send(message, { binary }); });
+        client.on('message', (message, binary) => { if (peer.readyState === WebSocket.OPEN) peer.send(message, { binary }); else if (queued.length < 20) queued.push({ message, binary }); });
+        peer.on('close', () => client.close()); client.on('close', () => peer.close());
+        peer.on('error', () => client.close(1011)); client.on('error', () => peer.close());
+      });
+      return;
+    }
     // The poll keeps the snapshot current; a full pass here cost ~250 ms before every terminal opened.
     if (!board.pane(id)) await board.refresh();
     if (!board.pane(id) && board.card(id)?.kind !== 'session') { sendUpgradeError(socket, 403); return; }
@@ -806,6 +924,6 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
   const runAudit = () => { void board.audit().catch(() => console.error('audit failed')); };
   const firstAudit = setTimeout(runAudit, 60000);
   const audit = setInterval(runAudit, 5 * 60000);
-  server.on('close', () => { clearInterval(heartbeat); clearInterval(poll); clearInterval(questions); clearInterval(audit); clearInterval(pluginsTimer); clearTimeout(firstAudit); unsubscribe(); conversation.close(); namer.close(); push?.close(); wss.close(); });
+  server.on('close', () => { hosts.close(); clearInterval(heartbeat); clearInterval(poll); clearInterval(questions); clearInterval(audit); clearInterval(pluginsTimer); clearTimeout(firstAudit); unsubscribe(); conversation.close(); namer.close(); push?.close(); wss.close(); });
   return server;
 }

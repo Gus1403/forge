@@ -1,16 +1,21 @@
 import { glob, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, isAbsolute, resolve } from 'node:path';
+import { isIP } from 'node:net';
 import { clearAddon, loadAddon, type ForgeAddon } from './addons.js';
 
 export type Group = 'you' | 'working' | 'rest' | 'todo' | 'archived';
 export const GROUPS: Group[] = ['you', 'working', 'rest', 'todo', 'archived'];
 export interface BoardConfig { id: string; name: string; columns: string[]; groups: Group[]; default?: boolean; customers?: boolean; match?: string[]; routines?: boolean }
 export interface AgentConfig { label: string; process: string; models: string[]; homesGlob: string; homeEnv: string; defaultHome?: string; launch: string; readyPattern?: string; workingPattern?: string; resume?: string }
+export interface HostConfig { id: string; label: string; url: string; tokenFile: string; homeMap?: { local: string; remote: string } }
 export interface Config {
   addons?: { path: string };
   addon?: ForgeAddon;
   listen: { host: string; port: number };
+  hostMode?: { id: string; tokenFile: string };
+  hosts?: HostConfig[];
+  localHostLabel?: string;
   auth: { mode: 'none' | 'cloudflare-access'; teamDomain?: string; audience?: string; allowEmails?: string[]; allowServiceTokens?: string[]; certsUrl?: string; publicOrigin?: string };
   push?: { vapidFile?: string; subject?: string };
   conversation?: { enabled?: boolean; shadow?: boolean };
@@ -58,8 +63,24 @@ export const tmuxArgs = (config: Config) => process.env.FORJA_TMUX_SOCKET ? ['-L
 export const normalizeSessionName = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48).replace(/-$/g, '');
 export function validate(config: Config): Config {
   if (config.addons !== undefined && (!config.addons || typeof config.addons.path !== 'string' || !isAbsolute(config.addons.path))) throw new Error('addons.path must be an absolute path');
-  if (config.listen.host !== '127.0.0.1' && config.listen.host !== '::1') throw new Error('Forge only listens on loopback');
-  if (config.auth.mode === 'none' && process.env.FORJA_ALLOW_NO_AUTH !== '1') throw new Error('Unauthenticated mode requires FORJA_ALLOW_NO_AUTH=1');
+  const tailscaleIp = (host: string) => isIP(host) === 4 && host.split('.')[0] === '100' && Number(host.split('.')[1]) >= 64 && Number(host.split('.')[1]) <= 127;
+  if (config.hostMode) {
+    if (!/^[a-z][a-z0-9-]{0,47}$/.test(config.hostMode.id) || !config.hostMode.tokenFile || config.hostMode.id === 'local') throw new Error('Invalid host mode');
+    if (config.auth.mode !== 'none' || config.hosts?.length) throw new Error('Host mode cannot use UI auth or peer hosts');
+    if (!tailscaleIp(config.listen.host) && !['127.0.0.1', '::1'].includes(config.listen.host)) throw new Error('Host mode requires a Tailscale address');
+  } else {
+    if (config.listen.host !== '127.0.0.1' && config.listen.host !== '::1') throw new Error('Forge only listens on loopback');
+    if (config.auth.mode === 'none' && process.env.FORJA_ALLOW_NO_AUTH !== '1') throw new Error('Unauthenticated mode requires FORJA_ALLOW_NO_AUTH=1');
+  }
+  const hostIds = new Set<string>();
+  for (const host of config.hosts || []) {
+    if (!/^[a-z][a-z0-9-]{0,47}$/.test(host.id) || host.id === 'local' || hostIds.has(host.id) || !host.label || !host.tokenFile) throw new Error('Invalid host registry');
+    hostIds.add(host.id);
+    let url: URL;
+    try { url = new URL(host.url); } catch { throw new Error('Invalid host URL'); }
+    if (url.protocol !== 'http:' || !tailscaleIp(url.hostname) && url.hostname !== '127.0.0.1' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw new Error('Host URL requires a Tailscale address');
+    if (host.homeMap && (!host.homeMap.local.startsWith('/') || !host.homeMap.remote.startsWith('/'))) throw new Error('Invalid homeMap');
+  }
   if (config.conversation !== undefined && (typeof config.conversation !== 'object' || config.conversation === null || ['enabled', 'shadow'].some(key => (config.conversation as Record<string, unknown>)[key] !== undefined && typeof (config.conversation as Record<string, unknown>)[key] !== 'boolean'))) throw new Error('Invalid conversation config');
   if (config.naming !== undefined && (!config.naming || typeof config.naming !== 'object' || Array.isArray(config.naming) || Object.keys(config.naming).some(key => !['enabled', 'agent', 'model'].includes(key)) || typeof config.naming.enabled !== 'boolean' || config.naming.agent !== undefined && !['claude'].includes(config.naming.agent) || config.naming.model !== undefined && (typeof config.naming.model !== 'string' || !/^[a-zA-Z0-9._-]{1,80}$/.test(config.naming.model)))) throw new Error('Invalid naming config');
   if (config.dictation !== undefined) {

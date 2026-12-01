@@ -7,7 +7,7 @@ import { AccountsReader } from './accounts.js';
 
 const fold = (value: unknown) => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const label = (card: Card) => card.name || card.customer?.name || card.title || card.id;
-const threads = (board: BoardService) => board.state.cards.filter(card => card.kind === 'session' || card.kind === 'routine');
+const threads = (board: BoardService) => (typeof board.publicState === 'function' ? board.publicState() : board.state).cards.filter(card => card.kind === 'session' || card.kind === 'routine');
 const candidate = (card: Card, ref: string) => {
   const query = fold(ref);
   // what the owner reads in the list when a thread has no name: the id without its prefix, dashes as spaces
@@ -52,7 +52,7 @@ export function threadState(board: BoardService, card: Card) {
 export function threadList(board: BoardService, folder?: unknown, state?: unknown) {
   if (state !== undefined && !['working', 'needs', 'unread', 'resting', 'asleep', 'archived'].includes(String(state))) throw new Error('invalid state');
   if (folder !== undefined && typeof folder !== 'string') throw new Error('invalid folder');
-  return threads(board).filter(card => (folder === undefined || fold(board.state.boards.find(item => item.id === card.board)?.name) === fold(folder) || fold(card.board) === fold(folder)) && (state === undefined || threadState(board, card) === state)).map(card => ({ id: card.id, name: label(card), folder: board.state.boards.find(item => item.id === card.board)?.name || card.board, state: threadState(board, card), agent: card.agent, model: card.model, effort: card.effort ?? null, lastActivity: [card.activityAt, card.updatedAt].filter(Boolean).sort().at(-1) || null, work: (card.work || card.line || card.summary || '').replace(/\s+/g, ' ').slice(0, 160) }));
+  return threads(board).filter(card => (folder === undefined || fold(board.state.boards.find(item => item.id === card.board)?.name) === fold(folder) || fold(card.board) === fold(folder)) && (state === undefined || threadState(board, card) === state)).map(card => ({ id: card.id, host: card.host || 'local', name: label(card), folder: board.state.boards.find(item => item.id === card.board)?.name || card.board, state: threadState(board, card), agent: card.agent, model: card.model, effort: card.effort ?? null, lastActivity: [card.activityAt, card.updatedAt].filter(Boolean).sort().at(-1) || null, work: (card.work || card.line || card.summary || '').replace(/\s+/g, ' ').slice(0, 160) }));
 }
 export function folderList(board: BoardService) {
   return board.state.boards.filter(folder => !folder.routines).map(folder => {
@@ -72,7 +72,7 @@ export async function forgeFolderRequest(board: BoardService, action: string, ar
   return { ok: true, data: folderList(board).find(folder => folder.id === matches[0].id) };
 }
 export function threadShow(board: BoardService, card: Card) {
-  return { id: card.id, name: label(card), nameSource: card.nameSource, activity: card.activity, state: threadState(board, card), folder: board.state.boards.find(item => item.id === card.board)?.name || card.board, agent: card.agent, model: card.model, effort: card.effort ?? null, transport: card.transport || 'terminal', work: card.work, questions: card.questions.filter(q => !q.old), lastSaid: card.lastSaid, links: card.links, delivery: card.delivery, segments: card.segments || [], automation: Object.values(board.store.automations).find(item => item.session === card.session)?.id || null, asleep: card.asleep, canWake: card.canWake, pinned: card.pinned };
+  return { id: card.id, host: card.host || 'local', name: label(card), nameSource: card.nameSource, activity: card.activity, state: threadState(board, card), folder: board.state.boards.find(item => item.id === card.board)?.name || card.board, agent: card.agent, model: card.model, effort: card.effort ?? null, transport: card.transport || 'terminal', work: card.work, questions: card.questions.filter(q => !q.old), lastSaid: card.lastSaid, links: card.links, delivery: card.delivery, segments: card.segments || [], automation: Object.values(board.store.automations).find(item => item.session === card.session)?.id || null, asleep: card.asleep, canWake: card.canWake, pinned: card.pinned };
 }
 export async function forgeThreadRequest(board: BoardService, action: string, args: Record<string, unknown>, own?: string, sender?: Card) {
   if (action === 'list') return { ok: true, data: threadList(board, args.folder, args.state) };
@@ -87,9 +87,19 @@ export async function forgeThreadRequest(board: BoardService, action: string, ar
     const model = typeof args.model === 'string' ? args.model : board.config.agents[agent]?.models[0];
     const expectedFolder = board.config.boards.find(item => item.match?.some(pattern => new RegExp(pattern).test(id))) || board.config.boards.find(item => item.default) || board.config.boards[0];
     if (args.folder !== undefined && ![fold(expectedFolder.id), fold(expectedFolder.name)].includes(fold(args.folder))) throw new Error('folder cannot be selected for this session name');
-    // a new Claude or Codex thread uses Texto en vivo unless the caller names a transport (owner GO 2026-11-30)
+    // Claude and Codex CLI threads use Texto en vivo unless a transport is given.
     const transport = args.transport ?? (agent === 'claude' || agent === 'codex' ? 'protocol' : undefined);
+    const host = args.host === undefined ? board.store.lastHost === 'local' || board.config.hosts?.some(item => item.id === board.store.lastHost) ? board.store.lastHost : 'local' : String(args.host);
+    if (host !== 'local') {
+      if (!board.hosts) throw new Error('host registry unavailable');
+      let card = await board.hosts.call(host, 'POST', '/api/sessions', { name: id, task: message, agent, model, account: 'auto', transport });
+      if (typeof args.name === 'string' && args.name.trim()) card = await board.hosts.call(host, 'PATCH', `/api/cards/${id}`, { name: args.name });
+      board.store.lastHost = host; await board.store.save();
+      board.setRemoteCards(host, [...(board.remoteCards.get(host) || []).filter(item => item.id !== id), card as Card]);
+      return { ok: true, data: threadShow(board, { ...(card as Card), host }) };
+    }
     let card = await createSession(board, { name: id, task: message, agent, model, account: 'auto', transport }, undefined, sender?.id);
+    board.store.lastHost = 'local'; await board.store.save();
     if (typeof args.name === 'string' && args.name.trim()) card = await board.patch(card.id, { name: args.name });
     return { ok: true, data: threadShow(board, card) };
   }
@@ -105,20 +115,32 @@ export async function forgeThreadRequest(board: BoardService, action: string, ar
       const relative = /^(\d+)(h|d)$/.exec(args.since);
       since = relative ? new Date(board.now().getTime() - Number(relative[1]) * (relative[2] === 'h' ? 3600000 : 86400000)).toISOString() : args.since;
     }
-    const read = await conversationRead(board, card.id, maxBytes, { last, since });
+    const read = card.host && card.host !== 'local' && board.hosts ? await board.hosts.call(card.host, 'POST', `/api/host/thread-read/${card.id}`, { maxBytes, last, since }) as Awaited<ReturnType<typeof conversationRead>> : await conversationRead(board, card.id, maxBytes, { last, since });
     return { ok: true, data: { id: card.id, ...read, ...(read.truncated ? { notice: 'Truncated. Use --full for older turns, raise --max-bytes, or narrow --since.' } : {}) } };
   }
   if (action === 'send') {
     if (typeof args.text !== 'string' || !args.text.trim()) throw new Error('message required');
     const from = sender ? `${label(sender)} (${sender.id})` : 'outside Forge';
+    if (card.host && card.host !== 'local') {
+      if (!board.hosts) throw new Error('host registry unavailable');
+      if (args.wake === true) await board.hosts.call(card.host, 'POST', `/api/cards/${card.id}/wake`, {});
+      await board.hosts.call(card.host, 'POST', `/api/cards/${card.id}/send`, { text: `[de ${from}] ${args.text}` });
+      return { ok: true, data: { id: card.id, delivered: true } };
+    }
     await board.sendThreadMessage(card.id, `[de ${from}] ${args.text}`, args.wake === true);
     return { ok: true, data: { id: card.id, delivered: true } };
   }
   if (action === 'move') {
+    if (args.host !== undefined) {
+      if (typeof args.host !== 'string' || !board.hosts) throw new Error('invalid host');
+      return { ok: true, data: await board.hosts.move(card.id, args.host) };
+    }
+    if (card.host && card.host !== 'local' && board.hosts) return await board.hosts.call(card.host, 'POST', '/api/host/thread-action', { action, args: { ...args, ref: card.id } });
     const anchor = (value: unknown) => value === undefined ? undefined : resolveThread(board, value).id;
     if (args.top !== true && args.bottom !== true && args.before === undefined && args.after === undefined) throw new Error('move needs --before, --after, --top or --bottom');
     return { ok: true, data: threadShow(board, await board.placeInList(card.id, { before: anchor(args.before), after: anchor(args.after), position: args.top === true ? 'top' : args.bottom === true ? 'bottom' : undefined })) };
   }
+  if (card.host && card.host !== 'local' && board.hosts) return await board.hosts.call(card.host, 'POST', '/api/host/thread-action', { action, args: { ...args, ref: card.id } });
   if (action === 'rename') { const renamed = await board.patch(card.id, { name: args.name }); return { ok: true, data: threadShow(board, renamed), card: renamed }; }
   if (action === 'pin') return { ok: true, data: threadShow(board, await board.patch(card.id, { pinned: args.off !== true })) };
   if (action === 'archive') return { ok: true, data: threadShow(board, await board.move(card.id, 'archived', null, expected)) };
