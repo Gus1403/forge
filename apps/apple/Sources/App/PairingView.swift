@@ -12,42 +12,44 @@ struct PairingView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 22) {
-                AnvilTile(size: 84)
-                VStack(spacing: 8) {
-                    Text("Pair this device").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                    Text("In Forge on your computer, open Settings, then Devices, and make a pairing code.")
-                        .foregroundStyle(.secondary).multilineTextAlignment(.center)
-                }
-                if scanning {
-                    QRScanner { text in
-                        scanning = false
-                        model.propose(text)
+        GeometryReader { space in
+            ScrollView {
+                VStack(spacing: 22) {
+                    AnvilTile(size: 84)
+                    VStack(spacing: 8) {
+                        Text("Pair this device").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                        Text("In Forge on your computer, open Settings, then Devices, and make a pairing code.")
+                            .foregroundStyle(.secondary).multilineTextAlignment(.center)
                     }
-                    .frame(maxWidth: 320).frame(height: 280)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .accessibilityLabel(Text("Camera, looking for the pairing code"))
-                    Button("Stop scanning") { scanning = false }
-                } else {
-                    Button { scanning = true } label: { Label("Scan the QR code", systemImage: "qrcode.viewfinder").frame(maxWidth: 260) }
-                        .buttonStyle(.borderedProminent).controlSize(.large)
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Paste link").font(.callout).foregroundStyle(.secondary)
-                    HStack {
-                        TextField("forge://pair?…", text: $link)
-                            .textFieldStyle(.roundedBorder).autocorrectionDisabled()
-                            .modifier(LinkKeyboard())
-                            .onSubmit(pair)
-                            .accessibilityLabel(Text("Paste link"))
-                        Button("Pair", action: pair).disabled(link.trimmingCharacters(in: .whitespaces).isEmpty)
+                    if scanning {
+                        QRScanner { text in
+                            scanning = false
+                            model.propose(text)
+                        }
+                        .frame(maxWidth: 320).frame(height: 280)
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .accessibilityLabel(Text("Camera, looking for the pairing code"))
+                        Button("Stop scanning") { scanning = false }
+                    } else {
+                        Button { scanning = true } label: { Label("Scan the QR code", systemImage: "qrcode.viewfinder").frame(maxWidth: 260) }
+                            .buttonStyle(.borderedProminent).controlSize(.large)
                     }
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Paste link").font(.callout).foregroundStyle(.secondary)
+                        HStack {
+                            TextField("forge://pair?…", text: $link)
+                                .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                                .modifier(LinkKeyboard())
+                                .onSubmit(pair)
+                                .accessibilityLabel(Text("Paste link"))
+                            Button("Pair", action: pair).disabled(link.trimmingCharacters(in: .whitespaces).isEmpty)
+                        }
+                    }
+                    .frame(maxWidth: 360)
                 }
-                .frame(maxWidth: 360)
+                .padding(32)
+                .frame(maxWidth: .infinity, minHeight: space.size.height)
             }
-            .padding(32)
-            .frame(maxWidth: .infinity)
         }
         .background(PlatformColor.background)
     }
