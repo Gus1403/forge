@@ -33,6 +33,8 @@ export interface Config {
   askFormat?: { mode?: 'log' | 'on' };
   /** Iteration 13, NEW MACHINERY (log-only first): `forge questions --close-stale` closes into "Cerradas sin ti" only when `on`. */
   staleCheck?: { mode?: 'log' | 'on' };
+  staleRecheck?: { mode?: 'off' | 'shadow' | 'live'; days?: number };
+  priorityUsdMxn?: number;
   automations?: { scheduler?: 'off' | 'log' | 'on'; dataDir?: string };
   boards: BoardConfig[];
   routines?: { id: string; name: string; cadence: string; days?: string[]; dueAt?: string; graceMinutes?: number; maxMinutes?: number; session?: string; agent?: string; model?: string; prompt?: string }[];
@@ -100,6 +102,8 @@ export function validate(config: Config): Config {
   if (config.accounts !== undefined && (typeof config.accounts !== 'object' || config.accounts === null || Object.keys(config.accounts).some(key => key !== 'stateFile') || config.accounts.stateFile !== undefined && (typeof config.accounts.stateFile !== 'string' || !config.accounts.stateFile.trim()))) throw new Error('Invalid accounts config');
   if (config.automations !== undefined && (typeof config.automations !== 'object' || config.automations === null || Object.keys(config.automations).some(key => !['scheduler', 'dataDir'].includes(key)) || config.automations.scheduler !== undefined && !['off', 'log', 'on'].includes(config.automations.scheduler) || config.automations.dataDir !== undefined && (typeof config.automations.dataDir !== 'string' || !config.automations.dataDir.trim()))) throw new Error('Invalid automations config');
   if (config.cleanup !== undefined && (typeof config.cleanup !== 'object' || config.cleanup === null || Array.isArray(config.cleanup) || Object.keys(config.cleanup).some(key => !['empty', 'finished'].includes(key)) || [config.cleanup.empty, config.cleanup.finished].some(value => value !== undefined && !['off', 'log', 'on'].includes(value)))) throw new Error('Invalid cleanup config');
+  if (config.staleRecheck !== undefined && (!config.staleRecheck || typeof config.staleRecheck !== 'object' || Array.isArray(config.staleRecheck) || Object.keys(config.staleRecheck).some(key => !['mode', 'days'].includes(key)) || config.staleRecheck.mode !== undefined && !['off', 'shadow', 'live'].includes(config.staleRecheck.mode) || config.staleRecheck.days !== undefined && (!Number.isInteger(config.staleRecheck.days) || config.staleRecheck.days < 1 || config.staleRecheck.days > 365))) throw new Error('Invalid staleRecheck config');
+  if (config.priorityUsdMxn !== undefined && (!Number.isFinite(config.priorityUsdMxn) || config.priorityUsdMxn < 0.0001 || config.priorityUsdMxn > 1_000_000)) throw new Error('Invalid priorityUsdMxn config');
   if (config.waker !== undefined && (typeof config.waker !== 'object' || config.waker === null || (config.waker.mode !== undefined && !['log', 'on'].includes(config.waker.mode)))) throw new Error('Invalid waker config');
   for (const key of ['askFormat', 'staleCheck'] as const) {
     const value = config[key] as Record<string, unknown> | null | undefined;

@@ -127,12 +127,13 @@ test('external inbox hooks answer, fail, dismiss persist, and keep last good on 
   const restored = new Store(store.path); await restored.load(); assert.ok(restored.dismissed.includes('a2'));
   await writeFile(listFile, JSON.stringify([{ id: 'a3', session: 'customer-003', label: 'Customer', text: 'Still there', since: now.toISOString() }]));
   tick(61000); await board.refresh(); assert.equal(board.card('customer-003')?.questions[0]?.id, 'x:a3');
-  // Two fresh asks of the same card: one row for the card (the newest), never a second row for it.
+  // Two fresh asks of the same card: one row for the card, with the older equally important ask first.
   await writeFile(listFile, JSON.stringify([{ id: 'a3', session: 'customer-003', label: 'Customer', text: 'Still there', since: now.toISOString() }, { id: 'a4', session: 'customer-003', label: 'Customer', text: 'And this?', since: new Date(now.getTime() + 1000).toISOString() }]));
   tick(61000); await board.refresh();
-  // The newest shows (2026-10-17, owner's GO; it was the oldest).
-  assert.deepEqual(board.state.inbox.filter(item => item.cardId === 'customer-003').map(item => item.questions.map(q => q.id)), [['x:a4', 'x:a3']]);
+  // Computed-priority ties use the oldest question first within a level.
+  assert.deepEqual(board.state.inbox.filter(item => item.cardId === 'customer-003').map(item => item.questions.map(q => q.id)), [['x:a3', 'x:a4']]);
   await writeFile(listFile, JSON.stringify([{ id: 'a3', session: 'customer-003', label: 'Customer', text: 'Still there', since: now.toISOString() }]));
+
   config.hooks.externalAsks = await hook('timeout-asks', 'exec sleep 16');
   // The last good list (a3 and a4) is kept on timeout; its newest is the card's question.
   tick(61000); await board.refresh(); assert.equal(board.card('customer-003')?.questions[0]?.id, 'x:a4');
@@ -179,9 +180,10 @@ test('a card shows its newest question of the week, older ones go to Antiguas, a
   await writeFile(asksFile, JSON.stringify([{ id: 'old1', session: 'customer-003', label: 'Old', text: 'Old question?', since: ago(9 * 86400000) }, { id: 'mid1', session: 'customer-003', label: 'Mid', text: 'Three days ago?', since: ago(3 * 86400000) }, { id: 'new1', session: 'customer-003', label: 'New', text: 'New question?', since: ago(3600000) }]));
   tick(61000); await board.refresh();
   assert.equal(board.card('customer-003')?.column, 0); assert.equal(board.card('customer-003')?.questions[0]?.id, 'x:new1'); assert.equal(board.card('customer-003')?.line, 'New question?');
-  // Iteration 8 groups old and fresh questions on the same card item.
-  assert.deepEqual(board.state.inbox.filter(item => item.cardId === 'customer-003').map(item => item.questions.map(q => q.id)), [['x:new1', 'x:mid1', 'x:old1']]);
+  // Iteration 8 groups old and fresh questions on the same card item; urgent first, then oldest important.
+  assert.deepEqual(board.state.inbox.filter(item => item.cardId === 'customer-003').map(item => item.questions.map(q => q.id)), [['x:new1', 'x:old1', 'x:mid1']]);
   await writeFile(asksFile, JSON.stringify([{ id: 'page1', session: 'customer-003', label: 'Page', text: 'sample-quality: https://example.test/w/abc', since: ago(60000) }]));
+
   tick(61000); await board.refresh();
   assert.equal(board.card('customer-003')?.line, 'Página para decidir: sample quality');
   assert.equal(board.state.inbox.find(item => item.id === 'c:customer-003')?.url, 'https://example.test/w/abc');

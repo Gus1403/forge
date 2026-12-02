@@ -37,6 +37,7 @@ import { addonDisplay, ownerLabel, ownerTag } from './addons.js';
 import { withCopyShim } from './page-copy.mjs';
 import { emptyCardDecision } from './empty-cleanup.js';
 import { finishedCardDecision } from './finished-cleanup.js';
+import { parseQuestionFacts, questionPriority } from './question-priority.js';
 
 const iso = () => new Date().toISOString();
 const replyHash = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -307,7 +308,7 @@ export class BoardService {
   private rerun: Promise<State> | null = null;
   async refresh(): Promise<State> {
     if (this.refreshPromise) { this.rerun ||= this.refreshPromise.catch(() => undefined).then(() => { this.rerun = null; return this.refresh(); }); return this.rerun; }
-    this.refreshPromise = this.rebuild().then(state => { void this.migratePass(); void this.wakerPass().catch(() => console.error('waker pass failed')); void this.sleeperPass().catch(() => console.error('sleeper pass failed')); void this.automations.tick().catch(() => console.error('automations pass failed')); this.retryPendingAnswers(); return state; }).finally(() => { this.refreshPromise = null; }); return this.refreshPromise;
+    this.refreshPromise = this.rebuild().then(state => { void this.migratePass(); void this.wakerPass().catch(() => console.error('waker pass failed')); void this.sleeperPass().catch(() => console.error('sleeper pass failed')); void this.automations.tick().catch(() => console.error('automations pass failed')); void this.staleRecheckPass().catch(() => console.error('stale recheck pass failed')); this.retryPendingAnswers(); return state; }).finally(() => { this.refreshPromise = null; }); return this.refreshPromise;
   }
   refreshing() { return !!this.refreshPromise; }
   /** What a sidebar row nests under its thread: every running task and the newest finished ones (the web shows at
@@ -363,7 +364,7 @@ export class BoardService {
     const url = this.questionUrl(q);
     const state = url ? q.storedPage ? 'tablero' as const : q.pageUnrecoverable ? 'expired' as const : this.pagePattern().test(url) ? this.pageChecks.get(url)?.state || 'unknown' as const : 'unknown' as const : undefined;
     const page = state ? state === 'expired' ? { state } : { url, state, ...(q.pageDrafts || q.pageId && this.store.walkPages[q.pageId]?.nativeSubmit === false ? { drafts: true } : {}) } : undefined;
-    return { id: q.id, ...(q.label ? { label: q.label } : {}), text: pageAsk(q.text).text, ...(q.recommendation ? { recommendation: q.recommendation } : {}), ...(q.context ? { context: q.context } : {}), askedAt: q.askedAt, ...(page ? { page } : {}), old: this.oldAsk({ since: q.askedAt }), via: q.via, answerable: !q.pendingAnswer && this.canAnswer(q), ...(q.pendingAnswer ? { answerPending: true } : {}) };
+    return { id: q.id, ...(q.label ? { label: q.label } : {}), text: pageAsk(q.text).text, ...(q.recommendation ? { recommendation: q.recommendation } : {}), ...(q.context ? { context: q.context } : {}), askedAt: q.askedAt, ...(page ? { page } : {}), ...(q.due ? { due: q.due } : {}), ...(q.amount ? { amount: q.amount } : {}), ...(q.impact ? { impact: q.impact } : {}), ...(q.recheckedAt ? { recheckedAt: q.recheckedAt } : {}), priority: questionPriority(q, this.clock()), old: this.oldAsk({ since: q.askedAt }), via: q.via, answerable: !q.pendingAnswer && this.canAnswer(q), ...(q.pendingAnswer ? { answerPending: true } : {}) };
   }
   private pagePattern() { return new RegExp(this.config.pageCheck?.pattern || DEFAULT_PAGE_PATTERN, 'i'); }
   private pageSyncObject() { return this.config.pageProvider?.syncObject || 'pageSync'; }
@@ -1002,7 +1003,7 @@ export class BoardService {
     // What other cards ask the owner about work this card gave them (docs/ref-api.md, Card.waiting): only the questions
     // that say so (StoredQuestion.for); one level, shown only on the open card, never in the inbox, column or dot.
     // Who waits for each open question and since when (iteration 13): it orders Decisiones and says who is blocked.
-    for (const card of cards) for (const q of card.questions) q.waits = this.questionWaits(card, q, cards);
+    for (const card of cards) for (const q of card.questions) { q.waits = this.questionWaits(card, q, cards); q.priority = questionPriority(q, this.clock()); }
     const waiting = new Map<string, WaitingQuestion[]>();
     for (const card of cards) for (const q of card.questions) {
       const id = this.store.questions[q.id]?.for;
@@ -1608,37 +1609,80 @@ export class BoardService {
   private heldOff(id: string) { return this.config.askFormat?.mode === 'on' && !!this.store.questions[id]?.formatMissing?.length; }
   private makeInbox(cards: Card[]): InboxItem[] {
     const items: InboxItem[] = [];
+    const later = questionPriority({}, this.clock());
+    const level = { urgent: 0, important: 1, later: 3 };
+    const mxn = (q: Question) => q.amount ? q.amount.value * (q.amount.currency === 'USD' ? this.config.priorityUsdMxn ?? 18 : 1) : 0;
+    const questionOrder = (a: Question, b: Question) => Number(!!a.answerPending) - Number(!!b.answerPending) || level[a.priority.level] - level[b.priority.level] || (a.due ? Date.parse(a.due) : Infinity) - (b.due ? Date.parse(b.due) : Infinity) || mxn(b) - mxn(a) || (a.waits?.who === 'customer' ? Date.parse(a.waits.since) : Infinity) - (b.waits?.who === 'customer' ? Date.parse(b.waits.since) : Infinity) || Date.parse(a.askedAt) - Date.parse(b.askedAt) || a.id.localeCompare(b.id);
+    const group = (card: Card | undefined, id: string, label: string) => card?.customer?.name ? { key: `customer:${card.customer.name.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()}`, label: card.customer.name } : { key: `card:${id}`, label };
     for (const card of cards) {
       if (card.kind === 'note') continue;
       const inYou = card.column === column(this.config.boards.find(board => board.id === card.board)!, 'you');
       const questions = card.questions.filter(q => !this.heldOff(q.id));
+      for (const q of questions) q.priority = questionPriority(q, this.clock());
+      questions.sort(questionOrder);
       const held = questions.length < card.questions.length;
-      const questionSignal = questions.some(q => !q.answerPending) || inYou && card.why === 'question' && !held;
-      if (card.closedAt || !questionSignal && !(inYou && ['finished', 'customer', 'done'].includes(card.why || ''))) continue;
-      const priority = questionSignal ? 'decision' : card.why === 'customer' ? 'customer' : 'notice';
-      const since = questions.at(-1)?.askedAt || card.since || card.updatedAt;
-      items.push({ id: `c:${card.id}`, cardId: card.id, title: name(card), priority, why: questionSignal ? 'question' : card.why, line: questions.some(q => !q.answerPending) ? questions[0].text : card.line, questions, thread: card.thread, awaitingReply: card.awaitingReply, since, ...(questions[0]?.page?.state === 'expired' ? {} : card.why === 'finished' && card.delivery?.result ? { url: card.delivery.result } : questions[0]?.page?.url ? { url: questions[0].page.url } : card.kind === 'routine' && card.resultUrl ? { url: card.resultUrl } : {}) });
+      const questionSignal = questions.some(q => !q.answerPending) || !questions.length && inYou && card.why === 'question' && !held;
+      const repliedSignal = questions.some(q => q.answerPending);
+      if (card.closedAt || !questionSignal && !repliedSignal && !(inYou && ['finished', 'customer', 'done'].includes(card.why || ''))) continue;
+      const priority = questionSignal ? 'decision' : repliedSignal ? 'notice' : card.why === 'customer' ? 'customer' : 'notice';
+      const since = questions.length ? new Date(Math.min(...questions.map(q => Date.parse(q.askedAt)))).toISOString() : card.since || card.updatedAt;
+      const pageQuestion = questions.find(q => q.page?.url && q.page.state !== 'expired');
+      items.push({ id: `c:${card.id}`, cardId: card.id, title: name(card), priority, computedPriority: priority === 'customer' ? questionPriority({ impact: 'customer' }, this.clock()) : later, group: group(card, card.id, name(card)), why: questionSignal ? 'question' : repliedSignal ? 'replied' : card.why, line: questions.some(q => !q.answerPending) ? questions[0].text : card.line, questions, thread: card.thread, awaitingReply: card.awaitingReply, since, ...(card.why === 'finished' && card.delivery?.result ? { url: card.delivery.result } : pageQuestion?.page?.url ? { url: pageQuestion.page.url } : card.kind === 'routine' && card.resultUrl ? { url: card.resultUrl } : {}) });
     }
     for (const q of Object.values(this.store.questions)) if (!q.closedAt && !this.store.tombstones[q.cardId || q.session] && !cards.some(card => card.id === this.questionCard(q.id)) && !this.heldOff(q.id)) {
       const question = { ...this.publicQuestion(q), waits: { who: 'session' as const, name: q.label || q.session, since: q.askedAt, blocked: true, rank: 2 as const } };
-      items.push({ id: q.id, cardId: null, title: q.label || q.session, priority: q.pendingAnswer ? 'notice' : 'decision', why: q.pendingAnswer ? 'replied' : 'question', line: question.text, questions: [question], thread: [], awaitingReply: false, since: q.askedAt, ...(question.page?.url ? { url: question.page.url } : {}) });
+      question.priority = questionPriority(question, this.clock());
+      items.push({ id: q.id, cardId: null, title: q.label || q.session, priority: q.pendingAnswer ? 'notice' : 'decision', computedPriority: question.priority, group: group(undefined, q.cardId || q.session, q.label || q.session), why: q.pendingAnswer ? 'replied' : 'question', line: question.text, questions: [question], thread: [], awaitingReply: false, since: q.askedAt, ...(question.page?.url ? { url: question.page.url } : {}) });
     }
-    const rank = { decision: 0, notice: 1, customer: 2 };
-    const positions = new Map(cards.map((card, index) => [card.id, index]));
-    const byId = new Map(cards.map(card => [card.id, card]));
-    // Decisiones (iteration 13): the item whose most blocked question waits longest first: a customer, then a card that
-    // gave the work, then a stopped session, then one still working; a pane prompt with no stored question is a stopped
-    // session waiting since its card's `since`. The other groups keep the manual order of their column, then oldest first.
-    const decisionKey = (item: InboxItem): [number, number] => {
-      const open = item.questions.filter(q => !q.answerPending && q.waits);
-      if (!open.length) return [2, Date.parse(item.since)];
-      return open.map(q => [q.waits!.rank, Date.parse(q.askedAt)] as [number, number]).sort((a, b) => a[0] - b[0] || a[1] - b[1])[0];
-    };
-    const keys = new Map(items.filter(item => item.priority === 'decision').map(item => [item.id, decisionKey(item)]));
-    return items.sort((a, b) => {
-      if (a.priority === 'decision' && b.priority === 'decision') { const x = keys.get(a.id)!, y = keys.get(b.id)!; return x[0] - y[0] || x[1] - y[1] || a.id.localeCompare(b.id); }
-      return (a.cardId && b.cardId && a.priority === b.priority && byId.get(a.cardId)?.board === byId.get(b.cardId)?.board && byId.get(a.cardId)?.column === byId.get(b.cardId)?.column ? positions.get(a.cardId)! - positions.get(b.cardId)! : 0) || rank[a.priority] - rank[b.priority] || Date.parse(a.since) - Date.parse(b.since) || a.id.localeCompare(b.id);
+    const manual = this.store.order['list:inbox'] || [];
+    const best = (item: InboxItem) => item.questions.filter(q => !q.answerPending).sort(questionOrder)[0];
+    for (const item of items) if (item.priority === 'decision') item.computedPriority = best(item)?.priority || later;
+    items.sort((a, b) => {
+      const ar = a.priority === 'decision' || a.priority === 'customer' ? level[a.computedPriority.level] : 2;
+      const br = b.priority === 'decision' || b.priority === 'customer' ? level[b.computedPriority.level] : 2;
+      const aq = best(a), bq = best(b);
+      return ar - br || (aq?.due ? Date.parse(aq.due) : Infinity) - (bq?.due ? Date.parse(bq.due) : Infinity) || (bq ? mxn(bq) : 0) - (aq ? mxn(aq) : 0) || (aq?.waits?.who === 'customer' ? Date.parse(aq.waits.since) : Infinity) - (bq?.waits?.who === 'customer' ? Date.parse(bq.waits.since) : Infinity) || Date.parse(aq?.askedAt || a.since) - Date.parse(bq?.askedAt || b.since) || a.id.localeCompare(b.id);
     });
+    // The older Para ti drag used the card column's manual order. Keep those moves authoritative as well.
+    for (const [key, ids] of Object.entries(this.store.order)) {
+      if (key.startsWith('list:')) continue;
+      const placed = ids.map(id => items.find(item => item.cardId === id)).filter((item): item is InboxItem => !!item);
+      if (placed.length < 2) continue;
+      const at = Math.min(...placed.map(item => items.indexOf(item)));
+      for (const item of placed) items.splice(items.indexOf(item), 1);
+      items.splice(at, 0, ...placed);
+    }
+    const anchors = this.store.order['list:inbox:anchors'] || [];
+    for (const id of manual) {
+      const item = items.find(row => row.id === id); if (!item) continue;
+      items.splice(items.indexOf(item), 1);
+      const saved = anchors.indexOf(id);
+      const next = anchors.slice(saved + 1).find(other => items.some(row => row.id === other));
+      const prev = [...anchors.slice(0, saved)].reverse().find(other => items.some(row => row.id === other));
+      const at = next ? items.findIndex(row => row.id === next) : prev ? items.findIndex(row => row.id === prev) + 1 : saved <= 0 ? 0 : items.length;
+      items.splice(at, 0, item);
+    }
+    return items;
+  }
+  async placeInbox(id: unknown, input: { before?: unknown; after?: unknown; position?: unknown; shown?: unknown }) {
+    if (typeof id !== 'string' || !this.state.inbox.some(item => item.id === id)) throw new Error('inbox item not found');
+    if (input.shown !== undefined && (!Array.isArray(input.shown) || input.shown.length > 2000 || !input.shown.every(value => typeof value === 'string'))) throw new Error('invalid shown');
+    if ([input.before, input.after, input.position].filter(value => value !== undefined).length > 1 || input.position !== undefined && !['top', 'bottom'].includes(input.position as string)) throw new Error('invalid place');
+    const ids = new Set(this.state.inbox.map(item => item.id));
+    const shown = input.shown as string[] | undefined;
+    const base = [...new Set((shown || this.state.inbox.map(item => item.id)).filter(other => ids.has(other)))];
+    for (const other of this.state.inbox) if (!base.includes(other.id)) base.push(other.id);
+    const order = base.filter(other => other !== id);
+    const anchor = input.before ?? input.after;
+    if (anchor !== undefined && (typeof anchor !== 'string' || !order.includes(anchor))) throw new Error('inbox anchor not found');
+    const at = input.before ? order.indexOf(input.before as string) : input.after ? order.indexOf(input.after as string) + 1 : input.position === 'bottom' ? order.length : 0;
+    order.splice(at, 0, id);
+    // Keep only the moved item as an override. Other rows continue following computed priority.
+    this.store.order['list:inbox'] = [...(this.store.order['list:inbox'] || []).filter(other => other !== id), id];
+    this.store.order['list:inbox:anchors'] = order;
+    await this.store.save();
+    this.state = { ...this.state, inbox: this.makeInbox(this.state.cards) }; this.publish();
+    return this.state.inbox;
   }
   // NEW MACHINERY, counter only (owner's GO 2026-10-17): every 5 min the board checks what it shows against facts it
   // reads again on its own, writes each difference to audit.log and never moves a card. Delete it if it counts 0 for
@@ -1693,7 +1737,48 @@ export class BoardService {
     }
     return this.auditReport;
   }
-  auditSummary() { return { checkedAt: this.auditReport.checkedAt, mismatches: this.auditReport.mismatches, counted24h: this.auditReport.counted.reduce((sum, item) => sum + item.count, 0) }; }
+  private recheckRunning = false;
+  private async staleRecheckPass() {
+    if (this.recheckRunning || this.config.staleRecheck?.mode === 'off') return;
+    this.recheckRunning = true;
+    try {
+      const now = this.clock().getTime(), days = this.config.staleRecheck?.days ?? 5, gap = days * 86_400_000;
+      const mode = this.config.staleRecheck?.mode ?? 'live';
+      let changed = false;
+      for (const event of this.store.recheckEvents.filter(item => !item.outcome && item.mode === 'live')) {
+        const q = this.store.questions[event.questionId];
+        const reask = Object.values(this.store.questions).find(other => other.id !== event.questionId && other.session === q?.session && Date.parse(other.askedAt) > Date.parse(event.at) && Date.parse(other.askedAt) <= Date.parse(event.at) + 86_400_000);
+        if (reask) event.outcome = 'reasked';
+        else if (q?.closedAt && Date.parse(q.closedAt) >= Date.parse(event.at)) event.outcome = q.closeReason === 'answered' || q.closedBy === 'owner' ? 'answered' : q.closedBy === 'session' || q.closedBy === 'outside' ? 'session_closed' : 'no_action';
+        else if (now - Date.parse(event.at) >= 86_400_000) event.outcome = 'no_action';
+        if (event.outcome) changed = true;
+      }
+      for (const q of Object.values(this.store.questions)) {
+        if (q.closedAt || q.pendingAnswer || !Number.isFinite(Date.parse(q.askedAt))) continue;
+        if (now - Date.parse(q.askedAt) < gap && (!q.due || Date.parse(q.due) >= now) && !this.oldAsk({ since: q.askedAt })) continue;
+        if (q.recheckedAt && now - Date.parse(q.recheckedAt) < gap) continue;
+        if (mode === 'shadow' && this.store.recheckEvents.some(item => item.questionId === q.id && item.mode === 'shadow' && now - Date.parse(item.at) < gap)) continue;
+        const label = (q.label || pageAsk(q.text).text.split('\n')[0]).replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 120);
+        const line = `[PREGUNTA-VIEJA] id=${q.id} abierta=${Math.floor((now - Date.parse(q.askedAt)) / 86_400_000)}d vence=${q.due || '—'} titulo=${label}`;
+        const cardId = q.cardId || this.cardForSession(this.resolveSession(q.session));
+        if (mode === 'live') {
+          try { if (this.card(cardId)) await this.messageToSession(cardId, line); else if (this.livePanes.get(q.session)) await this.sendToUnboundPane(this.livePanes.get(q.session)!, line); else continue; }
+          catch { continue; }
+        }
+        const checkedAt = this.clock().toISOString();
+        if (mode === 'live') q.recheckedAt = checkedAt;
+        this.store.recheckEvents.push({ questionId: q.id, at: checkedAt, mode });
+        await this.store.save();
+        try { await appendFile(join(dirname(this.store.path), 'audit.log'), `${checkedAt} stale recheck ${mode} ${q.id} ${q.session}\n`, { mode: 0o600 }); } catch { console.error('stale recheck audit log failed'); }
+      }
+      if (changed) await this.store.save();
+    } finally { this.recheckRunning = false; }
+  }
+  auditSummary() {
+    const recheck = { delivered: 0, shadow: 0, sessionClosed: 0, answered: 0, reasked: 0, noAction: 0 };
+    for (const item of this.store.recheckEvents) { if (item.mode === 'shadow') recheck.shadow++; else recheck.delivered++; if (item.outcome === 'session_closed') recheck.sessionClosed++; else if (item.outcome === 'answered') recheck.answered++; else if (item.outcome === 'reasked') recheck.reasked++; else if (item.outcome === 'no_action') recheck.noAction++; }
+    return { checkedAt: this.auditReport.checkedAt, mismatches: this.auditReport.mismatches, counted24h: this.auditReport.counted.reduce((sum, item) => sum + item.count, 0), staleRecheck: recheck };
+  }
   async seen(id: string) {
     const card = this.card(id); if (!card) throw new Error('card not found');
     // A working card has no dot to clear, and the owner has not seen the stop that may come before the next pass:
@@ -2545,7 +2630,7 @@ export class BoardService {
   // `askedAt`, `silent`, `notifyId` and `legacyId` serve the one-time move of open ask-owner questions: they keep
   // their original time, send no new notice (the owner already got one when they were asked), keep that notice's
   // id so a reply quoting it closes the moved question, and make a rerun return the question already moved.
-  async ask(id: string, text: string, recommendation?: string, context?: string, page?: string, label?: string, options: { askedAt?: string; silent?: boolean; notifyId?: unknown; legacyId?: unknown; pageKey?: string; for?: unknown } = {}) {
+  async ask(id: string, text: string, recommendation?: string, context?: string, page?: string, label?: string, options: { askedAt?: string; silent?: boolean; notifyId?: unknown; legacyId?: unknown; pageKey?: string; for?: unknown; due?: unknown; amount?: unknown; impact?: unknown; factsBy?: string } = {}) {
     if (this.card(id)?.kind === 'note') throw new Error('notes cannot ask');
     // A moved legacy ask (legacyId) may belong to a session that is asleep or gone: it is kept like an imported ask, by
     // session name and without a card, until the session has one.
@@ -2565,7 +2650,9 @@ export class BoardService {
     if (typeof text !== 'string' || !text.trim() || text.length > 10000 || [recommendation, context, label].some(value => value !== undefined && (typeof value !== 'string' || value.length > 10000))) throw new Error('invalid question');
     const pageBody = page === undefined ? undefined : await this.pageBytes(page);
     const forCard = this.questionFor(id, options.for);
-    const question: StoredQuestion = { id: randomUUID(), cardId: this.card(id) ? id : null, ...(forCard ? { for: forCard } : {}), session: this.card(id)?.session || id, text: text.trim(), recommendation, context, askedAt: new Date(askedAt).toISOString(), ...(page ? { storedPage: true, pageDrafts: pageBody!.includes(this.pageSyncObject()) && !pageBody!.includes('forja-page-answer') } : {}), ...(options.pageKey ? { pageKey: options.pageKey } : {}), ...(label ? { label } : {}), ...(options.silent ? { notifyError: 'silent migration' } : { notifyAfter: new Date(this.clock().getTime() + 60000).toISOString() }), ...(typeof options.notifyId === 'string' ? { notifyId: options.notifyId } : {}), ...(legacyId ? { legacyId } : {}), via: 'board' };
+    const facts = parseQuestionFacts(options as Record<string, unknown>);
+    const question: StoredQuestion = { id: randomUUID(), cardId: this.card(id) ? id : null, ...(forCard ? { for: forCard } : {}), session: this.card(id)?.session || id, text: text.trim(), recommendation, context, askedAt: new Date(askedAt).toISOString(), ...facts, ...(Object.keys(facts).length ? { factsBy: options.factsBy || id, factsAt: this.clock().toISOString() } : {}), ...(page ? { storedPage: true, pageDrafts: pageBody!.includes(this.pageSyncObject()) && !pageBody!.includes('forja-page-answer') } : {}), ...(options.pageKey ? { pageKey: options.pageKey } : {}), ...(label ? { label } : {}), ...(options.silent ? { notifyError: 'silent migration' } : { notifyAfter: new Date(this.clock().getTime() + 60000).toISOString() }), ...(typeof options.notifyId === 'string' ? { notifyId: options.notifyId } : {}), ...(legacyId ? { legacyId } : {}), via: 'board' };
+
     // reading a page awaited: a concurrent rerun with the same legacyId may have landed meanwhile
     const landed = legacyId === undefined ? undefined : Object.values(this.store.questions).find(q => q.legacyId === legacyId);
     if (landed) return this.publicQuestion(landed);
@@ -2581,7 +2668,7 @@ export class BoardService {
     this.store.questions[question.id] = question;
     await this.store.save(); await this.refresh();
     if (!options.silent) void this.notifyQuestion(question);
-    return this.publicQuestion(question);
+    return this.card(this.questionCard(question.id) || '')?.questions.find(item => item.id === question.id) || this.publicQuestion(question);
   }
   async publishPage(id: string, file: unknown, title: unknown, key: unknown, text: unknown, recommendation: unknown, context: unknown) {
     if (typeof file !== 'string' || typeof title !== 'string' || !title.trim() || title.length > 10000 ||
@@ -2894,6 +2981,19 @@ export class BoardService {
   }
   /** An outside ask or silent move already reached the owner through its transport: no Web Push. */
   quietQuestion(id: string) { const q = this.store.questions[id]; return !!q && (q.via !== 'board' || !!q.notifyError?.startsWith('silent')); }
+  async setQuestionFacts(id: string, input: Record<string, unknown>, by: string) {
+    const q = this.store.questions[id]; if (!q || q.closedAt || q.pendingAnswer) throw new Error('question not found');
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('invalid facts');
+    if (Object.keys(input).some(key => !['due', 'amount', 'impact'].includes(key)) || !Object.keys(input).length) throw new Error('due, amount or impact required');
+    const facts = parseQuestionFacts(input, true);
+    for (const key of ['due', 'amount', 'impact'] as const) if (key in input) {
+      if (key in facts) Object.assign(q, { [key]: facts[key] }); else delete q[key];
+    }
+    q.factsBy = by; q.factsAt = this.clock().toISOString();
+    await this.store.save(); await this.refresh();
+    return this.card(this.questionCard(id) || '')?.questions.find(item => item.id === id) || this.publicQuestion(q);
+  }
+
   async closeQuestion(id: string, reason: unknown, by: QuestionCloser = 'system') {
     const q = this.store.questions[id]; if (!q || q.closedAt) throw new Error('question not found');
     if (typeof reason !== 'string' || !reason.trim() || reason.length > 10000) throw new Error('reason required');

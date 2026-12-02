@@ -253,7 +253,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         const remoteId = remoteCard ? decodeURIComponent(remoteCard) : remoteEvent;
         const remoteHost = remoteId ? hosts.cardHost(remoteId) : undefined;
         if (remoteHost) { await hosts.proxy(remoteHost, req, res); return; }
-        const remoteQuestion = /^\/api\/questions\/([^/]+)\/(?:answer|dismiss|reopen)$/.exec(path)?.[1];
+        const remoteQuestion = /^\/api\/questions\/([^/]+)\/(?:answer|dismiss|reopen|facts)$/.exec(path)?.[1];
         const questionHost = remoteQuestion ? hosts.questionHost(decodeURIComponent(remoteQuestion)) : undefined;
         if (questionHost) { await hosts.proxy(questionHost, req, res); return; }
         const remotePage = /^\/(?:api\/)?pages\/([^/]+)/.exec(path)?.[1];
@@ -600,6 +600,16 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       const reopenQuestion = path.match(/^\/api\/questions\/([\w:-]+)\/reopen$/);
       if (req.method === 'POST' && reopenQuestion) { if (identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; } json(res, 200, await board.reopenQuestion(reopenQuestion[1])); return; }
       if (req.method === 'GET' && path === '/api/questions/closed') { json(res, 200, { items: board.closedWithoutOwner() }); return; }
+      const questionFacts = path.match(/^\/api\/questions\/([\w:-]+)\/facts$/);
+      if (req.method === 'POST' && questionFacts) {
+        if (identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; }
+        json(res, 200, await board.setQuestionFacts(questionFacts[1], JSON.parse((await body(req)).toString() || '{}'), identity.owner)); return;
+      }
+      if (req.method === 'POST' && path === '/api/inbox/place') {
+        if (identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; }
+        const input = JSON.parse((await body(req)).toString() || '{}');
+        json(res, 200, { inbox: await board.placeInbox(input.id, input) }); return;
+      }
       const answerQuestion = path.match(/^\/api\/questions\/([\w:-]+)\/answer$/);
       if (req.method === 'POST' && answerQuestion) {
         if (identity.owner.startsWith('service:') && board.card(board.questionCard(answerQuestion[1]) || '')?.transport === 'protocol') { json(res, 403, { error: 'forbidden' }); return; }

@@ -38,7 +38,7 @@ const COMPLETE = { label: 'Pruebas del parser', recommendation: 'Sí, porque el 
 before(async () => { dir = await mkdtemp(join(tmpdir(), 'forja-decisiones-')); });
 after(async () => { await tmux(configFor(), ['kill-server']).catch(() => {}); if (dir) await rm(dir, { recursive: true, force: true }); });
 
-test('A: each question carries its own label and who waits; Decisiones go most blocked first, then oldest first', async () => {
+test('A: each question carries its own label and who waits; customer, card and older undated questions keep this order', async () => {
   const { store, board } = await fresh('order');
   for (const id of ['prog-nuevo', 'prog-viejo', 'prog-encargo', 'prog-dueno']) await store.set({ id, kind: 'session', board: 'programas', title: id, work: `Trabajo de ${id} EN PRODUCCIÓN`, updatedAt: ago(200) });
   await store.set({ id: 'customer-001', kind: 'session', board: 'clientes', title: 'customer-001', updatedAt: ago(200) });

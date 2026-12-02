@@ -1,0 +1,247 @@
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { BoardService } from '../src/cards.js';
+import { validate, type Config } from '../src/config.js';
+import { Store } from '../src/store.js';
+import { startAgentSocket } from '../src/agent-socket.js';
+import { createHttp } from '../src/http.js';
+
+delete process.env.TMUX; delete process.env.TMUX_PANE;
+process.env.FORJA_TMUX_SOCKET = `forja-test-priority-${process.pid}`;
+process.env.FORJA_ALLOW_NO_AUTH = '1';
+let dir: string;
+const clock = { at: new Date('2026-12-01T12:00:00Z') };
+const config = (extra: Partial<Config> = {}) => validate({ listen: { host: '127.0.0.1', port: 0 }, auth: { mode: 'none' }, boards: [{ id: 'programas', name: 'Programas', columns: ['Para ti', 'Trabajo', 'Reposo', 'Archivo'], groups: ['you', 'working', 'rest', 'archived'], default: true }, { id: 'clientes', name: 'Clientes', columns: ['Para ti', 'Trabajo', 'Reposo', 'Archivo'], groups: ['you', 'working', 'rest', 'archived'], customers: true, match: ['^customer$'] }], agents: {}, staleRecheck: { mode: 'off' }, ...extra } as Config);
+async function setup(name: string, extra: Partial<Config> = {}) {
+  const store = new Store(join(dir, `${name}.json`)); await store.load();
+  const board = new BoardService(config(extra), store, () => clock.at);
+  for (const id of ['a', 'b', 'c', 'd']) await store.set({ id, kind: 'session', board: 'programas', title: id, updatedAt: clock.at.toISOString() });
+  await store.set({ id: 'customer', kind: 'session', board: 'clientes', title: 'customer', updatedAt: clock.at.toISOString() });
+  await board.refresh(); return { board, store };
+}
+const due = (hours: number) => new Date(clock.at.getTime() + hours * 3600000).toISOString();
+before(async () => { dir = await mkdtemp(join(tmpdir(), 'forja-priority-')); });
+after(async () => { await rm(dir, { recursive: true, force: true }); });
+
+for (const [name, card, facts, expected, code] of [
+  ['customer now', 'customer', {}, 'urgent', 'customer_waiting_now'],
+  ['due in 24 h', 'a', { due: '2026-12-02T11:00:00Z' }, 'urgent', 'due_24h'],
+  ['overdue', 'a', { due: '2026-11-30T12:00:00Z' }, 'urgent', 'due_overdue'],
+  ['money in 7 days', 'a', { impact: 'money', due: '2026-12-05T12:00:00Z' }, 'urgent', 'money_7d'],
+  ['production', 'a', { impact: 'production' }, 'urgent', 'production'],
+  ['customer needs reply', 'a', { impact: 'customer' }, 'urgent', 'customer_reply'],
+  ['due in 7 days', 'a', { due: '2026-12-05T12:00:00Z' }, 'important', 'due_7d'],
+  ['customer impact dated later', 'a', { impact: 'customer', due: '2026-12-20T12:00:00Z' }, 'important', 'customer_impact'],
+  ['money impact', 'a', { impact: 'money' }, 'important', 'money_impact'],
+  ['internal without date', 'a', { impact: 'internal' }, 'later', 'no_deadline'],
+] as const) test(`priority criterion: ${name}`, async () => {
+  clock.at = new Date('2026-12-01T12:00:00Z');
+  const { board } = await setup(`criterion-${name.replaceAll(' ', '-')}`);
+  const q = await board.ask(card, `Question ${name}?`, undefined, undefined, undefined, undefined, facts);
+  const priority = board.card(card)!.questions.find(item => item.id === q.id)?.priority;
+  assert.equal(priority?.level, expected);
+  assert.equal(priority?.reason.code, code);
+});
+
+test('dated, amount, customer age, askedAt and id determine order; clock raises a level', async () => {
+  clock.at = new Date('2026-12-01T12:00:00Z');
+  const { board } = await setup('order');
+  await board.ask('a', 'A?', undefined, undefined, undefined, undefined, { due: due(100), amount: '100 MXN' });
+  await board.ask('b', 'B?', undefined, undefined, undefined, undefined, { due: due(100), amount: '10 USD' });
+  await board.ask('c', 'C?', undefined, undefined, undefined, undefined, { due: due(80) });
+  assert.deepEqual(board.state.inbox.filter(item => item.priority === 'decision').map(item => item.cardId).slice(0, 3), ['c', 'b', 'a']);
+  clock.at = new Date('2026-12-04T12:00:00Z'); await board.refresh();
+  assert.equal(board.card('c')!.questions[0].priority.level, 'urgent');
+});
+
+test('configured USD conversion changes the amount tie break', async () => {
+  clock.at = new Date('2026-12-01T12:00:00Z');
+  const { board } = await setup('exchange', { priorityUsdMxn: 5 });
+  await board.ask('b', 'USD?', undefined, undefined, undefined, undefined, { due: due(100), amount: '10 USD', askedAt: new Date(clock.at.getTime() - 3600000).toISOString() });
+  await board.ask('a', 'MXN?', undefined, undefined, undefined, undefined, { due: due(100), amount: '100 MXN' });
+  assert.deepEqual(board.state.inbox.filter(item => ['a', 'b'].includes(item.cardId || '')).map(item => item.cardId), ['a', 'b']);
+});
+
+test('a customer waiting over 24 hours is important', async () => {
+  clock.at = new Date('2026-12-01T12:00:00Z');
+  const { board } = await setup('customer-long');
+  const old = await board.ask('customer', 'Customer?', undefined, undefined, undefined, undefined, { askedAt: new Date(clock.at.getTime() - 25 * 3600000).toISOString() });
+  assert.equal(board.card('customer')!.questions.find(q => q.id === old.id)?.priority.level, 'important');
+  assert.equal(board.card('customer')!.questions.find(q => q.id === old.id)?.priority.reason.code, 'customer_waiting_long');
+});
+
+test('a work-giver card waiting is important', async () => {
+  clock.at = new Date('2026-12-01T12:00:00Z');
+  const { board } = await setup('giver-wait');
+  const given = await board.ask('a', 'Giver?', undefined, undefined, undefined, undefined, { for: 'b' });
+  assert.equal(board.card('a')!.questions.find(q => q.id === given.id)?.priority.level, 'important');
+  assert.equal(board.card('a')!.questions.find(q => q.id === given.id)?.priority.reason.code, 'card_waiting');
+});
+
+test('finished notices sit after important decisions and before later decisions', async () => {
+  clock.at = new Date('2026-12-01T12:00:00Z');
+  const { board } = await setup('notices');
+  await board.ask('a', 'Important?', undefined, undefined, undefined, undefined, { due: due(100) });
+  await board.ask('c', 'Later?', undefined, undefined, undefined, undefined, { impact: 'internal' });
+  await board.deliver('b', 'Finished');
+  assert.deepEqual(board.state.inbox.filter(item => ['a', 'b', 'c'].includes(item.cardId || '')).map(item => item.cardId), ['a', 'b', 'c']);
+});
+
+test('one inbox item shows its most urgent question first and carries that reason', async () => {
+  clock.at = new Date('2026-12-01T12:00:00Z');
+  const { board } = await setup('item-max');
+  await board.ask('a', 'Internal?', undefined, undefined, undefined, undefined, { impact: 'internal' });
+  const urgent = await board.ask('a', 'Production?', undefined, undefined, undefined, undefined, { impact: 'production' });
+  const item = board.state.inbox.find(row => row.cardId === 'a')!;
+  assert.equal(item.questions[0].id, urgent.id);
+  assert.equal(item.computedPriority.level, 'urgent');
+  assert.equal(item.computedPriority.reason.code, 'production');
+  assert.equal(item.line, 'Production?');
+});
+
+test('manual inbox placement and customer grouping persist across recomputation and restart', async () => {
+  clock.at = new Date('2026-12-01T12:00:00Z');
+  const { board, store } = await setup('manual');
+  await board.ask('a', 'A?', undefined, undefined, undefined, undefined, { due: due(10) });
+  await board.ask('b', 'B?', undefined, undefined, undefined, undefined, { impact: 'internal' });
+  const a = board.state.inbox.find(item => item.cardId === 'a')!, b = board.state.inbox.find(item => item.cardId === 'b')!;
+  await board.placeInbox(b.id, { before: a.id, shown: board.state.inbox.map(item => item.id) });
+  assert.equal(board.state.inbox[0].id, b.id);
+  await store.set({ ...store.cards.a, customer: { name: 'Same', lastFrom: 'us', lastAt: clock.at.toISOString(), lastText: '' } });
+  await store.set({ ...store.cards.b, customer: { name: 'Same', lastFrom: 'us', lastAt: clock.at.toISOString(), lastText: '' } });
+  await board.refresh();
+  assert.equal(board.state.inbox.find(item => item.cardId === 'a')!.group.key, board.state.inbox.find(item => item.cardId === 'b')!.group.key);
+  const againStore = new Store(store.path); await againStore.load(); const restarted = new BoardService(config(), againStore, () => clock.at); await restarted.refresh();
+  assert.equal(restarted.state.inbox[0].id, b.id);
+});
+
+test('facts edit validates strictly, clears and records the setter', async () => {
+  clock.at = new Date('2026-12-01T12:00:00Z');
+  const { board, store } = await setup('facts');
+  const q = await board.ask('a', 'A?');
+  await assert.rejects(() => board.setQuestionFacts(q.id, { amount: '-1 MXN' }, 'actor'), /invalid amount/);
+  await assert.rejects(() => board.setQuestionFacts(q.id, { amount: { value: 0.291, currency: 'MXN' } }, 'actor'), /invalid amount/);
+  await assert.rejects(() => board.setQuestionFacts(q.id, { due: '2026-02-31' }, 'actor'), /invalid due/);
+  await board.setQuestionFacts(q.id, { due: '2026-12-02', amount: '10 USD', impact: 'money' }, 'actor');
+  assert.equal(store.questions[q.id].factsBy, 'actor');
+  await board.setQuestionFacts(q.id, { amount: { value: 0.29, currency: 'USD' } }, 'actor');
+  assert.equal(store.questions[q.id].amount?.value, 0.29);
+  assert.equal(board.card('a')!.questions[0].priority.level, 'urgent');
+  await board.setQuestionFacts(q.id, { due: '2026-12-02T10:00-05:00' }, 'actor');
+  assert.equal(store.questions[q.id].due, '2026-12-02T15:00:00.000Z');
+  await board.setQuestionFacts(q.id, { due: null, amount: null, impact: null }, 'actor');
+  assert.equal(board.card('a')!.questions[0].priority.level, 'later');
+});
+
+test('stale recheck waits five days, delivers once, and counts outcomes; shadow sends nothing', async () => {
+  clock.at = new Date('2026-12-01T12:00:00Z');
+  const { board, store } = await setup('recheck', { staleRecheck: { mode: 'live', days: 5 } });
+  const sent: string[] = [];
+  (board as unknown as { messageToSession: (id: string, line: string) => Promise<void> }).messageToSession = async (_id, line) => { sent.push(line); };
+  const q = await board.ask('a', 'Old fact?', undefined, undefined, undefined, 'Old title', { askedAt: new Date(clock.at.getTime() - 4 * 86400000).toISOString() });
+  while ((board as unknown as { recheckRunning: boolean }).recheckRunning) await new Promise(resolve => setTimeout(resolve, 5));
+  await (board as unknown as { staleRecheckPass: () => Promise<void> }).staleRecheckPass();
+  assert.equal(sent.length, 0);
+  clock.at = new Date(clock.at.getTime() + 86400000);
+  await (board as unknown as { staleRecheckPass: () => Promise<void> }).staleRecheckPass();
+  assert.match(sent[0], /^\[PREGUNTA-VIEJA\] id=.* abierta=5d vence=— titulo=Old title$/);
+  await (board as unknown as { staleRecheckPass: () => Promise<void> }).staleRecheckPass();
+  assert.equal(sent.length, 1);
+  await board.closeQuestion(q.id, 'done', 'session');
+  await (board as unknown as { staleRecheckPass: () => Promise<void> }).staleRecheckPass();
+  assert.equal(board.auditSummary().staleRecheck.sessionClosed, 1);
+  assert.equal(store.recheckEvents[0].outcome, 'session_closed');
+
+  const shadow = await setup('shadow', { staleRecheck: { mode: 'shadow', days: 5 } });
+  await shadow.board.ask('b', 'Past due?', undefined, undefined, undefined, undefined, { due: new Date(clock.at.getTime() - 3600000).toISOString() });
+  while ((shadow.board as unknown as { recheckRunning: boolean }).recheckRunning) await new Promise(resolve => setTimeout(resolve, 5));
+  await (shadow.board as unknown as { staleRecheckPass: () => Promise<void> }).staleRecheckPass();
+  assert.equal(shadow.board.auditSummary().staleRecheck.shadow, 1);
+  assert.equal(Object.values(shadow.store.questions)[0].recheckedAt, undefined);
+
+  const markedOld = await setup('marked-old', { staleRecheck: { mode: 'shadow', days: 5 }, externalMaxAgeDays: 2 });
+  await markedOld.board.ask('c', 'Already old?', undefined, undefined, undefined, undefined, { askedAt: new Date(clock.at.getTime() - 3 * 86400000).toISOString() });
+  while ((markedOld.board as unknown as { recheckRunning: boolean }).recheckRunning) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(markedOld.board.auditSummary().staleRecheck.shadow, 1);
+});
+
+test('stale recheck counts re-asked, answered or decided, and no action after 24 hours', async () => {
+  for (const outcome of ['reasked', 'answered', 'decided', 'noAction'] as const) {
+    clock.at = new Date('2026-12-01T12:00:00Z');
+    const { board, store } = await setup(`outcome-${outcome}`, { staleRecheck: { mode: 'live', days: 5 } });
+    (board as unknown as { messageToSession: (id: string, line: string) => Promise<void>; deliverLine: (q: unknown, line: string, text: string) => Promise<void> }).messageToSession = async () => {};
+    const q = await board.ask('a', 'Old?', undefined, undefined, undefined, undefined, { askedAt: new Date(clock.at.getTime() - 6 * 86400000).toISOString() });
+    while ((board as unknown as { recheckRunning: boolean }).recheckRunning) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(store.recheckEvents.length, 1);
+    if (outcome === 'reasked') { clock.at = new Date(clock.at.getTime() + 1000); await board.ask('a', 'New question?'); }
+    if (outcome === 'answered') {
+      (board as unknown as { deliverLine: (q: unknown, line: string, text: string) => Promise<void> }).deliverLine = async () => {};
+      await board.answerQuestion(q.id, 'Yes');
+      for (let i = 0; i < 50 && !store.questions[q.id].closedAt; i++) await new Promise(resolve => setTimeout(resolve, 5));
+      assert.equal(store.questions[q.id].closeReason, 'answered');
+    }
+    if (outcome === 'decided') await board.closeQuestion(q.id, 'dismissed', 'owner');
+    if (outcome === 'noAction') clock.at = new Date(clock.at.getTime() + 86400000 + 1000);
+    await (board as unknown as { staleRecheckPass: () => Promise<void> }).staleRecheckPass();
+    assert.equal(board.auditSummary().staleRecheck[outcome === 'decided' ? 'answered' : outcome], 1, outcome);
+  }
+});
+
+test('a sleeping session stale recheck uses the normal wake delivery route', async () => {
+  clock.at = new Date('2026-12-01T12:00:00Z');
+  const { board, store } = await setup('sleeping', { staleRecheck: { mode: 'live', days: 5 } });
+  const card = board.card('a')!; card.agentState = 'gone'; card.canWake = true;
+  let wakes = 0, delivered = '';
+  const wired = board as unknown as { wakeReady: (id: string, reason: string) => Promise<void>; sendMessageToPane: (id: string, line: string) => Promise<void>; staleRecheckPass: () => Promise<void>; recheckRunning: boolean };
+  wired.wakeReady = async () => { wakes++; };
+  wired.sendMessageToPane = async (_id, line) => { delivered = line; };
+  const q = await board.ask('a', 'Old?', undefined, undefined, undefined, undefined, { askedAt: new Date(clock.at.getTime() - 6 * 86400000).toISOString() });
+  while (wired.recheckRunning) await new Promise(resolve => setTimeout(resolve, 5));
+  // `ask` refreshes card facts; mark it asleep for this delivery and retry the pass.
+  delete store.questions[q.id].recheckedAt; store.recheckEvents.length = 0;
+  board.card('a')!.agentState = 'gone'; board.card('a')!.canWake = true;
+  await wired.staleRecheckPass();
+  assert.equal(wakes, 1);
+  assert.match(delivered, /^\[PREGUNTA-VIEJA\]/);
+});
+
+test('CLI validates missing fact flags before contacting the socket', async () => {
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const run = promisify(execFile);
+  await assert.rejects(() => run(process.execPath, [join(import.meta.dirname, '../../cli/forja'), 'ask', '--facts', 'id']), /ask --facts needs/);
+  const help = await run(process.execPath, [join(import.meta.dirname, '../../cli/forja'), 'ask', '--help']);
+  assert.match(help.stdout, /--due/); assert.match(help.stdout, /--amount/); assert.match(help.stdout, /--impact/);
+});
+
+test('CLI ask flags reach the socket and --facts edits an open question', async () => {
+  clock.at = new Date('2026-12-01T12:00:00Z');
+  const socketPath = join(dir, 'cli.sock');
+  const { board, store } = await setup('cli-facts', { agentSocket: socketPath });
+  const socket = await startAgentSocket(board);
+  const http = createHttp(board); await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(http.address() as import('node:net').AddressInfo).port}`;
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const run = promisify(execFile);
+  const command = (...args: string[]) => run(process.execPath, [join(import.meta.dirname, '../../cli/forja'), 'ask', ...args], { env: { ...process.env, FORJA_AGENT_SOCKET: socketPath, FORJA_STRICT: '1' } });
+  try {
+    await assert.rejects(() => command('--session', 'a', '--amount', '-2 MXN', 'Bad?'), /invalid amount/);
+    const created = await command('--session', 'a', '--due', '2026-12-02', '--amount', '10', 'USD', '--impact', 'money', 'Invoice?');
+    const id = created.stdout.trim();
+    assert.equal(store.questions[id].amount?.currency, 'USD');
+    assert.equal(store.questions[id].due, '2026-12-02T00:00:00.000Z');
+    await command('--session', 'a', '--facts', id, '--due', '', '--impact', 'internal');
+    assert.equal(store.questions[id].due, undefined);
+    assert.equal(store.questions[id].impact, 'internal');
+    const changed = await fetch(`${base}/api/questions/${id}/facts`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ due: '2026-12-03' }) });
+    assert.equal(changed.status, 200);
+    assert.equal((await changed.json()).due, '2026-12-03T00:00:00.000Z');
+    const moved = await fetch(`${base}/api/inbox/place`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: 'c:a', position: 'top', shown: board.state.inbox.map(item => item.id) }) });
+    assert.equal(moved.status, 200);
+    assert.equal((await moved.json()).inbox[0].id, 'c:a');
+  } finally { await new Promise<void>(resolve => http.close(() => resolve())); await new Promise<void>(resolve => socket.close(() => resolve())); }
+});

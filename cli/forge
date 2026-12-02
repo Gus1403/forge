@@ -23,7 +23,7 @@ const commands = {
   thread: ['list', 'find', 'show', 'read', 'send', 'new', 'rename', 'pin', 'move', 'archive', 'reopen', 'delete', 'switch', 'wake', 'note', 'done'],
   folder: ['list', 'mode'],
   automation: ['list', 'show', 'create', 'edit', 'pause', 'resume', 'run', 'runs', 'delete', 'start', 'done', 'dir'],
-  ask: ['<question>', '--mine', '--close <id>'], questions: ['(list)', '--close-stale <id>'], answer: ['<text>', '--relay <words>'],
+  ask: ['<question> [--due ISO|YYYY-MM-DD[THH:MM]] [--amount "N [CUR]"] [--impact customer|money|production|internal]', '--facts <id> [--due ...] [--amount ...] [--impact ...] (empty value clears)', '--mine', '--close <id>'], questions: ['(list)', '--close-stale <id>'], answer: ['<text>', '--relay <words>'],
   page: ['publish', 'answers', 'close'], account: ['list'],
 };
 function help(noun) {
@@ -40,6 +40,7 @@ for (let i = 0; i < argv.length; i++) {
     if (name === 'mine' || name === 'json' || name === 'start' || name === 'keep' || name === 'off' || name === 'yes' || name === 'full' || name === 'wake' || name === 'top' || name === 'bottom') { flags[name] = true; continue; }
     if (!name || i + 1 >= argv.length || argv[i + 1].startsWith('--')) { fail(`missing value for --${name}`); process.exit(); }
     flags[name] = argv[++i];
+    if (name === 'amount' && /^\d+(?:\.\d{1,2})?$/.test(flags[name]) && /^[A-Z]{3}$/.test(argv[i + 1] || '')) flags[name] += ` ${argv[++i]}`;
   } else positionals.push(argv[i]);
 }
 const [head, action, value] = positionals;
@@ -111,11 +112,16 @@ else if (head === 'card' && action === 'line') {
   if (action === 'link' && (!flags.title || !flags.url)) { fail('card link needs --title and --url'); process.exit(); }
   if (args['requested-by'] !== undefined) { args.requestedBy = args['requested-by']; delete args['requested-by']; }
 } else if (head === 'ask') {
-  cmd = flags.mine ? 'ask-mine' : flags.close ? 'ask-close' : 'ask';
+  cmd = flags.mine ? 'ask-mine' : flags.close ? 'ask-close' : flags.facts ? 'ask-facts' : 'ask';
   if (flags.mine) { delete args.mine; delete args.json; }
   else if (flags.close) { args.questionId = flags.close; delete args.close; }
+  else if (flags.facts) {
+    if (positionals.length !== 1 || !['due', 'amount', 'impact'].some(key => Object.hasOwn(flags, key))) { fail('ask --facts needs an id and --due, --amount or --impact'); process.exit(); }
+    args.questionId = flags.facts; delete args.facts;
+  }
   else {
     args.text = positionals.slice(1).join(' ');
+    if (!args.text.trim()) { fail('ask needs a question'); process.exit(); }
     if (typeof flags.context === 'string' && (flags.context.length > 420 || /\n\s*\n/.test(flags.context)))
       console.error(await questionDescription());
   }
@@ -227,6 +233,7 @@ socket.on('end', () => {
       else console.log(JSON.stringify(response.data));
     }
     else if (cmd === 'ask') { if (response.hint) console.error(response.hint); console.log(response.questionId); }
+    else if (cmd === 'ask-facts') console.log(JSON.stringify(response.question));
     else if (cmd === 'questions') {
       if (flags.json) console.log(JSON.stringify(response.questions));
       else for (const q of response.questions) console.log([q.id, `${q.ageDays}d`, q.asker, q.workedSinceAsked ? 'trabajó' : 'quieta', q.saysShipped ? 'dice-en-prod' : '-', String(q.label || q.text).replace(/[\t\r\n\u2028\u2029]+/g, ' ')].join('\t'));
