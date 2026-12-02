@@ -671,6 +671,7 @@ const es = {
       lost: 'Se cortó la conexión. Forge puede seguir moviéndolo; esto se actualiza solo.',
       unknown: 'No hubo respuesta de Forge. Revisa dónde quedó el hilo antes de volver a intentarlo.',
       why: {
+        archived: 'Está archivado.',
         working: 'Su agente está trabajando.',
         background: 'Tiene trabajo en segundo plano.',
         question: 'Espera tu respuesta a una pregunta.',
@@ -687,7 +688,7 @@ const es = {
       allBody: (n: number) => (n === 1 ? 'Se mueve 1 hilo.' : `Se mueven ${n} hilos, uno por uno.`),
       allNone: 'Ahora no hay hilos que se puedan mover.',
       allStay: (n: number, from: string) => (n === 1 ? `1 no está en reposo y se queda en ${from}.` : `${n} no están en reposo y se quedan en ${from}.`),
-      allArchived: (n: number) => (n === 1 ? 'Incluye 1 archivado, que se reabre allá.' : `Incluye ${n} archivados, que se reabren allá.`),
+      allArchived: (n: number, from: string) => (n === 1 ? `1 archivado se queda en ${from}.` : `${n} archivados se quedan en ${from}.`),
       moveAll: 'Mover todo',
       allMoving: (to: string) => `Moviendo todo a ${to}`,
       allDone: (n: number, all: number, to: string) => `${n} de ${all} ya están en ${to}`,
@@ -1561,6 +1562,7 @@ const en: Messages = {
       lost: 'The connection dropped. Forge may still be moving it; this updates by itself.',
       unknown: 'Forge did not answer. Check where the thread is before trying again.',
       why: {
+        archived: 'It is archived.',
         working: 'Its agent is working.',
         background: 'It has background work running.',
         question: 'It waits for your answer to a question.',
@@ -1577,7 +1579,7 @@ const en: Messages = {
       allBody: (n: number) => (n === 1 ? '1 thread moves.' : `${n} threads move, one by one.`),
       allNone: 'No thread can move right now.',
       allStay: (n: number, from: string) => (n === 1 ? `1 is not resting and stays on ${from}.` : `${n} are not resting and stay on ${from}.`),
-      allArchived: (n: number) => (n === 1 ? 'This includes 1 archived thread, which reopens there.' : `This includes ${n} archived threads, which reopen there.`),
+      allArchived: (n: number, from: string) => (n === 1 ? `1 archived thread stays on ${from}.` : `${n} archived threads stay on ${from}.`),
       moveAll: 'Move everything',
       allMoving: (to: string) => `Moving everything to ${to}`,
       allDone: (n: number, all: number, to: string) => `${n} of ${all} are now on ${to}`,

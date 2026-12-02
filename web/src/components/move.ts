@@ -5,12 +5,12 @@
 import { useSyncExternalStore } from 'react';
 import { api, ApiError } from '../api';
 import { draft } from '../chat/Composer';
-import { cardName } from '../format';
+import { cardName, isArchived } from '../format';
 import { withPatch } from './actions';
 import { hostLabel, hostOf } from '../hosts';
 import { m } from '../messages';
 import { go, href, type ToastAction } from '../store';
-import type { Card, Host, MoveAllRow } from '../types';
+import type { Board, Card, Host, MoveAllRow } from '../types';
 
 type Toast = (text: string, action?: ToastAction) => void;
 export const STEPS = ['sleeping', 'copying', 'waking'] as const;
@@ -45,6 +45,8 @@ export interface BulkRow {
   state: 'waiting' | 'moving' | 'moved' | 'stayed';
   step: Step | null;
   newId: string | null;
+  /** It was not asked to move: "Mover todo" leaves archived threads where they are. */
+  archived: boolean;
   why: string;
   /** The server's own words, for the technical reader. */
   detail: string;
@@ -52,7 +54,7 @@ export interface BulkRow {
 interface Bulk {
   from: string;
   to: string;
-  start: { id: string; name: string; wasDown: boolean }[];
+  start: { id: string; name: string; wasDown: boolean; archived: boolean }[];
   state: 'running' | 'lost' | 'done';
   results: Map<string, MoveAllRow>;
 }
@@ -90,6 +92,7 @@ const down = (c: Card) => !c.session || !!c.asleep;
 /** The server's reason in the owner's words. */
 function whyOf(reason: string, c: Card | undefined): string {
   const w = m.forge.hosts.why;
+  if (reason === 'archived') return w.archived;
   if (reason === 'agent working') return w[(c && notIdle(c)) ?? 'working'];
   if (reason === 'target path exists with different content') return w.path;
   if (/^native (session|transcript) unavailable$/.test(reason)) return w.saved;
@@ -226,23 +229,26 @@ export function useMoving(id: string): { label: string; step: Step } | null {
 
 // ---------- a whole machine ----------
 /** What "Mover todo" would move from a machine now (the server's own rule, `POST /api/hosts/:id/move-all`: every session
- * card of that machine that has not moved, archived ones too), in the order it takes them. */
-export function bulkOf(from: string, list: Card[]): { go: Card[]; stay: Card[] } {
+ * card of that machine that has not moved and is not archived), in the order it takes them; the archived ones stay. */
+export function bulkOf(from: string, list: Card[], boards: Board[]): { go: Card[]; stay: Card[]; archived: Card[] } {
   const all = list.filter((c) => movable(c) && hostOf(c) === from);
-  return { go: all.filter((c) => !notIdle(c)), stay: all.filter((c) => notIdle(c)) };
+  const filed = (c: Card) => isArchived(c, boards.find((b) => b.id === c.board));
+  const open = all.filter((c) => !filed(c));
+  return { go: open.filter((c) => !notIdle(c)), stay: open.filter((c) => notIdle(c)), archived: all.filter(filed) };
 }
-export async function startBulk(from: string, to: Host, list: Card[], toast: Toast): Promise<void> {
+export async function startBulk(from: string, to: Host, list: Card[], boards: Board[], toast: Toast): Promise<void> {
   if (bulks.get(from)?.state === 'running') return;
-  const { go: movers, stay } = bulkOf(from, list);
+  const { go: movers, stay, archived } = bulkOf(from, list, boards);
   const ids = new Set([...movers, ...stay].map((c) => c.id));
-  const b: Bulk = { from, to: to.id, start: list.filter((c) => ids.has(c.id)).map((c) => ({ id: c.id, name: cardName(c), wasDown: down(c) })), state: 'running', results: new Map() };
+  const row = (c: Card, filed: boolean) => ({ id: c.id, name: cardName(c), wasDown: down(c), archived: filed });
+  const b: Bulk = { from, to: to.id, start: [...list.filter((c) => ids.has(c.id)).map((c) => row(c, false)), ...archived.map((c) => row(c, true))], state: 'running', results: new Map() };
   bulks.set(from, b);
   bump();
   try {
     const out = await api.moveAll(from, to.id);
     b.results = new Map((out?.results ?? []).map((r) => [r.id, r]));
     // a thread that arrived after the list was made
-    for (const r of b.results.values()) if (!b.start.some((x) => x.id === r.id)) b.start.push({ id: r.id, name: nameOf(r.id), wasDown: false });
+    for (const r of b.results.values()) if (!b.start.some((x) => x.id === r.id)) b.start.push({ id: r.id, name: nameOf(r.id), wasDown: false, archived: !!r.skipped });
     b.state = 'done';
   } catch (err) {
     if (answerLost(err) && !(err instanceof ApiError && err.status === 401)) b.state = 'lost';
@@ -258,13 +264,16 @@ const nameOf = (id: string) => {
   return c ? cardName(c) : id;
 };
 function rowsOf(b: Bulk): BulkRow[] {
-  const rows = b.start.map(({ id, name, wasDown }): BulkRow | null => {
+  const rows = b.start.map(({ id, name, wasDown, archived: before }): BulkRow | null => {
     const src = cards.find((c) => c.id === id);
+    // also one he archives while the others move
+    const archived = before || (!!src?.closedAt && !src.movedTo);
     const newId = `${id}-on-${b.to}`;
     const r = b.results.get(id);
-    const row: BulkRow = { id, name, state: 'waiting', step: null, newId: null, why: '', detail: '' };
+    const row: BulkRow = { id, name, state: 'waiting', step: null, newId: null, archived: r ? !!r.skipped : archived, why: '', detail: '' };
     if (r?.ok || src?.movedTo) return { ...row, state: 'moved', newId: r?.result?.newId ?? src?.movedTo?.id ?? newId };
     if (r) return { ...row, state: 'stayed', why: whyOf(r.error ?? '', src), detail: r.error ?? '' };
+    if (archived) return { ...row, state: 'stayed', why: m.forge.hosts.why.archived };
     // the server left it out
     if (b.state === 'done') return null;
     if (cards.some((c) => c.id === newId)) return { ...row, state: 'moving', step: 'waking' };

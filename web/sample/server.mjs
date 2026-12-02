@@ -894,6 +894,11 @@ const server = http.createServer(async (req, res) => {
       const drop = db.move.drop;
       const results = [];
       for (const c of db.cards.filter((x) => x.kind === 'session' && !x.movedTo && (x.host || 'local') === source)) {
+        // like the server: an archived thread stays where it is
+        if (c.closedAt) {
+          results.push({ id: c.id, ok: false, skipped: true, error: 'archived' });
+          continue;
+        }
         try {
           results.push({ id: c.id, ok: true, result: await moveHost(c, body.to) });
         } catch (err) {

@@ -6437,8 +6437,11 @@ async function hostsSection(view) {
   const st = await apiState();
   const here = st.cards.filter((c) => c.kind === 'session' && !c.movedTo && c.host === 'local');
   const busyNow = (c) => c.activity.state !== 'none' || c.workActive || ['busy', 'waiting'].includes(c.agentState) || c.background > 0 || c.questionsOpen > 0;
-  const movers = here.filter((c) => !busyNow(c));
-  const stay = here.filter(busyNow);
+  const archived = here.filter((c) => c.closedAt);
+  const candidates = here.filter((c) => !c.closedAt);
+  const movers = candidates.filter((c) => !busyNow(c));
+  const stay = candidates.filter(busyNow);
+  check(archived.length > 0 && movers.length > 1, `${tag} the board has archived threads and threads that move`);
   const open = (h) => st.cards.filter((c) => c.kind === 'session' && !c.movedTo && c.host === h && !c.closedAt).length;
   const machines = await page.locator('[data-machine] .setr > div').evaluateAll((l) => l.map((x) => x.innerText.replace(/\s*\n\s*/g, ' | ')));
   check(machines.join(' / ') === `Mac | ${H.online} · ${H.threads(open('local'))} / Servidor | ${H.online} · ${H.threads(open('vps'))}`, `${tag} each machine, whether it answers and its threads: ${machines.join(' / ')}`);
@@ -6449,9 +6452,8 @@ async function hostsSection(view) {
   await s.shot('maquinas-12-configuracion');
   await btn.click();
   await page.waitForSelector('.cdlg');
-  const archivedN = movers.filter((c) => c.closedAt).length;
-  const body = [H.allBody(movers.length), H.allStay(stay.length, 'Mac'), ...(archivedN ? [H.allArchived(archivedN)] : [])].join(' ');
-  check((await page.locator('.cdlg h2').textContent()) === H.allTitle('Mac', 'Servidor') && (await page.locator('.cdlg p').textContent()) === body, `${tag} it asks once, with how many move and how many stay: ${await page.locator('.cdlg p').textContent()} expected ${body}`);
+  const body = [H.allBody(movers.length), H.allStay(stay.length, 'Mac'), H.allArchived(archived.length, 'Mac')].join(' ');
+  check((await page.locator('.cdlg h2').textContent()) === H.allTitle('Mac', 'Servidor') && (await page.locator('.cdlg p').textContent()) === body, `${tag} it asks once, with how many move, how many stay and that the archived ones stay: ${await page.locator('.cdlg p').textContent()} expected ${body}`);
   await noOverflow('move all confirm');
   await s.shot('maquinas-13-mover-todo');
   await page.locator('.cdlg .btn.p').click();
@@ -6467,17 +6469,27 @@ async function hostsSection(view) {
   const rows = await page.locator('.mvall li').evaluateAll((l) => Object.fromEntries(l.map((x) => [x.dataset.row, `${x.dataset.state}:${x.querySelector('.s').textContent}`])));
   const server = (await apiState()).cards;
   const expected = Object.fromEntries(here.map((c) => {
+    if (c.closedAt) return [c.id, `stayed:${H.why.archived}`];
     if (c.id === 'orchestrator') return [c.id, `stayed:${H.why.path}`];
     if (server.find((x) => x.id === c.id)?.movedTo) return [c.id, `moved:${H.row.moved}`];
     return [c.id, `stayed:${c.activity.state === 'turn' || c.workActive || c.agentState === 'busy' ? H.why.working : H.why.question}`];
   }));
   check(Object.keys(rows).length === here.length && here.every((c) => rows[c.id] === expected[c.id]), `${tag} one line per thread, with its result: ${JSON.stringify(here.filter((c) => rows[c.id] !== expected[c.id]).map((c) => [c.id, rows[c.id], expected[c.id]]))}`);
   const movedN = Object.values(rows).filter((r) => r.startsWith('moved')).length;
-  check(movedN === movers.length - 1 && (await page.locator('.mvall .mvh b').textContent()) === H.allDone(movedN, here.length, 'Servidor'), `${tag} the total: ${await page.locator('.mvall .mvh b').textContent()}`);
+  check(movedN === movers.length - 1 && (await page.locator('.mvall .mvh b').textContent()) === H.allDone(movedN, candidates.length, 'Servidor'), `${tag} the total leaves the archived ones out: ${await page.locator('.mvall .mvh b').textContent()}`);
+  const order = await page.locator('.mvall li').evaluateAll((l) => l.map((x) => x.dataset.row));
+  check(order.slice(-archived.length).sort().join() === archived.map((c) => c.id).sort().join(), `${tag} the archived ones are at the end of the list: ${order.join()}`);
+  const touched = archived.filter((c) => {
+    const now = server.find((x) => x.id === c.id);
+    return !now || now.movedTo || now.closedAt !== c.closedAt || now.host !== c.host || server.some((x) => x.id === `${c.id}-on-vps`);
+  });
+  check(!touched.length, `${tag} the archived ones stay archived where they were, with no copy: ${touched.map((c) => c.id).join()}`);
   check((await posts(/move-all$/)).map((e) => `${e.path} ${JSON.stringify(e.body)}`).join() === '/api/hosts/local/move-all {"to":"vps"}', `${tag} one request for the whole machine`);
   await noOverflow('move all results');
   await page.evaluate(() => document.querySelector('.mvall li[data-row="orchestrator"]').scrollIntoView({ block: 'center' }));
   await s.shot('maquinas-15-resultados');
+  await page.locator('.mvall li').last().scrollIntoViewIfNeeded();
+  await s.shot('maquinas-16-archivados-se-quedan');
   const link = await page.locator('.mvall li[data-state="moved"] a').first().getAttribute('href');
   await page.locator('.mvall [data-act="clear"]').click();
   check((await page.locator('.mvall').count()) === 0, `${tag} the list goes when he clears it`);

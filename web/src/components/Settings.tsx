@@ -57,7 +57,7 @@ export function Settings({ section, state, cards, accounts, toast }: Props) {
         <div className="cfgb" data-section={sec}>
           <h2>{c.sections[sec]}</h2>
           {sec === 'cuentas' && <Accounts data={accounts} cards={cards} />}
-          {sec === 'maquinas' && <Machines cards={cards} toast={toast} />}
+          {sec === 'maquinas' && <Machines cards={cards} boards={state.boards} toast={toast} />}
           {sec === 'dormir' && <Sleep state={state} cards={cards} />}
           {sec === 'automatizaciones' && <AutomationsLine />}
           {sec === 'avisos' && <Notices />}

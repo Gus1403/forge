@@ -336,8 +336,8 @@ export interface HostsView {
   default: string;
 }
 export interface MoveResult { id: string; from: string; to: string; newId: string; card: Card }
-/** One thread of `POST /api/hosts/:id/move-all`. */
-export interface MoveAllRow { id: string; ok: boolean; result?: MoveResult; error?: string }
+/** One thread of `POST /api/hosts/:id/move-all`; `skipped` with error `archived`: it was not asked to move. */
+export interface MoveAllRow { id: string; ok: boolean; skipped?: boolean; result?: MoveResult; error?: string }
 
 export interface AgentOption {
   id: string;

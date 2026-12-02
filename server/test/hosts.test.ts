@@ -28,7 +28,7 @@ await writeFile(tokenFile, token, { mode: 0o600 }); await chmod(fixture, 0o755);
 process.env.FORJA_ALLOW_NO_AUTH = '1'; process.env.FORJA_PROTOCOL_NO_SYSTEMD = '1';
 const boardConfig = (root: string): Omit<Config, 'listen' | 'auth'> => ({
   conversation: { enabled: true }, naming: { enabled: false }, sessionCwd: join(root, 'work'),
-  boards: [{ id: 'work', name: 'Work', columns: ['You', 'Working', 'Rest', 'Archived'], groups: ['you', 'working', 'rest', 'archived'], default: true }],
+  boards: [{ id: 'work', name: 'Work', columns: ['You', 'Working', 'Rest', 'Archived'], groups: ['you', 'working', 'rest', 'archived'], default: true }, { id: 'customers', name: 'Customers', columns: ['You', 'Working', 'Rest', 'Archived'], groups: ['you', 'working', 'rest', 'archived'], customers: true }],
   agents: { claude: { label: 'Claude', process: fixture, models: ['fake'], homesGlob: join(root, '.claude'), homeEnv: 'CLAUDE_CONFIG_DIR', launch: fixture, resume: `${fixture} --resume {id}` } },
 });
 const remoteRoot = join(dir, 'remote'), primaryRoot = join(dir, 'primary');
@@ -110,7 +110,7 @@ test('remembered host, failed copy rollback, and serial move-all', async () => {
 
 test('move-all reports a working thread without stopping it', async () => {
   const created = await api('/api/sessions', 'POST', { name: 'busy-one', agent: 'claude', model: 'fake', task: 'hold', transport: 'protocol', host: 'vps' });
-  assert.equal(created.status, 201); workers.push(['remote', 'busy-one']);
+  assert.equal(created.status, 201); workers.push(['remote', 'busy-one'], ['primary', 'busy-one-on-local']);
   await until(async () => { await remoteBoard.refresh(); return remoteBoard.card('busy-one')?.activity.state === 'turn'; });
   const all = await api('/api/hosts/vps/move-all', 'POST', { to: 'local' });
   assert.equal(all.status, 200);
@@ -156,4 +156,60 @@ test('moving a linked Git worktree keeps its branch and uncommitted work usable'
     assert.equal((await command('git', ['-C', target, 'branch', '--show-current'])).stdout.trim(), 'move-branch');
     assert.match((await command('git', ['-C', target, 'status', '--porcelain'])).stdout, / M tracked\.txt/);
   } finally { remoteBoard.config.sessionCwd = previous; }
+});
+
+test('move-all leaves archived threads closed where they are and reports them', async () => {
+  for (const name of ['archived-one', 'resting-one']) {
+    const created = await api('/api/sessions', 'POST', { name, agent: 'claude', model: 'fake', task: 'before', transport: 'protocol', host: 'vps' });
+    assert.equal(created.status, 201); workers.push(['remote', name], ['primary', `${name}-on-local`]);
+    await until(async () => (await api(`/api/cards/${name}/conversation`)).data.events?.some((event: { md?: string }) => event.md === 'seen:before'));
+    await until(async () => { await remoteBoard.refresh(); return remoteBoard.card(name)?.activity.state === 'none'; });
+  }
+  await remoteBoard.closeCard('archived-one');
+  const before = { ...remoteBoard.store.cards['archived-one'] };
+  assert.ok(before.closedAt);
+  const all = await api('/api/hosts/vps/move-all', 'POST', { to: 'local' });
+  assert.equal(all.status, 200);
+  const rows = Object.fromEntries(all.data.results.map((item: { id: string }) => [item.id, item]));
+  assert.equal(rows['resting-one'].ok, true, JSON.stringify(rows['resting-one']));
+  assert.deepEqual(rows['archived-one'], { id: 'archived-one', ok: false, skipped: true, error: 'archived' });
+  await remoteBoard.refresh(); await primaryBoard.refresh();
+  assert.deepEqual(remoteBoard.store.cards['archived-one'], before);
+  assert.equal(remoteBoard.card('archived-one')?.agentState, 'gone');
+  assert.equal(primaryBoard.store.cards['archived-one-on-local'], undefined);
+});
+
+test('move-all leaves a quiet customer thread that the board shows archived', async () => {
+  const hook = join(dir, 'customer-status');
+  const lastAt = new Date(Date.now() - 4 * 24 * 60 * 60 * 1000).toISOString();
+  await writeFile(hook, `#!/bin/sh\necho '${JSON.stringify({ sessions: { 'quiet-one': { name: 'Quiet', lastFrom: 'us', lastAt, lastText: 'bye' } } })}'\n`, { mode: 0o755 });
+  const previous = remoteBoard.config.hooks;
+  remoteBoard.config.hooks = { customerStatus: hook };
+  try {
+    const created = await api('/api/sessions', 'POST', { name: 'quiet-one', agent: 'claude', model: 'fake', task: 'before', transport: 'protocol', host: 'vps' });
+    assert.equal(created.status, 201); workers.push(['remote', 'quiet-one'], ['primary', 'quiet-one-on-local']);
+    const quiet = await until(async () => { await remoteBoard.refresh(); const card = remoteBoard.card('quiet-one'); return card?.agentState === 'idle' && card.activity.state === 'none' && card.column === 3 && card; });
+    assert.equal(quiet.board, 'customers'); assert.ok(!quiet.closedAt);
+    const all = await api('/api/hosts/vps/move-all', 'POST', { to: 'local' });
+    assert.deepEqual(all.data.results.find((item: { id: string }) => item.id === 'quiet-one'), { id: 'quiet-one', ok: false, skipped: true, error: 'archived' });
+    assert.equal(primaryBoard.store.cards['quiet-one-on-local'], undefined);
+    assert.equal(remoteBoard.card('quiet-one')?.agentState, 'idle');
+  } finally { remoteBoard.config.hooks = previous; }
+});
+
+test('move-all skips a thread archived while an earlier one was moving', async () => {
+  for (const name of ['serial-first', 'serial-second']) {
+    const created = await api('/api/sessions', 'POST', { name, agent: 'claude', model: 'fake', task: 'before', transport: 'protocol', host: 'vps' });
+    assert.equal(created.status, 201); workers.push(['remote', name], ['primary', `${name}-on-local`]);
+    await until(async () => { await remoteBoard.refresh(); return remoteBoard.card(name)?.agentState === 'idle' && remoteBoard.card(name)?.activity.state === 'none'; });
+  }
+  const all = api('/api/hosts/vps/move-all', 'POST', { to: 'local' });
+  const taken = await until(async () => ['serial-first', 'serial-second'].find(id => remoteBoard.store.cards[id].sleptAt) || false);
+  const other = taken === 'serial-first' ? 'serial-second' : 'serial-first';
+  await remoteBoard.closeCard(other);
+  const rows = Object.fromEntries((await all).data.results.map((item: { id: string }) => [item.id, item]));
+  assert.equal(rows[taken].ok, true, JSON.stringify(rows[taken]));
+  assert.deepEqual(rows[other], { id: other, ok: false, skipped: true, error: 'archived' });
+  assert.ok(remoteBoard.store.cards[other].closedAt);
+  assert.equal(primaryBoard.store.cards[`${other}-on-local`], undefined);
 });

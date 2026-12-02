@@ -3,11 +3,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowRight, Check, Circle, Monitor, MonitorUp, X } from 'lucide-react';
-import { cardName, cx } from '../format';
+import { cardName, cx, isArchived } from '../format';
 import { hostLabel, hostOf, refreshHosts, useHosts } from '../hosts';
 import { m } from '../messages';
 import { go, href, useNow, type ToastAction } from '../store';
-import type { Card, Host } from '../types';
+import type { Board, Card, Host } from '../types';
 import { withPatch } from './actions';
 import { Confirm } from './CardMenu';
 import { Spinner } from './Glyph';
@@ -125,7 +125,7 @@ function MoveDialog({ move: mv, openId }: { move: Move; openId: string | null })
 }
 
 // ---------- Configuración → Máquinas ----------
-export function Machines({ cards, toast }: { cards: Card[]; toast: (text: string, action?: ToastAction) => void }) {
+export function Machines({ cards, boards, toast }: { cards: Card[]; boards: Board[]; toast: (text: string, action?: ToastAction) => void }) {
   const hosts = useHosts();
   const now = useNow();
   // whether each one answers right now
@@ -134,19 +134,18 @@ export function Machines({ cards, toast }: { cards: Card[]; toast: (text: string
     <>
       <p className="sub">{m.forge.hosts.sub}</p>
       {hosts.map((h) => (
-        <Machine key={h.id} host={h} others={hosts.filter((x) => x.id !== h.id)} cards={cards} toast={toast} />
+        <Machine key={h.id} host={h} others={hosts.filter((x) => x.id !== h.id)} cards={cards} boards={boards} toast={toast} />
       ))}
     </>
   );
 }
 
-function Machine({ host, others, cards, toast }: { host: Host; others: Host[]; cards: Card[]; toast: (text: string, action?: ToastAction) => void }) {
+function Machine({ host, others, cards, boards, toast }: { host: Host; others: Host[]; cards: Card[]; boards: Board[]; toast: (text: string, action?: ToastAction) => void }) {
   const h = m.forge.hosts;
   const [asking, setAsking] = useState<Host | null>(null);
   const bulk = useBulk(host.id);
-  const n = cards.filter((c) => movable(c) && hostOf(c) === host.id && !c.closedAt).length;
-  const plan = asking ? bulkOf(host.id, cards) : null;
-  const archived = plan?.go.filter((c) => c.closedAt).length ?? 0;
+  const n = cards.filter((c) => movable(c) && hostOf(c) === host.id && !isArchived(c, boards.find((b) => b.id === c.board))).length;
+  const plan = asking ? bulkOf(host.id, cards, boards) : null;
   const running = !!bulk && bulk.state !== 'done';
   return (
     <section className="mach" data-machine={host.id} data-online={host.online}>
@@ -168,12 +167,12 @@ function Machine({ host, others, cards, toast }: { host: Host; others: Host[]; c
       {asking && plan && (
         <Confirm
           title={h.allTitle(host.label, asking.label)}
-          body={[plan.go.length ? h.allBody(plan.go.length) : h.allNone, plan.stay.length ? h.allStay(plan.stay.length, host.label) : '', archived ? h.allArchived(archived) : ''].filter(Boolean).join(' ')}
+          body={[plan.go.length ? h.allBody(plan.go.length) : h.allNone, plan.stay.length ? h.allStay(plan.stay.length, host.label) : '', plan.archived.length ? h.allArchived(plan.archived.length, host.label) : ''].filter(Boolean).join(' ')}
           action={h.moveAll}
           onCancel={() => setAsking(null)}
           onConfirm={() => {
             setAsking(null);
-            void startBulk(host.id, asking, cards, toast);
+            void startBulk(host.id, asking, cards, boards, toast);
           }}
         />
       )}
@@ -185,13 +184,14 @@ function BulkList({ from, bulk }: { from: Host; bulk: NonNullable<ReturnType<typ
   const h = m.forge.hosts;
   const to = hostLabel(bulk.to);
   const moved = bulk.rows.filter((r) => r.state === 'moved').length;
+  const asked = bulk.rows.filter((r) => !r.archived).length;
   return (
     <div className="mvall" data-state={bulk.state}>
       <div className="mvh">
-        <b role="status">{bulk.state === 'done' ? h.allDone(moved, bulk.rows.length, to) : h.allMoving(to)}</b>
+        <b role="status">{bulk.state === 'done' ? h.allDone(moved, asked, to) : h.allMoving(to)}</b>
         {bulk.state === 'running' ? (
           <span className="muted">
-            {moved}/{bulk.rows.length}
+            {moved}/{asked}
           </span>
         ) : (
           <button className="ib" title={h.clear} aria-label={h.clear} data-act="clear" onClick={() => clearBulk(from.id)}>

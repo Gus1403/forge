@@ -27,7 +27,7 @@ import { noteBrief } from './cards.js';
 import { prepareMove, rollbackMove, importMove, commitMove, abortImportedMove } from './move.js';
 import { protocolDir } from './protocol/client.js';
 import { conversationRead } from './conversation.js';
-import { forgeThreadRequest } from './forge-threads.js';
+import { forgeThreadRequest, threadState } from './forge-threads.js';
 
 const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' };
 function json(res: ServerResponse, status: number, value: unknown) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); }
@@ -192,13 +192,22 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           const input = JSON.parse((await body(req)).toString());
           const source = decodeURIComponent(moveAll[1]);
           if (source !== 'local') hosts.host(source);
-          if (source !== 'local') { const remote = await hosts.call(source, 'GET', '/api/state') as State; board.setRemoteState(source, remote); }
-          const cards = (source === 'local' ? board.state.cards : board.remoteCards.get(source) || []).filter(card => card.kind === 'session' && !card.movedTo);
+          const read = async () => {
+            if (source === 'local') return board.state.cards;
+            board.setRemoteState(source, await hosts.call(source, 'GET', '/api/state') as State);
+            return board.remoteCards.get(source) || [];
+          };
+          let cards = await read();
           const results = [];
-          for (const card of cards) {
-            if (card.activity.state !== 'none') { results.push({ id: card.id, ok: false, error: 'agent working' }); continue; }
-            try { results.push({ id: card.id, ok: true, result: await hosts.move(card.id, input.to) }); }
-            catch (error) { results.push({ id: card.id, ok: false, error: error instanceof Error ? error.message : 'move failed' }); }
+          for (const listed of cards.filter(card => card.kind === 'session' && !card.movedTo)) {
+            const id = listed.id, card = cards.find(item => item.id === id) || listed;
+            // An archived thread stays where it is; moving it would reopen and start it on the other host.
+            if (threadState(board, card) === 'archived') { results.push({ id, ok: false, skipped: true, error: 'archived' }); continue; }
+            if (card.activity.state !== 'none') { results.push({ id, ok: false, error: 'agent working' }); continue; }
+            try { results.push({ id, ok: true, result: await hosts.move(id, input.to) }); }
+            catch (error) { results.push({ id, ok: false, error: error instanceof Error ? error.message : 'move failed' }); }
+            // A move takes seconds: what the owner archived meanwhile stays too.
+            cards = await read().catch(() => cards);
           }
           json(res, 200, { results }); return;
         }
