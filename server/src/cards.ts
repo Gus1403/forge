@@ -145,7 +145,8 @@ export class BoardService {
   remoteStates = new Map<string, State>();
   publicState(): State {
     const cards = [...this.state.cards.map(card => ({ ...card, host: 'local' })), ...[...this.remoteCards.values()].flat()];
-    const remote = [...this.remoteStates.values()].flatMap(state => state.inbox);
+    // a copy: the placements that count are this board's
+    const remote = [...this.remoteStates.values()].flatMap(state => state.inbox.map(({ placed: _theirs, ...item }): InboxItem => item));
     const { inbox, inboxQuestionOrder } = remote.length ? this.orderInbox([...this.state.inbox, ...remote]) : this.state;
     const empty = () => ({ turn: 0, agents: 0, command: 0, background: 0 });
     const activityCounts = empty(), activityCountsByBoard = Object.fromEntries(this.state.boards.map(board => [board.id, empty()]));

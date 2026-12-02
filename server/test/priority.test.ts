@@ -359,6 +359,9 @@ test('questions of another machine take their place in the same order, and move 
   assert.deepEqual(moved.inbox.map(item => item.cardId), ['c', 'a', 'b']);
   assert.equal(order(moved.inboxQuestionOrder), `${far[0]} ${far[1]} a-urgent b-later`);
   assert.equal(items(), 'ab');
+  assert.deepEqual(state().inbox.map(item => !!item.placed), [true, false, false]);
+  await board.placeInbox({ id: 'c:c', position: 'auto' });
+  assert.deepEqual(state().inbox.map(item => [item.cardId, !!item.placed]), [['a', false], ['c', false], ['b', false]]);
 });
 
 test('CLI validates missing fact flags before contacting the socket', async () => {
