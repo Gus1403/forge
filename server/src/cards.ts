@@ -145,7 +145,8 @@ export class BoardService {
   remoteStates = new Map<string, State>();
   publicState(): State {
     const cards = [...this.state.cards.map(card => ({ ...card, host: 'local' })), ...[...this.remoteCards.values()].flat()];
-    const inbox = [...this.state.inbox, ...[...this.remoteStates.values()].flatMap(state => state.inbox)];
+    const remote = [...this.remoteStates.values()].flatMap(state => state.inbox);
+    const { inbox, inboxQuestionOrder } = remote.length ? this.orderInbox([...this.state.inbox, ...remote]) : this.state;
     const empty = () => ({ turn: 0, agents: 0, command: 0, background: 0 });
     const activityCounts = empty(), activityCountsByBoard = Object.fromEntries(this.state.boards.map(board => [board.id, empty()]));
     for (const card of cards) {
@@ -154,7 +155,7 @@ export class BoardService {
       activityCounts[state]++;
       if (activityCountsByBoard[card.board]) activityCountsByBoard[card.board][state]++;
     }
-    return { ...this.state, cards, inbox, activityCounts, activityCountsByBoard, stuck: cards.filter(card => !!card.stuck).length, sleepy: this.state.sleepy + [...this.remoteStates.values()].reduce((sum, state) => sum + state.sleepy, 0) };
+    return { ...this.state, cards, inbox, inboxQuestionOrder, activityCounts, activityCountsByBoard, stuck: cards.filter(card => !!card.stuck).length, sleepy: this.state.sleepy + [...this.remoteStates.values()].reduce((sum, state) => sum + state.sleepy, 0) };
   }
   setRemoteState(host: string, state: State) { this.remoteStates.set(host, state); this.setRemoteCards(host, state.cards); }
   setRemoteCards(host: string, cards: Card[]) { this.remoteCards.set(host, cards.map(card => ({ ...card, host }))); this.publish(); }
@@ -231,7 +232,8 @@ export class BoardService {
     this.stuckCounter = new StuckCounter(store.path);
     this.config.boards = config.boards.map(board => ({ ...board, columns: board.columns.filter((_, index) => board.groups[index] !== 'todo'), groups: board.groups.filter(group => group !== 'todo') }));
     this.legacyQuestions = new Set(Object.values(store.questions).filter(q => q.via === 'board' && !q.notifyId && !q.notifyAfter && !q.notifyError && !q.notifyAttempts).map(q => q.id));
-    this.state = { boards: config.boards.map(({ id, name, columns, groups, routines, customers }) => ({ id, name, columns, groups, ...(routines ? { routines } : {}), ...(customers ? { customers } : {}) })), addon: addonDisplay(config), cards: [], inbox: [], others: [], tool: { name: config.toolName || 'Forge' }, features: { conversation: !!config.conversation?.enabled }, stuck: 0, sleepy: 0, now: this.clock().toISOString() };
+    this.state = { boards: config.boards.map(({ id, name, columns, groups, routines, customers }) => ({ id, name, columns, groups, ...(routines ? { routines } : {}), ...(customers ? { customers } : {}) })), addon: addonDisplay(config), cards: [], inbox: [], inboxQuestionOrder: [], others: [], tool: { name: config.toolName || 'Forge' }, features: { conversation: !!config.conversation?.enabled }, stuck: 0, sleepy: 0, now: this.clock().toISOString() };
+
     this.automations = new Automations(this);
   }
   pane(id: string) { return this.paneByCard.get(id); }
@@ -1076,7 +1078,7 @@ export class BoardService {
       card.questions = card.questions.filter(question => !this.store.questions[question.id]?.closedAt);
       card.questionsOpen = card.questions.filter(question => !question.answerPending).length;
     }
-    this.state = { ...this.state, cards: ordered.cards.map((card, index) => { const { pendingBriefs: _private, pendingHarnessSetting: _pendingSetting, pendingWakeSwitch: _pendingWake, namingAttempted: _namingAttempted, activityJob: _activityJob, stoppedNotices: _stoppedNotices, stoppedLatched: _stoppedLatched, ...publicCard } = card as StoredCard & Card; const desired = this.store.cards[card.id]?.pendingWakeSwitch; return { ...publicCard, ...harnessFacts[index], ...(desired ? { agent: desired.agent, model: desired.model, ...(desired.effort ? { effort: desired.effort } : {}), transport: desired.transport } : {}), ...(this.store.cards[card.id]?.lines ? { lines: this.store.cards[card.id].lines } : {}), stuck: legacyStuck(this.stuckReason(card), card), conversation: card.transport === 'protocol' ? this.hasConversation(card) && !!card.sessionId : this.hasConversation(card) && (card.agent === 'codex' ? !!this.conversationSource(card.id) : !!card.session || !!this.conversationSource(card.id)), canMessage: card.transport === 'protocol' || !!this.messageRoute(card), ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}) }; }), inbox: this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString(), lists: lists.view };
+    this.state = { ...this.state, cards: ordered.cards.map((card, index) => { const { pendingBriefs: _private, pendingHarnessSetting: _pendingSetting, pendingWakeSwitch: _pendingWake, namingAttempted: _namingAttempted, activityJob: _activityJob, stoppedNotices: _stoppedNotices, stoppedLatched: _stoppedLatched, ...publicCard } = card as StoredCard & Card; const desired = this.store.cards[card.id]?.pendingWakeSwitch; return { ...publicCard, ...harnessFacts[index], ...(desired ? { agent: desired.agent, model: desired.model, ...(desired.effort ? { effort: desired.effort } : {}), transport: desired.transport } : {}), ...(this.store.cards[card.id]?.lines ? { lines: this.store.cards[card.id].lines } : {}), stuck: legacyStuck(this.stuckReason(card), card), conversation: card.transport === 'protocol' ? this.hasConversation(card) && !!card.sessionId : this.hasConversation(card) && (card.agent === 'codex' ? !!this.conversationSource(card.id) : !!card.session || !!this.conversationSource(card.id)), canMessage: card.transport === 'protocol' || !!this.messageRoute(card), ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}) }; }), ...this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString(), lists: lists.view };
     const inboxIds = this.state.inbox.filter(item => item.cardId && !item.old).map(item => item.cardId!);
     inboxIds.forEach((id, index) => this.followers.set(id, inboxIds.slice(index + 1)));
     await this.enrichActivity();
@@ -1607,12 +1609,11 @@ export class BoardService {
   }
   /** Iteration 13 `askFormat.mode: "on"`: a question asked without its whole format stays off Para ti until asked complete. */
   private heldOff(id: string) { return this.config.askFormat?.mode === 'on' && !!this.store.questions[id]?.formatMissing?.length; }
-  private makeInbox(cards: Card[]): InboxItem[] {
+  private makeInbox(cards: Card[]): { inbox: InboxItem[]; inboxQuestionOrder: string[] } {
     const items: InboxItem[] = [];
     const later = questionPriority({}, this.clock());
     const level = { urgent: 0, important: 1, later: 3 };
-    const mxn = (q: Question) => q.amount ? q.amount.value * (q.amount.currency === 'USD' ? this.config.priorityUsdMxn ?? 18 : 1) : 0;
-    const questionOrder = (a: Question, b: Question) => Number(!!a.answerPending) - Number(!!b.answerPending) || level[a.priority.level] - level[b.priority.level] || (a.due ? Date.parse(a.due) : Infinity) - (b.due ? Date.parse(b.due) : Infinity) || mxn(b) - mxn(a) || (a.waits?.who === 'customer' ? Date.parse(a.waits.since) : Infinity) - (b.waits?.who === 'customer' ? Date.parse(b.waits.since) : Infinity) || Date.parse(a.askedAt) - Date.parse(b.askedAt) || a.id.localeCompare(b.id);
+    const mxn = (q: Question) => this.amountMxn(q);
     const group = (card: Card | undefined, id: string, label: string) => card?.customer?.name ? { key: `customer:${card.customer.name.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()}`, label: card.customer.name } : { key: `card:${id}`, label };
     for (const card of cards) {
       if (card.kind === 'note') continue;
@@ -1620,7 +1621,7 @@ export class BoardService {
       const questions = card.questions.filter(q => !this.heldOff(q.id));
       for (const q of questions) q.priority = questionPriority(q, this.clock());
       // Inside one card the newest equally ranked question shows first (owner's rule 2026-10-17); between items the
-      // longest-waiting one ranks first (`best` below, 2026-12-01 GO).
+      // longest-waiting one ranks first (`orderInbox`, 2026-12-01 GO).
       questions.sort((x, y) => Number(!!x.answerPending) - Number(!!y.answerPending) || level[x.priority.level] - level[y.priority.level] || (x.due ? Date.parse(x.due) : Infinity) - (y.due ? Date.parse(y.due) : Infinity) || mxn(y) - mxn(x) || Date.parse(y.askedAt) - Date.parse(x.askedAt) || x.id.localeCompare(y.id));
       const held = questions.length < card.questions.length;
       const questionSignal = questions.some(q => !q.answerPending) || !questions.length && inYou && card.why === 'question' && !held;
@@ -1636,47 +1637,77 @@ export class BoardService {
       question.priority = questionPriority(question, this.clock());
       items.push({ id: q.id, cardId: null, title: q.label || q.session, priority: q.pendingAnswer ? 'notice' : 'decision', computedPriority: question.priority, group: group(undefined, q.cardId || q.session, q.label || q.session), why: q.pendingAnswer ? 'replied' : 'question', line: question.text, questions: [question], thread: [], awaitingReply: false, since: q.askedAt, ...(question.page?.url ? { url: question.page.url } : {}) });
     }
-    const best = (item: InboxItem) => item.questions.filter(q => !q.answerPending).sort(questionOrder)[0];
-    for (const item of items) if (item.priority === 'decision') item.computedPriority = best(item)?.priority || later;
-    items.sort((a, b) => {
-      const ar = a.priority === 'decision' || a.priority === 'customer' ? level[a.computedPriority.level] : 2;
-      const br = b.priority === 'decision' || b.priority === 'customer' ? level[b.computedPriority.level] : 2;
-      const aq = best(a), bq = best(b);
-      return ar - br || (aq?.due ? Date.parse(aq.due) : Infinity) - (bq?.due ? Date.parse(bq.due) : Infinity) || (bq ? mxn(bq) : 0) - (aq ? mxn(aq) : 0) || (aq?.waits?.who === 'customer' ? Date.parse(aq.waits.since) : Infinity) - (bq?.waits?.who === 'customer' ? Date.parse(bq.waits.since) : Infinity) || Date.parse(aq?.askedAt || a.since) - Date.parse(bq?.askedAt || b.since) || a.id.localeCompare(b.id);
+    return this.orderInbox(items);
+  }
+  private amountMxn(q: Question) { return q.amount ? q.amount.value * (q.amount.currency === 'USD' ? this.config.priorityUsdMxn ?? 18 : 1) : 0; }
+  /**
+   * Para ti's one order, at two grains: the items (Todas, each at its most important question's place) and every open
+   * decision question across them (Una a una). The same comparison and the same owner's placements sort both.
+   */
+  private orderInbox(items: InboxItem[]): { inbox: InboxItem[]; inboxQuestionOrder: string[] } {
+    type Row = { item: InboxItem; q?: Question };
+    const level = { urgent: 0, important: 1, later: 3 };
+    // what is being answered goes after everything; a notice goes between important and later
+    const rank = ({ item, q }: Row) => q?.answerPending ? 4 : item.priority === 'decision' || item.priority === 'customer' ? level[(q?.priority || item.computedPriority)?.level || 'later'] : 2;
+    const dueAt = ({ q }: Row) => q?.due ? Date.parse(q.due) : Infinity;
+    const amount = ({ q }: Row) => q ? this.amountMxn(q) : 0;
+    const waited = ({ q }: Row) => q?.waits?.who === 'customer' ? Date.parse(q.waits.since) : Infinity;
+    const asked = ({ item, q }: Row) => Date.parse(q?.askedAt || item.since);
+    const compare = (a: Row, b: Row) => rank(a) - rank(b) || dueAt(a) - dueAt(b) || amount(b) - amount(a) || waited(a) - waited(b) || asked(a) - asked(b) || a.item.id.localeCompare(b.item.id) || (a.q?.id || '').localeCompare(b.q?.id || '');
+    const rowsOf = (item: InboxItem): Row[] => item.priority === 'decision' && item.questions.length ? item.questions.map(q => ({ item, q })) : [{ item }];
+    const perItem = items.map((item): Row => ({ item, q: item.questions.filter(q => !q.answerPending).map(q => ({ item, q })).sort(compare)[0]?.q }));
+    for (const { item, q } of perItem) if (item.priority === 'decision') item.computedPriority = q?.priority || item.computedPriority;
+    // a card's equally ranked questions take that card's places in the card's own order (the newest first)
+    const taken = new Map<InboxItem, number>();
+    const perQuestion = items.flatMap(rowsOf).sort(compare).map((row): Row => {
+      if (!row.q) return row;
+      const at = taken.get(row.item) || 0;
+      taken.set(row.item, at + 1);
+      return { item: row.item, q: row.item.questions[at] };
     });
-    // The older Para ti drag used the card column's manual order. Keep those moves authoritative as well.
-    for (const [key, ids] of Object.entries(this.store.order)) {
-      if (key.startsWith('list:')) continue;
-      const placed = ids.map(id => items.find(item => item.cardId === id)).filter((item): item is InboxItem => !!item);
-      if (placed.length < 2) continue;
-      const at = Math.min(...placed.map(item => items.indexOf(item)));
-      for (const item of placed) items.splice(items.indexOf(item), 1);
-      items.splice(at, 0, ...placed);
-    }
-    // The owner's own placements. At the top or the bottom they stay there, whatever is asked later; in the middle an item
-    // keeps the neighbour it was put above. A placement lasts as long as what he placed: a later question on the same
-    // card starts again from its computed place.
+    const placements = this.inboxPlacements(items);
+    return {
+      inbox: this.placeRows(perItem.sort(compare), placements).map(row => row.item),
+      inboxQuestionOrder: this.placeRows(perQuestion, placements).filter(row => row.item.priority === 'decision').map(row => row.q?.id || row.item.id),
+    };
+  }
+  // The owner's own placements. At the top or the bottom they stay there, whatever is asked later; in the middle an item
+  // keeps the neighbour it was put above. A placement lasts as long as what he placed: a later question on the same
+  // card starts again from its computed place.
+  private inboxPlacements(items: InboxItem[]) {
     const anchors = this.store.order['list:inbox:anchors'] || [];
     const placedAt = new Map((this.store.order['list:inbox:at'] || []).map(entry => [entry.slice(0, entry.lastIndexOf('@')), Date.parse(entry.slice(entry.lastIndexOf('@') + 1))]));
     const placed = new Set((this.store.order['list:inbox'] || []).filter(id => {
       const item = items.find(row => row.id === id), at = placedAt.get(id);
       return item && anchors.includes(id) && at !== undefined && (item.questions.length ? item.questions.some(q => Date.parse(q.askedAt) <= at) : Date.parse(item.since) <= at);
     }));
-    if (!placed.size) return items;
-    const byId = new Map(items.map(item => [item.id, item]));
+    for (const item of items) if (placed.has(item.id)) item.placed = true;
+    return { anchors, placed };
+  }
+  /** Sorted rows (one or several per item) with the owner's moves: all the rows of a moved item go together to its place. */
+  private placeRows<Row extends { item: InboxItem }>(rows: Row[], { anchors, placed }: { anchors: string[]; placed: Set<string> }): Row[] {
+    // The older Para ti drag used the card column's manual order. Keep those moves authoritative as well.
+    for (const [key, ids] of Object.entries(this.store.order)) {
+      if (key.startsWith('list:')) continue;
+      const together = ids.flatMap(id => rows.filter(row => row.item.cardId === id));
+      if (new Set(together.map(row => row.item)).size < 2) continue;
+      const at = Math.min(...together.map(row => rows.indexOf(row)));
+      for (const row of together) rows.splice(rows.indexOf(row), 1);
+      rows.splice(at, 0, ...together);
+    }
+    if (!placed.size) return rows;
     const moved = new Set(this.store.order['list:inbox'] || []);
     const open = anchors.map((id, index) => moved.has(id) ? -1 : index).filter(index => index >= 0);
-    const top: InboxItem[] = [], bottom: InboxItem[] = [], middle = items.filter(item => !placed.has(item.id));
+    const top: Row[] = [], bottom: Row[] = [], middle = rows.filter(row => !placed.has(row.item.id));
     for (let index = anchors.length - 1; index >= 0; index--) {
-      const item = byId.get(anchors[index]);
-      if (!item || !placed.has(item.id)) continue;
-      item.placed = true;
-      if (!open.length || index < open[0]) top.unshift(item);
-      else if (index > open[open.length - 1]) bottom.unshift(item);
+      if (!placed.has(anchors[index])) continue;
+      const own = rows.filter(row => row.item.id === anchors[index]);
+      if (!open.length || index < open[0]) top.unshift(...own);
+      else if (index > open[open.length - 1]) bottom.unshift(...own);
       else {
         // above its nearest neighbour below that is still there (else at the end of the computed ones)
-        const below = anchors.slice(index + 1).map(id => middle.findIndex(row => row.id === id)).find(at => at >= 0);
-        middle.splice(below ?? middle.length, 0, item);
+        const below = anchors.slice(index + 1).map(id => middle.findIndex(row => row.item.id === id)).find(at => at >= 0);
+        middle.splice(below ?? middle.length, 0, ...own);
       }
     }
     return [...top, ...middle, ...bottom];
@@ -1684,13 +1715,14 @@ export class BoardService {
   async placeInbox(input: { id?: unknown; ids?: unknown; before?: unknown; after?: unknown; position?: unknown; shown?: unknown }) {
     // `ids`: a folded group moves as one block, in the order given
     const moved = input.ids === undefined ? [input.id] : input.ids;
-    if (!Array.isArray(moved) || !moved.length || new Set(moved).size !== moved.length || !moved.every(id => typeof id === 'string' && this.state.inbox.some(item => item.id === id))) throw new Error('inbox item not found');
+    const current = this.publicState().inbox;
+    if (!Array.isArray(moved) || !moved.length || new Set(moved).size !== moved.length || !moved.every(id => typeof id === 'string' && current.some(item => item.id === id))) throw new Error('inbox item not found');
     if (input.shown !== undefined && (!Array.isArray(input.shown) || input.shown.length > 2000 || !input.shown.every(value => typeof value === 'string'))) throw new Error('invalid shown');
     if ([input.before, input.after, input.position].filter(value => value !== undefined).length > 1 || input.position !== undefined && !['top', 'bottom', 'auto'].includes(input.position as string)) throw new Error('invalid place');
-    const ids = new Set(this.state.inbox.map(item => item.id));
+    const ids = new Set(current.map(item => item.id));
     const shown = input.shown as string[] | undefined;
-    const base = [...new Set((shown || this.state.inbox.map(item => item.id)).filter(other => ids.has(other)))];
-    for (const other of this.state.inbox) if (!base.includes(other.id)) base.push(other.id);
+    const base = [...new Set((shown || current.map(item => item.id)).filter(other => ids.has(other)))];
+    for (const other of current) if (!base.includes(other.id)) base.push(other.id);
     const order = base.filter(other => !moved.includes(other));
     const anchor = input.before ?? input.after;
     if (anchor !== undefined && (typeof anchor !== 'string' || !order.includes(anchor))) throw new Error('inbox anchor not found');
@@ -1703,8 +1735,9 @@ export class BoardService {
     this.store.order['list:inbox:at'] = [...kept('list:inbox:at', entry => entry.slice(0, entry.lastIndexOf('@'))), ...(auto ? [] : (moved as string[]).map(id => `${id}@${now}`))];
     this.store.order['list:inbox:anchors'] = auto ? kept('list:inbox:anchors', entry => entry) : order;
     await this.store.save();
-    this.state = { ...this.state, inbox: this.makeInbox(this.state.cards) }; this.publish();
-    return this.state.inbox;
+    this.state = { ...this.state, ...this.makeInbox(this.state.cards) }; this.publish();
+    const { inbox, inboxQuestionOrder } = this.publicState();
+    return { inbox, inboxQuestionOrder };
   }
   // NEW MACHINERY, counter only (owner's GO 2026-10-17): every 5 min the board checks what it shows against facts it
   // reads again on its own, writes each difference to audit.log and never moves a card. Delete it if it counts 0 for
@@ -1816,7 +1849,7 @@ export class BoardService {
     if (live && this.config.boards.some(board => board.id === next.board)) this.placeCard(next, live);
     else next.dot = false;
     const cards = this.state.cards.map(item => item.id === id ? next : item);
-    this.state = { ...this.state, cards, inbox: this.makeInbox(cards.filter(item => this.config.boards.some(board => board.id === item.board))) }; this.publish();
+    this.state = { ...this.state, cards, ...this.makeInbox(cards.filter(item => this.config.boards.some(board => board.id === item.board))) }; this.publish();
     return next;
   }
   /** Despertar, `forge wake` for a customer, reopening: starts it and logs the wake (iteration 12, sleeper.jsonl). */
@@ -1859,7 +1892,7 @@ export class BoardService {
     await this.store.set({ ...(this.store.cards[id] || card), need: 'stuck', needReason: message, updatedAt: this.clock().toISOString() });
     const next: Card = { ...card, session: null, agentState: 'gone', need: 'stuck', needReason: message, why: 'failed', line: message, turn: 'you', dot: true };
     const cards = this.state.cards.map(item => item.id === id ? next : item);
-    this.state = { ...this.state, cards, inbox: this.makeInbox(cards.filter(item => this.config.boards.some(board => board.id === item.board))) }; this.publish();
+    this.state = { ...this.state, cards, ...this.makeInbox(cards.filter(item => this.config.boards.some(board => board.id === item.board))) }; this.publish();
   }
   async sleepProtocol(id: string) {
     const card = this.card(id), saved = this.store.cards[id];
@@ -2416,10 +2449,10 @@ export class BoardService {
     const ordered = this.orderCards(cards);
     const lists = this.listsOf(ordered.cards);
     if (ordered.changed || lists.changed) await this.store.save();
-    const inbox = this.makeInbox(ordered.cards);
-    this.state = { ...this.state, cards: ordered.cards, lists: lists.view, inbox, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString() };
+    const made = this.makeInbox(ordered.cards);
+    this.state = { ...this.state, cards: ordered.cards, lists: lists.view, ...made, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString() };
     this.countActivity();
-    const inboxIds = inbox.filter(item => item.cardId && !item.old).map(item => item.cardId!);
+    const inboxIds = made.inbox.filter(item => item.cardId && !item.old).map(item => item.cardId!);
     inboxIds.forEach((id, index) => this.followers.set(id, inboxIds.slice(index + 1)));
     this.publish();
   }
@@ -2672,8 +2705,9 @@ export class BoardService {
     if (typeof text !== 'string' || !text.trim() || text.length > 10000 || [recommendation, context, label].some(value => value !== undefined && (typeof value !== 'string' || value.length > 10000))) throw new Error('invalid question');
     const pageBody = page === undefined ? undefined : await this.pageBytes(page);
     const forCard = this.questionFor(id, options.for);
-    const facts = parseQuestionFacts(options as Record<string, unknown>);
+    const facts = parseQuestionFacts(options as Record<string, unknown>, this.config.ownerTimeZone ?? 'America/Mexico_City');
     const question: StoredQuestion = { id: randomUUID(), cardId: this.card(id) ? id : null, ...(forCard ? { for: forCard } : {}), session: this.card(id)?.session || id, text: text.trim(), recommendation, context, askedAt: new Date(askedAt).toISOString(), ...facts, ...(Object.keys(facts).length ? { factsBy: options.factsBy || id, factsAt: this.clock().toISOString() } : {}), ...(page ? { storedPage: true, pageDrafts: pageBody!.includes(this.pageSyncObject()) && !pageBody!.includes('forja-page-answer') } : {}), ...(options.pageKey ? { pageKey: options.pageKey } : {}), ...(label ? { label } : {}), ...(options.silent ? { notifyError: 'silent migration' } : { notifyAfter: new Date(this.clock().getTime() + 60000).toISOString() }), ...(typeof options.notifyId === 'string' ? { notifyId: options.notifyId } : {}), ...(legacyId ? { legacyId } : {}), via: 'board' };
+
 
     // reading a page awaited: a concurrent rerun with the same legacyId may have landed meanwhile
     const landed = legacyId === undefined ? undefined : Object.values(this.store.questions).find(q => q.legacyId === legacyId);
@@ -2879,7 +2913,7 @@ export class BoardService {
         visible.questions = visible.questions.filter(item => item.id !== id);
         visible.questionsOpen = visible.questions.filter(item => !item.answerPending).length;
       }
-      if (q.externalId && !q.cardId) this.state.inbox = this.state.inbox.filter(item => item.id !== q.id);
+      if (q.externalId && !q.cardId) this.state = { ...this.state, inbox: this.state.inbox.filter(item => item.id !== q.id), inboxQuestionOrder: this.state.inboxQuestionOrder.filter(other => other !== q.id) };
       q.closedAt = this.clock().toISOString(); q.closeReason = 'answered'; delete q.pendingAnswer;
       if (q.externalId && !this.store.dismissed.includes(q.externalId)) this.store.dismissed.push(q.externalId);
       await this.store.recordAnswer(q.cardId || q.session, id, pending.deliveredText ?? pending.text, pending.routed, pending.relayedBy);
@@ -3007,7 +3041,7 @@ export class BoardService {
     const q = this.store.questions[id]; if (!q || q.closedAt || q.pendingAnswer) throw new Error('question not found');
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('invalid facts');
     if (Object.keys(input).some(key => !['due', 'amount', 'impact'].includes(key)) || !Object.keys(input).length) throw new Error('due, amount or impact required');
-    const facts = parseQuestionFacts(input, true);
+    const facts = parseQuestionFacts(input, this.config.ownerTimeZone ?? 'America/Mexico_City', true);
     for (const key of ['due', 'amount', 'impact'] as const) if (key in input) {
       if (key in facts) Object.assign(q, { [key]: facts[key] }); else delete q[key];
     }
@@ -3039,7 +3073,7 @@ export class BoardService {
       else { next.questions = card.questions.filter(item => item.id !== id); next.questionsOpen = next.questions.filter(item => !item.answerPending).length; }
       return next;
     });
-    this.state = { ...this.state, cards, inbox: this.makeInbox(cards.filter(item => this.config.boards.some(board => board.id === item.board))) }; this.publish();
+    this.state = { ...this.state, cards, ...this.makeInbox(cards.filter(item => this.config.boards.some(board => board.id === item.board))) }; this.publish();
     return { ok: true };
   }
   /** `forge ask --close <id> --replaced-by <newer id>`: the newer open question of the same card carries it on (a daily

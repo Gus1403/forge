@@ -2007,6 +2007,25 @@ async function run() {
     assert.deepEqual(await face('c:prio-due'), [level('important'), L.dates.prio.dueSoon(L.dates.prio.inTime(L.dates.prio.daysN(4)))]);
     assert.deepEqual(await face('c:prio-later'), [level('later'), noDeadline]);
     await snap(d, 'para-ti-por-importancia');
+    // one by one crosses the cards: the urgent card's own later question waits for the other card's important one
+    ids.prod2 = await ask('prio-prod', '--impact', 'internal', '¿Le cambio el color al botón?');
+    const wanted = [ids.prod, ids.due, ids.later, ids.prod2];
+    await until(async () => (await state()).inboxQuestionOrder.filter(id => wanted.includes(id)).join() === wanted.join(), 15000);
+    await d.goto(base + '/#/');
+    await d.goto(base + '/#/inbox');
+    await d.locator('.ptv .tabs [role="tab"]').first().click();
+    const stepped = [];
+    for (const total = Number((await d.locator('.dec .prog span').textContent()).match(/\d+/g).at(-1)); stepped.length < total;) {
+      const q = await d.locator('.dec').getAttribute('data-q');
+      stepped.push(q);
+      if (total === 1) break;
+      await d.locator('.dec .skip').click();
+      await d.waitForFunction(x => document.querySelector('.dec')?.dataset.q !== x, q);
+    }
+    assert.deepEqual(stepped.filter(id => wanted.includes(id)), wanted, 'one by one: urgent, important, later, across cards');
+    await cli('prio-prod', 'ask', '--close', ids.prod2, '--reason', 'fin de la prueba');
+    await until(async () => !(await state()).inboxQuestionOrder.includes(ids.prod2), 15000);
+    await todas(d);
     // the owner puts the least important one at the top
     const unit = d.locator('[data-unit]', { has: d.locator('.it[data-id="c:prio-later"]') });
     await unit.hover();

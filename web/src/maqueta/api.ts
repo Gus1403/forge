@@ -249,7 +249,7 @@ export const api = {
   placeInbox: async (place: InboxPlace, shown: string[]) => {
     const r = (await boot()).placeInbox({ ...place, shown });
     if (r.status !== 200) throw new ApiError(r.status, r.error);
-    return { inbox: r.inbox as InboxItem[] };
+    return { inbox: r.inbox as InboxItem[], inboxQuestionOrder: r.inboxQuestionOrder };
   },
   dismissMany: async (ids: string[]) => {
     const e = await boot();

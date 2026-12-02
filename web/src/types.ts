@@ -317,6 +317,8 @@ export interface State {
   cards: Card[];
   /** Everything that waits for the owner, in the order it shows (the server sorts it). */
   inbox: InboxItem[];
+  /** Una a una: every open decision across items, by question id (an item's id when it has no stored question). */
+  inboxQuestionOrder?: string[];
   others: { session: string }[];
   /** `publicUrl`: the board's public address (config `publicUrl`), when the server sends it; its links are board routes. */
   tool: { name: string; publicUrl?: string };

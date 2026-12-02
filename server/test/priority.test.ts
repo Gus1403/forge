@@ -257,6 +257,110 @@ test('a sleeping session stale recheck uses the normal wake delivery route', asy
   assert.match(delivered, /^\[PREGUNTA-VIEJA\]/);
 });
 
+for (const [name, zone, raw, expected] of [
+  ['a date alone lasts until that day ends in Mexico City', undefined, '2026-12-02', '2026-12-03T05:59:59.999Z'],
+  ['a time without an offset is local', undefined, '2026-12-02T10:00', '2026-12-02T16:00:00.000Z'],
+  ['seconds without an offset are local', undefined, '2026-12-02T10:00:30', '2026-12-02T16:00:30.000Z'],
+  ['an explicit offset is kept', undefined, '2026-12-02T10:00-05:00', '2026-12-02T15:00:00.000Z'],
+  ['Z is kept', undefined, '2026-12-02T10:00Z', '2026-12-02T10:00:00.000Z'],
+  ['a 23 hour day', 'America/New_York', '2026-03-08', '2026-03-09T03:59:59.999Z'],
+  ['the day before it', 'America/New_York', '2026-03-07', '2026-03-08T04:59:59.999Z'],
+  ['a 25 hour day', 'America/New_York', '2026-11-01', '2026-11-02T04:59:59.999Z'],
+  ['a local time after the change', 'America/New_York', '2026-03-08T10:00', '2026-03-08T14:00:00.000Z'],
+  ['a local time the clock skips', 'America/New_York', '2026-03-08T02:30', '2026-03-08T07:30:00.000Z'],
+  ['a local time that happens twice', 'America/New_York', '2026-11-01T01:30', '2026-11-01T05:30:00.000Z'],
+  ['a day that ends where midnight is skipped', 'America/Santiago', '2026-09-05', '2026-09-06T03:59:59.999Z'],
+  ['a day whose last hour repeats', 'America/Santiago', '2026-04-04', '2026-04-05T03:59:59.999Z'],
+  ['a zone ahead of UTC', 'Asia/Tokyo', '2026-12-02', '2026-12-02T14:59:59.999Z'],
+] as const) test(`due: ${name}`, async () => {
+  clock.at = new Date('2026-12-01T12:00:00Z');
+  const { board, store } = await setup(`due-${name.replaceAll(' ', '-')}`, zone ? { ownerTimeZone: zone } : {});
+  const asked = await board.ask('a', 'Asked?', undefined, undefined, undefined, undefined, { due: raw });
+  assert.equal(store.questions[asked.id].due, expected);
+  const edited = await board.ask('b', 'Edited?');
+  await board.setQuestionFacts(edited.id, { due: raw }, 'actor');
+  assert.equal(store.questions[edited.id].due, expected);
+});
+
+test('a question due today by date alone is not overdue until the owner\'s day ends', async () => {
+  clock.at = new Date('2026-12-03T05:00:00Z'); // 23:00 on Dec 2 in Mexico City
+  const { board } = await setup('due-today');
+  await board.ask('a', 'Today?', undefined, undefined, undefined, undefined, { due: '2026-12-02' });
+  assert.equal(board.card('a')!.questions[0].priority.reason.code, 'due_24h');
+  clock.at = new Date('2026-12-03T06:00:00Z'); await board.refresh();
+  assert.equal(board.card('a')!.questions[0].priority.reason.code, 'due_overdue');
+});
+
+test('ownerTimeZone must be a known zone', () => {
+  for (const ownerTimeZone of ['Nowhere/City', '', 5]) assert.throws(() => config({ ownerTimeZone } as Partial<Config>), /ownerTimeZone/);
+  assert.equal(config({ ownerTimeZone: 'America/New_York' }).ownerTimeZone, 'America/New_York');
+});
+
+/** Questions by name, asked a minute apart (so the older one ranks first among equals). */
+async function asker(name: string) {
+  const at = new Date('2026-12-01T12:00:00Z').getTime() - 3600000;
+  clock.at = new Date('2026-12-01T12:00:00Z');
+  const { board, store } = await setup(name);
+  const names = new Map<string, string>();
+  const ask = async (key: string, card: string, facts: Record<string, unknown> = {}) => { const q = await board.ask(card, `${key}?`, undefined, undefined, undefined, undefined, { impact: 'internal', askedAt: new Date(at + names.size * 60000).toISOString(), ...facts }); names.set(q.id, key); return q; };
+  return { board, store, ask, order: (ids: string[] = board.state.inboxQuestionOrder) => ids.map(id => names.get(id) ?? id).join(' '), items: () => board.state.inbox.map(item => item.cardId).join('') };
+}
+
+test('the question order crosses cards: a card\'s later question goes after another card\'s important one', async () => {
+  const { board, ask, order, items } = await asker('global');
+  await ask('c-later', 'c');
+  await ask('a-later', 'a');
+  await ask('a-urgent', 'a', { impact: 'production' });
+  await ask('b-important', 'b', { due: due(100) });
+  await ask('b-urgent', 'b', { due: due(5) });
+  await board.deliver('d', 'Finished');
+  assert.equal(items(), 'badc');
+  assert.equal(order(), 'b-urgent a-urgent b-important c-later a-later');
+});
+
+test('the order of equal questions of one card is the card\'s own (the newest first), in that card\'s places', async () => {
+  const { board, ask, order } = await asker('global-ties');
+  await ask('a1', 'a'); await ask('b1', 'b'); await ask('a2', 'a');
+  assert.deepEqual(board.state.inbox[0].questions.map(q => q.text), ['a2?', 'a1?']);
+  assert.equal(order(), 'a2 b1 a1');
+});
+
+test('all the questions of a placed item keep the item\'s place in the question order', async () => {
+  const { board, ask, order, items } = await asker('global-placed');
+  await ask('a-urgent', 'a', { impact: 'production' }); await ask('a-later', 'a');
+  await ask('b-important', 'b', { due: due(100) }); await ask('b-later', 'b');
+  await ask('c-later', 'c'); await ask('c-important', 'c', { due: due(120) });
+  await ask('d-later', 'd');
+  assert.equal(items(), 'abcd');
+  assert.equal(order(), 'a-urgent b-important c-important a-later b-later c-later d-later');
+  await board.placeInbox({ id: 'c:d', position: 'top' });
+  assert.equal(order(), 'd-later a-urgent b-important c-important a-later b-later c-later');
+  await board.placeInbox({ id: 'c:c', before: 'c:b' });
+  assert.equal(items(), 'dacb');
+  assert.equal(order(), 'd-later a-urgent c-important c-later b-important a-later b-later');
+  await board.placeInbox({ id: 'c:a', position: 'bottom' });
+  assert.equal(items(), 'dcba');
+  assert.equal(order(), 'd-later c-important c-later b-important b-later a-urgent a-later');
+  await board.placeInbox({ ids: ['c:a', 'c:c', 'c:d'], position: 'auto' });
+  assert.equal(order(), 'a-urgent b-important c-important a-later b-later c-later d-later');
+});
+
+test('questions of another machine take their place in the same order, and move like the rest', async () => {
+  const { board, ask, order, items } = await asker('global-remote');
+  await ask('a-urgent', 'a', { impact: 'production' }); await ask('b-later', 'b');
+  const remote = await asker('global-remote-other');
+  await remote.ask('c-important', 'c', { due: due(100) }); await remote.ask('c-later', 'c');
+  const far = remote.board.state.inboxQuestionOrder;
+  board.setRemoteState('far', remote.board.state);
+  const state = () => board.publicState();
+  assert.deepEqual(state().inbox.map(item => item.cardId), ['a', 'c', 'b']);
+  assert.equal(order(state().inboxQuestionOrder), `a-urgent ${far[0]} b-later ${far[1]}`);
+  const moved = await board.placeInbox({ id: 'c:c', position: 'top' });
+  assert.deepEqual(moved.inbox.map(item => item.cardId), ['c', 'a', 'b']);
+  assert.equal(order(moved.inboxQuestionOrder), `${far[0]} ${far[1]} a-urgent b-later`);
+  assert.equal(items(), 'ab');
+});
+
 test('CLI validates missing fact flags before contacting the socket', async () => {
   const { execFile } = await import('node:child_process');
   const { promisify } = await import('node:util');
@@ -264,6 +368,7 @@ test('CLI validates missing fact flags before contacting the socket', async () =
   await assert.rejects(() => run(process.execPath, [join(import.meta.dirname, '../../cli/forja'), 'ask', '--facts', 'id']), /ask --facts needs/);
   const help = await run(process.execPath, [join(import.meta.dirname, '../../cli/forja'), 'ask', '--help']);
   assert.match(help.stdout, /--due/); assert.match(help.stdout, /--amount/); assert.match(help.stdout, /--impact/);
+  assert.match(help.stdout, /owner's time zone/);
 });
 
 test('CLI ask flags reach the socket and --facts edits an open question', async () => {
@@ -282,15 +387,18 @@ test('CLI ask flags reach the socket and --facts edits an open question', async 
     const created = await command('--session', 'a', '--due', '2026-12-02', '--amount', '10', 'USD', '--impact', 'money', 'Invoice?');
     const id = created.stdout.trim();
     assert.equal(store.questions[id].amount?.currency, 'USD');
-    assert.equal(store.questions[id].due, '2026-12-02T00:00:00.000Z');
+    assert.equal(store.questions[id].due, '2026-12-03T05:59:59.999Z');
     await command('--session', 'a', '--facts', id, '--due', '', '--impact', 'internal');
     assert.equal(store.questions[id].due, undefined);
     assert.equal(store.questions[id].impact, 'internal');
     const changed = await fetch(`${base}/api/questions/${id}/facts`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ due: '2026-12-03' }) });
     assert.equal(changed.status, 200);
-    assert.equal((await changed.json()).due, '2026-12-03T00:00:00.000Z');
+    assert.equal((await changed.json()).due, '2026-12-04T05:59:59.999Z');
     const moved = await fetch(`${base}/api/inbox/place`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: 'c:a', position: 'top', shown: board.state.inbox.map(item => item.id) }) });
     assert.equal(moved.status, 200);
-    assert.equal((await moved.json()).inbox[0].id, 'c:a');
+    const order = await moved.json();
+    assert.equal(order.inbox[0].id, 'c:a');
+    assert.deepEqual(order.inboxQuestionOrder, [id]);
+    assert.deepEqual((await (await fetch(`${base}/api/state`)).json()).inboxQuestionOrder, [id]);
   } finally { await new Promise<void>(resolve => http.close(() => resolve())); await new Promise<void>(resolve => socket.close(() => resolve())); }
 });

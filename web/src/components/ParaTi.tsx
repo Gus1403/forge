@@ -1,7 +1,7 @@
 // Forge: Para ti. One decision at a time (who asks, the question, the recommendation, the context, its page), answered
 // with S / N, skipped with →, or all of them in "Todas"; answering shows the next. Everything is in the server's order:
 // urgent, important, today's notices (a delivery to look at, a routine's result), later, with what the owner moved where
-// he put it (docs/ref-api.md, "Para ti computed priority").
+// he put it: question by question one by one, item by item in Todas (docs/ref-api.md, "Para ti computed priority").
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, ArrowUpToLine, Check, ChevronDown, ChevronRight, ExternalLink, FileText, Pin, RotateCcw, TriangleAlert } from 'lucide-react';
 import { api, ApiError, linkHref } from '../api';
@@ -10,14 +10,16 @@ import { cardName, cx, since, stuckLine, stuckMark, whyText } from '../format';
 import { m } from '../messages';
 import { automationOf, useAutomations } from '../automations';
 import { docs, hide, href, inboxKey, openedFromInbox, useNow } from '../store';
-import type { Board, Card, ClosedQuestion, ComputedPriority, InboxItem, Question } from '../types';
+import type { Board, Card, ClosedQuestion, ComputedPriority, InboxItem, Question, State } from '../types';
 import { answerable, InlineBox, makeActs, resultOf, subjectFromItem, WaitsLine, type Acts } from './TeToca';
 import { Glyph } from './Glyph';
-import { decisionRows, isNotice, placeInbox, unitsOf, useUnitDrag, type DecisionRowItem, type Drop, type Unit } from './paraTiOrder';
+import { decisionRows, isNotice, oneByOne, placeInbox, rowKey, unitsOf, useUnitDrag, type DecisionRowItem, type Drop, type Unit } from './paraTiOrder';
 import { LevelBadge, PriorityLine, Reason } from './Priority';
 
 interface Props {
   inbox: InboxItem[];
+  /** `State.inboxQuestionOrder`: Una a una's order, across items. */
+  questionOrder?: string[];
   cards: Card[];
   boards: Board[];
   /** Iteration 11: `State.stuck`, the atoradas the server counts. */
@@ -28,10 +30,8 @@ interface Props {
   toast: (text: string) => void;
   upsert: (card: Card) => void;
   /** The inbox as the server answered a move. */
-  setInbox: (inbox: InboxItem[]) => void;
+  setInbox: (order: Pick<State, 'inbox' | 'inboxQuestionOrder'>) => void;
 }
-
-const rowKey = (r: DecisionRowItem) => r.q?.id ?? r.item.id;
 
 /** The name the owner knows a row's session by. */
 export function itemName(item: InboxItem, card: Card | undefined): string {
@@ -41,12 +41,12 @@ export function itemName(item: InboxItem, card: Card | undefined): string {
 
 const typing = (el: EventTarget | null) => el instanceof Element && !!el.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), .xterm, [role="dialog"], [role="menu"], iframe');
 
-export function ParaTi({ inbox, cards, boards, stuck, touch, item, toast, upsert, setInbox }: Props) {
+export function ParaTi({ inbox, questionOrder, cards, boards, stuck, touch, item, toast, upsert, setInbox }: Props) {
   const acts = useMemo(() => makeActs(toast, upsert), [toast, upsert]);
   const byId = useMemo(() => new Map(cards.map((c) => [c.id, c])), [cards]);
   const fresh = inbox.filter((i) => !i.old);
   const old = inbox.filter((i) => i.old);
-  const rows = decisionRows(fresh);
+  const rows = oneByOne(decisionRows(fresh), questionOrder);
   const notices = fresh.filter(isNotice);
   // one by one, what the server put before the first decision (a customer waiting now) stays above it
   const firstDecision = fresh.findIndex((i) => i.priority === 'decision');
@@ -206,7 +206,7 @@ function Notices({ items, byId, acts, head = false }: { items: InboxItem[]; byId
  * questions of the same customer (or card) in a row fold into one. A row moves by dragging it (a desk), with Alt+↑ / ↓
  * on it, or with "Subir arriba"; what the owner put somewhere says so and can go back to the automatic order.
  */
-function All({ items, byId, acts, touch, toast, setInbox, open, setOpen, onOpen }: { items: InboxItem[]; byId: Map<string, Card>; acts: Acts; touch: boolean; toast: (t: string) => void; setInbox: (inbox: InboxItem[]) => void; /** The groups opened, kept while he looks at one question and comes back. */ open: Set<string>; setOpen: React.Dispatch<React.SetStateAction<Set<string>>>; onOpen: (r: DecisionRowItem) => void }) {
+function All({ items, byId, acts, touch, toast, setInbox, open, setOpen, onOpen }: { items: InboxItem[]; byId: Map<string, Card>; acts: Acts; touch: boolean; toast: (t: string) => void; setInbox: Props['setInbox']; /** The groups opened, kept while he looks at one question and comes back. */ open: Set<string>; setOpen: React.Dispatch<React.SetStateAction<Set<string>>>; onOpen: (r: DecisionRowItem) => void }) {
   const list = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const units = unitsOf(items);

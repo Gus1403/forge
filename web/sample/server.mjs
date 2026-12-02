@@ -1060,7 +1060,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/inbox/place' && req.method === 'POST') {
       const r = db.engine.placeInbox(body);
-      return send(res, r.status, r.status === 200 ? { inbox: r.inbox } : { error: r.error });
+      return send(res, r.status, r.status === 200 ? { inbox: r.inbox, inboxQuestionOrder: r.inboxQuestionOrder } : { error: r.error });
     }
     if (p === '/api/inbox/dismiss' && req.method === 'POST') {
       for (const id of body.ids || []) db.engine.dismissed.add(id);

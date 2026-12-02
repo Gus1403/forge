@@ -152,7 +152,7 @@ export function useForja() {
     });
   }, []);
 
-  const setInbox = useCallback((inbox: InboxItem[]) => setState((s) => (s ? { ...s, inbox } : s)), []);
+  const setInbox = useCallback((order: Pick<State, 'inbox' | 'inboxQuestionOrder'>) => setState((s) => (s ? { ...s, ...order } : s)), []);
 
   const cards = state?.cards ?? EMPTY;
   // Before the children render: every href.card below reads it.

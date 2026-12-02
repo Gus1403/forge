@@ -26,8 +26,9 @@ const commands = {
   ask: ['<question> [--due ISO|YYYY-MM-DD[THH:MM]] [--amount "N [CUR]"] [--impact customer|money|production|internal]', '--facts <id> [--due ...] [--amount ...] [--impact ...] (empty value clears)', '--mine', '--close <id>'], questions: ['(list)', '--close-stale <id>'], answer: ['<text>', '--relay <words>'],
   page: ['publish', 'answers', 'close'], account: ['list'],
 };
+const notes = { ask: '--due: a date alone lasts until that day ends, and a time without an offset is local, both in the owner\'s time zone (config ownerTimeZone, default America/Mexico_City). An offset or Z is kept.' };
 function help(noun) {
-  if (noun && commands[noun]) console.log(`forge ${noun} ${['ask', 'questions', 'answer'].includes(noun) ? '[options]' : '<verb>'}\n${['ask', 'questions', 'answer'].includes(noun) ? 'Forms' : 'Verbs'}: ${commands[noun].join(', ')}\nRead verbs accept --json.`);
+  if (noun && commands[noun]) console.log(`forge ${noun} ${['ask', 'questions', 'answer'].includes(noun) ? '[options]' : '<verb>'}\n${['ask', 'questions', 'answer'].includes(noun) ? 'Forms' : 'Verbs'}: ${commands[noun].join(', ')}\nRead verbs accept --json.${notes[noun] ? `\n${notes[noun]}` : ''}`);
   else console.log(`forge <noun> <verb>\nNouns: ${Object.keys(commands).join(', ')}\nAlso: whoami, board\nUse forge <noun> --help for verbs.`);
 }
 const argv = process.argv.slice(2);

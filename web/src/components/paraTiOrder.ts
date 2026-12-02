@@ -1,15 +1,24 @@
 // Para ti in the server's order (docs/ref-api.md, "Para ti computed priority"): what the list shows as one row (a
-// question, a folded group, a notice), and the owner moving a row. Nothing here sorts: a move is asked of the server,
+// question, a folded group, a notice), and the owner moving a row. Nothing here ranks: a move is asked of the server,
 // which answers with the new order.
 import { useCallback, useRef, useState } from 'react';
 import { api, ApiError } from '../api';
 import { m } from '../messages';
-import type { InboxItem, InboxPlace, Question } from '../types';
+import type { InboxItem, InboxPlace, Question, State } from '../types';
 
 /** One decision: a question with its item, or an item with no stored question (a prompt in its pane). */
 export interface DecisionRowItem {
   item: InboxItem;
   q: Question | null;
+}
+
+export const rowKey = (r: DecisionRowItem) => r.q?.id ?? r.item.id;
+
+/** Una a una: every decision in the server's order across items (`State.inboxQuestionOrder`); one it does not name yet goes last. */
+export function oneByOne(rows: DecisionRowItem[], order: string[] = []): DecisionRowItem[] {
+  const at = new Map(order.map((id, i) => [id, i]));
+  const place = (r: DecisionRowItem) => at.get(rowKey(r)) ?? order.length;
+  return [...rows].sort((a, b) => place(a) - place(b));
 }
 
 /** Decisiones one row per question, as the server sent them. */
@@ -58,9 +67,9 @@ export function unitsOf(items: InboxItem[]): Unit[] {
 }
 
 /** Asks the server to move these items and shows the order it answers. */
-export async function placeInbox(place: InboxPlace, shown: string[], setInbox: (inbox: InboxItem[]) => void, toast: (text: string) => void): Promise<boolean> {
+export async function placeInbox(place: InboxPlace, shown: string[], setInbox: (order: Pick<State, 'inbox' | 'inboxQuestionOrder'>) => void, toast: (text: string) => void): Promise<boolean> {
   try {
-    setInbox((await api.placeInbox(place, shown)).inbox);
+    setInbox(await api.placeInbox(place, shown));
     return true;
   } catch (err) {
     if (!(err instanceof ApiError && err.status === 401)) toast(m.actionFailed);

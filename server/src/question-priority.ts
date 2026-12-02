@@ -1,7 +1,26 @@
 import type { ComputedPriority, QuestionFacts, QuestionWaits } from './types.js';
 
 const DAY = 86_400_000;
-export function parseQuestionFacts(input: Record<string, unknown>, patch = false): QuestionFacts {
+const zones = new Map<string, Intl.DateTimeFormat>();
+/** How far a zone's clock is ahead of UTC at an instant, in ms. */
+function zoneOffset(at: number, timeZone: string) {
+  let format = zones.get(timeZone);
+  if (!format) zones.set(timeZone, format = new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' }));
+  const part = Object.fromEntries(format.formatToParts(new Date(at)).map(({ type, value }) => [type, Number(value)]));
+  return Date.UTC(part.year, part.month - 1, part.day, part.hour, part.minute, part.second) - Math.floor(at / 1000) * 1000;
+}
+/** The instant of a local time (written as if it were UTC). One that happens twice is the first; one the clock skips moves past the change. */
+function zonedInstant(local: number, timeZone: string) {
+  const [before, after] = [local - DAY, local + DAY].map(at => zoneOffset(at, timeZone));
+  const real = [local - before, local - after].filter(at => zoneOffset(at, timeZone) === local - at);
+  return real.length ? Math.min(...real) : local - before;
+}
+/** A date alone is due until that day ends for the owner; a time without an offset is his local time. */
+function dueInstant(raw: string, timeZone: string) {
+  if (raw.length === 10) return zonedInstant(Date.parse(`${raw}T00:00:00Z`) + DAY, timeZone) - 1;
+  return /(?:Z|[+-]\d{2}:\d{2})$/.test(raw) ? Date.parse(raw) : zonedInstant(Date.parse(`${raw}Z`), timeZone);
+}
+export function parseQuestionFacts(input: Record<string, unknown>, timeZone: string, patch = false): QuestionFacts {
   const out: QuestionFacts = {};
   for (const key of ['due', 'amount', 'impact'] as const) {
     if (!(key in input)) continue;
@@ -10,10 +29,11 @@ export function parseQuestionFacts(input: Record<string, unknown>, patch = false
     if (patch && (raw === null || raw === '')) continue;
     if (key === 'due') {
       if (typeof raw !== 'string' || !/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})?)?$/.test(raw)) throw new Error('invalid due: use ISO date-time or YYYY-MM-DD[THH:MM]');
-      const date = new Date(raw.length === 10 ? `${raw}T00:00:00Z` : /(?:Z|[+-]\d{2}:\d{2})$/.test(raw) ? raw : `${raw}Z`);
       const local = new Date(raw.slice(0, 10) + (raw.length === 10 ? 'T00:00:00Z' : `T${raw.slice(11, 16)}:${/^\d{2}$/.test(raw.slice(17, 19)) ? raw.slice(17, 19) : '00'}Z`));
-      if (!Number.isFinite(date.getTime()) || !Number.isFinite(local.getTime()) || local.toISOString().slice(0, raw.length === 10 ? 10 : 16) !== raw.slice(0, raw.length === 10 ? 10 : 16)) throw new Error('invalid due: calendar date does not exist');
-      out.due = date.toISOString();
+      if (!Number.isFinite(local.getTime()) || local.toISOString().slice(0, raw.length === 10 ? 10 : 16) !== raw.slice(0, raw.length === 10 ? 10 : 16)) throw new Error('invalid due: calendar date does not exist');
+      const at = dueInstant(raw, timeZone);
+      if (!Number.isFinite(at)) throw new Error('invalid due: calendar date does not exist');
+      out.due = new Date(at).toISOString();
     } else if (key === 'amount') {
       let value: number, currency: string;
       if (typeof raw === 'string') {

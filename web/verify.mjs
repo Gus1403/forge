@@ -6652,6 +6652,57 @@ async function paraTiPriority(view, scheme) {
   await page.waitForSelector('.dec[data-q="pu2"]');
   check((await face('.dec .prl')).level === 'urgent', `${tag} the question opened one by one keeps its level`);
 
+  // One by one crosses the cards: a card's later question waits for the others' urgent and important ones; Todas keeps
+  // each card together, and what the owner puts at the top goes first whole
+  await mock('/__mock/reset');
+  await mock('/__mock/scenario', { priority: true });
+  const ago = (h) => new Date(Date.now() - h * 3600000).toISOString();
+  const asked = (await apiState()).cards;
+  const own = (id) => asked.find((c) => c.id === id).questions[0];
+  await mock('/__mock/scenario', { patch: { id: 'prog-login', questions: [own('prog-login'), { id: 'pu1b', text: '¿Cambio el color del botón?', askedAt: ago(50), impact: 'internal' }] } });
+  await mock('/__mock/scenario', { patch: { id: 'prog-catalogo', questions: [own('prog-catalogo'), { id: 'pl2', text: '¿Renuevo el dominio?', askedAt: ago(1), due: ago(-5 * 24) }] } });
+  await page.goto('about:blank');
+  await page.goto(`${WEB}/#/inbox`);
+  await page.waitForSelector('.dec[data-q="pp1"]');
+  const steps = async () => {
+    const total = Number((await page.locator('.dec .prog span').textContent()).match(/\d+/g).at(-1));
+    const seen = [];
+    for (let i = 0; i < total; i++) {
+      const q = await page.locator('.dec').getAttribute('data-q');
+      seen.push(`${q}:${(await face('.dec .prl')).level}`);
+      await page.locator('.dec .skip').click();
+      await page.waitForFunction((x) => document.querySelector('.dec')?.dataset.q !== x, q);
+    }
+    return seen;
+  };
+  check((await steps()).map((x) => x.split(':')[0]).join() === (await apiState()).inboxQuestionOrder.join(), `${tag} one by one is the question order the server sent`);
+  await todas();
+  if (view === 'desk') await page.locator('.it[data-q="pp1"]').hover();
+  await page.locator('[data-unit]', { has: page.locator('.it[data-q="pp1"]') }).locator('[data-act="auto"]').click();
+  await page.waitForSelector('.plc', { state: 'detached' });
+  await page.waitForSelector('.toast.show', { state: 'detached' });
+  check((await order()).join() === 'customer:acme,card:prog-login,c:prog-conciliar,card:prog-catalogo,c:prog-agenda,c:prog-reporte,c:prog-sync', `${tag} Todas keeps each card's questions in one row: ${await order()}`);
+  await page.goto('about:blank');
+  await page.goto(`${WEB}/#/inbox`);
+  await page.waitForSelector('.dec[data-q="pu2"]');
+  const walked = await steps();
+  check(walked.join() === 'pu2:urgent,pu3:urgent,pu4:urgent,pu1:urgent,pi1:important,pl2:important,pi2:important,pu1b:later,pl1:later,pp1:later', `${tag} one by one: every urgent, then every important, then later, across cards: ${walked}`);
+  for (let i = 0; i < 7; i++) await page.locator('.dec .skip').click();
+  await page.waitForSelector('.dec[data-q="pu1b"]');
+  check((await face('.dec .prl')).level === 'later', `${tag} a card's later question shows its own level`);
+  await noOverflow('Una a una entre tarjetas');
+  await shot(`prio-07-una-entre-tarjetas-${scheme}`);
+  await todas();
+  if (view === 'desk') await page.locator('[data-group="card:prog-login"] .grp').hover();
+  await page.locator('[data-group="card:prog-login"] [data-act="top"]').click();
+  await until(async () => (await order())[0] === 'card:prog-login', `${tag} the card goes to the top: ${await order()}`);
+  await page.waitForSelector('.toast.show', { state: 'detached' });
+  await page.goto('about:blank');
+  await page.goto(`${WEB}/#/inbox`);
+  await page.waitForSelector('.dec[data-q="pu1"]');
+  const put = (await steps()).map((x) => x.split(':')[0]);
+  check(put.join() === 'pu1,pu1b,pu2,pu3,pu4,pi1,pl2,pi2,pl1,pp1', `${tag} both questions of the card he put at the top go first: ${put}`);
+
   // "Subir arriba": the server is asked with everything shown, the row goes first and stays after a reload
   await mock('/__mock/reset');
   await mock('/__mock/scenario', { priority: true });

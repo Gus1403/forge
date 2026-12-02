@@ -236,6 +236,8 @@ export function createEngine(opts) {
 
   // what followed each card in Para ti the last time it was there, so "Siguiente" still knows after it left
   const followers = new Map();
+  // `State.inboxQuestionOrder` of the last inbox built
+  let questionOrder = [];
   function inbox(cards = ordered()) {
     const items = [];
     for (const c of cards) {
@@ -284,31 +286,39 @@ export function createEngine(opts) {
       const c = i.cardId ? find(i.cardId) : null;
       i.group = c?.customer?.name ? { key: `customer:${c.customer.name.toLowerCase()}`, label: c.customer.name } : { key: `card:${i.cardId ?? i.id}`, label: i.title };
     }
-    const best = (i) => i.questions.filter((q) => !q.answerPending).sort((a, b) => rank(a, b) || less(waited(a), waited(b)) || ms(a.askedAt) - ms(b.askedAt) || a.id.localeCompare(b.id))[0];
+    // one comparison and the owner's placements, at two grains like the server: the items and every decision question
+    const of = ({ i, q }) => (q?.answerPending ? 4 : i.priority === 'notice' ? 2 : level[(q?.priority ?? i.computedPriority).level]);
+    const compare = (a, b) => of(a) - of(b) || less(ms(a.q?.due), ms(b.q?.due)) || mxn(b.q) - mxn(a.q) || less(waited(a.q), waited(b.q)) || ms(a.q?.askedAt ?? a.i.since) - ms(b.q?.askedAt ?? b.i.since) || a.i.id.localeCompare(b.i.id) || (a.q?.id ?? '').localeCompare(b.q?.id ?? '');
+    const best = (i) => i.questions.filter((q) => !q.answerPending).map((q) => ({ i, q })).sort(compare)[0]?.q;
     for (const i of items) i.computedPriority = i.priority === 'decision' ? best(i)?.priority ?? questionPriority({}, when) : questionPriority(i.priority === 'customer' ? { impact: 'customer' } : {}, when);
-    const place = (i) => (i.priority === 'notice' ? 2 : level[i.computedPriority.level]);
-    const computed = items.sort((a, b) => {
-      const x = best(a), y = best(b);
-      return place(a) - place(b) || less(ms(x?.due), ms(y?.due)) || mxn(y) - mxn(x) || less(waited(x), waited(y)) || ms(x?.askedAt ?? a.since) - ms(y?.askedAt ?? b.since) || a.id.localeCompare(b.id);
-    });
     // what the owner placed (the server's rule: the top and the bottom hold; in the middle above its neighbour)
     const { anchors, ids } = eng.placedInbox;
     const isPlaced = (i) => ids.includes(i.id) && anchors.includes(i.id);
+    for (const i of items) if (isPlaced(i)) i.placed = true;
     const free = anchors.map((id, at) => (ids.includes(id) ? -1 : at)).filter((at) => at >= 0);
-    const top = [], bottom = [], sorted = computed.filter((i) => !isPlaced(i));
-    for (let at = anchors.length - 1; at >= 0; at--) {
-      const i = computed.find((x) => x.id === anchors[at]);
-      if (!i || !isPlaced(i)) continue;
-      i.placed = true;
-      if (!free.length || at < free[0]) top.unshift(i);
-      else if (at > free.at(-1)) bottom.unshift(i);
-      else {
-        const under = anchors.slice(at + 1).map((id) => sorted.findIndex((x) => x.id === id)).find((n) => n >= 0);
-        sorted.splice(under ?? sorted.length, 0, i);
+    const placeRows = (rows) => {
+      const top = [], bottom = [], middle = rows.filter((r) => !isPlaced(r.i));
+      for (let at = anchors.length - 1; at >= 0; at--) {
+        const own = rows.filter((r) => r.i.id === anchors[at] && isPlaced(r.i));
+        if (!own.length) continue;
+        if (!free.length || at < free[0]) top.unshift(...own);
+        else if (at > free.at(-1)) bottom.unshift(...own);
+        else {
+          const under = anchors.slice(at + 1).map((id) => middle.findIndex((r) => r.i.id === id)).find((n) => n >= 0);
+          middle.splice(under ?? middle.length, 0, ...own);
+        }
       }
-    }
-    sorted.unshift(...top);
-    sorted.push(...bottom);
+      return [...top, ...middle, ...bottom];
+    };
+    const sorted = placeRows(items.map((i) => ({ i, q: best(i) })).sort(compare)).map((r) => r.i);
+    const taken = new Map();
+    const each = items.flatMap((i) => (i.priority === 'decision' && i.questions.length ? i.questions.map((q) => ({ i, q })) : [{ i }])).sort(compare).map((r) => {
+      if (!r.q) return r;
+      const at = taken.get(r.i) ?? 0;
+      taken.set(r.i, at + 1);
+      return { i: r.i, q: r.i.questions[at] };
+    });
+    questionOrder = placeRows(each).filter((r) => r.i.priority === 'decision').map((r) => r.q?.id ?? r.i.id);
     const list = sorted.filter((i) => i.cardId).map((i) => i.cardId);
     list.forEach((id, i) => followers.set(id, list.slice(i + 1)));
     return sorted;
@@ -325,7 +335,7 @@ export function createEngine(opts) {
     const kept = eng.placedInbox.ids.filter((x) => !ids.includes(x) && all.includes(x));
     eng.placedInbox = { ids: auto ? kept : [...kept, ...ids], anchors: auto ? eng.placedInbox.anchors.filter((x) => !ids.includes(x)) : order };
     changed();
-    return { status: 200, inbox: inbox() };
+    return { status: 200, inbox: inbox(), inboxQuestionOrder: questionOrder };
   }
 
   /** Iteration 11, the server's rule: approved work pending, not working, no open question, and gone, closed, asleep or 48 h still. */
@@ -342,7 +352,7 @@ export function createEngine(opts) {
     const marked = cards.map((c) => ({ ...c, stuck: c.stuck && typeof c.stuck === 'object' ? c.stuck : stuck(c) ? 'mock' : null }));
     // the 10 points, 9: how many cards are in a turn and how many only wait on their background work
     const count = (k) => marked.filter((c) => c.activity?.state === k).length;
-    return { boards, cards: marked, inbox: inbox(marked), stuck: marked.filter((c) => c.stuck).length, now: iso(), lists: lists(marked), activityCounts: { turn: count('turn'), agents: count('agents'), command: count('command'), background: count('background') }, ...extra };
+    return { boards, cards: marked, inbox: inbox(marked), inboxQuestionOrder: questionOrder, stuck: marked.filter((c) => c.stuck).length, now: iso(), lists: lists(marked), activityCounts: { turn: count('turn'), agents: count('agents'), command: count('command'), background: count('background') }, ...extra };
   }
 
   // ---------- iteración 16: the owner's order of the thread list (like the server's BoardService.listsOf) ----------

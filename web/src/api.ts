@@ -1,4 +1,4 @@
-import type { AccountsView, Card, ClosedQuestion, GiveOption, HealthView, HostsView, InboxItem, InboxPlace, KeyName, ListMode, Lists, MoveAllRow, MoveResult, Options, Place, State, SwitchPreflight } from './types';
+import type { AccountsView, Card, ClosedQuestion, GiveOption, HealthView, HostsView, InboxPlace, KeyName, ListMode, Lists, MoveAllRow, MoveResult, Options, Place, State, SwitchPreflight } from './types';
 import type { ControlOp, ControlResult, ConversationFrame, ConversationPage, ConversationStatus, Expanded, SkillsPayload, TaskChunk, TasksPayload } from './chat/types';
 import { boardRoute, setPublicUrl, type Link } from './links';
 
@@ -304,8 +304,8 @@ export const api = {
     return Array.isArray(out) ? out : (out?.options ?? []);
   },
   /** An outside question with no card (it has no session to write to). */
-  /** Para ti: the owner moves items (or gives them back to the computed order); answers with the new inbox. */
-  placeInbox: (place: InboxPlace, shown: string[]) => request<{ inbox: InboxItem[] }>('POST', '/api/inbox/place', { ...place, shown }),
+  /** Para ti: the owner moves items (or gives them back to the computed order); answers with the new order. */
+  placeInbox: (place: InboxPlace, shown: string[]) => request<Pick<State, 'inbox' | 'inboxQuestionOrder'>>('POST', '/api/inbox/place', { ...place, shown }),
   dismissMany: (ids: string[]) => request<unknown>('POST', '/api/inbox/dismiss', { ids }),
   /** `transport: "protocol"` (docs/ref-api.md "Protocol sessions"): only when the owner turned on Texto en vivo.
    * `uploadIds`: the first message's files, already saved with `newUpload`, in the order he attached them. */

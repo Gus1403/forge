@@ -35,6 +35,8 @@ export interface Config {
   staleCheck?: { mode?: 'log' | 'on' };
   staleRecheck?: { mode?: 'off' | 'shadow' | 'live'; days?: number };
   priorityUsdMxn?: number;
+  /** The owner's IANA zone (default America/Mexico_City): what a `--due` date or a time without an offset means. */
+  ownerTimeZone?: string;
   automations?: { scheduler?: 'off' | 'log' | 'on'; dataDir?: string };
   boards: BoardConfig[];
   routines?: { id: string; name: string; cadence: string; days?: string[]; dueAt?: string; graceMinutes?: number; maxMinutes?: number; session?: string; agent?: string; model?: string; prompt?: string }[];
@@ -104,6 +106,10 @@ export function validate(config: Config): Config {
   if (config.cleanup !== undefined && (typeof config.cleanup !== 'object' || config.cleanup === null || Array.isArray(config.cleanup) || Object.keys(config.cleanup).some(key => !['empty', 'finished'].includes(key)) || [config.cleanup.empty, config.cleanup.finished].some(value => value !== undefined && !['off', 'log', 'on'].includes(value)))) throw new Error('Invalid cleanup config');
   if (config.staleRecheck !== undefined && (!config.staleRecheck || typeof config.staleRecheck !== 'object' || Array.isArray(config.staleRecheck) || Object.keys(config.staleRecheck).some(key => !['mode', 'days'].includes(key)) || config.staleRecheck.mode !== undefined && !['off', 'shadow', 'live'].includes(config.staleRecheck.mode) || config.staleRecheck.days !== undefined && (!Number.isInteger(config.staleRecheck.days) || config.staleRecheck.days < 1 || config.staleRecheck.days > 365))) throw new Error('Invalid staleRecheck config');
   if (config.priorityUsdMxn !== undefined && (!Number.isFinite(config.priorityUsdMxn) || config.priorityUsdMxn < 0.0001 || config.priorityUsdMxn > 1_000_000)) throw new Error('Invalid priorityUsdMxn config');
+  if (config.ownerTimeZone !== undefined) {
+    if (typeof config.ownerTimeZone !== 'string' || !config.ownerTimeZone) throw new Error('Invalid ownerTimeZone config');
+    try { new Intl.DateTimeFormat('en-US', { timeZone: config.ownerTimeZone }); } catch { throw new Error('Invalid ownerTimeZone config'); }
+  }
   if (config.waker !== undefined && (typeof config.waker !== 'object' || config.waker === null || (config.waker.mode !== undefined && !['log', 'on'].includes(config.waker.mode)))) throw new Error('Invalid waker config');
   for (const key of ['askFormat', 'staleCheck'] as const) {
     const value = config[key] as Record<string, unknown> | null | undefined;
