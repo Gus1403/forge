@@ -206,8 +206,9 @@ function seed() {
         session: 'rut-review', agentState: 'waiting', cadence: 'lunes a viernes',
         questions: [q('q4', 2 * H, 'Hay 6 revisiones con parches propuestos. ¿Los revisas?', { recommendation: 'Cada uno trae su texto y Sí / No / Cambiar.', page: { url: '/pages/q4', state: 'tablero' } })],
       }),
-      routine('issues', 'Revisión de incidencias', { session: 'rut-issues', turn: 'working', since: iso(18), workingSince: iso(18), runningSince: iso(18), activityAt: iso(0.3), questions: [q('q21', 40, '¿Actualizo hoy las tres incidencias que revisamos?', { recommendation: 'Sí, antes de las 18:00.' })] }),
+      routine('issues', 'Revisión de incidencias', { session: 'rut-issues', turn: 'working', since: iso(18), workingSince: iso(18), runningSince: iso(18), activityAt: iso(0.3), questions: [q('q21', 30, '¿Actualizo hoy las tres incidencias que revisamos?', { recommendation: 'Sí, antes de las 18:00.' })] }),
       routine('artifacts', 'Artefactos', { turn: 'you', why: 'done', line: 'Sin novedad', since: iso(5 * H), lastStatus: 'ok', lastRunAt: iso(5 * H), ...seen(4 * H) }),
+
       // Automatizaciones (2026-11-12): the session cards of two more automations (mock/automations.mjs)
       routine('cleanup', 'Limpieza de entradas duplicadas en el índice de pruebas', { turn: 'rest', since: iso(12 * H), lastStatus: 'failed', lastRunAt: iso(12 * H), lastSummary: 'El issue tracker respondió 503', ...seen(11 * H) }),
       routine('releases', 'Publicaciones del mes', { turn: 'rest', since: iso(30) }),

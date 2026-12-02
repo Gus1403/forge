@@ -6575,7 +6575,7 @@ async function paraTiPriority(view, scheme) {
   await page.waitForSelector('.ptv .dec');
   const sent = await inbox();
   check((await page.locator('.dec').getAttribute('data-q')) === sent[0].questions[0].id, `${tag} one by one starts with the first the server sent`);
-  check(JSON.stringify(await face('.dec .prl')) === JSON.stringify({ level: 'later', word: P.level.later, why: P.noDeadline, placed: false }), `${tag} the decision shown says its level and why: ${JSON.stringify(await face('.dec .prl'))}`);
+  check(JSON.stringify(await face('.dec .prl')) === JSON.stringify({ level: 'later', word: P.level('later'), why: P.noDeadline, placed: false }), `${tag} the decision shown says its level and why: ${JSON.stringify(await face('.dec .prl'))}`);
   await noOverflow('Una a una');
   await shot(`prio-01-una-${scheme}`);
 
@@ -6608,11 +6608,11 @@ async function paraTiPriority(view, scheme) {
   };
   for (const [q, [level, why]] of Object.entries(want)) {
     const f = await face(`.ptl .it[data-q="${q}"]`);
-    check(f.level === level && f.word === P.level[level] && f.why === why && !f.placed, `${tag} ${q}: ${level}, "${why}": ${JSON.stringify(f)}`);
+    check(f.level === level && f.word === P.level(level) && f.why === why && !f.placed, `${tag} ${q}: ${level}, "${why}": ${JSON.stringify(f)}`);
   }
   // the level is read, not only seen: its word is in the row's accessible name, with the reason; its contrast is AA
   const name = await page.locator('.ptl .it[data-q="pi1"]').evaluate((b) => b.innerText);
-  check(name.includes(P.level.important) && name.includes(want.pi1[1]), `${tag} the row's own text says the level and the reason: ${name}`);
+  check(name.includes(P.level('important')) && name.includes(want.pi1[1]), `${tag} the row's own text says the level and the reason: ${name}`);
   const contrast = await page.evaluate(() => {
     const rgb = (c) => c.match(/[\d.]+/g).slice(0, 3).map(Number);
     const lum = (c) => rgb(c).map((v) => ((v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((t, v, i) => t + v * [0.2126, 0.7152, 0.0722][i], 0);
@@ -6742,7 +6742,7 @@ async function paraTiPriority(view, scheme) {
   await page.goto(`${WEB}/#/card/prog-docs`);
   await page.waitForSelector('.qp[data-q="pi1"]');
   const pin = await face('.qp[data-q="pi1"]');
-  check(pin.level === 'important' && pin.word === P.level.important && pin.why === want.pi1[1], `${tag} the pinned question shows its level and why: ${JSON.stringify(pin)}`);
+  check(pin.level === 'important' && pin.word === P.level('important') && pin.why === want.pi1[1], `${tag} the pinned question shows its level and why: ${JSON.stringify(pin)}`);
   await noOverflow('hilo con prioridad');
   await shot(`prio-06-hilo-${scheme}`);
   await page.locator('.thead .tabs [role="tab"]', { hasText: tr('Terminal') }).click();

@@ -75,7 +75,7 @@ export function reasonText(p: ComputedPriority, now: number, waiting?: string): 
 export function LevelBadge({ p }: { p: ComputedPriority }) {
   return (
     <b className="lvl" data-level={p.level}>
-      {m.forge.prio.level[p.level]}
+      {m.forge.prio.level(p.level)}
     </b>
   );
 }

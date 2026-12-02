@@ -719,7 +719,8 @@ const es = {
     noticesN: (n: number) => (n === 1 ? '1 aviso' : `${n} avisos`),
     /** Para ti by importance (2026-12-01): each question's level, why, its group and the owner's own order. */
     prio: {
-      level: { urgent: 'Urgente', important: 'Importante', later: 'Después' },
+      // (a function: a session's own "Después" is data, and the tests' dictionary reads every plain string here)
+      level: (l: 'urgent' | 'important' | 'later') => ({ urgent: 'Urgente', important: 'Importante', later: 'Después' })[l],
       production: 'Producción afectada',
       money7d: 'dinero en riesgo',
       customerNow: 'Cliente espera respuesta',
@@ -1645,7 +1646,7 @@ const en: Messages = {
     decisionsN: (n: number) => (n === 1 ? '1 decision only you can make' : `${n} decisions only you can make`),
     noticesN: (n: number) => (n === 1 ? '1 notice' : `${n} notices`),
     prio: {
-      level: { urgent: 'Urgent', important: 'Important', later: 'Later' },
+      level: (l: 'urgent' | 'important' | 'later') => ({ urgent: 'Urgent', important: 'Important', later: 'Later' })[l],
       production: 'Production affected',
       money7d: 'money at risk',
       customerNow: 'Customer waiting now',

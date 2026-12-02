@@ -2003,9 +2003,9 @@ async function run() {
     assert.deepEqual(await shownItems(d), (await state()).inbox.filter(item => !item.old).map(item => item.id), 'the server\'s order, every row');
     const face = async id => { const r = d.locator(`.ptl .it[data-id="${id}"]`); return [await r.locator('.lvl').innerText(), await r.locator('.rsn').innerText()]; };
     const { level, production, noDeadline } = L.forge.prio;
-    assert.deepEqual(await face('c:prio-prod'), [level.urgent, production]);
-    assert.deepEqual(await face('c:prio-due'), [level.important, L.dates.prio.dueSoon(L.dates.prio.inTime(L.dates.prio.daysN(4)))]);
-    assert.deepEqual(await face('c:prio-later'), [level.later, noDeadline]);
+    assert.deepEqual(await face('c:prio-prod'), [level('urgent'), production]);
+    assert.deepEqual(await face('c:prio-due'), [level('important'), L.dates.prio.dueSoon(L.dates.prio.inTime(L.dates.prio.daysN(4)))]);
+    assert.deepEqual(await face('c:prio-later'), [level('later'), noDeadline]);
     await snap(d, 'para-ti-por-importancia');
     // the owner puts the least important one at the top
     const unit = d.locator('[data-unit]', { has: d.locator('.it[data-id="c:prio-later"]') });
