@@ -61,6 +61,15 @@ const csp = "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:;
 const pageCsp = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads; default-src 'self' 'unsafe-inline' data: blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; frame-ancestors 'self'";
 function securityHeaders(res: ServerResponse) { res.setHeader('Content-Security-Policy', csp); res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('Referrer-Policy', 'no-referrer'); res.setHeader('X-Content-Type-Options', 'nosniff'); }
 function validType(req: IncomingMessage, path: string) { const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase(); return req.method === 'POST' && path === '/api/dictation' ? true : req.method === 'PUT' && /^\/api\/(?:(?:cards|pages)\/[^/]+\/)?uploads\/[^/]+$/.test(path) ? type === 'application/octet-stream' : type === 'application/json'; }
+// Host is an HTTP authority, not a forwarded header. Reject ambiguous authorities before
+// selecting an authentication realm, including duplicate Host fields collapsed by Node.
+function requestHost(req: IncomingMessage): string | null {
+  if (req.rawHeaders.filter((value, index) => index % 2 === 0 && value.toLowerCase() === 'host').length !== 1) return null;
+  const raw = req.headers.host;
+  if (!raw || !/^[a-z0-9.-]+(?::[0-9]{1,5})?$/i.test(raw)) return null;
+  const host = raw.replace(/:[0-9]{1,5}$/, '').replace(/\.$/, '').toLowerCase();
+  return host && !host.includes('..') ? host : null;
+}
 function sessionMatches(board: BoardService, id: string, given: unknown) { const current = board.card(id); const pane = board.pane(id); if (current?.session && typeof given === 'string' && (given !== current.sessionId || (pane && given !== pane.sessionId))) throw new Error('stale session'); }
 function destructiveMatches(board: BoardService, id: string, input: Record<string, unknown>) {
   const card = board.card(id);
@@ -98,7 +107,14 @@ const stampsKey = (state: State) => JSON.stringify(state.cards.map(card => [card
 export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, push?: PushService) {
   const auth = new Auth(board.config, keySource);
   const devices = board.config.devices && !board.config.hostMode ? new Devices(board.store, board.config.devices.host) : null;
-  const deviceHost = (req: IncomingMessage) => !!devices && String(req.headers.host || '').toLowerCase() === board.config.devices!.host.toLowerCase();
+  const deviceHost = (req: IncomingMessage) => !!devices && requestHost(req) === board.config.devices!.host.replace(/:[0-9]{1,5}$/, '').replace(/\.$/, '').toLowerCase();
+  const accessHost = board.config.auth.publicOrigin || board.config.publicUrl;
+  const allowedHost = (req: IncomingMessage) => {
+    const host = requestHost(req);
+    if (!host) return false;
+    if (!devices || board.config.auth.mode !== 'cloudflare-access') return true;
+    return host === board.config.devices!.host.replace(/:[0-9]{1,5}$/, '').replace(/\.$/, '').toLowerCase() || host === new URL(accessHost!).hostname.toLowerCase();
+  };
   const deviceStreams = new Map<ServerResponse, string>();
   const deviceSockets = new Map<WebSocket, string>();
   const closeDevice = (id: string) => {
@@ -146,6 +162,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
     });
     try {
       path = new URL(req.url || '/', 'http://localhost').pathname;
+      if (!allowedHost(req)) { json(res, 401, { error: 'unauthorized' }); return; }
       const unsafe = req.method !== 'GET' && req.method !== 'HEAD';
       const forbidden = unsafe && (!originAllowed(req) || !validType(req, path));
       const onDeviceHost = deviceHost(req);
@@ -893,6 +910,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
   });
   server.on('upgrade', async (req, socket, head) => {
     try {
+    if (!allowedHost(req)) { sendUpgradeError(socket, 401); return; }
     const onDeviceHost = deviceHost(req);
     const device = onDeviceHost ? devices!.authenticate(req) : null;
     const identity = onDeviceHost ? device ? { email: 'device', owner: 'device', exp: Date.parse(device.createdAt) / 1000 + 400 * 86400 } : null : await auth.identity(req);

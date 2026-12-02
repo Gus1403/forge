@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import type { Store } from './store.js';
 
@@ -27,7 +27,10 @@ export class Devices {
     return this.store.save().then(() => ({ code, expiresAt, url: `forge://pair?host=${encodeURIComponent(this.host)}&code=${code}` }));
   }
   limit(req: IncomingMessage) {
-    const ip = String(req.headers['cf-connecting-ip'] || req.socket.remoteAddress || 'unknown');
+    // The listener has no authenticated proxy boundary: loopback callers can supply
+    // Cloudflare-looking headers. Count the actual peer, even if a tunnel makes this
+    // a shared budget for all clients behind cloudflared.
+    const ip = req.socket.remoteAddress || 'unknown';
     const now = Date.now(), attempts = (this.attempts.get(ip) || []).filter(at => now - at < 60_000);
     if (this.attempts.size > 10000) for (const [key, timestamps] of this.attempts) if (timestamps.at(-1)! < now - 60_000) this.attempts.delete(key);
     attempts.push(now); this.attempts.set(ip, attempts);
@@ -36,7 +39,12 @@ export class Devices {
   async claim(input: unknown) {
     const item = input as Record<string, unknown> | null;
     if (!item || typeof item.code !== 'string' || !/^[A-Z2-7]{26}$/.test(item.code) || typeof item.name !== 'string' || !item.name.trim() || item.name.length > 80 || /[\u0000-\u001f\u007f]/.test(item.name) || !['ios', 'macos'].includes(String(item.platform)) || !validApns(item.apnsToken, item.apnsEnv)) return null;
-    const hash = digest(item.code), index = this.store.pairCodes.findIndex(code => code.hash === hash);
+    const hash = Buffer.from(digest(item.code), 'hex');
+    let index = -1;
+    for (let i = 0; i < this.store.pairCodes.length; i++) {
+      const saved = this.store.pairCodes[i].hash;
+      if (/^[a-f0-9]{64}$/.test(saved) && timingSafeEqual(hash, Buffer.from(saved, 'hex'))) index = i;
+    }
     if (index < 0) return null;
     const [code] = this.store.pairCodes.splice(index, 1);
     // Persist consumption before issuing a cookie. A failed write must never produce a usable device.

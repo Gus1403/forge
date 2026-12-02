@@ -137,6 +137,10 @@ export function validate(config: Config): Config {
     if (url.protocol !== 'https:' || !url.hostname || url.username || url.password || url.pathname !== '/' || url.search || url.hash || config.publicUrl.endsWith('/')) throw new Error('Invalid publicUrl');
   }
   if (config.devices && (typeof config.devices.host !== 'string' || !/^[a-z0-9.-]+(?::[0-9]{1,5})?$/.test(config.devices.host) || config.devices.host.includes('..'))) throw new Error('Invalid device host');
+  if (config.devices && config.auth.mode === 'cloudflare-access') {
+    const origin = config.auth.publicOrigin || config.publicUrl;
+    if (!origin || new URL(origin).protocol !== 'https:' || new URL(origin).hostname === config.devices.host.replace(/:[0-9]{1,5}$/, '').replace(/\.$/, '')) throw new Error('Device host requires a distinct Access origin');
+  }
   if (config.apns) {
     const a = config.apns;
     if (!a.keyFile || !/^[A-Z0-9]{10}$/.test(a.keyId) || !/^[A-Z0-9]{10}$/.test(a.teamId) || !/^[A-Za-z0-9.-]+$/.test(a.bundleId)) throw new Error('Invalid APNs config');
