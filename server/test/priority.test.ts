@@ -380,7 +380,7 @@ test('CLI validates missing fact flags before contacting the socket', async () =
 test('CLI ask flags reach the socket and --facts edits an open question', async () => {
   clock.at = new Date('2026-12-01T12:00:00Z');
   const socketPath = join(dir, 'cli.sock');
-  const { board, store } = await setup('cli-facts', { agentSocket: socketPath });
+  const { board, store } = await setup('cli-facts', { agentSocket: socketPath, ownerTimeZone: 'America/Mexico_City' });
   const socket = await startAgentSocket(board);
   const http = createHttp(board); await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${(http.address() as import('node:net').AddressInfo).port}`;

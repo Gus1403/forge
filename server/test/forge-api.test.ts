@@ -185,7 +185,7 @@ test('state, thread API and CLI follow a session-only model change after launch'
   const transcript = join(home, 'projects', 'p', `${nativeId}.jsonl`);
   await writeFile(transcript, JSON.stringify({ type: 'assistant', message: { model: 'claude-sonnet-5-5', content: [{ type: 'text', text: 'First answer' }] }, effort: 'medium' }) + '\n');
   await tmux(config, ['new-session', '-d', '-s', id, '-x', '120', '-y', '40', '-c', dir,
-    `exec env CLAUDE_CONFIG_DIR=${quote(home)} FAKE_SESSION_ID=${quote(nativeId)} ${quote(fake)} --model claude-sonnet-5-5`]);
+    `exec env CLAUDE_CONFIG_DIR=${quote(home)} FAKE_SESSION_ID=${quote(nativeId)} FAKE_START_MODEL=${quote('Sonnet 5.5')} ${quote(fake)} --model claude-sonnet-5-5`]);
   await until(async () => { await board.refresh(); return board.card(id)?.model === 'claude-sonnet-5-5'; }, 'launch model');
   await appendFile(transcript, JSON.stringify({ type: 'user', message: { content: '<local-command-stdout>Set model to `Opus 5.5` for this session only with `high` effort</local-command-stdout>' } }) + '\n');
   await board.refresh();

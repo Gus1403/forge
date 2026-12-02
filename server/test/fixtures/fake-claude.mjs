@@ -28,7 +28,7 @@ const MODELS = [['Default (recommended)', 'Opus 5.5 · Best for everyday, comple
 const EFFORTS = [['○', 'Low'], ['◐', 'Medium'], ['●', 'High'], ['◉', 'xHigh'], ['◈', 'Max']];
 const log = (line) => { if (process.env.FAKE_CLAUDE_LOG) appendFileSync(process.env.FAKE_CLAUDE_LOG, line + '\n'); };
 
-const state = { mode: startMode, model: 'Opus 5.5', effort: 2, screen: process.env.FAKE_START_PERMISSION ? 'permission' : 'idle', input: '', history: [], row: 1, level: 2, confirm: 0, started: 0, timer: null, last: null };
+const state = { mode: startMode, model: process.env.FAKE_START_MODEL || 'Opus 5.5', effort: 2, screen: process.env.FAKE_START_PERMISSION ? 'permission' : 'idle', input: '', history: [], row: 1, level: 2, confirm: 0, started: 0, timer: null, last: null };
 
 function footerMode() {
   const working = state.screen === 'working' && state.mode !== 'bypassPermissions';
@@ -60,7 +60,7 @@ function render() {
     const wrapped = process.env.FAKE_CLIP_ROWS ? (state.input.match(new RegExp(`.{1,${cols - 3}}`, 'g')) || ['']).slice(-Number(process.env.FAKE_CLIP_ROWS)) : null;
     const visibleInput = wrapped ? wrapped.join(`\n  `) : state.input.length > cols - 3 ? `[Pasted text #1 +${Math.ceil(state.input.length / (cols - 3))} lines]` : state.input;
     const box = !state.input && process.env.FAKE_SUGGEST ? `❯\xa0\x1b[2m${process.env.FAKE_SUGGEST}\x1b[0m` : `❯ ${visibleInput}`;
-    bottom = [...above, rule, ...box.split('\n'), rule, '  Opus 5.5 | ctx: 84k/200k (42%) | e2e-rama | 5h 31% | 7d 12%', ...(process.env.FAKE_EFFORT_BADGE ? [`  ● ${EFFORTS[state.effort][1].toLowerCase()} · /effort`] : []), footerMode()];
+    bottom = [...above, rule, ...box.split('\n'), rule, `  ${state.model} | ctx: 84k/200k (42%) | e2e-rama | 5h 31% | 7d 12%`, ...(process.env.FAKE_EFFORT_BADGE ? [`  ● ${EFFORTS[state.effort][1].toLowerCase()} · /effort`] : []), footerMode()];
   }
   const top = state.history.slice(-(rows - bottom.length - 1));
   const screen = [...top, ...Array(Math.max(0, rows - top.length - bottom.length)).fill(''), ...bottom].slice(-rows);
