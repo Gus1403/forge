@@ -62,7 +62,7 @@ export async function switchProtocolToProtocol(board: BoardService, card: Card, 
   const segment: HarnessSegment = { agent: card.agent!, home: old.resumeHome, id: old.resumeId, startedAt: old.segments?.at(-1)?.endedAt || old.createdAt || new Date().toISOString(), endedAt: new Date().toISOString(), interrupted, ...(card.model ? { model: card.model } : {}) };
   try {
     await privateWrite(join(dir, 'state.json'), JSON.stringify({ ...priorState, nativeId: undefined, nativePath: undefined, state: 'idle', model, lastSaid: '', partials: {}, stopped: true }));
-    const status = await startProtocol(board.store, card.id, { kind: targetKind as 'claude' | 'codex', cwd: old.resumeCwd || priorLaunch.cwd, home, homeEnv: target.homeEnv, model, permissionMode: old.permissionMode, command: target.process, agentSocket: socketPath(board.config) });
+    const status = await startProtocol(board.store, card.id, { kind: targetKind as 'claude' | 'codex', cwd: old.resumeCwd || priorLaunch.cwd, home, homeEnv: target.homeEnv, model, permissionMode: old.permissionMode, command: target.protocolCommand || target.process, agentSocket: socketPath(board.config) });
     await board.store.set({ ...old, agent: targetKind, model, account: basename(home), resumeId: status.nativeId, resumeHome: home, segments: [...(old.segments || []), segment], sleptAt: undefined });
     await board.refresh();
     await protocolRequest(board.store, card.id, { cmd: 'send', text: handoffPrompt(card.agent!, handoff, interrupted) });
@@ -136,7 +136,7 @@ export async function switchTerminalToProtocol(board: BoardService, card: Card, 
     const dir = protocolDir(board.store, card.id);
     const previousState = await readFile(join(dir, 'state.json'), 'utf8').then(JSON.parse, () => null);
     if (previousState) await privateWrite(join(dir, 'state.json'), JSON.stringify({ ...previousState, nativeId: undefined, nativePath: undefined, state: 'idle', model, lastSaid: '', partials: {}, stopped: true }));
-    const status = await startProtocol(board.store, card.id, { kind: targetKind as 'claude' | 'codex', cwd, home, homeEnv: target.homeEnv, model, permissionMode: old.permissionMode, command: target.process, agentSocket: socketPath(board.config) });
+    const status = await startProtocol(board.store, card.id, { kind: targetKind as 'claude' | 'codex', cwd, home, homeEnv: target.homeEnv, model, permissionMode: old.permissionMode, command: target.protocolCommand || target.process, agentSocket: socketPath(board.config) });
     board.store.cards[card.id].resumeId = status.nativeId; await board.store.save();
     await board.refresh();
     await protocolRequest(board.store, card.id, { cmd: 'send', text: handoffPrompt(card.agent!, handoff, interrupted) });

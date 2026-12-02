@@ -7,7 +7,7 @@ import { clearAddon, loadAddon, type ForgeAddon } from './addons.js';
 export type Group = 'you' | 'working' | 'rest' | 'todo' | 'archived';
 export const GROUPS: Group[] = ['you', 'working', 'rest', 'todo', 'archived'];
 export interface BoardConfig { id: string; name: string; columns: string[]; groups: Group[]; default?: boolean; customers?: boolean; match?: string[]; routines?: boolean }
-export interface AgentConfig { label: string; process: string; models: string[]; homesGlob: string; homeEnv: string; defaultHome?: string; launch: string; readyPattern?: string; workingPattern?: string; resume?: string }
+export interface AgentConfig { label: string; process: string; models: string[]; homesGlob: string; homeEnv: string; defaultHome?: string; launch: string; readyPattern?: string; workingPattern?: string; resume?: string; protocolCommand?: string }
 export interface HostConfig { id: string; label: string; url: string; tokenFile: string; homeMap?: { local: string; remote: string } }
 export interface Config {
   addons?: { path: string };
@@ -170,6 +170,9 @@ export function validate(config: Config): Config {
     if (routine.dueAt !== undefined && (typeof routine.dueAt !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(routine.dueAt))) throw new Error(`Invalid dueAt for routine ${routine.id}`);
     for (const key of ['graceMinutes', 'maxMinutes'] as const) if (routine[key] !== undefined && (!Number.isInteger(routine[key]) || routine[key]! < 0)) throw new Error(`Invalid ${key} for routine ${routine.id}`);
   }
+  // The protocol worker runs this executable instead of `process` (for example a wrapper that supplies credentials);
+  // `process` stays the name the board recognises in the process inventory.
+  for (const [kind, agent] of Object.entries(config.agents)) if (agent.protocolCommand !== undefined && (typeof agent.protocolCommand !== 'string' || !agent.protocolCommand.startsWith('/') || /\s/.test(agent.protocolCommand))) throw new Error(`Invalid protocolCommand for ${kind}`);
   for (const [kind, agent] of Object.entries(config.agents)) if (agent.workingPattern !== undefined) { try { new RegExp(agent.workingPattern); } catch { throw new Error(`Invalid workingPattern for ${kind}`); } }
   for (const key of ['messageSession', 'notifyQuestion'] as const) if (config.hooks?.[key] !== undefined && (typeof config.hooks[key] !== 'string' || !config.hooks[key]!.trim())) throw new Error(`Invalid ${key} hook`);
   if (config.auth.mode === 'cloudflare-access' && (!config.auth.teamDomain || !config.auth.audience || (!config.auth.allowEmails?.length && !config.auth.allowServiceTokens?.length))) throw new Error('Incomplete Cloudflare Access configuration');

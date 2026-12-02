@@ -64,7 +64,7 @@ export async function importMove(board: BoardService, input: { move: MoveExport;
   if (move.protocolDir) {
     const dir = protocolDir(board.store, id);
     await mkdir(dir, { recursive: true, mode: 0o700 });
-    const launch = { kind: agent, cwd, home, homeEnv: board.config.agents[agent].homeEnv, model: copy.model, effort: copy.effort, permissionMode: copy.permissionMode, command: board.config.agents[agent].process, agentSocket: socketPath(board.config) };
+    const launch = { kind: agent, cwd, home, homeEnv: board.config.agents[agent].homeEnv, model: copy.model, effort: copy.effort, permissionMode: copy.permissionMode, command: board.config.agents[agent].protocolCommand || board.config.agents[agent].process, agentSocket: socketPath(board.config) };
     await writeFile(join(dir, 'launch.json'), JSON.stringify(launch), { mode: 0o600 });
     const prior = JSON.parse(await readFile(join(dir, 'state.json'), 'utf8').catch(() => '{}'));
     await writeFile(join(dir, 'state.json'), JSON.stringify({ ...prior, nativeId: move.nativeId, nativePath: input.nativePath || nativeFile, state: 'gone', stopped: true, pid: 0, model: copy.model, partials: {}, partialKinds: {} }), { mode: 0o600 });

@@ -69,6 +69,10 @@ The server stores question, page and notification identifiers unchanged when an 
 
 The Unix socket accepts one JSON command per line and returns one JSON response. A request has `cmd`, `args`, and optional `session` and `pane`. The CLI uses commands including `board`, `ask`, `answer`, `questions`, `forge-thread`, `forge-folder`, `automation`, `note`, `done`, and page operations. Session-bound requests infer their card from tmux and reject an explicit different card. Both CLI and server validate input; the server decides ownership and persists changes.
 
+## Protocol agent command
+
+For protocol sessions, each configured agent may set `protocolCommand` to an absolute executable path without spaces. The worker runs it instead of the agent process name. New sessions, agent switches, and host moves use the same choice; `process` remains the name used for process inventory.
+
 ## Multiple hosts
 
 

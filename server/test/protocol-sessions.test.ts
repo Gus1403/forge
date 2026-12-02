@@ -91,6 +91,19 @@ test('D02: a second protocol subscriber receives the live user boundary', async 
   } finally { await first.close(); await peer.close(); }
 });
 
+test('a protocol session runs the configured protocolCommand (a credential wrapper), not the bare process name', async () => {
+  const card = 'protocol-command-wrapper'; workers.push(card);
+  const marker = join(dir, 'wrapper-ran'), wrapper = join(dir, 'claude-wrapper');
+  await writeFile(wrapper, `#!/bin/sh\necho ran > '${marker}'\nexec fakeclaude "$@"\n`, { mode: 0o755 });
+  assert.throws(() => validate({ ...config, agents: { ...config.agents, claude: { ...config.agents.claude, protocolCommand: 'relative/wrapper' } } }), /Invalid protocolCommand/);
+  config.agents.claude.protocolCommand = wrapper;
+  try {
+    assert.equal((await api('/api/sessions', 'POST', { name: card, agent: 'claude', model: 'fake-claude', account: 'claude-1', task: 'context', transport: 'protocol' })).status, 201);
+    await until(async () => (await protocolStatus(store, card))?.state === 'idle');
+    assert.equal((await readFile(marker, 'utf8')).trim(), 'ran');
+  } finally { delete config.agents.claude.protocolCommand; }
+});
+
 test('Codex protocol streams assistant messages without inventing tool steps', async () => {
   const card = 'codex-message-shape'; workers.push(card);
   assert.equal((await api('/api/sessions', 'POST', { name: card, agent: 'codex', model: 'fake-codex', account: 'codex-1', task: 'context', transport: 'protocol' })).status, 201);

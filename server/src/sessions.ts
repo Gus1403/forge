@@ -138,7 +138,7 @@ export async function createSession(board: BoardService, input: Record<string, u
     board.store.cards[name] = { id: name, kind: 'session', transport: 'protocol', session: name, board: boardId, title: name, agent: kind, model, permissionMode: input.permissionMode as Card['permissionMode'] || 'bypassPermissions', account: basename(home), resumeHome: home, resumeCwd: cwd, updatedAt: board.now().toISOString(), createdAt: board.now().toISOString() };
     await board.store.save();
     try {
-      const status = await startProtocol(board.store, name, { kind: kind as 'claude' | 'codex', cwd, home, homeEnv: agent.homeEnv, model, permissionMode: input.permissionMode as 'bypassPermissions' | 'default' | 'plan' | 'acceptEdits' | undefined, command: agent.process, agentSocket: socketPath(board.config) });
+      const status = await startProtocol(board.store, name, { kind: kind as 'claude' | 'codex', cwd, home, homeEnv: agent.homeEnv, model, permissionMode: input.permissionMode as 'bypassPermissions' | 'default' | 'plan' | 'acceptEdits' | undefined, command: agent.protocolCommand || agent.process, agentSocket: socketPath(board.config) });
       board.store.cards[name].resumeId = status.nativeId;
       await board.store.save();
       await protocolRequest(board.store, name, { cmd: 'send', text: task, ...(files.length ? { files } : {}) });
