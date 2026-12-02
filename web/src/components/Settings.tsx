@@ -9,10 +9,12 @@ import { href, notifications, push, stored, useNow, usePushState } from '../stor
 import type { AccountsView, AccountView, Card, HealthView, ListMode, State } from '../types';
 import { setFolderMode } from './listOrder';
 import { ChevronRight } from 'lucide-react';
+import { useHosts } from '../hosts';
+import { Machines } from './Hosts';
 import { refreshAutomations, useAutomations } from '../automations';
 
 const c = m.forge.config;
-export const SECTIONS = ['cuentas', 'dormir', 'automatizaciones', 'avisos', 'apariencia', 'salud'] as const;
+export const SECTIONS = ['cuentas', 'maquinas', 'dormir', 'automatizaciones', 'avisos', 'apariencia', 'salud'] as const;
 type Section = (typeof SECTIONS)[number];
 
 interface Props {
@@ -24,7 +26,10 @@ interface Props {
 }
 
 export function Settings({ section, state, cards, accounts, toast }: Props) {
-  const sec: Section = (SECTIONS as readonly string[]).includes(section ?? '') ? (section as Section) : 'cuentas';
+  // Máquinas exists only with more than one
+  const hosts = useHosts();
+  const sections = SECTIONS.filter((s) => s !== 'maquinas' || hosts.length > 0);
+  const sec: Section = sections.find((s) => s === section) ?? 'cuentas';
   // on a phone the sections are one row that scrolls sideways: the open one is brought into it
   const nav = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -43,7 +48,7 @@ export function Settings({ section, state, cards, accounts, toast }: Props) {
       </div>
       <div className="cfg">
         <nav ref={nav} className="cfgn" aria-label={c.title}>
-          {SECTIONS.map((s) => (
+          {sections.map((s) => (
             <a key={s} className={cx('navrow', s === sec && 'on')} href={href.config(s)} aria-current={s === sec ? 'page' : undefined} data-cfg={s}>
               {c.sections[s]}
             </a>
@@ -52,6 +57,7 @@ export function Settings({ section, state, cards, accounts, toast }: Props) {
         <div className="cfgb" data-section={sec}>
           <h2>{c.sections[sec]}</h2>
           {sec === 'cuentas' && <Accounts data={accounts} cards={cards} />}
+          {sec === 'maquinas' && <Machines cards={cards} toast={toast} />}
           {sec === 'dormir' && <Sleep state={state} cards={cards} />}
           {sec === 'automatizaciones' && <AutomationsLine />}
           {sec === 'avisos' && <Notices />}

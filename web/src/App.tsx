@@ -25,6 +25,9 @@ import { InstallHint } from './components/InstallHint';
 import { AutomationPage, AutomationsIndex } from './components/Automations';
 import { makeActs, PageScreen } from './components/TeToca';
 import { SwitchConfirm, WorkingConfirm } from './components/CardMenu';
+import { MoveDialogs } from './components/Hosts';
+import { noteCards, onMoved } from './components/move';
+import { refreshHosts } from './hosts';
 
 const MAQUETA = import.meta.env.MODE === 'maqueta';
 const ownsKeys = (el: EventTarget | null) => el instanceof Element && !!el.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), .xterm, iframe, [role="dialog"], [role="menu"], [role="listbox"]');
@@ -89,6 +92,15 @@ export function App({ forja }: { forja: ReturnType<typeof useForja> }) {
   // a document belongs to the thread (or Para ti) that opened it: going elsewhere closes it (only a move does: a child
   // row opens its thread and its document together)
   const openId = openCard?.id ?? null;
+  // the machines threads run on, and the moves between them: the open thread follows its own move
+  useEffect(() => {
+    if (phase === 'ready') void refreshHosts();
+  }, [phase]);
+  useEffect(() => noteCards(forja.cards), [forja.cards]);
+  useEffect(() => {
+    onMoved((id, newId) => openId === id && go(href.card(newId)));
+    return () => onMoved(null);
+  }, [openId]);
   // the folder he is looking at is a new session's default
   useEffect(() => noteLastBoard(openCard?.board ?? null), [openCard?.board]);
   useEffect(() => {
@@ -285,6 +297,7 @@ export function App({ forja }: { forja: ReturnType<typeof useForja> }) {
       <ThreadsContext.Provider value={threads}>{body}</ThreadsContext.Provider>
       <WorkingConfirm toast={show} />
       <SwitchConfirm toast={show} upsert={forja.upsert} />
+      <MoveDialogs openId={openId} toast={show} upsert={forja.upsert} />
       <div className={cx('toast', toast && 'show')} role="status" aria-live="polite">
         {toast?.text}
         {toast?.action && (

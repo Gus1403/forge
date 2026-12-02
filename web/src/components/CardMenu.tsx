@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Archive, ArrowDown, ArrowRightLeft, ArrowUp, ArrowUpToLine, Copy, FileText, History, ListChecks, MoreHorizontal, Pencil, Pin, PinOff, RotateCcw, SquareTerminal, Sunrise, Trash2 } from 'lucide-react';
+import { Archive, ArrowDown, ArrowRightLeft, ArrowUp, ArrowUpToLine, Copy, FileText, History, ListChecks, MonitorUp, MoreHorizontal, Pencil, Pin, PinOff, RotateCcw, SquareTerminal, Sunrise, Trash2 } from 'lucide-react';
 import { agentLine, cardName, cx, isArchived } from '../format';
 import { m } from '../messages';
 import { docs, go, href, rename, type ToastAction } from '../store';
@@ -13,6 +13,8 @@ import type { AgentOption, Board, Card } from '../types';
 import { askWorking, deleteCard, endCard, patchCard, reopenCard, useWorkingAsk, wakeCard } from './actions';
 import { cancelSwitch, confirmSwitch, openModelMenu, targetName, useSwitchAsk } from './harness';
 import { moveThread, rowPlaces } from './listOrder';
+import { hostLabel, hostOf, refreshHosts, useHosts } from '../hosts';
+import { askMove, movable, notIdle, useMoving } from './move';
 
 
 /** The menu keeps this far from the screen's edges, and this far from its button. */
@@ -27,8 +29,9 @@ export function lifecycle(c: Card, board: Board | undefined) {
     archived,
     canEnd: !archived && program,
     canDelete: program,
-    canReopen: archived && c.kind === 'session',
-    canWake: !!c.canWake && !c.session,
+    // (a thread that moved continues on the other machine: bringing back the copy it left here would split it in two)
+    canReopen: archived && c.kind === 'session' && !c.movedTo,
+    canWake: !!c.canWake && !c.session && !c.movedTo,
     hasTerminal: !!c.session || !!c.canWake,
   };
 }
@@ -62,6 +65,14 @@ export function CardMenu({ card: c, board, toast, upsert, onDone, facts, where, 
   const pop = useRef<HTMLDivElement>(null);
   const name = cardName(c);
   const life = lifecycle(c, board);
+  // "Mover a …": the other machines a thread can go to (none with one machine, archived, or already moved)
+  const hosts = useHosts();
+  const moving = useMoving(c.id);
+  const targets = life.archived || !movable(c) ? [] : hosts.filter((h) => h.id !== hostOf(c));
+  const busy = notIdle(c);
+  useEffect(() => {
+    if (open && hosts.length) void refreshHosts();
+  }, [open, hosts.length]);
 
   // The menu sits on top of everything (the list scrolls and would cut it): fixed, under its button, or above it when
   // there is more room there; always inside the screen with 8 px to spare, and scrolling when taller than the screen.
@@ -287,6 +298,19 @@ export function CardMenu({ card: c, board, toast, upsert, onDone, facts, where, 
                 </span>
               </button>
             ))}
+          {/* Multiple hosts: one line per other machine; a thread that cannot move now says why */}
+          {targets.map((h) => {
+            const why = moving ? m.forge.hosts.moving(moving.label) : busy ? m.forge.hosts.why[busy] : !h.online ? m.forge.hosts.offline : '';
+            return (
+              <button key={h.id} role="menuitem" data-act="move-host" data-host={h.id} disabled={!!why} aria-disabled={!!why || undefined} onClick={run(() => askMove({ card: c, to: h, back: btn.current }))}>
+                <MonitorUp size={14} aria-hidden="true" />
+                <span className="ml">
+                  {m.forge.hosts.moveTo(h.label)}
+                  {why && <small>{why}</small>}
+                </span>
+              </button>
+            );
+          })}
           <hr />
           {life.hasTerminal && (
             <button role="menuitem" data-act="terminal" onClick={run(terminal)}>
@@ -320,6 +344,7 @@ export function CardMenu({ card: c, board, toast, upsert, onDone, facts, where, 
             <div className="mfacts" aria-label={m.forge.technical}>
               <div className="mh">{m.forge.technical}</div>
               {line && <p>{line}</p>}
+              {hosts.length > 0 && c.kind !== 'note' && <p data-fact="host">{`${m.forge.hosts.machine}: ${hostLabel(hostOf(c))}`}</p>}
               {effort && <p>{`${m.chat.effortLabel}: ${m.chat.effort[effort] ?? effort}`}</p>}
               {pct !== null && <p>{`${m.context}: ${m.contextUsed(pct)}`}</p>}
               {touches.length > 0 && <p>{`${m.touches}: ${touches.join(', ')}`}</p>}

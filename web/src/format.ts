@@ -121,11 +121,14 @@ export function readableId(id: string): string {
  * Forge: the name a thread shows. The owner's own name for it (`card.name`), else the customer, else a title a person
  * wrote (a routine's "Tratos al día"), else the technical name made readable ("prog-tablero" -> "Tablero").
  */
-export function cardName(c: Pick<Card, 'name' | 'customer' | 'title' | 'id'>): string {
+export function cardName(c: Pick<Card, 'name' | 'customer' | 'title' | 'id' | 'host'>): string {
   if (c.name) return c.name;
   if (c.customer?.name) return c.customer.name;
   if (c.title && c.title !== c.id && !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(c.title)) return c.title;
-  return readableId(c.title || c.id);
+  let id = c.title || c.id;
+  // a thread that moved has its first id plus "-on-<host>" per move: the same thread, the same name
+  for (let host = c.host; host && id.endsWith(`-on-${host}`); host = [c.host!, 'local'].find((h) => id.endsWith(`-on-${h}`))) id = id.slice(0, -`-on-${host}`.length);
+  return readableId(id);
 }
 
 /**

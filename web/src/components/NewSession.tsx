@@ -4,7 +4,7 @@
 // at once as its thread (newSession.ts). Esc with nothing written goes back. Files attach as in a thread (the "+",
 // a paste, a drop anywhere on it) and go in the first message; files alone start it too.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronRight, Folder } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Folder, Monitor } from 'lucide-react';
 import { cx, modelName } from '../format';
 import { m } from '../messages';
 import { go, href, stored } from '../store';
@@ -15,7 +15,8 @@ import { attach, Composer, draft, type Attachment } from '../chat/Composer';
 import { useFileDrop } from '../chat/drop';
 import { Logo } from './Glyph';
 import { clearRefused, lastFolder, newChoice, refusedStart, setNewChoice, startSession, takeRefusedFiles, useStarting } from './newSession';
-import type { Board, Card, Options } from '../types';
+import { defaultHost, refreshHosts, useHosts } from '../hosts';
+import type { Board, Card, Host, Options } from '../types';
 
 interface Props {
   options: Options | null;
@@ -68,6 +69,12 @@ export function NewSession({ options, reloadOptions, boards, board: wanted, card
   const ac = account === 'auto' || ag?.accounts.some((a) => a.id === account) ? account : 'auto';
   const target = choices.find((b) => b.id === board) ?? choices[0];
   const folderName = (b: Board) => (b.customers ? m.forge.customersFolder : b.name);
+  // where it runs (only with more than one machine): the one he picked here, else the last one used
+  const hosts = useHosts();
+  const [hostPick, setHostPickState] = useState(() => newChoice().host);
+  const setHostPick = (v: string) => (setHostPickState(v), setNewChoice({ host: v }));
+  useEffect(() => void refreshHosts(), []);
+  const host = hosts.length ? (hosts.find((h) => h.id === hostPick && h.online)?.id ?? defaultHost(hosts)) : null;
   // Texto en vivo (beta): offered when the server creates protocol sessions for this agent; on unless this browser
   // turned it off (owner GO 2026-11-30), and remembered in this browser
   const liveOffered = !!options?.transports?.includes('protocol') && (ag?.id === 'claude' || ag?.id === 'codex');
@@ -95,7 +102,7 @@ export function NewSession({ options, reloadOptions, boards, board: wanted, card
     // the thumbnails go with the first message's bubble (it lets them go once the transcript has it)
     const picked = files;
     setFiles([]);
-    void startSession({ text: text.trim(), files: picked, agent: ag.id, model: mo, account: ac, board: target, taken: new Set(cards.map((c) => c.id)), upsert, toast, ...(liveOffered && live ? { transport: 'protocol' as const } : {}) });
+    void startSession({ text: text.trim(), files: picked, agent: ag.id, model: mo, account: ac, board: target, taken: new Set(cards.map((c) => c.id)), upsert, toast, ...(liveOffered && live ? { transport: 'protocol' as const } : {}), ...(host ? { host } : {}) });
     return true;
   };
 
@@ -145,6 +152,7 @@ export function NewSession({ options, reloadOptions, boards, board: wanted, card
             <span className="csl">
               <FolderChip boards={choices} value={target.id} name={folderName} onPick={setBoard} />
               <ModelChip options={options!} agent={ag.id} model={mo} account={ac} live={liveOffered ? live : null} onLive={setLive} onPick={(a, mm) => { setAgent(a); setModel(mm); setAccount('auto'); }} onAccount={setAccount} />
+              {host && <HostChip hosts={hosts} value={host} onPick={setHostPick} />}
             </span>
           ) : undefined
         }
@@ -185,6 +193,34 @@ function FolderChip({ boards, value, name, onPick, inline }: { boards: Board[]; 
             <button key={b.id} role="menuitemradio" aria-checked={b.id === value} onClick={() => (setOpen(false), onPick(b.id))}>
               <span>{name(b)}</span>
               {b.id === value && <Check size={16} className="ck" aria-hidden="true" />}
+            </button>
+          ))}
+        </Menu>
+      )}
+    </span>
+  );
+}
+
+/** The machine the session runs on, beside the model; one that does not answer cannot be picked and says so. */
+function HostChip({ hosts, value, onPick }: { hosts: Host[]; value: string; onPick: (id: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const wrap = useRef<HTMLSpanElement>(null);
+  const label = hosts.find((h) => h.id === value)?.label ?? value;
+  return (
+    <span className="cchip-w" ref={wrap}>
+      <button className="cchip pill" data-slot="host" aria-haspopup="menu" aria-expanded={open} title={m.forge.hosts.runsOn(label)} aria-label={m.forge.hosts.runsOn(label)} onClick={() => (setOpen((o) => !o), void refreshHosts())}>
+        <Monitor size={15} aria-hidden="true" className="lab" />
+        <span className="v">{label}</span>
+        <ChevronDown size={14} aria-hidden="true" />
+      </button>
+      {open && (
+        <Menu label={m.forge.hosts.choose} onClose={() => setOpen(false)} anchor={wrap}>
+          <div className="cph2">{m.forge.hosts.choose}</div>
+          {hosts.map((h) => (
+            <button key={h.id} role="menuitemradio" aria-checked={h.id === value} data-host={h.id} disabled={!h.online} onClick={() => (setOpen(false), onPick(h.id))}>
+              <span>{h.label}</span>
+              {!h.online && <small>{m.forge.hosts.offline}</small>}
+              {h.id === value && <Check size={16} className="ck" aria-hidden="true" />}
             </button>
           ))}
         </Menu>

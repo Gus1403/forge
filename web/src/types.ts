@@ -75,6 +75,10 @@ export interface Card {
   /** Protocol sessions (docs/ref-api.md): absent means `terminal`. */
   transport?: 'terminal' | 'protocol';
   id: string;
+  /** Multiple hosts (docs/ref-api.md): where it runs; absent on an older server (then it is the primary, `local`). */
+  host?: string;
+  /** It moved: the archived card it left behind points at the one that continues it on the other host. */
+  movedTo?: { host: string; id: string };
   pinned: boolean;
   name: string | null;
   workingSince: string | null;
@@ -319,6 +323,21 @@ export interface Place {
   position?: 'top' | 'bottom';
   shown?: string[];
 }
+
+/** A machine threads can run on (`GET /api/hosts`); the primary is `local`. */
+export interface Host {
+  id: string;
+  label: string;
+  online: boolean;
+}
+export interface HostsView {
+  hosts: Host[];
+  /** The owner's last successfully used host. */
+  default: string;
+}
+export interface MoveResult { id: string; from: string; to: string; newId: string; card: Card }
+/** One thread of `POST /api/hosts/:id/move-all`. */
+export interface MoveAllRow { id: string; ok: boolean; result?: MoveResult; error?: string }
 
 export interface AgentOption {
   id: string;

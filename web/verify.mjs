@@ -101,11 +101,11 @@ async function session(view, { expect401 = false, expectOffline = false, initScr
   page.touch = view === 'phone';
   // which section opened this page (a failed request names it)
   const who = (new Error().stack?.split('\n')[2] ?? '').trim().split(' ')[1] ?? '?';
-  // The app's startup reads (/api/me, /api/accounts, /api/automations) can take seconds on a loaded machine: a reload or a full navigation
+  // The app's startup reads (/api/me, /api/accounts, /api/automations, /api/hosts) can take seconds on a loaded machine: a reload or a full navigation
   // while one is in flight cuts it (net::ERR_ABORTED; reproduced with a 3 s delay on them). A step that reloads or
   // leaves the document waits for them first, so it never cuts what the page is still reading.
   const startup = new Set();
-  page.on('request', (r) => /\/api\/(me|accounts|automations)$/.test(r.url()) && startup.add(r));
+  page.on('request', (r) => /\/api\/(me|accounts|automations|hosts)$/.test(r.url()) && startup.add(r));
   const settle = (r) => startup.delete(r);
   page.on('requestfinished', settle);
   page.on('requestfailed', settle);
@@ -6226,6 +6226,258 @@ async function stepsConversation(view) {
   await s.close();
 }
 
+// ---- multiple hosts (owner's GO 2026-11-30): a new chat chooses its machine, a thread says where it runs, "Mover a …"
+// (steps from the board, the result, a refusal with its reason, an answer that never came) and "Mover todo a …" with one
+// line per thread; with one machine nothing about machines shows
+const MACHINES = [{ id: 'local', label: 'Mac', online: true }, { id: 'vps', label: 'Servidor', online: true }];
+async function hostsSection(view) {
+  await mock('/__mock/reset');
+  const tag = `[${view} máquinas]`;
+  const desk = view === 'desk';
+  const H = L.forge.hosts;
+  const s = await session(view, { context: { colorScheme: 'light' } });
+  const { page, noOverflow } = s;
+  const starts = async () => (await log()).filter((e) => e.method === 'POST' && e.path === '/api/sessions');
+  const posts = async (re) => (await log()).filter((e) => e.method === 'POST' && re.test(e.path));
+  const cardOf = async (id) => (await apiState()).cards.find((c) => c.id === id);
+  const box = page.locator('.newv .ccb textarea');
+  const chip = page.locator('.newv [data-slot="host"]');
+  const step = (name) => page.locator(`.mvdlg[data-step="${name}"][data-state="running"]`).waitFor();
+
+  // ---- one machine: nothing about machines anywhere
+  const hostsRead = page.waitForResponse((r) => r.url().endsWith('/api/hosts'));
+  await page.goto(`${WEB}/#/new`);
+  await hostsRead;
+  await box.waitFor();
+  await page.locator('.newv [data-slot="model"]').waitFor();
+  check((await chip.count()) === 0, `${tag} one machine: the new chat has no machine to choose`);
+  await box.fill('Revisa una sola máquina');
+  await submit(page, box);
+  await until(async () => (await starts()).length === 1, `${tag} one machine: it starts`, 10000);
+  check(!('host' in ((await starts())[0]?.body ?? { host: 1 })), `${tag} one machine: the start names no machine`);
+  await page.waitForURL(/#\/card\//);
+  await page.goto(`${WEB}/#/card/prog-limite`);
+  await page.waitForSelector('.thead[data-id="prog-limite"]');
+  check((await page.locator('.hostl').count()) === 0, `${tag} one machine: the thread names none`);
+  await openThreadMenu(page);
+  await page.waitForSelector('.cmpop');
+  check((await page.locator('.cmpop [data-act="move-host"], .cmpop [data-fact="host"]').count()) === 0, `${tag} one machine: the menu has neither Mover nor Máquina`);
+  await page.keyboard.press('Escape');
+  await page.goto(`${WEB}/#/config/maquinas`);
+  await page.waitForSelector('.cfgn [data-cfg="cuentas"]');
+  check((await page.locator('[data-cfg="maquinas"], [data-machine]').count()) === 0 && (await page.locator('.cfgb').getAttribute('data-section')) === 'cuentas', `${tag} one machine: Configuración has no Máquinas`);
+  await s.shot('maquinas-0-una-sola');
+
+  // ---- two machines: the new chat starts on the last one used and can choose
+  await mock('/__mock/scenario', { hosts: MACHINES, lastHost: 'vps' });
+  await page.reload();
+  await page.waitForSelector('.cfgn');
+  await page.goto(`${WEB}/#/new`);
+  await chip.waitFor();
+  check((await chip.locator('.v').textContent()) === 'Servidor' && (await chip.getAttribute('aria-label')) === H.runsOn('Servidor'), `${tag} the new chat starts on the last machine used: ${await chip.textContent()}`);
+  const beside = await page.evaluate(() => {
+    const r = (q) => document.querySelector(`.newv .csl ${q}`)?.getBoundingClientRect();
+    const a = r('[data-slot="model"]');
+    const b = r('[data-slot="host"]');
+    const send = document.querySelector('.newv .ccs')?.getBoundingClientRect();
+    return { gap: b.left - a.right, sameLine: Math.abs(a.top - b.top) < 2, h: b.height, w: document.querySelector('.newv [data-slot="host"] .v').getBoundingClientRect().width, send: send.right <= window.innerWidth && send.left >= b.right };
+  });
+  check(beside.gap >= 0 && beside.gap < 12 && beside.sameLine && beside.w > 20 && beside.send && beside.h >= (desk ? 32 : 40), `${tag} its chip is beside the model's, readable: ${JSON.stringify(beside)}`);
+  await chip.click();
+  await page.waitForSelector('.cpop [data-host]');
+  const menu = await page.evaluate(() => ({ head: document.querySelector('.cpop .cph2')?.textContent, rows: [...document.querySelectorAll('.cpop [data-host]')].map((b) => `${b.dataset.host}:${b.querySelector('span')?.textContent}:${b.getAttribute('aria-checked')}:${b.disabled}`) }));
+  check(menu.head === H.choose && menu.rows.join() === 'local:Mac:false:false,vps:Servidor:true:false', `${tag} it lists the machines by their names: ${JSON.stringify(menu)}`);
+  await noOverflow('machine menu');
+  await s.shot('maquinas-1-nuevo-elige');
+  await page.locator('.cpop [data-host="local"]').click();
+  check((await chip.locator('.v').textContent()) === 'Mac', `${tag} choosing changes the chip`);
+  await noOverflow('new chat with a machine');
+  await s.shot('maquinas-2-nuevo-mac');
+  await box.fill('Corre esto en la Mac');
+  await submit(page, box);
+  await until(async () => (await starts()).length === 2, `${tag} it starts with a machine`, 10000);
+  check((await starts())[1]?.body.host === 'local', `${tag} the start names the chosen machine: ${JSON.stringify((await starts())[1]?.body)}`);
+  await page.waitForURL(/#\/card\//);
+  check((await page.locator('.thead .hostl').getAttribute('data-host')) === 'local', `${tag} the new thread says where it runs`);
+  // the next new chat starts where the last one ran
+  await until(async () => (await cardOf((await starts())[1].body.name))?.host === 'local', `${tag} the session runs there`);
+  await page.goto(`${WEB}/#/new`);
+  await chip.waitFor();
+  await page.waitForFunction(() => document.querySelector('.newv [data-slot="host"] .v')?.textContent === 'Mac');
+  // a machine that does not answer cannot be chosen, and the new chat falls to one that does
+  await mock('/__mock/scenario', { hosts: [MACHINES[0], { ...MACHINES[1], online: false }], lastHost: 'vps' });
+  await chip.click();
+  await page.locator('.cpop [data-host="vps"]:disabled', { hasText: H.offline }).waitFor();
+  check((await chip.locator('.v').textContent()) === 'Mac', `${tag} with the last one unreachable it starts on one that answers`);
+  await page.keyboard.press('Escape');
+
+  // ---- a thread says where it runs, in its header and in Técnico
+  await mock('/__mock/scenario', { hosts: MACHINES, lastHost: 'local', move: { sleepMs: 900, copyMs: 900, wakeMs: 900 } });
+  await page.goto(`${WEB}/#/card/prog-limite`);
+  await page.waitForSelector('.thead[data-id="prog-limite"]');
+  const label = await page.evaluate(() => {
+    const el = document.querySelector('.thead .hostl');
+    return { text: el?.textContent, title: el?.title, size: el && parseFloat(getComputedStyle(el).fontSize), inRow: !!el && Math.abs(el.getBoundingClientRect().top + el.offsetHeight / 2 - (document.querySelector('.thead h1').getBoundingClientRect().top + document.querySelector('.thead h1').offsetHeight / 2)) < 6, name: document.querySelector('.thead h1').getBoundingClientRect().width };
+  });
+  check(label.text === 'Mac' && label.title === H.runsOn('Mac') && label.size < 14 && label.inRow && label.name > 60, `${tag} a small label beside the name: ${JSON.stringify(label)}`);
+  await noOverflow('thread with its machine');
+  await s.shot('maquinas-3-hilo');
+  await openThreadMenu(page);
+  // (the menu reads the machines again as it opens: the one that did not answer does now)
+  await page.locator('.cmpop [data-act="move-host"]:not(:disabled)').waitFor();
+  check((await page.locator('.cmpop [data-fact="host"]').textContent()) === `${H.machine}: Mac` && (await page.locator('.cmpop [data-act="move-host"]').allTextContents()).join() === H.moveTo('Servidor'), `${tag} the menu: Mover a Servidor…, and Máquina in Técnico`);
+  await s.shot('maquinas-4-menu');
+
+  // ---- moving: asked once, then its three steps as the board shows them, the result, and the thread follows
+  await page.locator('.cmpop [data-act="move-host"]').click();
+  await page.waitForSelector('.cdlg[role="alertdialog"]');
+  const name = await page.locator('.thead h1').textContent();
+  const asked = await page.evaluate(() => ({ t: document.querySelector('.cdlg h2')?.textContent, b: document.querySelector('.cdlg p')?.textContent, ok: document.querySelector('.cdlg .btn.p')?.textContent }));
+  check(asked.t === H.confirmTitle(name, 'Servidor') && asked.b === H.confirmBody('Mac', 'Servidor') && asked.ok === H.move, `${tag} it asks once: ${JSON.stringify(asked)}`);
+  await s.shot('maquinas-5-confirma');
+  await page.locator('.cdlg .btn', { hasText: tr('Cancelar') }).click();
+  await page.waitForSelector('.cdlg', { state: 'detached' });
+  check((await posts(/\/move$/)).length === 0, `${tag} Cancelar moves nothing`);
+  await page.locator('.ccb textarea').fill('lo que iba escribiendo');
+  await openThreadMenu(page);
+  await page.locator('.cmpop [data-act="move-host"]').click();
+  await page.locator('.cdlg .btn.p').click();
+  await step('sleeping');
+  check((await page.locator('.mvdlg h2').textContent()) === H.moving('Servidor') && (await page.locator('.mvdlg .steps li').allTextContents()).join('|') === [H.steps.sleeping('Mac'), H.steps.copying, H.steps.waking('Servidor')].join('|'), `${tag} the steps are named: ${await page.locator('.mvdlg').innerText()}`);
+  check((await page.locator('.thead .hst').textContent()) === `${H.moving('Servidor')} · ${H.phases.sleeping}` && (await page.locator('.ccb textarea').isDisabled()), `${tag} its header says so and nothing is written to it meanwhile`);
+  await step('copying');
+  const at2 = await page.locator('.mvdlg .steps li').evaluateAll((l) => l.map((x) => x.dataset.state).join());
+  check(at2 === 'done,now,next', `${tag} copying: ${at2}`);
+  await noOverflow('moving');
+  await s.shot('maquinas-6-moviendo');
+  await step('waking');
+  await page.waitForSelector('.mvdlg[data-state="done"]');
+  check((await page.locator('.mvdlg h2').textContent()) === H.done('Servidor') && (await page.locator('.mvdlg .steps li[data-state="done"]').count()) === 3, `${tag} the result: ${await page.locator('.mvdlg').innerText()}`);
+  await page.waitForSelector('.thead[data-id="prog-limite-on-vps"]');
+  check((await page.locator('.thead .hostl').textContent()) === 'Servidor' && (await page.locator('.mvdlg [data-act="open"]').count()) === 0, `${tag} the open thread followed its move`);
+  check((await page.locator('.thead h1').textContent()) === name, `${tag} it keeps its name: ${await page.locator('.thead h1').textContent()}`);
+  check((await posts(/\/move$/)).map((e) => `${e.path} ${JSON.stringify(e.body)}`).join() === '/api/cards/prog-limite/move {"host":"vps"}', `${tag} one move, to that machine`);
+  await s.shot('maquinas-7-movido');
+  await page.locator('.mvdlg [data-act="close"]').click();
+  await page.waitForSelector('.mvdlg', { state: 'detached' });
+  check((await page.locator('.ccb textarea').inputValue()) === 'lo que iba escribiendo' && !(await page.locator('.ccb textarea').isDisabled()), `${tag} what he was writing went with it`);
+  await page.locator('.ccb textarea').fill('');
+  // the thread it left here says where it continues and cannot be brought back here
+  await page.goto(`${WEB}/#/card/prog-limite`);
+  await page.waitForSelector('.lim[data-moved="prog-limite-on-vps"]');
+  check((await page.locator('.lim p').textContent()) === H.movedNotice('Servidor') && (await page.locator('.ccb textarea').isDisabled()), `${tag} the old thread says where it continues: ${await page.locator('.lim').innerText()}`);
+  if (!desk) {
+    await openThreadMenu(page);
+    check((await page.locator('.cmpop').count()) === 1 && (await page.locator('.cmpop [data-act="reopen"], .cmpop [data-act="move-host"], .cmpop [data-act="wake"]').count()) === 0, `${tag} and offers no Reabrir here`);
+    await page.keyboard.press('Escape');
+  }
+  await s.shot('maquinas-8-quedo-aviso');
+  await page.locator('.lim a.b').click();
+  await page.waitForSelector('.thead[data-id="prog-limite-on-vps"]');
+
+  // ---- refused: an agent that works says why in the menu, and one that started meanwhile says why in the dialog
+  await page.goto(`${WEB}/#/card/prog-sync`);
+  await page.waitForSelector('.thead[data-id="prog-sync"]');
+  await openThreadMenu(page);
+  const off = page.locator('.cmpop [data-act="move-host"]');
+  await off.waitFor();
+  check((await off.isDisabled()) && (await off.locator('small').textContent()) === H.why.working, `${tag} a working agent: Mover is off and says why: ${await off.innerText()}`);
+  await s.shot('maquinas-9-trabajando');
+  await page.keyboard.press('Escape');
+  await page.goto(`${WEB}/#/card/prog-mixto`);
+  await page.waitForSelector('.thead[data-id="prog-mixto"]');
+  await openThreadMenu(page);
+  await page.locator('.cmpop [data-act="move-host"]').click();
+  await page.waitForSelector('.cdlg[role="alertdialog"]');
+  await mock('/__mock/scenario', { patch: { id: 'prog-mixto', agentState: 'busy', workActive: true, turn: 'working', activity: { state: 'turn' } } });
+  page.expectedStatus = 409;
+  await page.locator('.cdlg .btn.p').click();
+  await page.waitForSelector('.mvdlg[data-state="failed"]');
+  check((await page.locator('.mvdlg h2').textContent()) === H.failed && (await page.locator('.mvdlg [role="alert"]').textContent()) === H.stays(H.why.working, 'Mac') && (await page.locator('.mvdlg .steps').count()) === 0, `${tag} refused by the server, with the reason: ${await page.locator('.mvdlg').innerText()}`);
+  await noOverflow('refused move');
+  await s.shot('maquinas-10-rechazado');
+  await page.locator('.mvdlg [data-act="close"]').click();
+  check((await page.locator('.thead .hostl').textContent()) === 'Mac' && (await cardOf('prog-mixto')).host === 'local' && !(await page.locator('.ccb textarea').isDisabled()), `${tag} it stays where it was, usable`);
+  // a folder that is different over there: the thread comes back awake here
+  await mock('/__mock/scenario', { patch: { id: 'prog-mixto', agentState: 'idle', workActive: false, turn: 'rest', activity: { state: 'none' } }, move: { sleepMs: 200, copyMs: 200, wakeMs: 400, fail: { 'prog-mixto': 'target path exists with different content' } } });
+  await page.waitForFunction(() => document.querySelector('.thead .hg .fspin') === null);
+  await openThreadMenu(page);
+  await page.locator('.cmpop [data-act="move-host"]').click();
+  await page.locator('.cdlg .btn.p').click();
+  await page.waitForSelector('.mvdlg[data-state="failed"]');
+  check((await page.locator('.mvdlg [role="alert"]').textContent()) === H.stays(H.why.path, 'Mac') && !!(await cardOf('prog-mixto')).session, `${tag} another folder over there: ${await page.locator('.mvdlg').innerText()}`);
+  await page.locator('.mvdlg [data-act="close"]').click();
+  // an answer that never came (a proxy's 504), in the background: the board says how it ended
+  page.expectedStatus = 504;
+  await mock('/__mock/scenario', { move: { sleepMs: 500, copyMs: 500, wakeMs: 500, fail: {}, drop: true } });
+  await openThreadMenu(page);
+  await page.locator('.cmpop [data-act="move-host"]').click();
+  await page.locator('.cdlg .btn.p').click();
+  await page.locator('.mvdlg [data-act="hide"]').click();
+  await page.waitForSelector('.mvdlg', { state: 'detached' });
+  check((await page.locator('.thead .hst').textContent()).startsWith(H.moving('Servidor')), `${tag} in the background its header keeps saying so`);
+  await s.shot('maquinas-11-en-segundo-plano');
+  await page.waitForSelector('.thead[data-id="prog-mixto-on-vps"]', { timeout: 10000 });
+  await page.locator('.toast.show', { hasText: H.done('Servidor') }).waitFor();
+  check((await cardOf('prog-mixto')).movedTo?.id === 'prog-mixto-on-vps', `${tag} the lost answer is settled by the board`);
+  page.expectedStatus = null;
+
+  // ---- Configuración → Máquinas: "Mover todo a …", with one line per thread
+  await mock('/__mock/scenario', { move: { sleepMs: 60, copyMs: 60, wakeMs: 60, drop: false, fail: { orchestrator: 'target path exists with different content' } } });
+  await page.goto(`${WEB}/#/config/maquinas`);
+  await page.waitForSelector('[data-machine="vps"]');
+  const st = await apiState();
+  const here = st.cards.filter((c) => c.kind === 'session' && !c.movedTo && c.host === 'local');
+  const busyNow = (c) => c.activity.state !== 'none' || c.workActive || ['busy', 'waiting'].includes(c.agentState) || c.background > 0 || c.questionsOpen > 0;
+  const movers = here.filter((c) => !busyNow(c));
+  const stay = here.filter(busyNow);
+  const open = (h) => st.cards.filter((c) => c.kind === 'session' && !c.movedTo && c.host === h && !c.closedAt).length;
+  const machines = await page.locator('[data-machine] .setr > div').evaluateAll((l) => l.map((x) => x.innerText.replace(/\s*\n\s*/g, ' | ')));
+  check(machines.join(' / ') === `Mac | ${H.online} · ${H.threads(open('local'))} / Servidor | ${H.online} · ${H.threads(open('vps'))}`, `${tag} each machine, whether it answers and its threads: ${machines.join(' / ')}`);
+  const btn = page.locator('[data-machine="local"] [data-move-all="vps"]');
+  const size = await btn.boundingBox();
+  check((await btn.textContent()) === H.moveAllTo('Servidor') && size.height >= (desk ? 32 : 40), `${tag} Mover todo a Servidor…, ${size.height}px`);
+  await noOverflow('machines');
+  await s.shot('maquinas-12-configuracion');
+  await btn.click();
+  await page.waitForSelector('.cdlg');
+  const archivedN = movers.filter((c) => c.closedAt).length;
+  const body = [H.allBody(movers.length), H.allStay(stay.length, 'Mac'), ...(archivedN ? [H.allArchived(archivedN)] : [])].join(' ');
+  check((await page.locator('.cdlg h2').textContent()) === H.allTitle('Mac', 'Servidor') && (await page.locator('.cdlg p').textContent()) === body, `${tag} it asks once, with how many move and how many stay: ${await page.locator('.cdlg p').textContent()} expected ${body}`);
+  await noOverflow('move all confirm');
+  await s.shot('maquinas-13-mover-todo');
+  await page.locator('.cdlg .btn.p').click();
+  await page.waitForSelector('.mvall[data-state="running"] li[data-state="moving"]');
+  await page.waitForSelector('.mvall[data-state="running"] li[data-state="moved"]');
+  check((await page.locator('.mvall .mvh b').textContent()) === H.allMoving('Servidor') && (await btn.isDisabled()), `${tag} while it runs it says so, once`);
+  await s.shot('maquinas-14-moviendo-todo');
+  // it goes on while he looks at something else, and the list is still there
+  await page.goto(`${WEB}/#/config/apariencia`);
+  await page.waitForSelector('.setr[data-row="language"]');
+  await page.goto(`${WEB}/#/config/maquinas`);
+  await page.waitForSelector('.mvall[data-state="done"]', { timeout: 30000 });
+  const rows = await page.locator('.mvall li').evaluateAll((l) => Object.fromEntries(l.map((x) => [x.dataset.row, `${x.dataset.state}:${x.querySelector('.s').textContent}`])));
+  const server = (await apiState()).cards;
+  const expected = Object.fromEntries(here.map((c) => {
+    if (c.id === 'orchestrator') return [c.id, `stayed:${H.why.path}`];
+    if (server.find((x) => x.id === c.id)?.movedTo) return [c.id, `moved:${H.row.moved}`];
+    return [c.id, `stayed:${c.activity.state === 'turn' || c.workActive || c.agentState === 'busy' ? H.why.working : H.why.question}`];
+  }));
+  check(Object.keys(rows).length === here.length && here.every((c) => rows[c.id] === expected[c.id]), `${tag} one line per thread, with its result: ${JSON.stringify(here.filter((c) => rows[c.id] !== expected[c.id]).map((c) => [c.id, rows[c.id], expected[c.id]]))}`);
+  const movedN = Object.values(rows).filter((r) => r.startsWith('moved')).length;
+  check(movedN === movers.length - 1 && (await page.locator('.mvall .mvh b').textContent()) === H.allDone(movedN, here.length, 'Servidor'), `${tag} the total: ${await page.locator('.mvall .mvh b').textContent()}`);
+  check((await posts(/move-all$/)).map((e) => `${e.path} ${JSON.stringify(e.body)}`).join() === '/api/hosts/local/move-all {"to":"vps"}', `${tag} one request for the whole machine`);
+  await noOverflow('move all results');
+  await page.evaluate(() => document.querySelector('.mvall li[data-row="orchestrator"]').scrollIntoView({ block: 'center' }));
+  await s.shot('maquinas-15-resultados');
+  const link = await page.locator('.mvall li[data-state="moved"] a').first().getAttribute('href');
+  await page.locator('.mvall [data-act="clear"]').click();
+  check((await page.locator('.mvall').count()) === 0, `${tag} the list goes when he clears it`);
+  await page.goto(`${WEB}/${link}`);
+  await page.waitForSelector('.thead .hostl[data-host="vps"]');
+  await s.close();
+}
+
 let failed = false;
 try {
   // VERIFY_ONLY=desk-dark,… runs only those combinations
@@ -6275,6 +6527,7 @@ try {
   for (const view of ['desk', 'phone']) for (const scheme of ['light', 'dark']) if (want('ten') || want('brand')) await brandMark(view, scheme);
   for (const view of ['desk', 'phone']) if (want('ten') || want('anytime')) await anytimeSettings(view);
   for (const view of ['desk', 'phone']) if (want('ten') || want('stuck')) await stuckMarks(view);
+  for (const view of ['desk', 'phone']) if (want('hosts')) await hostsSection(view);
   // every step in order, live, and lifecycle notices as cards (the steps contract, owner 2026-11-30)
   for (const view of ['desk', 'phone']) if (want('steps')) await stepsConversation(view);
   // reading above while it streams (owner 2026-11-18)

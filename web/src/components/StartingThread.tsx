@@ -11,6 +11,8 @@ import type { Card } from '../types';
 import { attach, Composer, type Attachment } from '../chat/Composer';
 import { useFileDrop } from '../chat/drop';
 import { Glyph } from './Glyph';
+import { hostOf } from '../hosts';
+import { HostLabel } from './Hosts';
 import { cancelStarting, queueOnStarting, startingOf, useStarting, useStartingUpload } from './newSession';
 
 export function StartingThread({ card: c, phone, touch }: { card: Card; phone: boolean; touch: boolean }) {
@@ -35,6 +37,7 @@ export function StartingThread({ card: c, phone, touch }: { card: Card; phone: b
         <div className="tt">
           <h1 title={name}>{name}</h1>
         </div>
+        <HostLabel host={hostOf(c)} />
       </div>
       <div className="tbody">
         <div className="chatwrap on-chat">

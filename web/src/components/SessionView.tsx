@@ -7,6 +7,7 @@ import { api, ApiError } from '../api';
 import { relative, whyText } from '../format';
 import { m } from '../messages';
 import { href, parseRoute, useNow } from '../store';
+import { useMoving } from './move';
 import type { AgentOption, Card } from '../types';
 // Iteration 9: in the same bundle on purpose. A separate chunk imports the entry chunk by name, so a tab that outlived
 // a deploy (or a renamed entry) would load the app twice or fail to load the chunk and go blank.
@@ -62,8 +63,11 @@ export function SessionView({ card: c, terminal, seenAtOpen, models, touch, toas
     if (live) setWaking(false);
   }, [live]);
   // The server answers as soon as the tmux pane (or the protocol worker) exists, or with why it cannot wake.
+  // (one that moves now, or moved, is not brought back here: it continues on the other machine)
+  const moving = useMoving(c.id);
+  const held = !!moving || !!c.movedTo;
   const wake = async () => {
-    if (waking) return;
+    if (waking || held) return;
     setWaking(true);
     setWakeError('');
     try {
@@ -87,7 +91,7 @@ export function SessionView({ card: c, terminal, seenAtOpen, models, touch, toas
     openedAsleep.current = false;
     void wake();
   }, []);
-  const wakeView = <WakeView card={c} waking={waking} wake={wake} error={wakeError} />;
+  const wakeView = <WakeView card={c} waking={waking} held={held} wake={wake} error={wakeError} />;
   if (conv)
     return (
       <Conversation
@@ -123,7 +127,7 @@ const ANSI = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-
  * A card whose session is not running (iteration 7): the last screen the board saw, read-only, and
  * one way back, Despertar. The live terminal takes its place once the session is there again.
  */
-function WakeView({ card: c, waking, wake, error }: { card: Card; waking: boolean; wake: () => Promise<void>; error: string }) {
+function WakeView({ card: c, waking, held, wake, error }: { card: Card; waking: boolean; held: boolean; wake: () => Promise<void>; error: string }) {
   const now = useNow();
   const [screen, setScreen] = useState<{ text: string; at: string | null } | null>(null);
   const pre = useRef<HTMLPreElement>(null);
@@ -156,7 +160,7 @@ function WakeView({ card: c, waking, wake, error }: { card: Card; waking: boolea
         </pre>
       </div>
       <div className="wact">
-        <button className="btn p" disabled={waking} aria-busy={waking} onClick={() => void wake()}>
+        <button className="btn p" disabled={waking || held} aria-busy={waking} onClick={() => void wake()}>
           {waking ? (
             <>
               <Spinner size={16} />

@@ -1,4 +1,4 @@
-import type { AccountsView, Card, ClosedQuestion, GiveOption, HealthView, KeyName, ListMode, Lists, Options, Place, State, SwitchPreflight } from './types';
+import type { AccountsView, Card, ClosedQuestion, GiveOption, HealthView, HostsView, KeyName, ListMode, Lists, MoveAllRow, MoveResult, Options, Place, State, SwitchPreflight } from './types';
 import type { ControlOp, ControlResult, ConversationFrame, ConversationPage, ConversationStatus, Expanded, SkillsPayload, TaskChunk, TasksPayload } from './chat/types';
 import { boardRoute, setPublicUrl, type Link } from './links';
 
@@ -223,6 +223,12 @@ export function linkHref(cardId: string, url: string): Link | null {
 export const api = {
   state: async () => { const state = await request<State>('GET', '/api/state'); rememberSessions(state); return state; },
   options: () => request<Options>('GET', '/api/options'),
+  /** The machines threads run on and the last one used (docs/ref-api.md "Multiple hosts"). */
+  hosts: () => request<HostsView>('GET', '/api/hosts'),
+  /** Sleeps the thread, copies its folder and conversation, wakes it on the other host; answers when it is over. */
+  moveCard: (id: string, host: string) => request<MoveResult>('POST', `${card(id)}/move`, { host }),
+  /** Every session of `from`, one by one; a working one gets its own failed result. */
+  moveAll: (from: string, to: string) => request<{ results: MoveAllRow[] }>('POST', `/api/hosts/${encodeURIComponent(from)}/move-all`, { to }),
   me: () => request<{ email: string }>('GET', '/api/me'),
   /** Iteración 15: Subswitch's accounts (read only, emails masked) and Forge's own health counters. */
   accounts: () => request<AccountsView>('GET', '/api/accounts'),
@@ -295,7 +301,7 @@ export const api = {
   dismissMany: (ids: string[]) => request<unknown>('POST', '/api/inbox/dismiss', { ids }),
   /** `transport: "protocol"` (docs/ref-api.md "Protocol sessions"): only when the owner turned on Texto en vivo.
    * `uploadIds`: the first message's files, already saved with `newUpload`, in the order he attached them. */
-  createSession: (body: { name: string; task: string; agent: string; model: string; account: string; board: string; fromNote?: string; transport?: 'protocol'; uploadIds?: string[] }) =>
+  createSession: (body: { name: string; task: string; agent: string; model: string; account: string; board: string; fromNote?: string; transport?: 'protocol'; uploadIds?: string[]; host?: string }) =>
     request<Card>('POST', '/api/sessions', body),
   /** A file for a session that does not exist yet (a new chat's first message; same chunks as `upload`, no pane). */
   newUpload: (file: File, options: Omit<UploadOptions, 'composeOnly'> = {}) =>

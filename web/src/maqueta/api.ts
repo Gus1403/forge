@@ -1,7 +1,7 @@
 // The maqueta's API: the same exports as ../api.ts, answered in the browser by the shared mock engine
 // (sample/engine.mjs) over data generated at build time (maqueta-seed.json). Nothing leaves the page.
 import { createEngine, type Engine, type Result } from '../../sample/engine.mjs';
-import type { AccountsView, Card, GiveOption, HealthView, KeyName, ListMode, Lists, Options, Place, State } from '../types';
+import type { AccountsView, Card, GiveOption, HealthView, HostsView, KeyName, MoveAllRow, MoveResult, ListMode, Lists, Options, Place, State } from '../types';
 import type { ConversationHandlers, PageRouted, PageUpload } from '../api';
 import { boardRoute, type Link } from '../links';
 import type { ControlOp, ControlResult, ConversationPage, ConversationStatus, Expanded, TaskChunk, TasksPayload } from '../chat/types';
@@ -98,6 +98,14 @@ async function card(id: string): Promise<{ e: Engine; c: Card & Record<string, u
 const nowIso = () => new Date().toISOString();
 
 export const api = {
+  // one machine: nothing about hosts shows
+  hosts: async (): Promise<HostsView> => ({ hosts: [], default: 'local' }),
+  moveCard: async (_id: string, _host: string): Promise<MoveResult> => {
+    throw new ApiError(404);
+  },
+  moveAll: async (_from: string, _to: string): Promise<{ results: MoveAllRow[] }> => {
+    throw new ApiError(404);
+  },
   state: async () => snapshot(await boot()),
   options: async (): Promise<Options> => ({
     agents: [

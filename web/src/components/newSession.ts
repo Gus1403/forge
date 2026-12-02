@@ -14,6 +14,7 @@ import { m } from '../messages';
 import { go, href } from '../store';
 import type { Board, Card } from '../types';
 import { ownerNamed } from './actions';
+import { refreshHosts } from '../hosts';
 
 interface Queued {
   text: string;
@@ -101,7 +102,8 @@ export function useStartingUpload(id: string): UploadProgress | null {
 }
 
 /** The agent, model and account he chose last for a new session (this browser session): they stay chosen. */
-let choice: { agent: string; model: string; account: string } = { agent: '', model: '', account: 'auto' };
+/** `host`: the machine he picked for the next one; empty until he picks (then the server's last one used). */
+let choice: { agent: string; model: string; account: string; host: string } = { agent: '', model: '', account: 'auto', host: '' };
 export const newChoice = () => choice;
 export const setNewChoice = (next: Partial<typeof choice>) => {
   choice = { ...choice, ...next };
@@ -140,6 +142,8 @@ interface Start {
   taken: Set<string>;
   upsert: (c: Card) => void;
   toast: (text: string) => void;
+  /** The machine it runs on (only with more than one). */
+  host?: string;
   /** Texto en vivo (beta): a protocol session (docs/ref-api.md "Protocol sessions"). */
   transport?: 'protocol';
 }
@@ -150,7 +154,7 @@ function shellCard(id: string, s: Start, name: string): Card {
   return {
     id, pinned: false, name, workingSince: now, kind: 'session', session: null, conversation: false, board: s.board.id, column: 0, title: id, work: s.text, touches: [], crosses: [], requestedBy: null,
     agent: s.agent, model: s.model, account: null, agentState: 'busy', background: 0, need: null, needReason: '', questions: [], thread: [], awaitingReply: false, turn: 'working', since: now,
-    activityAt: now, size: null, updatedAt: now,
+    activityAt: now, size: null, updatedAt: now, ...(s.host ? { host: s.host } : {}),
   };
 }
 
@@ -183,7 +187,7 @@ export async function startSession(s: Start): Promise<void> {
       setProgress(id, null);
     }
     uploading = false;
-    const body = { task: s.text, agent: s.agent, model: s.model, account: s.account, board: s.board.id, ...(s.transport ? { transport: s.transport } : {}), ...(uploadIds.length ? { uploadIds } : {}) };
+    const body = { task: s.text, agent: s.agent, model: s.model, account: s.account, board: s.board.id, ...(s.transport ? { transport: s.transport } : {}), ...(uploadIds.length ? { uploadIds } : {}), ...(s.host ? { host: s.host } : {}) };
     try {
       card = await api.createSession({ name: id, ...body });
     } catch (err) {
@@ -207,6 +211,11 @@ export async function startSession(s: Start): Promise<void> {
     return;
   }
   s.upsert(card);
+  // the server remembers the machine now; the next new chat starts from that
+  if (s.host) {
+    if (choice.host === s.host) choice.host = '';
+    void refreshHosts();
+  }
   const left = starting.get(id);
   starting.delete(id);
   bump();

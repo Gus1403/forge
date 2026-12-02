@@ -13,6 +13,8 @@ import { api, ApiError } from '../api';
 import { agentLabel, chatTime, cx, modelName, waitLine } from '../format';
 import { m } from '../messages';
 import type { AgentOption, Card } from '../types';
+import { movingText } from '../components/Hosts';
+import { useMoving } from '../components/move';
 import { askSwitch, modelMenuAsked, OLD_STATE_REASONS, useModelMenuAsk } from '../components/harness';
 import { takeFirstBubble } from '../components/newSession';
 import { type UploadProgress } from '../components/UploadBar';
@@ -1043,6 +1045,7 @@ const liveLine = (text: string | null) => {
 
 export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen, onTerminal, toast, bottom, answerWith, placeholder, wake: thread }: { card: Card; feed: Feed; models: string[]; agents: AgentOption[]; active: boolean; touch: boolean; seenAtOpen: string | null; onTerminal: () => void; toast: (text: string) => void; bottom?: React.ReactNode; answerWith?: ((text: string) => Promise<boolean>) | null; placeholder?: string; wake?: WakeState }) {
   const { events, live, phase: status, status: line, tasks, tasksNext, taskCounts } = feed;
+  const moving = useMoving(card.id);
   // Forge: a task's steps open in the document panel; this view draws them there (it holds the stream they come by), and
   // the background panel too (the 10 points, 6: En segundo plano)
   const doc = useDoc();
@@ -2008,7 +2011,14 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       <div className="csr-only" role="status" aria-live="assertive">
         {screen === 'permission' ? t.permTitle : screen === 'planApproval' ? t.planTitle : screen === 'question' ? t.blockedQuestion : screen === 'menu' ? t.menuTitle : ''}
       </div>
-      {asleep && (
+      {/* while it moves to another machine nothing is written to it here (a message would wake it half copied) */}
+      {moving && (
+        <p className="csleep" role="status" data-moving={moving.step}>
+          <Spinner size={13} />
+          {movingText(moving)}
+        </p>
+      )}
+      {asleep && !moving && !card.movedTo && (
         <p className="csleep" role="status">
           {waking || thread?.waking ? <Spinner size={13} /> : <Moon size={13} aria-hidden="true" />}
           {waking || thread?.waking ? m.waking : thread?.error || (!canWrite ? t.endedLine : card.closedAt ? t.archivedLine : t.asleepLine)}
@@ -2026,7 +2036,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         name={name}
         files={files}
         setFiles={setFiles}
-        disabled={!canWrite}
+        disabled={!canWrite || !!moving || !!card.movedTo}
         blocked={dialog ? (screen === 'question' || screen === 'permission' ? t.blockedQuestion : t.blockedMenu) : null}
         onTerminal={onTerminal}
         working={working}

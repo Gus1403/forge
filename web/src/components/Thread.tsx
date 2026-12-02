@@ -21,6 +21,9 @@ import { TerminalView } from './TerminalView';
 import { UploadBar, uploadError, type UploadProgress } from './UploadBar';
 import { askSwitch, useSwitching } from './harness';
 import { useMoves, withPatch } from './actions';
+import { hostOf } from '../hosts';
+import { HostLabel, MovedNotice, movingText } from './Hosts';
+import { useMoving } from './move';
 
 interface Props {
   card: Card;
@@ -151,8 +154,10 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
 
   // Increment 5: while it switches agents the thread says so (the only words beside its name)
   const switching = useSwitching(c.id, c);
-  const status = switching ? 'work' : statusOf(c, isHiddenQuestion);
-  const wall = <LimitWall card={c} agents={agents} />;
+  // moving to another machine: the same words beside its name, with the step it is in
+  const moving = useMoving(c.id);
+  const status = switching || moving ? 'work' : statusOf(c, isHiddenQuestion);
+  const wall = c.movedTo ? <MovedNotice card={c} /> : <LimitWall card={c} agents={agents} />;
   const board = boards.find((b) => b.id === c.board);
   const renaming = useRenaming(c.id, 'head');
   const result = resultOf(c);
@@ -178,7 +183,13 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
             <CrossFade as="h1" title={name} text={name} fade={named.nameSource === 'auto'} onDoubleClick={() => rename.start(c.id, 'head')} />
           )}
         </div>
-        {switching ? (
+        {/* (while it moves, the words beside it already name the machines) */}
+        {c.kind !== 'note' && !moving && <HostLabel host={hostOf(c)} />}
+        {moving ? (
+          <span className="sw hst" role="status" data-step={moving.step} title={movingText(moving)}>
+            {movingText(moving)}
+          </span>
+        ) : switching ? (
           // (it gives way to the name on a narrow screen, like the other status words beside it)
           <span className="sw hst" role="status" data-phase={switching.phase ?? undefined} title={[m.forge.harness.switching(switching.label), switching.phase ? m.forge.harness.phases[switching.phase] : ''].filter(Boolean).join(' · ')}>
             {[m.forge.harness.switching(switching.label), switching.phase ? m.forge.harness.phases[switching.phase] : ''].filter(Boolean).join(' · ')}
@@ -226,7 +237,7 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
               toast={toast}
               upsert={upsert}
               bottom={
-                conv && (c.limit || pinned) ? (
+                conv && (c.limit || c.movedTo || pinned) ? (
                   <>
                     {wall}
                     {pinned}
@@ -263,7 +274,7 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
         <Bottom
           card={c}
           pinned={
-            c.limit || pinned ? (
+            c.limit || c.movedTo || pinned ? (
               <>
                 {wall}
                 {pinned}
@@ -295,7 +306,9 @@ function WaitHead({ card: c }: { card: Card }) {
 /** A thread without a conversation: the pinned question, the last words exchanged about it, and a box to write. */
 function Bottom({ card: c, pinned, acts, touch, answerWith, placeholder }: { card: Card; pinned: React.ReactNode; acts: Acts; touch: boolean; answerWith: ((text: string) => Promise<boolean>) | null; placeholder?: string }) {
   const s = subjectFromCard(c, cardName(c));
-  if (!pinned && !c.canMessage && !s.thread.length && !s.awaitingReply) return null;
+  // (what moved is written to where it continues)
+  const canMessage = c.canMessage && !c.movedTo;
+  if (!pinned && !canMessage && !s.thread.length && !s.awaitingReply) return null;
   return (
     <div className="tbot">
       <div className="cwrap">
@@ -306,7 +319,7 @@ function Bottom({ card: c, pinned, acts, touch, answerWith, placeholder }: { car
             {s.awaitingReply && <Thinking />}
           </div>
         )}
-        {c.canMessage && <SayBox name={s.name} touch={touch} placeholder={placeholder} onSend={(text) => (answerWith ? answerWith(text) : acts.message(s, text))} />}
+        {canMessage && <SayBox name={s.name} touch={touch} placeholder={placeholder} onSend={(text) => (answerWith ? answerWith(text) : acts.message(s, text))} />}
       </div>
     </div>
   );
