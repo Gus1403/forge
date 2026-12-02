@@ -8,7 +8,7 @@ import type { Card } from './types.js';
 import { noteBrief } from './cards.js';
 import { accountLabel, pickHome } from './agents.js';
 import { expand, homes, normalizeSessionName } from './config.js';
-import { exactSessionTarget, paneScreen, paneText, send, tmux } from './tmux.js';
+import { exactSessionTarget, paneScreen, paneText, panes, send, tmux } from './tmux.js';
 import { parseClaudeScreen } from './conversation-parity.js';
 import { conversationRead } from './conversation.js';
 import { socketPath } from './config.js';
@@ -20,7 +20,7 @@ export async function options(board: BoardService) {
   // `transports`: what POST /api/sessions accepts (docs/ref-api.md "Protocol sessions"); the web offers Texto en vivo by it
   return { agents: await Promise.all(Object.entries(board.config.agents).map(async ([id, agent]) => ({ id, label: agent.label, models: agent.models, accounts: (await homes(agent.homesGlob)).map(path => ({ id: basename(path), label: accountLabel(path)! })) }))), transports: ['terminal', 'protocol'] };
 }
-export async function waitForSessionReady(board: BoardService, cardId: string, kind: string, sessionName = cardId) {
+export async function waitForSessionReady(board: BoardService, cardId: string, kind: string, sessionName = cardId, createdPaneId?: string) {
   const agent = board.config.agents[kind];
   const deadline = Date.now() + 30000;
   let card; let lastOutput = ''; let quietSince = 0; let trustAttempts = 0; let lastTrustAt = 0; let readySince = 0; let blocked = '';
@@ -30,17 +30,21 @@ export async function waitForSessionReady(board: BoardService, cardId: string, k
     await new Promise(resolve => setTimeout(resolve, 200));
     // A wake already adopted its pane. A full inventory pass can take seconds under load and must not sit in this
     // 200 ms readiness loop. New sessions still need their first binding pass.
-    if ((!board.pane(cardId) || board.card(cardId)?.agent !== kind || board.card(cardId)?.agentState === 'gone') && Date.now() - lastRefresh >= 1000) {
+    if (!createdPaneId && (!board.pane(cardId) || board.card(cardId)?.agent !== kind || board.card(cardId)?.agentState === 'gone') && Date.now() - lastRefresh >= 1000) {
       lastRefresh = Date.now(); await board.refresh();
     }
     card = board.card(cardId);
-    const pane = board.pane(cardId);
+    // The pane we just created is authoritative while the board's process inventory catches up. In particular,
+    // macOS `ps` can take longer than this readiness deadline under load, even while Claude has a composer.
+    const pane = createdPaneId
+      ? (board.pane(cardId)?.id === createdPaneId ? board.pane(cardId) : (await panes(board.config)).find(item => item.id === createdPaneId && item.session === sessionName && !item.dead))
+      : board.pane(cardId) || (await panes(board.config)).find(item => item.session === sessionName && !item.dead);
     if (!pane) {
       const alive = await tmux(board.config, ['has-session', '-t', exactSessionTarget(sessionName)]).then(() => true, () => false);
       if (!alive) throw new Error('agent did not start');
       continue;
     }
-    if (card?.agent !== kind || card.agentState === 'gone') continue;
+    if (!card || card.agent !== kind || !createdPaneId && card.agentState === 'gone') continue;
     const output = await paneText(board.config, pane.id);
     if (!quietSince || output !== lastOutput) { lastOutput = output; quietSince = Date.now(); }
     const tail = output.split('\n').filter(line => line.trim()).slice(-12).join('\n');
@@ -158,8 +162,8 @@ export async function createSession(board: BoardService, input: Record<string, u
   try {
     createdId = (await tmux(board.config, ['display-message', '-p', '-t', exactSessionTarget(name), '#{session_id}'])).trim();
     await tmux(board.config, ['set-option', '-t', exactSessionTarget(name), '@forja_created', '1']);
-    if (onStarted) await board.showStartingSession(name, kind, model, accountLabel(home));
-    let card = await waitForSessionReady(board, routineCardId || name, kind, name);
+    if (!routineCardId) await board.showStartingSession(name, kind, model, accountLabel(home));
+    let card = await waitForSessionReady(board, routineCardId || name, kind, name, !routineCardId ? board.pane(name)?.id : undefined);
     await send(board.config, board.pane(routineCardId || name)!.id, first);
     if (onStarted) onStarted(board.card(name)!);
     if (agent.process === kind) await initialDelivery(board, routineCardId || name, first);

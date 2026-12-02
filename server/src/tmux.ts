@@ -7,6 +7,11 @@ export const exactSessionTarget = (name: string) => `=${name}:`;
 export async function tmux(config: Config, args: string[], input?: string | Buffer, timeout = 10000): Promise<string> {
   return new Promise((resolve, reject) => {
     const env = { ...process.env }; delete env.TMUX; delete env.TMUX_PANE;
+    // tmux replaces literal tab separators in list-panes formats with underscores under the C locale. Launchd
+    // commonly supplies no locale, which makes the pane inventory unparsable and hides every new session.
+    if (!/utf-?8/i.test(env.LC_ALL || env.LC_CTYPE || env.LANG || '')) {
+      if (env.LC_ALL) env.LC_ALL = 'C.UTF-8'; else env.LC_CTYPE = 'C.UTF-8';
+    }
     const child = spawn('tmux', [...tmuxArgs(config), ...args], { stdio: ['pipe', 'pipe', 'pipe'], env });
     const out: Buffer[] = []; const err: Buffer[] = [];
     const timer = setTimeout(() => child.kill(), timeout);
