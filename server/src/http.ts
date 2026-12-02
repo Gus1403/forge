@@ -835,6 +835,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
             if (match[2] === 'key') { json(res, 409, { error: 'read-only terminal' }); return; }
           }
           if (match[2] === 'order') { json(res, 200, await board.order(id, input.before)); return; }
+          if (match[2] === 'sleep') { json(res, 200, (await board.sleepForMove(id)).card); return; }
           if (match[2] === 'place') { json(res, 200, await board.placeInList(id, input)); return; }
           if (match[2] === 'harness') { json(res, 200, await board.switchHarness(id, input.agent, input.model, input.transport, input.effort)); return; }
           if (match[2] === 'move') { const expected = input.to === 'archived' ? destructiveMatches(board, id, input) : undefined; json(res, 200, await board.move(id, input.to, input.before, expected)); return; }

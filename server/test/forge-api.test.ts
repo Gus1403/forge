@@ -72,6 +72,16 @@ after(async () => {
   if (dir) await rm(dir, { recursive: true, force: true });
 });
 
+test('POST /sleep stops an idle terminal thread and keeps it available to wake', async () => {
+  await launch('sleep-target');
+  await until(async () => { await board.refresh(); return board.card('sleep-target')?.agentState === 'idle' && !board.card('sleep-target')?.workActive; }, 'idle terminal');
+  const result = await api('/api/cards/sleep-target/sleep', 'POST', {});
+  assert.equal(result.status, 200);
+  assert.equal(board.card('sleep-target')?.asleep, true);
+  assert.equal(board.card('sleep-target')?.canWake, true);
+  await assert.rejects(tmux(config, ['has-session', '-t', '=sleep-target:']));
+});
+
 test('PATCH names and pins persist through refresh, wake, archive and reopen without changing title', async () => {
   assert.deepEqual([board.card('other')?.pinned, board.card('other')?.name], [false, null]);
   assert.equal((await api('/api/cards/other', 'PATCH', { pinned: true, name: '  Mi hilo  ' })).status, 200);
