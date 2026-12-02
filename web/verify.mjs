@@ -6660,7 +6660,7 @@ async function paraTiPriority(view, scheme) {
   const asked = (await apiState()).cards;
   const own = (id) => asked.find((c) => c.id === id).questions[0];
   await mock('/__mock/scenario', { patch: { id: 'prog-login', questions: [own('prog-login'), { id: 'pu1b', text: '¿Cambio el color del botón?', askedAt: ago(50), impact: 'internal' }] } });
-  await mock('/__mock/scenario', { patch: { id: 'prog-catalogo', questions: [own('prog-catalogo'), { id: 'pl2', text: '¿Renuevo el dominio?', askedAt: ago(1), due: ago(-5 * 24) }] } });
+  await mock('/__mock/scenario', { patch: { id: 'prog-build-notes', questions: [own('prog-build-notes'), { id: 'pl2', text: '¿Renuevo el dominio?', askedAt: ago(1), due: ago(-5 * 24) }] } });
   await page.goto('about:blank');
   await page.goto(`${WEB}/#/inbox`);
   await page.waitForSelector('.dec[data-q="pp1"]');
@@ -6681,7 +6681,7 @@ async function paraTiPriority(view, scheme) {
   await page.locator('[data-unit]', { has: page.locator('.it[data-q="pp1"]') }).locator('[data-act="auto"]').click();
   await page.waitForSelector('.plc', { state: 'detached' });
   await page.waitForSelector('.toast.show', { state: 'detached' });
-  check((await order()).join() === 'customer:acme,card:prog-login,c:prog-conciliar,card:prog-catalogo,c:prog-agenda,c:prog-reporte,c:prog-sync', `${tag} Todas keeps each card's questions in one row: ${await order()}`);
+  check((await order()).join() === 'customer:acme,card:prog-login,c:prog-docs,card:prog-build-notes,c:prog-agenda,c:prog-reporte,c:prog-sync', `${tag} Todas keeps each card's questions in one row: ${await order()}`);
   await page.goto('about:blank');
   await page.goto(`${WEB}/#/inbox`);
   await page.waitForSelector('.dec[data-q="pu2"]');
