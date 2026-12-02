@@ -892,6 +892,7 @@ test('failed new session keeps its source note and removes only its marked sessi
   } finally { clearTimeout(advance); Date.now = realNow; agent.readyPattern = oldPattern; }
   assert.equal(board.card(note.id)?.work, 'Undelivered task');
   await assert.rejects(tmux(config, ['has-session', '-t', '=failed-start:']));
+  assert.equal(board.card('failed-start'), undefined);
 });
 
 test('a hook-derived ask makes one question dot without persisting need', async () => {

@@ -159,13 +159,14 @@ export async function createSession(board: BoardService, input: Record<string, u
   try { await tmux(board.config, ['new-session', '-d', '-s', name, '-c', cwd, shell]); }
   catch (error) { throw new Error(/duplicate session|already exists|session exists/i.test(String(error)) ? 'session exists' : 'agent did not start'); }
   let createdId = '';
+  let acknowledged = false;
   try {
     createdId = (await tmux(board.config, ['display-message', '-p', '-t', exactSessionTarget(name), '#{session_id}'])).trim();
     await tmux(board.config, ['set-option', '-t', exactSessionTarget(name), '@forja_created', '1']);
     if (!routineCardId) await board.showStartingSession(name, kind, model, accountLabel(home));
     let card = await waitForSessionReady(board, routineCardId || name, kind, name, !routineCardId ? board.pane(name)?.id : undefined);
     await send(board.config, board.pane(routineCardId || name)!.id, first);
-    if (onStarted) onStarted(board.card(name)!);
+    if (onStarted) { onStarted(board.card(name)!); acknowledged = true; }
     if (agent.process === kind) await initialDelivery(board, routineCardId || name, first);
     if (!routineCardId && board.store.cards[name]) { board.store.cards[name].createdAt ||= board.now().toISOString(); await board.store.save(); }
     if (sourceNote) card = await board.patch(name, { work: sourceNote.work, touches: sourceNote.touches, requestedBy: sourceNote.createdBy || sourceNote.requestedBy });
@@ -181,6 +182,10 @@ export async function createSession(board: BoardService, input: Record<string, u
       const [id, marker] = await Promise.all([tmux(board.config, ['display-message', '-p', '-t', target, '#{session_id}']), tmux(board.config, ['show-options', '-v', '-t', target, '@forja_created'])]);
       if (createdId && id.trim() === createdId && marker.trim() === '1') await tmux(board.config, ['kill-session', '-t', target]);
     } catch { /* The created session has already ended. */ }
+    if (!acknowledged && !routineCardId && board.store.cards[name]?.sessionId === createdId) {
+      delete board.store.cards[name];
+      await board.store.save();
+    }
     await board.refresh().catch(() => {});
     throw error;
   }
