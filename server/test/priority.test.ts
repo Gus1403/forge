@@ -405,3 +405,22 @@ test('CLI ask flags reach the socket and --facts edits an open question', async 
     assert.deepEqual((await (await fetch(`${base}/api/state`)).json()).inboxQuestionOrder, [id]);
   } finally { await new Promise<void>(resolve => http.close(() => resolve())); await new Promise<void>(resolve => socket.close(() => resolve())); }
 });
+
+test('stale recheck is paced: at most perHour live deliveries per rolling hour, oldest first', async () => {
+  clock.at = new Date('2026-12-01T12:00:00Z');
+  const { board } = await setup('paced', { staleRecheck: { mode: 'live', days: 5, perHour: 2 } });
+  const sent: string[] = [];
+  (board as unknown as { messageToSession: (id: string, line: string) => Promise<void> }).messageToSession = async (_id, line) => { sent.push(line); };
+  for (const [card, days] of [['a', 9], ['b', 7], ['c', 8]] as const) await board.ask(card, `Stale ${card}?`, undefined, undefined, undefined, `Stale ${card}`, { askedAt: new Date(clock.at.getTime() - days * 86400000).toISOString() });
+  while ((board as unknown as { recheckRunning: boolean }).recheckRunning) await new Promise(resolve => setTimeout(resolve, 5));
+  const pass = () => (board as unknown as { staleRecheckPass: () => Promise<void> }).staleRecheckPass();
+  sent.length = 0; await pass();
+  // The pass that already ran on ask may have used the budget; within one hour never more than two in total.
+  const firstHour = board.auditSummary().staleRecheck.delivered;
+  assert.equal(firstHour, 2);
+  assert.ok(sent.length <= 2);
+  clock.at = new Date(clock.at.getTime() + 30 * 60000); await pass();
+  assert.equal(board.auditSummary().staleRecheck.delivered, 2, 'no third delivery inside the same hour');
+  clock.at = new Date(clock.at.getTime() + 31 * 60000); await pass();
+  assert.equal(board.auditSummary().staleRecheck.delivered, 3, 'the third goes out once the hour has passed');
+});

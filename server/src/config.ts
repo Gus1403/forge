@@ -33,7 +33,7 @@ export interface Config {
   askFormat?: { mode?: 'log' | 'on' };
   /** Iteration 13, NEW MACHINERY (log-only first): `forge questions --close-stale` closes into "Cerradas sin ti" only when `on`. */
   staleCheck?: { mode?: 'log' | 'on' };
-  staleRecheck?: { mode?: 'off' | 'shadow' | 'live'; days?: number };
+  staleRecheck?: { mode?: 'off' | 'shadow' | 'live'; days?: number; perHour?: number };
   priorityUsdMxn?: number;
   /** The owner's IANA zone (default America/Mexico_City): what a `--due` date or a time without an offset means. */
   ownerTimeZone?: string;
@@ -104,7 +104,7 @@ export function validate(config: Config): Config {
   if (config.accounts !== undefined && (typeof config.accounts !== 'object' || config.accounts === null || Object.keys(config.accounts).some(key => key !== 'stateFile') || config.accounts.stateFile !== undefined && (typeof config.accounts.stateFile !== 'string' || !config.accounts.stateFile.trim()))) throw new Error('Invalid accounts config');
   if (config.automations !== undefined && (typeof config.automations !== 'object' || config.automations === null || Object.keys(config.automations).some(key => !['scheduler', 'dataDir'].includes(key)) || config.automations.scheduler !== undefined && !['off', 'log', 'on'].includes(config.automations.scheduler) || config.automations.dataDir !== undefined && (typeof config.automations.dataDir !== 'string' || !config.automations.dataDir.trim()))) throw new Error('Invalid automations config');
   if (config.cleanup !== undefined && (typeof config.cleanup !== 'object' || config.cleanup === null || Array.isArray(config.cleanup) || Object.keys(config.cleanup).some(key => !['empty', 'finished'].includes(key)) || [config.cleanup.empty, config.cleanup.finished].some(value => value !== undefined && !['off', 'log', 'on'].includes(value)))) throw new Error('Invalid cleanup config');
-  if (config.staleRecheck !== undefined && (!config.staleRecheck || typeof config.staleRecheck !== 'object' || Array.isArray(config.staleRecheck) || Object.keys(config.staleRecheck).some(key => !['mode', 'days'].includes(key)) || config.staleRecheck.mode !== undefined && !['off', 'shadow', 'live'].includes(config.staleRecheck.mode) || config.staleRecheck.days !== undefined && (!Number.isInteger(config.staleRecheck.days) || config.staleRecheck.days < 1 || config.staleRecheck.days > 365))) throw new Error('Invalid staleRecheck config');
+  if (config.staleRecheck !== undefined && (!config.staleRecheck || typeof config.staleRecheck !== 'object' || Array.isArray(config.staleRecheck) || Object.keys(config.staleRecheck).some(key => !['mode', 'days', 'perHour'].includes(key)) || config.staleRecheck.perHour !== undefined && (!Number.isInteger(config.staleRecheck.perHour) || config.staleRecheck.perHour < 1 || config.staleRecheck.perHour > 100) || config.staleRecheck.mode !== undefined && !['off', 'shadow', 'live'].includes(config.staleRecheck.mode) || config.staleRecheck.days !== undefined && (!Number.isInteger(config.staleRecheck.days) || config.staleRecheck.days < 1 || config.staleRecheck.days > 365))) throw new Error('Invalid staleRecheck config');
   if (config.priorityUsdMxn !== undefined && (!Number.isFinite(config.priorityUsdMxn) || config.priorityUsdMxn < 0.0001 || config.priorityUsdMxn > 1_000_000)) throw new Error('Invalid priorityUsdMxn config');
   if (config.ownerTimeZone !== undefined) {
     if (typeof config.ownerTimeZone !== 'string' || !config.ownerTimeZone) throw new Error('Invalid ownerTimeZone config');

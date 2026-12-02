@@ -1809,7 +1809,12 @@ export class BoardService {
         else if (now - Date.parse(event.at) >= 86_400_000) event.outcome = 'no_action';
         if (event.outcome) changed = true;
       }
-      for (const q of Object.values(this.store.questions)) {
+      // Paced: at most `perHour` live deliveries in any rolling hour, oldest question first, so a backlog never wakes a
+      // crowd of sessions at once (2026-09-27: a broadcast woke 26 sleeping sessions).
+      const perHour = this.config.staleRecheck?.perHour ?? 4;
+      let budget = perHour - this.store.recheckEvents.filter(item => item.mode === 'live' && now - Date.parse(item.at) < 3_600_000).length;
+      for (const q of Object.values(this.store.questions).sort((x, y) => Date.parse(x.askedAt) - Date.parse(y.askedAt))) {
+        if (mode === 'live' && budget <= 0) break;
         if (q.closedAt || q.pendingAnswer || !Number.isFinite(Date.parse(q.askedAt))) continue;
         if (now - Date.parse(q.askedAt) < gap && (!q.due || Date.parse(q.due) >= now) && !this.oldAsk({ since: q.askedAt })) continue;
         if (q.recheckedAt && now - Date.parse(q.recheckedAt) < gap) continue;
@@ -1822,7 +1827,7 @@ export class BoardService {
           catch { continue; }
         }
         const checkedAt = this.clock().toISOString();
-        if (mode === 'live') q.recheckedAt = checkedAt;
+        if (mode === 'live') { q.recheckedAt = checkedAt; budget--; }
         this.store.recheckEvents.push({ questionId: q.id, at: checkedAt, mode });
         await this.store.save();
         try { await appendFile(join(dirname(this.store.path), 'audit.log'), `${checkedAt} stale recheck ${mode} ${q.id} ${q.session}\n`, { mode: 0o600 }); } catch { console.error('stale recheck audit log failed'); }
