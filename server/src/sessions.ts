@@ -163,7 +163,7 @@ export async function createSession(board: BoardService, input: Record<string, u
   try {
     createdId = (await tmux(board.config, ['display-message', '-p', '-t', exactSessionTarget(name), '#{session_id}'])).trim();
     await tmux(board.config, ['set-option', '-t', exactSessionTarget(name), '@forja_created', '1']);
-    if (!routineCardId) await board.showStartingSession(name, kind, model, accountLabel(home));
+    if (!routineCardId && (onStarted || agent.process === kind)) await board.showStartingSession(name, kind, model, accountLabel(home));
     let card = await waitForSessionReady(board, routineCardId || name, kind, name, !routineCardId ? board.pane(name)?.id : undefined);
     await send(board.config, board.pane(routineCardId || name)!.id, first);
     if (onStarted) { onStarted(board.card(name)!); acknowledged = true; }
