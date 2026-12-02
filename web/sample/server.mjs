@@ -599,7 +599,8 @@ function seedPriority() {
     Object.assign(c, patch);
     c.questions = [...c.questions, { recommendation: 'Sí', ...q }];
   };
-  const acme = { customer: { ...find('customer-001').customer, name: 'Acme' } };
+  // These questions have a customer waiting, so the sample puts their sessions on the customer board.
+  const acme = { customer: { ...find('customer-001').customer, name: 'Acme' }, board: 'clientes' };
   ask('prog-sync', { id: 'pp1', label: 'Contenido del 30 nov al 6 dic', text: '¿Publico el contenido de la semana?', askedAt: ago(5) });
   ask('prog-login', { id: 'pu1', label: 'Nadie puede entrar desde el celular', text: '¿Regreso la versión anterior del acceso?', askedAt: ago(2), impact: 'production' });
   ask('customer-001', { id: 'pu2', label: 'Factura urgente sin atender', text: '¿Le mando la factura corregida?', askedAt: ago(14) }, acme);

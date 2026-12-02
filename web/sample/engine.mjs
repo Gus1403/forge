@@ -290,7 +290,7 @@ export function createEngine(opts) {
     const of = ({ i, q }) => (q?.answerPending ? 4 : i.priority === 'notice' ? 2 : level[(q?.priority ?? i.computedPriority).level]);
     const compare = (a, b) => of(a) - of(b) || less(ms(a.q?.due), ms(b.q?.due)) || mxn(b.q) - mxn(a.q) || less(waited(a.q), waited(b.q)) || ms(a.q?.askedAt ?? a.i.since) - ms(b.q?.askedAt ?? b.i.since) || a.i.id.localeCompare(b.i.id) || (a.q?.id ?? '').localeCompare(b.q?.id ?? '');
     const best = (i) => i.questions.filter((q) => !q.answerPending).map((q) => ({ i, q })).sort(compare)[0]?.q;
-    for (const i of items) i.computedPriority = i.priority === 'decision' ? best(i)?.priority ?? questionPriority({}, when) : questionPriority(i.priority === 'customer' ? { impact: 'customer' } : {}, when);
+    for (const i of items) i.computedPriority = i.priority === 'decision' ? best(i)?.priority ?? questionPriority({}, when) : questionPriority(i.priority === 'customer' ? { waits: { who: 'customer', since: i.since } } : {}, when);
     // what the owner placed (the server's rule: the top and the bottom hold; in the middle above its neighbour)
     const { anchors, ids } = eng.placedInbox;
     const isPlaced = (i) => ids.includes(i.id) && anchors.includes(i.id);
