@@ -189,7 +189,7 @@ export function createSessionPromptly(board: BoardService, input: Record<string,
     let acknowledged = false;
     let startedId = '';
     void createSession(board, input, undefined, undefined, card => { acknowledged = true; startedId = card.id; resolve(card); }, files).catch(error => {
-      if (!acknowledged) reject(error);
+      if (!acknowledged) { console.error('session startup failed:', error instanceof Error ? error.message : 'unknown'); reject(error); }
       else { console.error('session start after acknowledgement failed:', error instanceof Error ? error.message : 'unknown'); void board.failStartedSession(startedId, error).catch(() => console.error('session start failure could not be saved')); }
     });
   });
