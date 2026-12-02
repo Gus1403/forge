@@ -74,11 +74,10 @@ export async function processes(roots?: number[]): Promise<Process[]> {
 }
 
 // One machine-wide process listing at a time, and the last good one kept for a short while. On a loaded Mac a full `ps`
-// took 3–5.5 s inside launchd (measured 2026-12-01, load ~800 on 16 cores): a 5 s limit killed it, and every board pass
-// and session start failed with it. Concurrent callers share one call; a failed or slow call answers with the last
-// listing of the last minute instead of failing, and an older or absent listing still fails as before.
-const PS_TIMEOUT_MS = Number(process.env.FORJA_PS_TIMEOUT_MS) || (process.platform === 'darwin' ? 20000 : 5000);
-const PS_STALE_MS = 60000;
+// took 3–5.5 s inside launchd (measured 2026-12-01, load ~800 on 16 cores), and later exceeded 20 s at load ~300.
+// Concurrent callers share one call; a failed or slow call answers with a recent listing instead of failing.
+const PS_TIMEOUT_MS = Number(process.env.FORJA_PS_TIMEOUT_MS) || (process.platform === 'darwin' ? 60000 : 5000);
+const PS_STALE_MS = 120000;
 let psRunning: Promise<Process[]> | null = null;
 let psLast: { at: number; list: Process[] } | null = null;
 export const psCounters = { calls: 0, shared: 0, staleServed: 0, failed: 0 };
