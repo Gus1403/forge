@@ -5,6 +5,8 @@
 // A card is stored with its facts (`turn`, `why`, `line`, `since`, `seenAt`, `closedAt`, `questions`,
 // `thread`, `awaitingReply`); `dot`, the shown `turn`, `column`, `old` and the inbox are derived here.
 
+import { questionPriority } from '../../server/src/question-priority.ts';
+
 const MIN = 60000;
 const DAY = 24 * 60 * MIN;
 const OLD_AFTER = 7 * DAY;
@@ -33,6 +35,9 @@ export function createEngine(opts) {
     dismissed: new Set(),
     /** Iteration 13, "Cerradas sin ti": questions closed without the owner, `{cardId, question, closedAt, reason, by}`. */
     closed: opts.closed ?? [],
+    /** Para ti: what the owner placed, and the order he saw when he did. */
+    placedInbox: { ids: [], anchors: [] },
+    placeInbox,
     closedList,
     reopen,
     out,
@@ -180,7 +185,7 @@ export function createEngine(opts) {
     // Card.waiting: questions other cards ask about work this card gave them (the question's own `for`), never in the inbox
     // Iteration 13: who waits for each question and since when (a customer, the card that gave the work, else the asking
     // session, blocked unless it works)
-    for (const c of shown) for (const q of c.questions) q.waits = waitsOf(c, q, shown);
+    for (const c of shown) for (const q of c.questions) { q.waits = waitsOf(c, q, shown); q.priority = questionPriority(q, new Date(now())); }
     for (const c of shown) c.waiting = shown.filter((x) => x.id !== c.id).flatMap((x) => x.questions.filter((q) => !q.answerPending && q.for === c.id).map((q) => ({ ...q, cardId: x.id })));
     const rank = (c) => (c.questionsOpen ? 0 : DONE.has(c.why) ? 1 : 2);
     const result = [];
@@ -265,16 +270,62 @@ export function createEngine(opts) {
       q.waits = { who: 'session', name: x.label, since: x.since, blocked: true, rank: 2 };
       items.push({ id, cardId: null, title: x.label, priority: 'decision', why: 'question', line: q.text, questions: [q], thread: [], awaitingReply: false, since: x.since, ...(q.old ? { old: true } : {}) });
     }
-    const position = new Map(cards.map((c, i) => [c.id, i]));
-    // Iteration 13: Decisiones by the most blocked question waiting longest (the server's rule)
-    const key = (i) => i.questions.filter((q) => !q.answerPending && q.waits).map((q) => [q.waits.rank, Date.parse(q.askedAt)]).sort((x, y) => x[0] - y[0] || x[1] - y[1])[0] ?? [2, Date.parse(i.since)];
-    const sorted = items.sort((a, b) => {
-      if (a.priority === 'decision' && b.priority === 'decision') { const x = key(a), y = key(b); return x[0] - y[0] || x[1] - y[1] || a.id.localeCompare(b.id); }
-      return RANK[a.priority] - RANK[b.priority] || (a.cardId && b.cardId ? position.get(a.cardId) - position.get(b.cardId) : Date.parse(a.since) - Date.parse(b.since));
+    // Para ti by importance (docs/ref-api.md): the server's own rule for each question and its order
+    const when = new Date(now());
+    const level = { urgent: 0, important: 1, later: 3 };
+    const ms = (t) => (t ? Date.parse(t) : Infinity);
+    const mxn = (q) => (q?.amount ? q.amount.value * (q.amount.currency === 'USD' ? 18 : 1) : 0);
+    const waited = (q) => (q?.waits?.who === 'customer' ? ms(q.waits.since) : Infinity);
+    const less = (x, y) => (x === y ? 0 : x < y ? -1 : 1);
+    const rank = (a, b) => level[a.priority.level] - level[b.priority.level] || less(ms(a.due), ms(b.due)) || mxn(b) - mxn(a);
+    for (const i of items) {
+      for (const q of i.questions) q.priority = questionPriority(q, when);
+      i.questions = [...i.questions].sort((a, b) => Number(!!a.answerPending) - Number(!!b.answerPending) || rank(a, b) || ms(b.askedAt) - ms(a.askedAt) || a.id.localeCompare(b.id));
+      const c = i.cardId ? find(i.cardId) : null;
+      i.group = c?.customer?.name ? { key: `customer:${c.customer.name.toLowerCase()}`, label: c.customer.name } : { key: `card:${i.cardId ?? i.id}`, label: i.title };
+    }
+    const best = (i) => i.questions.filter((q) => !q.answerPending).sort((a, b) => rank(a, b) || less(waited(a), waited(b)) || ms(a.askedAt) - ms(b.askedAt) || a.id.localeCompare(b.id))[0];
+    for (const i of items) i.computedPriority = i.priority === 'decision' ? best(i)?.priority ?? questionPriority({}, when) : questionPriority(i.priority === 'customer' ? { impact: 'customer' } : {}, when);
+    const place = (i) => (i.priority === 'notice' ? 2 : level[i.computedPriority.level]);
+    const computed = items.sort((a, b) => {
+      const x = best(a), y = best(b);
+      return place(a) - place(b) || less(ms(x?.due), ms(y?.due)) || mxn(y) - mxn(x) || less(waited(x), waited(y)) || ms(x?.askedAt ?? a.since) - ms(y?.askedAt ?? b.since) || a.id.localeCompare(b.id);
     });
+    // what the owner placed (the server's rule: the top and the bottom hold; in the middle above its neighbour)
+    const { anchors, ids } = eng.placedInbox;
+    const isPlaced = (i) => ids.includes(i.id) && anchors.includes(i.id);
+    const free = anchors.map((id, at) => (ids.includes(id) ? -1 : at)).filter((at) => at >= 0);
+    const top = [], bottom = [], sorted = computed.filter((i) => !isPlaced(i));
+    for (let at = anchors.length - 1; at >= 0; at--) {
+      const i = computed.find((x) => x.id === anchors[at]);
+      if (!i || !isPlaced(i)) continue;
+      i.placed = true;
+      if (!free.length || at < free[0]) top.unshift(i);
+      else if (at > free.at(-1)) bottom.unshift(i);
+      else {
+        const under = anchors.slice(at + 1).map((id) => sorted.findIndex((x) => x.id === id)).find((n) => n >= 0);
+        sorted.splice(under ?? sorted.length, 0, i);
+      }
+    }
+    sorted.unshift(...top);
+    sorted.push(...bottom);
     const list = sorted.filter((i) => i.cardId).map((i) => i.cardId);
     list.forEach((id, i) => followers.set(id, list.slice(i + 1)));
     return sorted;
+  }
+
+  /** POST /api/inbox/place, like the server. */
+  function placeInbox({ id, ids = [id], before, after, position, shown }) {
+    const all = inbox().map((i) => i.id);
+    if (!ids.length || !ids.every((x) => all.includes(x))) return { status: 400, error: 'inbox item not found' };
+    const order = [...new Set([...(shown ?? []).filter((x) => all.includes(x)), ...all])].filter((x) => !ids.includes(x));
+    if ((before ?? after) !== undefined && !order.includes(before ?? after)) return { status: 400, error: 'inbox anchor not found' };
+    order.splice(before ? order.indexOf(before) : after ? order.indexOf(after) + 1 : position === 'bottom' ? order.length : 0, 0, ...ids);
+    const auto = position === 'auto';
+    const kept = eng.placedInbox.ids.filter((x) => !ids.includes(x) && all.includes(x));
+    eng.placedInbox = { ids: auto ? kept : [...kept, ...ids], anchors: auto ? eng.placedInbox.anchors.filter((x) => !ids.includes(x)) : order };
+    changed();
+    return { status: 200, inbox: inbox() };
   }
 
   /** Iteration 11, the server's rule: approved work pending, not working, no open question, and gone, closed, asleep or 48 h still. */

@@ -239,7 +239,7 @@ export function App({ forja }: { forja: ReturnType<typeof useForja> }) {
     else if (route.name === 'automation') main = <AutomationPage id={route.id} cards={cards} boards={state.boards} options={options} reloadOptions={forja.reloadOptions} phone={phone} toast={show} />;
     else if (route.name === 'automations') main = <AutomationsIndex cards={cards} phone={phone} />;
     else if (route.name === 'config') main = <Settings section={route.section} state={state} cards={cards} accounts={accounts} toast={show} />;
-    else if (!listScreen) main = <ParaTi inbox={inbox} cards={cards} boards={state.boards} stuck={state.stuck ?? 0} touch={touch} item={route.name === 'inbox' ? route.item : null} toast={show} upsert={forja.upsert} />;
+    else if (!listScreen) main = <ParaTi inbox={inbox} cards={cards} boards={state.boards} stuck={state.stuck ?? 0} touch={touch} item={route.name === 'inbox' ? route.item : null} toast={show} upsert={forja.upsert} setInbox={forja.setInbox} />;
     const tabbar = phone && (home || route.name === 'inbox' || route.name === 'config');
     body = (
       <div className={cx('shell', listScreen && 'listing', !!doc && 'doc', tabbar && 'withbar', sideClosed && 'noside', sideMoving && 'sidemove')}>

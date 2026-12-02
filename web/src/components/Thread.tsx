@@ -11,6 +11,7 @@ import { m } from '../messages';
 import { docs, href, isHiddenQuestion, openedFromInbox, rename, stored, useHiddenVersion, useNow, useRenaming } from '../store';
 import type { AgentOption, Board, Card, KeyName, Question } from '../types';
 import { useConvTab } from '../chat/Conversation';
+import { PriorityLine } from './Priority';
 import { answerable, Context, makeActs, resultOf, SayBox, subjectFromCard, Thinking, Thread as Entries, type Acts, type Subject } from './TeToca';
 import { CardMenu } from './CardMenu';
 import { CrossFade, Glyph } from './Glyph';
@@ -468,6 +469,7 @@ function TermQuestion({ cardId, item, index, total, acts, side, openByDefault, o
       </div>
       {open && (
         <div className="tqb">
+          <PriorityLine q={q} />
           {q.label && q.label !== q.text && <p className="ql">{q.label}</p>}
           <p className="qt">{q.text}</p>
           {q.recommendation && (
@@ -570,6 +572,7 @@ function Pinned({ item, index, total, acts, composer, free, onFree, onNext, keys
           </button>
         )}
       </div>
+      <PriorityLine q={q} />
       {q.label && q.label !== q.text && <p className="ql">{q.label}</p>}
       <p className="qt">{q.text}</p>
       {q.recommendation && (

@@ -577,6 +577,39 @@ async function readJSON(req) {
   return JSON.parse(raw.toString('utf8'));
 }
 const find = (id) => db.cards.find((c) => c.id === id);
+
+/**
+ * `/__mock/scenario {priority: true}`: Para ti by importance. Questions at every level with their reasons (a due date,
+ * money, production, a customer), three questions about one customer in a row, a delivery between important and later,
+ * a customer waiting with no question, and one question the owner put at the top.
+ */
+function seedPriority() {
+  const ago = (h) => new Date(Date.now() - h * 3600000).toISOString();
+  // `days` from now at noon of that day here, so "in 4 days" does not depend on the hour
+  const day = (days) => { const d = new Date(); d.setDate(d.getDate() + days); d.setHours(12, 0, 0, 0); return d.toISOString(); };
+  for (const c of db.cards) {
+    c.questions = [];
+    if (['question', 'finished', 'done', 'customer'].includes(c.why)) Object.assign(c, { seenAt: new Date().toISOString(), why: 'stopped' });
+  }
+  db.engine.external.length = 0;
+  db.engine.closed.length = 0;
+  const ask = (id, q, patch = {}) => {
+    const c = find(id);
+    Object.assign(c, patch);
+    c.questions = [...c.questions, { recommendation: 'Sí', ...q }];
+  };
+  const acme = { customer: { ...find('customer-001').customer, name: 'Acme' } };
+  ask('prog-sync', { id: 'pp1', label: 'Contenido del 30 nov al 6 dic', text: '¿Publico el contenido de la semana?', askedAt: ago(5) });
+  ask('prog-login', { id: 'pu1', label: 'Nadie puede entrar desde el celular', text: '¿Regreso la versión anterior del acceso?', askedAt: ago(2), impact: 'production' });
+  ask('customer-001', { id: 'pu2', label: 'Factura urgente sin atender', text: '¿Le mando la factura corregida?', askedAt: ago(14) }, acme);
+  ask('prog-metrics', { id: 'pu3', label: 'Tarjeta rechazada', text: '¿Le damos dos días más para pagar?', askedAt: ago(13), impact: 'customer' }, acme);
+  ask('prog-tablero', { id: 'pu4', label: 'Datos fiscales incompletos', text: '¿Le pido la constancia otra vez?', askedAt: ago(12), impact: 'customer' }, { ...acme, closedAt: null, turn: 'you' });
+  ask('prog-docs', { id: 'pi1', label: 'Cobro del 5 de diciembre, quiere cancelar', text: '¿Le ofrezco un mes a mitad de precio?', askedAt: ago(6), due: day(4) });
+  ask('prog-agenda', { id: 'pi2', label: 'Devolver un pago doble', text: '¿Autorizas la devolución?', askedAt: ago(30), impact: 'money', amount: { value: 1200, currency: 'MXN' } });
+  ask('prog-build-notes', { id: 'pl1', label: 'Nombre del reporte nuevo', text: '¿Le ponemos Resumen diario?', askedAt: ago(40) });
+  Object.assign(find('prog-reporte'), { why: 'finished', seenAt: null });
+  db.engine.placeInbox({ ids: ['c:prog-sync'], position: 'top' });
+}
 const reply = (res, c) => send(res, 200, out(c));
 
 /** Like the server: the tmux session and the resumed agent take a moment. */
@@ -730,6 +763,7 @@ const server = http.createServer(async (req, res) => {
           if (!db.upload.hold) for (const release of db.upload.waiting.splice(0)) release();
         }
       }
+      if (body.priority) seedPriority();
       if (body.patch) {
         const target = find(body.patch.id);
         Object.assign(touch(target), body.patch);
@@ -1022,6 +1056,10 @@ const server = http.createServer(async (req, res) => {
         return { questionId, ok: true };
       });
       return send(res, 200, { ok: true, routed });
+    }
+    if (p === '/api/inbox/place' && req.method === 'POST') {
+      const r = db.engine.placeInbox(body);
+      return send(res, r.status, r.status === 200 ? { inbox: r.inbox } : { error: r.error });
     }
     if (p === '/api/inbox/dismiss' && req.method === 'POST') {
       for (const id of body.ids || []) db.engine.dismissed.add(id);

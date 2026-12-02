@@ -72,6 +72,8 @@ const apiState = async () => (await fetch(`${MOCK}/api/state`)).json();
 /** How the client names the mock's models (format.ts modelName). */
 const modelNameOf = (id) => ({ 'claude-opus-5-5': 'Opus 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-fable-5-1': 'Fable 5.1', 'gpt-6-sol': 'GPT-6 Sol', 'gpt-6-astra': 'GPT-6 Astra' })[id] ?? id;
 
+/** Para ti → Todas with every folded group opened (a card's or a customer's questions in a row are one row). */
+const openGroups = (page) => page.evaluate(() => { for (const g of document.querySelectorAll('.grp[aria-expanded="false"]')) g.click(); });
 const problems = { console: [], requests: [], asserts: [] };
 /** The composer's send (owner's GO 2026-11-12): Enter on a desk; on a touch screen Enter is a new line and the round
  * button sends. */
@@ -486,7 +488,7 @@ async function forgeList(view, scheme) {
     await page.locator('.thead .tabs [role="tab"]', { hasText: tr('Conversación') }).click();
   }
 
-  // ---- Para ti: one decision at a time, the most blocked and oldest first; Todas; S / N / →
+  // ---- Para ti: one decision at a time, in the server's order (by importance, 2026-12-01); Todas; S / N / →
   // (off the thread before the reset: its state frame would find the thread still open and post a /seen that the
   // reload below cuts; 2026-11-12)
   await page.goto(`${WEB}/#/inbox`);
@@ -499,7 +501,7 @@ async function forgeList(view, scheme) {
   const st2 = await apiState();
   const fresh = st2.inbox.filter((i) => !i.old);
   const counts = await page.evaluate(() => ({ nav: document.querySelector('.nav [data-nav="inbox"] .cnt')?.textContent ?? document.querySelector('.tabbar .cnt')?.textContent ?? '0', title: document.title, sub: document.querySelector('.ptv .oh .st')?.textContent }));
-  const expected = fresh.filter((i) => i.priority === 'decision').flatMap((i) => (i.questions.length ? i.questions : [{ id: null, waits: { rank: 2 }, askedAt: i.since }])).sort((a, b) => (a.answerPending ? 9 : a.waits?.rank ?? 2) - (b.answerPending ? 9 : b.waits?.rank ?? 2) || Date.parse(a.askedAt) - Date.parse(b.askedAt) || String(a.id).localeCompare(String(b.id))).map((q) => q.id);
+  const expected = fresh.filter((i) => i.priority === 'decision').flatMap((i) => (i.questions.length ? i.questions : [{ id: null }])).map((q) => q.id);
   const noticeCount = fresh.filter((i) => i.priority !== 'decision' && !i.questions.length).length;
   // one count everywhere: the badge and the title are the decisions shown one by one ("1 de N") plus the notices
   // under them, and the header names both
@@ -512,8 +514,9 @@ async function forgeList(view, scheme) {
   await shot('08-para-ti-una');
   // Todas: every decision in order; a click opens it one by one
   await page.locator('.ptv .tabs [role="tab"]', { hasText: tr('Todas') }).click();
+  await openGroups(page);
   const all = await page.evaluate(() => [...document.querySelectorAll('.ptl .it[data-q]')].map((r) => r.dataset.q));
-  check(all.join() === expected.filter(Boolean).join(), `${tag} Todas lists every decision, most blocked and oldest first: ${all} expected ${expected}`);
+  check(all.join() === expected.filter(Boolean).join(), `${tag} Todas lists every decision in the order the server sent: ${all} expected ${expected}`);
   check(all.slice(0, 2).join() === 'q5,q3' && all.at(-1) === 'q21', `${tag} the customers' questions lead, a routine still working goes last: ${all}`);
   await noOverflow('Todas');
   await shot('09-para-ti-todas');
@@ -538,6 +541,7 @@ async function forgeList(view, scheme) {
   await until(async () => (await page.evaluate(() => document.querySelector('.dec')?.dataset.q)) === before, `${tag} ← goes back`);
   // the other questions of the same session stay
   await page.locator('.ptv .tabs [role="tab"]', { hasText: tr('Todas') }).click();
+  await openGroups(page);
   check((await page.locator('.ptl .it[data-id="c:prog-theme"]').count()) === 2, `${tag} the other questions of the session stay`);
   // "Cerradas sin ti" (iteration 13): folded, newest close first, why, and Reabrir back to the same card
   const closedHead = page.locator('.g-closed .tg');
@@ -6544,6 +6548,212 @@ async function hostsSection(view) {
   await s.close();
 }
 
+// ---- Para ti by importance (2026-12-01): every row says how important it is and why, in the order the server sent;
+// the questions of one customer in a row fold into one; the owner moves a row (drag, Alt+↑/↓, "Subir arriba") and it
+// stays, until he gives it back to the automatic order; the thread's pinned question says it too.
+async function paraTiPriority(view, scheme) {
+  await mock('/__mock/reset');
+  await mock('/__mock/scenario', { priority: true });
+  const s = await session(view, { context: { colorScheme: scheme } });
+  const { page, shot, noOverflow } = s;
+  const tag = `${view}-${scheme} [prioridad]`;
+  const P = L.forge.prio;
+  const D = L.dates.prio;
+  const inbox = async () => (await apiState()).inbox;
+  const todas = async () => {
+    await page.locator('.ptv .tabs [role="tab"]', { hasText: tr('Todas') }).click();
+    await page.waitForSelector('.all');
+  };
+  // each row's items, in the order they show
+  const order = () => page.evaluate(() => [...document.querySelectorAll('.all [data-unit]')].map((u) => u.dataset.group ?? u.dataset.id ?? u.querySelector('.it').dataset.id));
+  // what the server sent, its items in a row of one group as one
+  const units = (items) => items.reduce((out, i) => (i.questions.length && out.at(-1) === i.group.key ? out : [...out, i.questions.length && items.filter((x) => x.group.key === i.group.key).length > 1 ? i.group.key : i.id]), []);
+  const face = (sel) => page.locator(sel).first().evaluate((r) => ({ level: r.querySelector('.lvl')?.dataset.level, word: r.querySelector('.lvl')?.textContent, why: r.querySelector('.rsn')?.textContent, placed: !!r.querySelector('.plc') }));
+
+  // one by one: the first decision is the first the server sent, with its level and why above the question
+  await page.goto(`${WEB}/#/inbox`);
+  await page.waitForSelector('.ptv .dec');
+  const sent = await inbox();
+  check((await page.locator('.dec').getAttribute('data-q')) === sent[0].questions[0].id, `${tag} one by one starts with the first the server sent`);
+  check(JSON.stringify(await face('.dec .prl')) === JSON.stringify({ level: 'later', word: P.level.later, why: P.noDeadline, placed: false }), `${tag} the decision shown says its level and why: ${JSON.stringify(await face('.dec .prl'))}`);
+  await noOverflow('Una a una');
+  await shot(`prio-01-una-${scheme}`);
+
+  // a link to one item opens on it, also when the page starts there; the question shown stays the same one when the
+  // order changes under it (an urgent one asked meanwhile), so S and N never answer another
+  await page.goto('about:blank');
+  await page.goto(`${WEB}/#/inbox/${encodeURIComponent('c:prog-agenda')}`);
+  await page.waitForSelector('.dec[data-q="pi2"]');
+  await page.goto('about:blank');
+  await page.goto(`${WEB}/#/inbox`);
+  await page.waitForSelector('.dec[data-q="pp1"]');
+  await page.locator('.dec .skip').click();
+  await page.waitForSelector('.dec[data-q="pu2"]');
+  const was = await page.locator('.dec .prog span').textContent();
+  await mock('/__mock/scenario', { patch: { id: 'prog-export', questions: [{ id: 'pfast', text: '¿Detengo los envíos?', askedAt: new Date().toISOString(), impact: 'production', due: new Date(Date.now() - 3600000).toISOString() }] } });
+  await until(async () => (await page.locator('.dec .prog span').textContent()) !== was, `${tag} the new urgent question counts`);
+  check((await page.locator('.dec').getAttribute('data-q')) === 'pu2', `${tag} the question shown did not change when the order did`);
+  await mock('/__mock/scenario', { patch: { id: 'prog-export', questions: [] } });
+  await until(async () => (await page.locator('.dec .prog span').textContent()) === was, `${tag} and it leaves`);
+
+  // Todas: the server's order exactly, a notice between important and later, the customer's three questions as one row
+  await todas();
+  check((await order()).join() === units(sent).join(), `${tag} the order is the one the server sent: ${await order()} / ${units(sent)}`);
+  check(units(sent).join() === 'c:prog-sync,customer:acme,c:prog-login,c:prog-docs,c:prog-agenda,c:prog-reporte,c:prog-build-notes', `${tag} the scenario has every level, a group, a notice and a placed row: ${units(sent)}`);
+  const want = {
+    pu1: ['urgent', P.production],
+    pi1: ['important', D.dueSoon(D.inTime(D.daysN(4)))],
+    pi2: ['important', P.moneyImpact],
+    pl1: ['later', P.noDeadline],
+  };
+  for (const [q, [level, why]] of Object.entries(want)) {
+    const f = await face(`.ptl .it[data-q="${q}"]`);
+    check(f.level === level && f.word === P.level[level] && f.why === why && !f.placed, `${tag} ${q}: ${level}, "${why}": ${JSON.stringify(f)}`);
+  }
+  // the level is read, not only seen: its word is in the row's accessible name, with the reason; its contrast is AA
+  const name = await page.locator('.ptl .it[data-q="pi1"]').evaluate((b) => b.innerText);
+  check(name.includes(P.level.important) && name.includes(want.pi1[1]), `${tag} the row's own text says the level and the reason: ${name}`);
+  const contrast = await page.evaluate(() => {
+    const rgb = (c) => c.match(/[\d.]+/g).slice(0, 3).map(Number);
+    const lum = (c) => rgb(c).map((v) => ((v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((t, v, i) => t + v * [0.2126, 0.7152, 0.0722][i], 0);
+    return [...document.querySelectorAll('.lvl')].map((e) => {
+      const c = getComputedStyle(e);
+      const [a, b] = [lum(c.color), lum(c.backgroundColor)].sort((x, y) => y - x);
+      return { l: e.dataset.level, r: (a + 0.05) / (b + 0.05) };
+    });
+  });
+  check(contrast.length > 5 && contrast.every((c) => c.r >= 4.5), `${tag} every badge is readable (AA): ${JSON.stringify(contrast.filter((c) => c.r < 4.5))}`);
+  // a delivery is not a decision: no level on it
+  check((await page.locator('.ntc[data-id="c:prog-reporte"] .lvl').count()) === 0, `${tag} a delivery has no level`);
+
+  // the group: its name, how many, the level and reason of its first; it opens and closes
+  const grp = page.locator('[data-group="customer:acme"] > .unh > .grp');
+  const g = await face('[data-group="customer:acme"] > .unh > .grp');
+  check((await grp.locator('.itb > span').textContent()) === 'Acme' && (await grp.locator('.n').textContent()) === P.questionsN(3) && g.level === 'urgent' && g.why === D.customerFor(D.hoursN(14)), `${tag} the group: Acme, 3 questions: ${JSON.stringify(g)}`);
+  check((await grp.getAttribute('aria-expanded')) === 'false' && (await page.locator('.ik').count()) === 0, `${tag} it starts folded`);
+  await noOverflow('Todas por prioridad');
+  await shot(`prio-02-todas-${scheme}`);
+  await grp.click();
+  const kids = () => page.evaluate(() => [...document.querySelectorAll('[data-group="customer:acme"] .ik .it')].map((x) => x.dataset.q));
+  check((await grp.getAttribute('aria-expanded')) === 'true' && (await kids()).join() === 'pu2,pu3,pu4', `${tag} opened, its questions in the server's order: ${await kids()}`);
+  const tall = await page.locator('.ik .ikb').first().locator('button').evaluateAll((bs) => Math.min(...bs.map((b) => b.getBoundingClientRect().height)));
+  check(view === 'desk' || tall >= 40, `${tag} its buttons are ${tall}px`);
+  await noOverflow('grupo abierto');
+  await shot(`prio-03-grupo-${scheme}`);
+  // each is answered or dropped by its own id, and the rest stay
+  await page.locator('[data-group="customer:acme"] .ik > li', { has: page.locator('[data-q="pu3"]') }).locator('.yn.p').click();
+  await until(async () => (await log()).some((e) => e.path === '/api/cards/prog-metrics/answer' && e.body.questionId === 'pu3' && e.body.affirm === true), `${tag} Sí inside the group answers that question`);
+  await until(async () => (await kids()).join() === 'pu2,pu4', `${tag} the other two stay open in the group`);
+  await page.locator('[data-group="customer:acme"] .ik > li', { has: page.locator('[data-q="pu4"]') }).locator('button', { hasText: tr('Ya no aplica') }).click();
+  await until(async () => (await log()).some((e) => e.path === '/api/cards/prog-tablero/answer' || e.path === '/api/questions/pu4/dismiss' || /dismiss$/.test(e.path) && JSON.stringify(e).includes('pu4')), `${tag} Ya no aplica inside the group drops that question`);
+  // one left is an ordinary row again; its click opens it one by one
+  await page.waitForSelector('.unh > .it[data-q="pu2"]');
+  await page.locator('.unh > .it[data-q="pu2"]').click();
+  await page.waitForSelector('.dec[data-q="pu2"]');
+  check((await face('.dec .prl')).level === 'urgent', `${tag} the question opened one by one keeps its level`);
+
+  // "Subir arriba": the server is asked with everything shown, the row goes first and stays after a reload
+  await mock('/__mock/reset');
+  await mock('/__mock/scenario', { priority: true });
+  await page.reload();
+  await page.waitForSelector('.ptv .dec');
+  await todas();
+  const shown = (await inbox()).map((i) => i.id);
+  const top = page.locator('[data-unit]', { has: page.locator('.it[data-q="pl1"]') }).locator('[data-act="top"]');
+  if (view === 'desk') await page.locator('.it[data-q="pl1"]').hover();
+  else {
+    const box = await top.boundingBox();
+    check(box.height >= 40 && (await top.textContent()) === P.toTop && Number(await top.evaluate((b) => getComputedStyle(b).opacity)) === 1, `${tag} on a phone "${P.toTop}" is always there, ${box.height}px`);
+  }
+  await top.click();
+  await until(async () => (await order())[0] === 'c:prog-build-notes', `${tag} the row goes to the top: ${await order()}`);
+  const placed = (await log()).filter((e) => e.path === '/api/inbox/place');
+  check(placed.length === 1 && JSON.stringify(placed[0].body) === JSON.stringify({ ids: ['c:prog-build-notes'], position: 'top', shown }), `${tag} one POST /api/inbox/place with what is shown: ${JSON.stringify(placed.map((e) => e.body))}`);
+  await page.waitForSelector('.toast.show', { state: 'detached' });
+  await page.reload();
+  await page.waitForSelector('.ptv .dec');
+  check((await page.locator('.dec').getAttribute('data-q')) === 'pl1', `${tag} after a reload it is the first one by one`);
+  await todas();
+  check((await order()).slice(0, 2).join() === 'c:prog-build-notes,c:prog-sync' && (await face('.it[data-q="pl1"]')).placed && (await face('.it[data-q="pl1"]')).level === 'later', `${tag} after a reload it is still first, marked as his, with its own level: ${await order()}`);
+  check((await page.locator('.it[data-q="pl1"] .plc').textContent()) === P.placed, `${tag} "${P.placed}"`);
+  // an urgent question asked later does not pass it
+  await mock('/__mock/scenario', { patch: { id: 'prog-export', questions: [{ id: 'pnew', text: '¿Apago la búsqueda?', askedAt: new Date().toISOString(), impact: 'production' }] } });
+  await page.waitForSelector('.it[data-q="pnew"]');
+  check((await order()).slice(0, 2).join() === 'c:prog-build-notes,c:prog-sync', `${tag} what he put at the top stays above a newer urgent one: ${await order()}`);
+  await shot(`prio-04-arriba-${scheme}`);
+  // back to the automatic order
+  const unit = page.locator('[data-unit]', { has: page.locator('.it[data-q="pl1"]') });
+  if (view === 'desk') await page.locator('.it[data-q="pl1"]').hover();
+  check((await unit.locator('[data-act="auto"]').getAttribute('aria-label')) === P.toAutoHint, `${tag} the way back says what it does`);
+  await unit.locator('[data-act="auto"]').click();
+  await until(async () => (await order()).at(-1) === 'c:prog-build-notes', `${tag} it goes back to its computed place: ${await order()}`);
+  check(!(await face('.it[data-q="pl1"]')).placed && (await log()).filter((e) => e.path === '/api/inbox/place').at(-1).body.position === 'auto', `${tag} and is no longer marked`);
+  await page.waitForSelector('.toast.show', { state: 'detached' });
+  // a folded group moves as one
+  if (view === 'desk') await page.locator('.grp').hover();
+  await page.locator('[data-group="customer:acme"] [data-act="top"]').click();
+  await until(async () => (await order())[0] === 'customer:acme', `${tag} a group goes to the top whole: ${await order()}`);
+  check((await log()).filter((e) => e.path === '/api/inbox/place').at(-1).body.ids.join() === 'c:customer-001,c:prog-metrics,c:prog-tablero', `${tag} its three questions in one request`);
+  await page.waitForSelector('.toast.show', { state: 'detached' });
+
+  if (view === 'desk') {
+    // dragging: a line shows where, Esc cancels, the drop asks the server; a drag opens nothing
+    const at = async (sel) => page.locator(sel).first().boundingBox();
+    const from = await at('.it[data-q="pi2"]');
+    const to = await at('.it[data-q="pu1"]');
+    const posts = async () => (await log()).filter((e) => e.path === '/api/inbox/place').length;
+    const n = await posts();
+    await page.mouse.move(from.x + 200, from.y + 30);
+    await page.mouse.down();
+    await page.mouse.move(from.x + 200, from.y + 10, { steps: 4 });
+    await page.mouse.move(to.x + 200, to.y + 4, { steps: 8 });
+    await page.waitForSelector('.all .dropline');
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    check((await posts()) === n && (await page.locator('.dropline').count()) === 0 && (await page.locator('.all').count()) === 1, `${tag} Esc cancels the drag and nothing opens`);
+    await page.mouse.move(from.x + 200, from.y + 30);
+    await page.mouse.down();
+    await page.mouse.move(from.x + 200, from.y + 10, { steps: 4 });
+    await page.mouse.move(to.x + 200, to.y + 4, { steps: 8 });
+    await page.waitForSelector('.all .dropline');
+    await shot(`prio-05-arrastrando-${scheme}`);
+    await page.mouse.up();
+    await until(async () => { const o = await order(); return o.indexOf('c:prog-agenda') === o.indexOf('c:prog-login') - 1; }, `${tag} dropped above the row it was dragged to: ${await order()}`);
+    check((await log()).filter((e) => e.path === '/api/inbox/place').at(-1).body.before === 'c:prog-login' && (await page.locator('.all').count()) === 1, `${tag} the drop asked for that place and opened nothing`);
+    // the keyboard moves it too, and the row keeps the focus
+    await page.locator('.it[data-q="pi2"]').focus();
+    await page.keyboard.press('Alt+ArrowDown');
+    await until(async () => { const o = await order(); return o.indexOf('c:prog-agenda') === o.indexOf('c:prog-login') + 1; }, `${tag} Alt+↓ moves it one down: ${await order()}`);
+    await until(() => page.evaluate(() => document.activeElement?.dataset?.q === 'pi2'), `${tag} the moved row keeps the focus`);
+  }
+  // a move the server refuses says so and moves nothing
+  const before = await order();
+  page.expectedStatus = 400;
+  await page.route('**/api/inbox/place', (r) => r.fulfill({ status: 400, contentType: 'application/json', body: '{"error":"inbox item not found"}' }));
+  if (view === 'desk') await page.locator('.it[data-q="pl1"]').hover();
+  await top.click();
+  await until(async () => (await page.locator('.toast.show').textContent().catch(() => '')) === L.actionFailed, `${tag} a refused move says so`);
+  check((await order()).join() === before.join(), `${tag} and nothing moved`);
+  await page.unroute('**/api/inbox/place');
+  page.expectedStatus = undefined;
+  await page.waitForSelector('.toast.show', { state: 'detached' });
+
+  // the thread: its pinned question says its level and why, on the Conversación and on the Terminal tab
+  await page.goto(`${WEB}/#/card/prog-docs`);
+  await page.waitForSelector('.qp[data-q="pi1"]');
+  const pin = await face('.qp[data-q="pi1"]');
+  check(pin.level === 'important' && pin.word === P.level.important && pin.why === want.pi1[1], `${tag} the pinned question shows its level and why: ${JSON.stringify(pin)}`);
+  await noOverflow('hilo con prioridad');
+  await shot(`prio-06-hilo-${scheme}`);
+  await page.locator('.thead .tabs [role="tab"]', { hasText: tr('Terminal') }).click();
+  await page.waitForSelector('.tq');
+  if (await page.locator('.tq.shut').count()) await page.locator('.tq .tqt').click();
+  await page.waitForSelector('.tq[data-q="pi1"] .prl');
+  const card = await face('.tq[data-q="pi1"]');
+  check(card.level === 'important' && card.why === want.pi1[1], `${tag} the same on the Terminal tab: ${JSON.stringify(card)}`);
+  await s.close();
+}
+
 let failed = false;
 try {
   // VERIFY_ONLY=desk-dark,… runs only those combinations
@@ -6552,6 +6762,7 @@ try {
   for (const view of ['desk', 'phone']) if (want(`${view}-light`) || want('iteration11')) await iteration11(view, 'light');
   for (const view of ['desk', 'phone']) for (const scheme of ['light', 'dark']) if (want(`${view}-${scheme}`) || want('conversation')) await conversation(view, scheme);
   for (const view of ['desk', 'phone']) if (want(`${view}-light`) || want('conversation') || want('parati')) await paraTiConversation(view);
+  for (const view of ['desk', 'phone']) for (const scheme of ['light', 'dark']) if (want('priority')) await paraTiPriority(view, scheme);
   for (const view of ['desk', 'phone']) if (want('drafts')) await walkDrafts(view);
   for (const view of ['desk', 'phone']) if (want('pages')) await boardPages(view);
   for (const view of ['desk', 'phone']) if (want('results')) await resultsWithQuestions(view);

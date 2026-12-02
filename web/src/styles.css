@@ -5,6 +5,7 @@
   --bg: #fff; --side: #f7f7f8; --sf: #fff; --bg2: #f7f8fa; --bg3: #eef0f3; --hov: #f2f3f5; --bd: #e6e8ec; --bd2: #d3d7dd;
   --tx: #111418; --tx2: #4b5360; --tx3: #8a919b; --txq: #6b7280; --on-tx: #fff;
   --red: #dc2626; --amber: #b45309;
+  --lv-u: #b91c1c; --lv-u-bg: #fdecec; --lv-i: #92400e; --lv-i-bg: #fdf3dc; --lv-l: #4b5360; --lv-l-bg: #eef0f3;
   --term: #1c1c1e; --term2: #2a2a2d;
   --shadow: rgba(15, 23, 42, .08); --shadow2: rgba(15, 23, 42, .16);
   --sat: env(safe-area-inset-top, 0px); --sab: env(safe-area-inset-bottom, 0px);
@@ -17,7 +18,7 @@
     --pri: #4c8dff; --pri-h: #7aa9ff; --pri-s: #13203a; --pri-l: #1e3a5f; --pri-bd: #2b4a86; --pri-bg: #101a2e;
     --bg: #0d0f12; --side: #111317; --sf: #171a1f; --bg2: #14171b; --bg3: #1e2228; --hov: #1a1d23; --bd: #23272e; --bd2: #343a44;
     --tx: #eceef1; --tx2: #a9b0bb; --tx3: #69717d; --txq: #8a919c; --on-tx: #0d0f12;
-    --red: #f87171; --amber: #f5b83d;
+    --red: #f87171; --amber: #f5b83d; --lv-u: #fca5a5; --lv-u-bg: #3a1618; --lv-i: #f5c35a; --lv-i-bg: #33260c; --lv-l: #a9b0bb; --lv-l-bg: #1e2228;
     --term: #16181c; --term2: #24272d;
     --shadow: rgba(0, 0, 0, .35); --shadow2: rgba(0, 0, 0, .55);
     color-scheme: dark;
@@ -27,7 +28,7 @@
   --pri: #4c8dff; --pri-h: #7aa9ff; --pri-s: #13203a; --pri-l: #1e3a5f; --pri-bd: #2b4a86; --pri-bg: #101a2e;
   --bg: #0d0f12; --side: #111317; --sf: #171a1f; --bg2: #14171b; --bg3: #1e2228; --hov: #1a1d23; --bd: #23272e; --bd2: #343a44;
   --tx: #eceef1; --tx2: #a9b0bb; --tx3: #69717d; --txq: #8a919c; --on-tx: #0d0f12;
-  --red: #f87171; --amber: #f5b83d;
+  --red: #f87171; --amber: #f5b83d; --lv-u: #fca5a5; --lv-u-bg: #3a1618; --lv-i: #f5c35a; --lv-i-bg: #33260c; --lv-l: #a9b0bb; --lv-l-bg: #1e2228;
   --term: #16181c; --term2: #24272d;
   --shadow: rgba(0, 0, 0, .35); --shadow2: rgba(0, 0, 0, .55);
   color-scheme: dark;
@@ -625,7 +626,53 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 .ptl .itb { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .ptl .itb small { display: block; color: var(--tx3); font-size: 12.5px; margin-bottom: 1px; }
 .ptl .when { flex: none; font-size: 12px; color: var(--tx3); margin-top: 2px; }
+/* Para ti by importance (2026-12-01): the level and why, groups, and the owner's own order */
+.lvl { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 19px; padding: 0 7px; border-radius: 6px; font-size: 11.5px; font-weight: 600; line-height: 1; white-space: nowrap; font-style: normal; }
+.lvl::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.lvl[data-level="urgent"] { color: var(--lv-u); background: var(--lv-u-bg); }
+.lvl[data-level="important"] { color: var(--lv-i); background: var(--lv-i-bg); }
+.lvl[data-level="important"]::before { border-radius: 1.5px; }
+.lvl[data-level="later"] { color: var(--lv-l); background: var(--lv-l-bg); }
+.lvl[data-level="later"]::before { background: transparent; border: 1.5px solid currentColor; }
+.rsn { font-style: normal; font-size: 12.5px; color: var(--tx2); overflow-wrap: anywhere; }
+.prl { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0 0 8px; }
+.dec .prl { margin: 0 0 10px; }
+.ntc .prl { margin: 3px 0 0; }
+.all { position: relative; }
+.all.dragging .it, .all.dragging .ntc { cursor: grabbing; }
+.ptl .un { position: relative; border-radius: 10px; }
+.un.dragged, .un.busy { opacity: .5; }
+.ptl .itb small { display: flex; align-items: center; gap: 8px; min-width: 0; margin-bottom: 3px; }
+.ptl .itb small .n { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ptl .grp > svg { flex: none; margin-top: 2px; color: var(--tx2); }
+.ptl .grp .itb > span { font-weight: 600; }
+.wy { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; margin-top: 2px; font-style: normal; }
+.plc { display: inline-flex; align-items: center; gap: 4px; flex: none; font-style: normal; font-size: 12px; color: var(--tx2); }
+/* what the row can do: on a desk it shows on the row in hand, over its empty side; on touch it is always there, in words */
+.unh { position: relative; }
+.ita { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
+.unh > .ita { position: absolute; right: 8px; bottom: 8px; }
+.ita .linkb { display: inline-flex; align-items: center; gap: 5px; margin: 0; height: 26px; padding: 0 8px; font-size: 12px; background: var(--hov); }
+.un:not(:hover):not(:focus-within) .ita .linkb { opacity: 0; }
+.unh .wy { padding-right: 130px; }
+.placed .unh .wy { padding-right: 250px; }
+.ntc.un { position: relative; }
+.ntc .ita { position: absolute; right: 8px; bottom: 11px; }
+.ik { list-style: none; margin: 0 0 8px 19px; padding: 0 0 0 8px; border-left: 2px solid var(--bd); }
+.ik .ikb { padding: 0 12px 8px 38px; margin: 0; gap: 6px; }
+.touch .unh > .ita, .phone .unh > .ita { right: 4px; bottom: 0; }
+.touch .ita .linkb, .phone .ita .linkb { height: 40px; background: transparent; opacity: 1 !important; color: var(--pri-h); }
+.touch .unh .wy, .phone .unh .wy { padding-right: 112px; }
+/* both actions do not fit beside the reason: they take their own line */
+.touch .unh > .ita.two, .phone .unh > .ita.two { position: static; justify-content: flex-start; padding-left: 30px; margin-top: -8px; }
+.phone .placed .unh .wy { padding-right: 0; }
+.phone .placed .unh > .ita:not(.two) { position: static; justify-content: flex-start; padding-left: 30px; margin-top: -8px; }
+.touch .ntc .ita, .phone .ntc .ita { position: static; justify-content: flex-start; margin: 4px 0 0 -8px; }
+.phone .ik .ikb .b { height: 40px; }
+.phone .ik .ikb .yn { min-width: 64px; justify-content: center; }
 .ntcs { margin-top: 36px; }
+.ntcs.ahead { margin: 0 0 24px; padding-bottom: 12px; border-bottom: 1px solid var(--bd); }
+.ntcs.in { margin: 4px 0; }
 .ntcs h3, .ps h3 { font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--tx3); margin: 0 0 10px; font-weight: 600; }
 .ntcs ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .ntc { display: flex; gap: 10px; padding: 11px 12px; border-radius: 10px; }

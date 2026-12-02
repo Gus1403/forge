@@ -608,7 +608,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       if (req.method === 'POST' && path === '/api/inbox/place') {
         if (identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; }
         const input = JSON.parse((await body(req)).toString() || '{}');
-        json(res, 200, { inbox: await board.placeInbox(input.id, input) }); return;
+        json(res, 200, { inbox: await board.placeInbox(input) }); return;
       }
       const answerQuestion = path.match(/^\/api\/questions\/([\w:-]+)\/answer$/);
       if (req.method === 'POST' && answerQuestion) {

@@ -11,7 +11,8 @@ The primary server reads a JSON config, listens on loopback, and stores state un
 
 A board defines its columns by `groups`: `you`, `working`, and `rest` are required; `todo` and `archived` are optional. A `default` board receives unmatched sessions. A board with `routines` holds automation sessions. A board with `customers` may receive sessions from a configured membership hook.
 
-The owner inbox orders questions using due date, amount, impact, and who waits. Urgent decisions come first, then important decisions, then notices and later decisions. Within a level, Forge uses the nearest due date, largest amount, longest wait, and question age. Manual positions persist. Questions are rechecked with their sessions after five days or a missed due date. Closed questions remain visible for 14 days and may be reopened while the source thread exists.
+
+The owner inbox orders questions using due date, amount, impact, and who waits. Urgent decisions come first, then important decisions, then notices and later decisions. Within a level, Forge uses the nearest due date, largest amount, longest wait, and question age. The interface shows the server order with level and reason. Adjacent questions from one card fold into a group. Dragging, keyboard shortcuts, or a phone action pins an item above automatic order until the owner resets it or answers it. Questions are rechecked with their sessions after five days or a missed due date. Closed questions remain visible for 14 days and may be reopened while the source thread exists.
 
 
 ## Multiple hosts

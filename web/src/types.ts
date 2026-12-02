@@ -43,6 +43,13 @@ export interface QuestionWaits {
   rank: 0 | 1 | 2 | 3;
 }
 
+/** Para ti's computed importance (docs/ref-api.md, "Para ti computed priority"): its level and why, as a code. */
+export type Level = 'urgent' | 'important' | 'later';
+export interface ComputedPriority {
+  level: Level;
+  reason: { code: string; params: Record<string, string | number> };
+}
+
 export interface Question {
   id: string;
   /** Iteration 13: the question's own short name (`forge ask --label`), its title in Decisiones. */
@@ -52,6 +59,8 @@ export interface Question {
   context?: string;
   waits?: QuestionWaits;
   askedAt: string;
+  /** Absent on an older server. */
+  priority?: ComputedPriority;
   page?: QuestionPage;
   /** Asked more than 7 days ago: shown under Antiguas, no dot. */
   old: boolean;
@@ -276,6 +285,20 @@ export interface InboxItem {
   url?: string;
   /** Only old questions: Antiguas (collapsed, no dot, not counted). */
   old?: boolean;
+  /** Its first open question's importance; absent on an older server. */
+  computedPriority?: ComputedPriority;
+  /** Items in a row with the same key fold into one (a customer, a card). */
+  group?: { key: string; label: string };
+  /** The owner put it where it is. */
+  placed?: boolean;
+}
+
+/** Where items go in Para ti (POST /api/inbox/place); `auto` gives them back to the computed order. */
+export interface InboxPlace {
+  ids: string[];
+  before?: string;
+  after?: string;
+  position?: 'top' | 'bottom' | 'auto';
 }
 
 /** A session a note can be given to (GET /api/cards/:noteId/give-options), the note's creator first. */
@@ -292,7 +315,7 @@ export interface State {
   boards: Board[];
   addon?: { ownerLabel: string; ownerTag: string; tagLabels: Record<string, string>; folders: { id: string; label: string; prefixes: string[] }[]; namingPrefixes: string[]; questionChannel: string | null; questionDescription: string | null };
   cards: Card[];
-  /** Everything that waits for the owner, the one waiting longest first. */
+  /** Everything that waits for the owner, in the order it shows (the server sorts it). */
   inbox: InboxItem[];
   others: { session: string }[];
   /** `publicUrl`: the board's public address (config `publicUrl`), when the server sends it; its links are board routes. */

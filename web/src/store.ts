@@ -152,6 +152,8 @@ export function useForja() {
     });
   }, []);
 
+  const setInbox = useCallback((inbox: InboxItem[]) => setState((s) => (s ? { ...s, inbox } : s)), []);
+
   const cards = state?.cards ?? EMPTY;
   // Before the children render: every href.card below reads it.
   useMemo(() => {
@@ -164,7 +166,7 @@ export function useForja() {
   // `version` changes whenever the owner acts on a row, so the list leaves out what he just did
   const inbox = useMemo(() => visibleInbox(state?.inbox ?? [], version), [state, version]);
 
-  return { state, cards, inbox, phase, offline, options, reloadOptions, upsert };
+  return { state, cards, inbox, phase, offline, options, reloadOptions, upsert, setInbox };
 }
 const EMPTY: Card[] = [];
 
@@ -208,7 +210,8 @@ function visibleInbox(items: InboxItem[], _version: number): InboxItem[] {
     if (hiddenItems.has(inboxKey(item))) continue;
     const questions = item.questions.filter((q) => !hiddenQuestions.has(q.id));
     const emptied = item.questions.length > 0 && questions.length === 0;
-    if (emptied && !item.awaitingReply && item.why === 'question') continue;
+    // `replied` with its questions answered is an answer on its way to the session, not a notice
+    if (emptied && (item.why === 'replied' || (!item.awaitingReply && item.why === 'question'))) continue;
     out.push(questions.length === item.questions.length ? item : { ...item, questions });
   }
   return out;

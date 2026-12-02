@@ -17,6 +17,7 @@ export interface Engine {
   give(noteId: string, cardId: string): Result;
   /** Iteration 11: the note becomes approved work `target` owes (newest last). */
   addPending(target: any, note: any, by?: string): void;
+  placeInbox(place: object): Result & { inbox?: any[] };
   order(cardId: string, before: string | null): Result;
   move(cardId: string, to: string, before?: string | null): Result;
   end(cardId: string, force: boolean): Result;

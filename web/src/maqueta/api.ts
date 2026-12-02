@@ -1,7 +1,7 @@
 // The maqueta's API: the same exports as ../api.ts, answered in the browser by the shared mock engine
 // (sample/engine.mjs) over data generated at build time (maqueta-seed.json). Nothing leaves the page.
 import { createEngine, type Engine, type Result } from '../../sample/engine.mjs';
-import type { AccountsView, Card, GiveOption, HealthView, HostsView, KeyName, MoveAllRow, MoveResult, ListMode, Lists, Options, Place, State } from '../types';
+import type { AccountsView, Card, GiveOption, HealthView, HostsView, InboxItem, InboxPlace, KeyName, MoveAllRow, MoveResult, ListMode, Lists, Options, Place, State } from '../types';
 import type { ConversationHandlers, PageRouted, PageUpload } from '../api';
 import { boardRoute, type Link } from '../links';
 import type { ControlOp, ControlResult, ConversationPage, ConversationStatus, Expanded, TaskChunk, TasksPayload } from '../chat/types';
@@ -245,6 +245,11 @@ export const api = {
     const r = (await boot()).answerOutside(id, text);
     if (r.status !== 200) throw new ApiError(r.status);
     return { ok: true };
+  },
+  placeInbox: async (place: InboxPlace, shown: string[]) => {
+    const r = (await boot()).placeInbox({ ...place, shown });
+    if (r.status !== 200) throw new ApiError(r.status, r.error);
+    return { inbox: r.inbox as InboxItem[] };
   },
   dismissMany: async (ids: string[]) => {
     const e = await boot();

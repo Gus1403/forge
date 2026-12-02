@@ -1636,7 +1636,6 @@ export class BoardService {
       question.priority = questionPriority(question, this.clock());
       items.push({ id: q.id, cardId: null, title: q.label || q.session, priority: q.pendingAnswer ? 'notice' : 'decision', computedPriority: question.priority, group: group(undefined, q.cardId || q.session, q.label || q.session), why: q.pendingAnswer ? 'replied' : 'question', line: question.text, questions: [question], thread: [], awaitingReply: false, since: q.askedAt, ...(question.page?.url ? { url: question.page.url } : {}) });
     }
-    const manual = this.store.order['list:inbox'] || [];
     const best = (item: InboxItem) => item.questions.filter(q => !q.answerPending).sort(questionOrder)[0];
     for (const item of items) if (item.priority === 'decision') item.computedPriority = best(item)?.priority || later;
     items.sort((a, b) => {
@@ -1654,34 +1653,55 @@ export class BoardService {
       for (const item of placed) items.splice(items.indexOf(item), 1);
       items.splice(at, 0, ...placed);
     }
+    // The owner's own placements. At the top or the bottom they stay there, whatever is asked later; in the middle an item
+    // keeps the neighbour it was put above. A placement lasts as long as what he placed: a later question on the same
+    // card starts again from its computed place.
     const anchors = this.store.order['list:inbox:anchors'] || [];
-    for (const id of manual) {
-      const item = items.find(row => row.id === id); if (!item) continue;
-      items.splice(items.indexOf(item), 1);
-      const saved = anchors.indexOf(id);
-      const next = anchors.slice(saved + 1).find(other => items.some(row => row.id === other));
-      const prev = [...anchors.slice(0, saved)].reverse().find(other => items.some(row => row.id === other));
-      const at = next ? items.findIndex(row => row.id === next) : prev ? items.findIndex(row => row.id === prev) + 1 : saved <= 0 ? 0 : items.length;
-      items.splice(at, 0, item);
+    const placedAt = new Map((this.store.order['list:inbox:at'] || []).map(entry => [entry.slice(0, entry.lastIndexOf('@')), Date.parse(entry.slice(entry.lastIndexOf('@') + 1))]));
+    const placed = new Set((this.store.order['list:inbox'] || []).filter(id => {
+      const item = items.find(row => row.id === id), at = placedAt.get(id);
+      return item && anchors.includes(id) && at !== undefined && (item.questions.length ? item.questions.some(q => Date.parse(q.askedAt) <= at) : Date.parse(item.since) <= at);
+    }));
+    if (!placed.size) return items;
+    const byId = new Map(items.map(item => [item.id, item]));
+    const moved = new Set(this.store.order['list:inbox'] || []);
+    const open = anchors.map((id, index) => moved.has(id) ? -1 : index).filter(index => index >= 0);
+    const top: InboxItem[] = [], bottom: InboxItem[] = [], middle = items.filter(item => !placed.has(item.id));
+    for (let index = anchors.length - 1; index >= 0; index--) {
+      const item = byId.get(anchors[index]);
+      if (!item || !placed.has(item.id)) continue;
+      item.placed = true;
+      if (!open.length || index < open[0]) top.unshift(item);
+      else if (index > open[open.length - 1]) bottom.unshift(item);
+      else {
+        // above its nearest neighbour below that is still there (else at the end of the computed ones)
+        const below = anchors.slice(index + 1).map(id => middle.findIndex(row => row.id === id)).find(at => at >= 0);
+        middle.splice(below ?? middle.length, 0, item);
+      }
     }
-    return items;
+    return [...top, ...middle, ...bottom];
   }
-  async placeInbox(id: unknown, input: { before?: unknown; after?: unknown; position?: unknown; shown?: unknown }) {
-    if (typeof id !== 'string' || !this.state.inbox.some(item => item.id === id)) throw new Error('inbox item not found');
+  async placeInbox(input: { id?: unknown; ids?: unknown; before?: unknown; after?: unknown; position?: unknown; shown?: unknown }) {
+    // `ids`: a folded group moves as one block, in the order given
+    const moved = input.ids === undefined ? [input.id] : input.ids;
+    if (!Array.isArray(moved) || !moved.length || new Set(moved).size !== moved.length || !moved.every(id => typeof id === 'string' && this.state.inbox.some(item => item.id === id))) throw new Error('inbox item not found');
     if (input.shown !== undefined && (!Array.isArray(input.shown) || input.shown.length > 2000 || !input.shown.every(value => typeof value === 'string'))) throw new Error('invalid shown');
-    if ([input.before, input.after, input.position].filter(value => value !== undefined).length > 1 || input.position !== undefined && !['top', 'bottom'].includes(input.position as string)) throw new Error('invalid place');
+    if ([input.before, input.after, input.position].filter(value => value !== undefined).length > 1 || input.position !== undefined && !['top', 'bottom', 'auto'].includes(input.position as string)) throw new Error('invalid place');
     const ids = new Set(this.state.inbox.map(item => item.id));
     const shown = input.shown as string[] | undefined;
     const base = [...new Set((shown || this.state.inbox.map(item => item.id)).filter(other => ids.has(other)))];
     for (const other of this.state.inbox) if (!base.includes(other.id)) base.push(other.id);
-    const order = base.filter(other => other !== id);
+    const order = base.filter(other => !moved.includes(other));
     const anchor = input.before ?? input.after;
     if (anchor !== undefined && (typeof anchor !== 'string' || !order.includes(anchor))) throw new Error('inbox anchor not found');
     const at = input.before ? order.indexOf(input.before as string) : input.after ? order.indexOf(input.after as string) + 1 : input.position === 'bottom' ? order.length : 0;
-    order.splice(at, 0, id);
-    // Keep only the moved item as an override. Other rows continue following computed priority.
-    this.store.order['list:inbox'] = [...(this.store.order['list:inbox'] || []).filter(other => other !== id), id];
-    this.store.order['list:inbox:anchors'] = order;
+    order.splice(at, 0, ...moved as string[]);
+    // Keep only the moved items as overrides (`auto` takes theirs away). Other rows continue following computed priority.
+    const auto = input.position === 'auto', now = this.clock().toISOString();
+    const kept = (key: string, idOf: (entry: string) => string) => (this.store.order[key] || []).filter(entry => !moved.includes(idOf(entry)) && ids.has(idOf(entry)));
+    this.store.order['list:inbox'] = [...kept('list:inbox', entry => entry), ...(auto ? [] : moved as string[])];
+    this.store.order['list:inbox:at'] = [...kept('list:inbox:at', entry => entry.slice(0, entry.lastIndexOf('@'))), ...(auto ? [] : (moved as string[]).map(id => `${id}@${now}`))];
+    this.store.order['list:inbox:anchors'] = auto ? kept('list:inbox:anchors', entry => entry) : order;
     await this.store.save();
     this.state = { ...this.state, inbox: this.makeInbox(this.state.cards) }; this.publish();
     return this.state.inbox;

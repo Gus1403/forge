@@ -433,7 +433,8 @@ async function run() {
   const framesSent = [];
   d.on('websocket', socket => socket.on('framesent', frame => framesSent.push(String(frame.payload))));
   // Forge (iteración 15): the list's rows; Para ti one decision at a time, every decision under Todas (one row per
-  // question, the most blocked and oldest first), today's notices under them
+  // question) and today's notices, in the server's order; a card's or a customer's questions in a row fold into one row,
+  // opened here
   const rowSel = id => `.side .row[data-id="${id}"]`;
   const folderRows = (page, id) => page.locator(`.fold[data-folder="${id}"] > .row[data-id]`).evaluateAll(rs => rs.map(r => r.dataset.id));
   // round 4: the thread's header is its name and its one glyph (no sentence); its ⋯ is its row's on a desk
@@ -452,7 +453,11 @@ async function run() {
     await page.goto(base + '/#/inbox');
     await page.locator('.ptv').waitFor();
     if (await page.locator('.ptv .tabs [role="tab"]').count()) await page.locator('.ptv .tabs [role="tab"]', { hasText: tr('Todas') }).click();
+    await openGroups(page);
   };
+  const openGroups = page => page.evaluate(() => { for (const g of document.querySelectorAll('.grp[aria-expanded="false"]')) g.click(); });
+  // the rows of Todas as they show, by item (a folded group's items in order)
+  const shownItems = page => page.locator('.all [data-unit]').evaluateAll(us => us.flatMap(u => u.dataset.id ? [u.dataset.id] : [...new Set([...u.querySelectorAll('.it[data-id]')].map(r => r.dataset.id))]));
   const qrows = (page, id) => page.locator(`.ptl .it[data-id="${id}"]`);
   const row = (page, id) => page.locator(`.ptl .it[data-id="${id}"], .ntcs .ntc[data-id="${id}"]`);
   const freshRows = page => page.locator('.ptl .it[data-id], .ntcs .ntc[data-id]').evaluateAll(list => [...new Set(list.map(r => r.dataset.id))].sort());
@@ -619,7 +624,7 @@ async function run() {
     await until(async () => { const c = await cardOf('prog-alpha'); return c.questions.length === 0 && c.why !== 'question'; });
   });
   // ---- Para ti one decision at a time, talking with a session, pages in the panel, notes given to a session, Visto
-  await step('Para ti: one session asks 3 questions, each its own decision ahead of the waiting customer; Sí closes only one', d, async () => {
+  await step('For you: one session asks 3 questions in server order; Yes closes only one', d, async () => {
     await cli('prog-narrow', 'ask', '--recommendation', 'Hoy, ya está revisada', '--context', 'La lista anterior se puede volver a poner en un minuto.', '¿Publico el tema de colores hoy?');
     await cli('prog-narrow', 'ask', '--recommendation', 'Sí, una nota corta', '¿Aviso a los revisores en el hilo?');
     await cli('prog-narrow', 'ask', '¿Quito el modo de prueba?');
@@ -629,14 +634,18 @@ async function run() {
     assert.equal(card.questions[2].context, tr('La lista anterior se puede volver a poner en un minuto.'));
     await todas(d);
     const r = qrows(d, 'c:prog-narrow');
-    await until(async () => (await r.count()) === 3);
-    // without a label each question is its own title; the session waits on all three, so the oldest comes first
-    assert.deepEqual(await r.locator('.itb > span').allInnerTexts(), [...asked].reverse());
-    // iteration 10: decisions come before the waiting customer (Avisos de hoy, under them), and Para ti holds exactly
-    // the server's fresh items
+    await until(async () => (await openGroups(d), (await r.count()) === 3));
+    // without a label each question is its own title; equally important ones of one card show the newest first, the
+    // server's order (2026-12-01)
+    assert.deepEqual(await r.locator('.itb > span').allInnerTexts(), asked);
+    // importance first (2026-12-01): the waiting customer is urgent and leads the undated internal questions, and Para
+    // ti shows exactly the server's fresh items in the server's order
     await until(async () => {
-      assert.ok((await d.locator('.ntcs .ntc[data-id="c:customer-016"]').count()) === 1, 'the waiting customer is under the decisions');
-      assert.ok(await d.evaluate(() => !!(document.querySelector('.ptl').compareDocumentPosition(document.querySelector('.ntcs')) & Node.DOCUMENT_POSITION_FOLLOWING)), 'decisions first');
+      assert.ok((await d.locator('.ntcs .ntc[data-id="c:customer-016"]').count()) === 1, 'the waiting customer is a row');
+      assert.equal(await d.locator('.ntcs .ntc[data-id="c:customer-016"] .lvl').getAttribute('data-level'), 'urgent');
+      const order = await shownItems(d);
+      assert.deepEqual(order, (await state()).inbox.filter(item => !item.old).map(item => item.id), 'the server order');
+      assert.ok(order.indexOf('c:customer-016') < order.indexOf('c:prog-narrow'), 'the urgent customer before later questions');
       assert.deepEqual(await freshRows(d), (await state()).inbox.filter(item => !item.old).map(item => item.id).sort());
       return true;
     });
@@ -1506,13 +1515,14 @@ async function run() {
     await until(async () => { const c = await cardOf('prog-quiet'); return c.why === 'stopped' && !c.dot && c.column === 2; }, 60000);
     await todas(d);
     await until(async () => {
+      await openGroups(d);
       const s = await state();
       const fresh = s.inbox.filter(item => !item.old);
       assert.deepEqual(await freshRows(d), fresh.map(item => item.id).sort());
       for (const item of fresh) {
-        // iteration 13: a question is its own decision titled by its label (else its text), the most blocked and oldest
-        // first; any other row (a notice) says its fixed word first
-        const open = [...item.questions].sort((a, b) => a.waits.rank - b.waits.rank || Date.parse(a.askedAt) - Date.parse(b.askedAt));
+        // iteration 13: a question is its own decision titled by its label (else its text), in the server's order
+        // (2026-12-01); any other row (a notice) says its fixed word first
+        const open = item.questions;
         const text = open.length ? await qrows(d, item.id).first().locator('.itb > span').innerText() : await row(d, item.id).first().locator('.nb > p, .itb > span').first().innerText();
         const want = open.length ? open[0].label || open[0].text : null;
         if (open.length ? text !== want : !text.startsWith(PREFIX[item.why])) throw new Error(`${item.id} says "${text}", expected ${open.length ? want : `the prefix ${PREFIX[item.why]}`}`);
@@ -1972,6 +1982,69 @@ async function run() {
     assert.ok(Array.isArray(data.mismatches) && data.mismatches.every(item => ['cardId', 'expected', 'actual', 'detail'].every(key => typeof item[key] === 'string')));
     assert.ok(Number.isInteger(data.counted24h) && data.counted24h >= (data.checkedAt ? data.mismatches.length : 0));
     console.log(`audit: ${JSON.stringify(data)}`);
+  });
+  await step('Para ti by importance: due and production questions in order with their levels; a manual move survives a server restart', d, async () => {
+    const names = ['prio-later', 'prio-due', 'prio-prod'];
+    const account = join(dir, 'accounts', 'fakeagent-1');
+    const agent = join(dir, 'bin', 'fakeagent');
+    for (const name of names) await tmux('new-session', '-d', '-s', name, '-c', dir, `exec env FAKE_HOME=${shellQuote(account)} ${shellQuote(agent)} --model test-model`);
+    await until(async () => (await state()).cards.filter(c => names.includes(c.id) && c.session).length === names.length, 15000);
+    // asked from the least to the most important
+    const days = n => new Date(Date.now() + n * 86400000).toISOString();
+    // the id is the last line (a hint about what the question lacks can come before it)
+    const ask = async (name, ...args) => (await cli(name, 'ask', ...args)).stdout.trim().split('\n').at(-1).trim();
+    const ids = {};
+    ids.later = await ask('prio-later', '¿Le cambio el nombre al reporte?');
+    ids.due = await ask('prio-due', '--due', days(4), '¿Le ofrezco un mes a mitad de precio?');
+    ids.prod = await ask('prio-prod', '--impact', 'production', '¿Regreso la versión anterior?');
+    await todas(d);
+    const mine = async () => (await shownItems(d)).filter(id => names.includes(id.slice(2)));
+    await until(async () => (await mine()).join() === 'c:prio-prod,c:prio-due,c:prio-later', 15000);
+    assert.deepEqual(await shownItems(d), (await state()).inbox.filter(item => !item.old).map(item => item.id), 'the server\'s order, every row');
+    const face = async id => { const r = d.locator(`.ptl .it[data-id="${id}"]`); return [await r.locator('.lvl').innerText(), await r.locator('.rsn').innerText()]; };
+    const { level, production, noDeadline } = L.forge.prio;
+    assert.deepEqual(await face('c:prio-prod'), [level.urgent, production]);
+    assert.deepEqual(await face('c:prio-due'), [level.important, L.dates.prio.dueSoon(L.dates.prio.inTime(L.dates.prio.daysN(4)))]);
+    assert.deepEqual(await face('c:prio-later'), [level.later, noDeadline]);
+    await snap(d, 'para-ti-por-importancia');
+    // the owner puts the least important one at the top
+    const unit = d.locator('[data-unit]', { has: d.locator('.it[data-id="c:prio-later"]') });
+    await unit.hover();
+    await unit.locator('[data-act="top"]').click();
+    await until(async () => (await shownItems(d))[0] === 'c:prio-later', 10000);
+    await toast(d, L.forge.prio.movedTop);
+    deliberate.restart = true;
+    await stopServer(); await d.getByText(tr('Sin conexión. Reintentando…')).waitFor({ timeout: 15000 });
+    await startServer(); await until(async () => (await d.getByText(tr('Sin conexión. Reintentando…')).count()) === 0, 15000);
+    deliberate.restart = false;
+    await until(async () => (await state()).inbox[0]?.id === 'c:prio-later', 15000);
+    await todas(d);
+    await until(async () => (await mine()).join() === 'c:prio-later,c:prio-prod,c:prio-due', 15000);
+    assert.equal((await shownItems(d))[0], 'c:prio-later', 'the manual move survives a server restart');
+    assert.equal(await d.locator('.it[data-id="c:prio-later"] .plc').innerText(), L.forge.prio.placed);
+    await snap(d, 'para-ti-puesto-por-ti');
+    // the phone moves without dragging
+    await todas(p);
+    const onPhone = p.locator('[data-unit]', { has: p.locator('.it[data-id="c:prio-due"]') }).locator('[data-act="top"]');
+    await onPhone.scrollIntoViewIfNeeded();
+    assert.ok((await onPhone.boundingBox()).height >= 40);
+    await onPhone.click();
+    await until(async () => (await state()).inbox[0]?.id === 'c:prio-due', 10000);
+    await until(async () => (await shownItems(p)).slice(0, 2).join() === 'c:prio-due,c:prio-later', 10000);
+    // the thread's pinned question says it too
+    await d.goto(base + '/#/card/prio-prod');
+    await d.locator(`.qp[data-q="${ids.prod}"] .lvl[data-level="urgent"]`).waitFor();
+    // and back to the automatic order
+    for (const id of ['c:prio-due', 'c:prio-later']) assert.equal((await api('/api/inbox/place', 'POST', { id, position: 'auto' })).status, 200);
+    await todas(d);
+    await until(async () => (await mine()).join() === 'c:prio-prod,c:prio-due,c:prio-later' && !(await d.locator('.plc').count()), 15000);
+    await d.goto(base + '/#/inbox'); await p.goto(base + '/#/');
+    for (const [key, name] of [['later', 'prio-later'], ['due', 'prio-due'], ['prod', 'prio-prod']]) {
+      await cli(name, 'ask', '--close', ids[key], '--reason', 'fin de la prueba');
+      const card = await cardOf(name);
+      assert.equal((await api(`/api/cards/${name}`, 'DELETE', { sessionId: card.sessionId, sessionCreated: card.sessionCreated, force: true })).status, 204);
+    }
+    await until(async () => !(await state()).cards.some(c => names.includes(c.id)), 15000);
   });
   await step('restart offline recover and persistence', d, async () => {
     const before = await cardOf('prog-alpha');

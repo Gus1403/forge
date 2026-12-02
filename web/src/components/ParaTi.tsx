@@ -1,17 +1,20 @@
 // Forge: Para ti. One decision at a time (who asks, the question, the recommendation, the context, its page), answered
-// with S / N, skipped with →, or all of them in "Todas"; answering shows the next. Under the decisions, what today's
-// inbox also holds for the owner (a delivery to look at, a customer waiting, a routine's result) keeps its place.
+// with S / N, skipped with →, or all of them in "Todas"; answering shows the next. Everything is in the server's order:
+// urgent, important, today's notices (a delivery to look at, a routine's result), later, with what the owner moved where
+// he put it (docs/ref-api.md, "Para ti computed priority").
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Check, ChevronDown, ChevronRight, ExternalLink, FileText, RotateCcw, TriangleAlert } from 'lucide-react';
+import { ArrowRight, ArrowUpToLine, Check, ChevronDown, ChevronRight, ExternalLink, FileText, Pin, RotateCcw, TriangleAlert } from 'lucide-react';
 import { api, ApiError, linkHref } from '../api';
 import { linkAttrs } from '../links';
 import { cardName, cx, since, stuckLine, stuckMark, whyText } from '../format';
 import { m } from '../messages';
 import { automationOf, useAutomations } from '../automations';
 import { docs, hide, href, inboxKey, openedFromInbox, useNow } from '../store';
-import type { Board, Card, ClosedQuestion, InboxItem, Question } from '../types';
+import type { Board, Card, ClosedQuestion, ComputedPriority, InboxItem, Question } from '../types';
 import { answerable, InlineBox, makeActs, resultOf, subjectFromItem, WaitsLine, type Acts } from './TeToca';
 import { Glyph } from './Glyph';
+import { decisionRows, isNotice, placeInbox, unitsOf, useUnitDrag, type DecisionRowItem, type Drop, type Unit } from './paraTiOrder';
+import { LevelBadge, PriorityLine, Reason } from './Priority';
 
 interface Props {
   inbox: InboxItem[];
@@ -24,35 +27,11 @@ interface Props {
   item: string | null;
   toast: (text: string) => void;
   upsert: (card: Card) => void;
+  /** The inbox as the server answered a move. */
+  setInbox: (inbox: InboxItem[]) => void;
 }
 
-/** A row of Decisiones: one question with its item, or an item with no stored question (a prompt in its pane). */
-interface DecisionRowItem {
-  item: InboxItem;
-  q: Question | null;
-  /** The item's first row in the list: it stands for the item when no question was chosen. */
-  first: boolean;
-}
-
-/**
- * Iteration 13: Decisiones one row per question, the most blocked first (a customer, the card that gave the work, a
- * session stopped on it, one still working: `waits.rank`), then the one waiting longest.
- */
-export function decisionRows(items: InboxItem[]): DecisionRowItem[] {
-  const rows: (DecisionRowItem & { rank: number; at: number; id: string })[] = [];
-  for (const item of items) {
-    if (!item.questions.length) rows.push({ item, q: null, first: true, rank: 2, at: Date.parse(item.since), id: item.id });
-    // an answer still being sent ranks last, as the server's order (Siguiente) leaves it out
-    for (const q of item.questions) rows.push({ item, q, first: false, rank: q.answerPending ? 9 : (q.waits?.rank ?? 2), at: Date.parse(q.askedAt), id: q.id });
-  }
-  rows.sort((a, b) => a.rank - b.rank || a.at - b.at || a.id.localeCompare(b.id));
-  const seen = new Set<string>();
-  return rows.map(({ item, q }) => {
-    const first = !seen.has(item.id);
-    seen.add(item.id);
-    return { item, q, first };
-  });
-}
+const rowKey = (r: DecisionRowItem) => r.q?.id ?? r.item.id;
 
 /** The name the owner knows a row's session by. */
 export function itemName(item: InboxItem, card: Card | undefined): string {
@@ -62,15 +41,22 @@ export function itemName(item: InboxItem, card: Card | undefined): string {
 
 const typing = (el: EventTarget | null) => el instanceof Element && !!el.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), .xterm, [role="dialog"], [role="menu"], iframe');
 
-export function ParaTi({ inbox, cards, boards, stuck, touch, item, toast, upsert }: Props) {
+export function ParaTi({ inbox, cards, boards, stuck, touch, item, toast, upsert, setInbox }: Props) {
   const acts = useMemo(() => makeActs(toast, upsert), [toast, upsert]);
   const byId = useMemo(() => new Map(cards.map((c) => [c.id, c])), [cards]);
   const fresh = inbox.filter((i) => !i.old);
   const old = inbox.filter((i) => i.old);
-  const rows = decisionRows(fresh.filter((i) => i.priority === 'decision'));
-  const notices = fresh.filter((i) => i.priority !== 'decision' && !i.questions.length);
+  const rows = decisionRows(fresh);
+  const notices = fresh.filter(isNotice);
+  // one by one, what the server put before the first decision (a customer waiting now) stays above it
+  const firstDecision = fresh.findIndex((i) => i.priority === 'decision');
+  const ahead = firstDecision < 0 ? [] : fresh.slice(0, firstDecision).filter(isNotice);
+  const below = notices.filter((i) => !ahead.includes(i));
   const [mode, setMode] = useState<'one' | 'all'>('one');
-  const [at, setAt] = useState(0);
+  const [open, setOpen] = useState<Set<string>>(() => new Set());
+  // The decision shown is followed by its id: the order is the server's and changes on its own, and the question under
+  // the owner's finger (S / N) must not. Once it is gone, the next one takes its place.
+  const [shown, setShown] = useState<{ key: string | null; at: number; moved?: boolean }>({ key: null, at: 0 });
   // a link to one item (a notice, a push) opens on its first decision, once it is in the list (it may arrive with the
   // next state frame)
   const itemAt = item ? rows.findIndex((r) => r.item.id === item) : -1;
@@ -78,15 +64,48 @@ export function ParaTi({ inbox, cards, boards, stuck, touch, item, toast, upsert
   useEffect(() => {
     if (!item || itemAt < 0 || shownItem.current === item) return;
     shownItem.current = item;
-    setAt(itemAt);
+    setShown({ key: rowKey(rows[itemAt]), at: itemAt, moved: true });
     setMode('one');
-  }, [item, itemAt]);
-  const index = rows.length ? Math.min(at, rows.length - 1) : 0;
+  }, [item, itemAt, rows]);
+  const found = shown.key === null ? -1 : rows.findIndex((r) => rowKey(r) === shown.key);
+  const index = found >= 0 ? found : rows.length ? Math.min(shown.at, rows.length - 1) : 0;
   const row = rows[index];
+  const key = row ? rowKey(row) : null;
+  const list = useRef(rows);
+  list.current = rows;
+  // (what a link chose in this same commit stays: only a choice that is not in the list is replaced)
+  useEffect(() => {
+    setShown((s) => {
+      const i = s.key === null ? -1 : list.current.findIndex((r) => rowKey(r) === s.key);
+      if (i >= 0) return i === s.at ? s : { ...s, at: i };
+      return s.key === key && s.at === index ? s : { ...s, key, at: index };
+    });
+  }, [key, index, shown.key]);
+  // back at the window without having moved: the most important one again
+  useEffect(() => {
+    const onFocus = () => setShown((s) => (s.moved ? s : { key: null, at: 0 }));
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, []);
   const card = row?.item.cardId ? byId.get(row.item.cardId) : undefined;
   const subject = row ? subjectFromItem(row.item, card, itemName(row.item, card)) : null;
-  const skip = useCallback(() => setAt((i) => (rows.length ? (Math.min(i, rows.length - 1) + 1) % rows.length : 0)), [rows.length]);
-  const backOne = useCallback(() => setAt((i) => (rows.length ? (Math.min(i, rows.length - 1) - 1 + rows.length) % rows.length : 0)), [rows.length]);
+  // ← goes back to the decision it was skipped from, wherever the order has it now
+  const trail = useRef<string[]>([]);
+  const step = (by: 1 | -1) => {
+    if (!rows.length) return;
+    let to = -1;
+    while (by < 0 && to < 0 && trail.current.length) {
+      const last = trail.current.pop();
+      to = rows.findIndex((r) => rowKey(r) === last);
+    }
+    if (to < 0) to = (index + by + rows.length) % rows.length;
+    if (by > 0 && key) trail.current.push(key);
+    setShown({ key: rowKey(rows[to]), at: to, moved: true });
+  };
+  const steps = useRef(step);
+  steps.current = step;
+  const skip = useCallback(() => steps.current(1), []);
+  const backOne = useCallback(() => steps.current(-1), []);
   const q = row?.q ?? null;
   const yesNo = !!q && !!subject && !q.page && !q.answerPending && answerable(subject, q);
   // S, N and → on the decision shown (never while typing, in a menu, a dialog or the terminal)
@@ -138,51 +157,263 @@ export function ParaTi({ inbox, cards, boards, stuck, touch, item, toast, upsert
         <div className="pt">
           {stuck > 0 && <Stuck count={stuck} cards={cards} toast={toast} />}
           {!rows.length && !notices.length && <p className="empty">{m.forge.nothingForYou}</p>}
+          {mode === 'one' && <Notices items={ahead} byId={byId} acts={acts} />}
           {row && subject && mode === 'one' && (
             <Decision key={q?.id ?? row.item.id} row={row} card={card} folder={folder(card)} index={index} total={rows.length} acts={acts} touch={touch} yesNo={yesNo} onSkip={skip} />
           )}
           {rows.length > 0 && mode === 'all' && (
-            <ul className="ptl" aria-label={m.forge.allTab}>
-              {rows.map((r, i) => {
-                const c = r.item.cardId ? byId.get(r.item.cardId) : undefined;
-                const title = r.q ? (r.q.label && r.q.label !== r.q.text ? r.q.label : r.q.text) : whyText(r.item.why, r.item.line, r.item.since, Date.now()).text;
-                return (
-                  <li key={`${inboxKey(r.item)}:${r.q?.id ?? ''}`}>
-                    <button
-                      className="it"
-                      data-id={r.item.id}
-                      data-q={r.q?.id}
-                      onClick={() => {
-                        setAt(i);
-                        setMode('one');
-                      }}
-                    >
-                      <Glyph status="ask" />
-                      <span className="itb">
-                        <small>{itemName(r.item, c)}</small>
-                        <span>{title}</span>
-                      </span>
-                      <ItemAgo at={r.q?.askedAt ?? r.item.since} />
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+            <All
+              items={fresh}
+              byId={byId}
+              acts={acts}
+              touch={touch}
+              toast={toast}
+              setInbox={setInbox}
+              open={open}
+              setOpen={setOpen}
+              onOpen={(r) => {
+                setShown({ key: rowKey(r), at: 0, moved: true });
+                setMode('one');
+              }}
+            />
           )}
-          {notices.length > 0 && (
-            <section className="ntcs" aria-label={m.forge.notices}>
-              <h3>{m.forge.notices}</h3>
-              <ul>
-                {notices.map((i) => (
-                  <Notice key={inboxKey(i)} item={i} card={i.cardId ? byId.get(i.cardId) : undefined} acts={acts} />
-                ))}
-              </ul>
-            </section>
-          )}
+          {(mode === 'one' || !rows.length) && <Notices items={below} byId={byId} acts={acts} head />}
           {mode === 'all' && old.length > 0 && <OldItems items={old} byId={byId} acts={acts} toast={toast} />}
           {mode === 'all' && <ClosedWithoutYou open={fresh} toast={toast} />}
         </div>
       </div>
+    </div>
+  );
+}
+
+/** Today's notices together; `head` names them (what is ahead of the decisions speaks for itself). */
+function Notices({ items, byId, acts, head = false }: { items: InboxItem[]; byId: Map<string, Card>; acts: Acts; head?: boolean }) {
+  if (!items.length) return null;
+  return (
+    <section className={cx('ntcs', !head && 'ahead')} aria-label={m.forge.notices}>
+      {head && <h3>{m.forge.notices}</h3>}
+      <ul>
+        {items.map((i) => (
+          <Notice key={inboxKey(i)} item={i} card={i.cardId ? byId.get(i.cardId) : undefined} acts={acts} />
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/**
+ * Todas: everything in the server's order, notices among the decisions. Each row says how important it is and why;
+ * questions of the same customer (or card) in a row fold into one. A row moves by dragging it (a desk), with Alt+↑ / ↓
+ * on it, or with "Subir arriba"; what the owner put somewhere says so and can go back to the automatic order.
+ */
+function All({ items, byId, acts, touch, toast, setInbox, open, setOpen, onOpen }: { items: InboxItem[]; byId: Map<string, Card>; acts: Acts; touch: boolean; toast: (t: string) => void; setInbox: (inbox: InboxItem[]) => void; /** The groups opened, kept while he looks at one question and comes back. */ open: Set<string>; setOpen: React.Dispatch<React.SetStateAction<Set<string>>>; onOpen: (r: DecisionRowItem) => void }) {
+  const list = useRef<HTMLDivElement>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const units = unitsOf(items);
+  const move = async (u: Unit, to: { before?: string; after?: string; position?: 'top' | 'bottom' | 'auto' }, done?: string) => {
+    if (busy) return;
+    setBusy(u.key);
+    const ok = await placeInbox({ ids: u.ids, ...to }, items.map((i) => i.id), setInbox, toast);
+    setBusy(null);
+    if (ok && done) toast(done);
+  };
+  const beside = (u: Unit, other: Unit, before: boolean) => move(u, before ? { before: other.ids[0] } : { after: other.ids[other.ids.length - 1] });
+  const { drag, begin } = useUnitDrag(list, (key: string, to: Drop) => {
+    const i = units.findIndex((u) => u.key === key);
+    const other = units.findIndex((u) => u.key === to.key);
+    if (i < 0 || other < 0) return;
+    // its own place: nothing to move
+    if (to.before ? other === i + 1 : other === i - 1) return;
+    // the first place is the top, the last the bottom: it stays there whatever is asked later
+    if (to.before && other === 0) void move(units[i], { position: 'top' });
+    else if (!to.before && other === units.length - 1) void move(units[i], { position: 'bottom' });
+    else void beside(units[i], units[other], to.before);
+  });
+  const onKey = (e: React.KeyboardEvent, i: number) => {
+    if (!e.altKey || e.metaKey || e.ctrlKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const up = e.key === 'ArrowUp';
+    const to = up ? i - 1 : i + 1;
+    if (!units[to]) return;
+    const u = units[i];
+    // the row that moved keeps the focus
+    const at = (e.target as HTMLElement).closest('[data-unit]') ? u.key : null;
+    const refocus = () => at && list.current?.querySelector<HTMLElement>(`[data-unit="${CSS.escape(at)}"] .it, [data-unit="${CSS.escape(at)}"] a`)?.focus();
+    void (up ? (to === 0 ? move(u, { position: 'top' }) : beside(u, units[to], true)) : beside(u, units[to], false)).then(() => requestAnimationFrame(refocus));
+  };
+  const dragged = drag ? units.find((u) => u.key === drag.key) : undefined;
+  const tools = (u: Unit, i: number) => (
+    <div className={cx('ita', u.placed && i > 0 && 'two')}>
+      {u.placed && (
+        <button className="linkb" data-act="auto" disabled={busy === u.key} title={m.forge.prio.toAutoHint} aria-label={m.forge.prio.toAutoHint} onClick={() => void move(u, { position: 'auto' }, m.forge.prio.movedAuto)}>
+          {m.forge.prio.toAuto}
+        </button>
+      )}
+      {i > 0 && (
+        <button className="linkb" data-act="top" disabled={busy === u.key} onClick={() => void move(u, { position: 'top' }, m.forge.prio.movedTop)}>
+          <ArrowUpToLine size={14} aria-hidden="true" />
+          {m.forge.prio.toTop}
+        </button>
+      )}
+    </div>
+  );
+  const row = (u: Unit, i: number) => {
+    const props = {
+      'data-unit': u.key,
+      className: cx('un', u.placed && 'placed', drag?.key === u.key && 'dragged', busy === u.key && 'busy'),
+      title: touch ? undefined : m.forge.prio.dragHint,
+      onPointerDown: (e: React.PointerEvent) => begin(e, u.key),
+      onKeyDown: (e: React.KeyboardEvent) => onKey(e, i),
+    };
+    if (u.notice) return <Notice key={u.key} item={u.notice} card={u.notice.cardId ? byId.get(u.notice.cardId) : undefined} acts={acts} unit={props} tools={tools(u, i)} placed={u.placed} />;
+    if (u.rows.length > 1) {
+      const shown = open.has(u.key);
+      const top = u.rows[0];
+      const p = top.q?.priority ?? top.item.computedPriority;
+      return (
+        <li key={u.key} {...props} data-group={u.rows[0].item.group?.key}>
+          <div className="unh">
+            <button
+              className="it grp"
+              aria-expanded={shown}
+              onClick={() =>
+                setOpen((x) => {
+                  const y = new Set(x);
+                  if (!y.delete(u.key)) y.add(u.key);
+                  return y;
+                })
+              }
+            >
+              {shown ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />}
+              <span className="itb">
+                <small>
+                  {p && <LevelBadge p={p} />}
+                  <span className="n">{m.forge.prio.questionsN(u.rows.length)}</span>
+                </small>
+                <span>{u.label}</span>
+                <Why p={p} q={top.q} placed={u.placed} />
+              </span>
+              <ItemAgo at={top.q?.askedAt ?? top.item.since} />
+            </button>
+            {tools(u, i)}
+          </div>
+          {shown && (
+            <ul className="ik">
+              {u.rows.map((r) => (
+                <li key={`${inboxKey(r.item)}:${r.q?.id ?? ''}`}>
+                  <Row r={r} card={r.item.cardId ? byId.get(r.item.cardId) : undefined} onOpen={onOpen} under={u.label} />
+                  <RowAnswer r={r} card={r.item.cardId ? byId.get(r.item.cardId) : undefined} acts={acts} />
+                </li>
+              ))}
+            </ul>
+          )}
+        </li>
+      );
+    }
+    return (
+      <li key={u.key} {...props}>
+        <div className="unh">
+          <Row r={u.rows[0]} card={u.rows[0].item.cardId ? byId.get(u.rows[0].item.cardId) : undefined} onOpen={onOpen} placed={u.placed} />
+          {tools(u, i)}
+        </div>
+      </li>
+    );
+  };
+  // one list per run of decisions or of notices, in order
+  const runs: { notices: boolean; from: number; units: Unit[] }[] = [];
+  units.forEach((u, i) => {
+    const last = runs[runs.length - 1];
+    if (last && last.notices === !!u.notice) last.units.push(u);
+    else runs.push({ notices: !!u.notice, from: i, units: [u] });
+  });
+  return (
+    <div className={cx('all', drag && 'dragging')} ref={list}>
+      {runs.map((run) =>
+        run.notices ? (
+          <section key={run.units[0].key} className="ntcs in" aria-label={m.forge.notices}>
+            <ul>{run.units.map((u, k) => row(u, run.from + k))}</ul>
+          </section>
+        ) : (
+          <ul key={run.units[0].key} className="ptl" aria-label={m.forge.allTab}>
+            {run.units.map((u, k) => row(u, run.from + k))}
+          </ul>
+        ),
+      )}
+      {drag?.to && <div className="dropline" style={{ top: drag.to.y }} aria-hidden="true" />}
+      {drag && dragged && (
+        <div className="dghost" style={{ left: drag.x + 12, top: drag.y - 14 }} aria-hidden="true">
+          {dragged.rows.length === 1 ? titleOf(dragged.rows[0]) : dragged.label}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Why a row is here, and whether the owner put it here. */
+function Why({ p, q, placed }: { p: ComputedPriority | undefined; q: Question | null; placed?: boolean }) {
+  return (
+    <i className="wy">
+      {p && <Reason p={p} q={q} />}
+      {placed && <PlacedMark />}
+    </i>
+  );
+}
+const PlacedMark = () => (
+  <em className="plc">
+    <Pin size={12} aria-hidden="true" />
+    {m.forge.prio.placed}
+  </em>
+);
+
+const titleOf = ({ item, q }: DecisionRowItem) => (q ? (q.label && q.label !== q.text ? q.label : q.text) : whyText(item.why, item.line, item.since, Date.now()).text);
+
+/** One decision in Todas: how important, whose, what it asks and why it is here; it opens one by one. */
+function Row({ r, card, onOpen, placed, under }: { r: DecisionRowItem; card: Card | undefined; onOpen: (r: DecisionRowItem) => void; placed?: boolean; /** The group it is in: its name is said once. */ under?: string }) {
+  const name = itemName(r.item, card);
+  const p = r.q ? r.q.priority : r.item.computedPriority;
+  return (
+    <button className="it" data-id={r.item.id} data-q={r.q?.id} onClick={() => onOpen(r)}>
+      <Glyph status="ask" />
+      <span className="itb">
+        <small>
+          {p && <LevelBadge p={p} />}
+          {name !== under && <span className="n">{name}</span>}
+        </small>
+        <span>{titleOf(r)}</span>
+        <Why p={p} q={r.q} placed={placed} />
+      </span>
+      <ItemAgo at={r.q?.askedAt ?? r.item.since} />
+    </button>
+  );
+}
+
+/** A question inside an opened group is answered or dropped where it is, by its own id. */
+function RowAnswer({ r: { item, q }, card, acts }: { r: DecisionRowItem; card: Card | undefined; acts: Acts }) {
+  if (!q) return null;
+  const s = subjectFromItem(item, card, itemName(item, card));
+  if (q.answerPending) return <p className="small muted ikb">{m.answerSending}</p>;
+  return (
+    <div className="btns ikb">
+      {!q.page && answerable(s, q) && (
+        <>
+          <button className="b sm p yn" onClick={() => void acts.answer(s, q, m.yes, true)}>
+            {m.yes}
+          </button>
+          <button className="b sm yn" onClick={() => void acts.answer(s, q, m.no)}>
+            {m.no}
+          </button>
+        </>
+      )}
+      {q.page && (
+        <button className="b sm p" data-page={q.id} onClick={() => docs.open({ kind: 'page', cardId: item.cardId, questionId: q.id, title: m.pageFor })}>
+          <FileText size={14} aria-hidden="true" />
+          {m.viewPage}
+        </button>
+      )}
+      <button className="b sm quiet" onClick={() => void acts.dismiss(s, q)}>
+        {m.notApplicable}
+      </button>
     </div>
   );
 }
@@ -222,6 +453,7 @@ function Decision({ row, card, folder, index, total, acts, touch, yesNo, onSkip 
       </div>
       {q ? (
         <>
+          <PriorityLine q={q} />
           {labelled && <p className="ql">{q.label}</p>}
           <h2>{q.text}</h2>
           {q.waits && <WaitsLine q={q} />}
@@ -298,7 +530,7 @@ function Decision({ row, card, folder, index, total, acts, touch, yesNo, onSkip 
 }
 
 /** A delivery, a waiting customer or a routine's result in today's inbox: what it says, and what to do with it. */
-function Notice({ item, card, acts }: { item: InboxItem; card: Card | undefined; acts: Acts }) {
+function Notice({ item, card, acts, unit, tools, placed }: { item: InboxItem; card: Card | undefined; acts: Acts; /** In Todas it is a row like the others: it moves. */ unit?: React.LiHTMLAttributes<HTMLLIElement>; tools?: React.ReactNode; placed?: boolean }) {
   const now = useNow();
   useAutomations();
   const name = itemName(item, card);
@@ -307,13 +539,16 @@ function Notice({ item, card, acts }: { item: InboxItem; card: Card | undefined;
   const result = card ? resultOf(card) : item.url;
   const link = result && item.cardId ? linkHref(item.cardId, result) : null;
   return (
-    <li className="ntc" data-id={item.id}>
+    <li {...unit} className={cx('ntc', unit?.className)} data-id={item.id}>
       <span className="g">{s.dot ? <span className="fdot" /> : null}</span>
       <div className="nb">
         <div className="nh">
           {card ? <a href={href.card(card.id)}>{name}</a> : <span>{name}</span>}
+          {placed && <PlacedMark />}
           <time dateTime={item.since}>{since(item.since, now)}</time>
         </div>
+        {/* a waiting customer is as important as a decision; a delivery or a result only waits to be seen */}
+        {item.priority === 'customer' && <PriorityLine q={{ priority: item.computedPriority }} />}
         {said.text && <p>{said.text}</p>}
         {said.quote && <p className="q">{m.quote(said.quote)}</p>}
         <div className="btns">
@@ -335,6 +570,7 @@ function Notice({ item, card, acts }: { item: InboxItem; card: Card | undefined;
             </button>
           )}
         </div>
+        {tools}
       </div>
     </li>
   );

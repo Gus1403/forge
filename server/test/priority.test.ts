@@ -108,7 +108,7 @@ test('manual inbox placement and customer grouping persist across recomputation 
   await board.ask('a', 'A?', undefined, undefined, undefined, undefined, { due: due(10) });
   await board.ask('b', 'B?', undefined, undefined, undefined, undefined, { impact: 'internal' });
   const a = board.state.inbox.find(item => item.cardId === 'a')!, b = board.state.inbox.find(item => item.cardId === 'b')!;
-  await board.placeInbox(b.id, { before: a.id, shown: board.state.inbox.map(item => item.id) });
+  await board.placeInbox({ id: b.id, before: a.id, shown: board.state.inbox.map(item => item.id) });
   assert.equal(board.state.inbox[0].id, b.id);
   await store.set({ ...store.cards.a, customer: { name: 'Same', lastFrom: 'us', lastAt: clock.at.toISOString(), lastText: '' } });
   await store.set({ ...store.cards.b, customer: { name: 'Same', lastFrom: 'us', lastAt: clock.at.toISOString(), lastText: '' } });
@@ -116,6 +116,55 @@ test('manual inbox placement and customer grouping persist across recomputation 
   assert.equal(board.state.inbox.find(item => item.cardId === 'a')!.group.key, board.state.inbox.find(item => item.cardId === 'b')!.group.key);
   const againStore = new Store(store.path); await againStore.load(); const restarted = new BoardService(config(), againStore, () => clock.at); await restarted.refresh();
   assert.equal(restarted.state.inbox[0].id, b.id);
+});
+
+test('a placement holds the top, moves with others, returns to automatic and ends with what was placed', async () => {
+  clock.at = new Date('2026-12-01T12:00:00Z');
+  const { board, store } = await setup('place-rules');
+  const ids: Record<string, string> = {};
+  for (const id of ['a', 'b', 'c', 'd']) ids[id] = (await board.ask(id, `${id}?`, undefined, undefined, undefined, undefined, { impact: 'internal' })).id;
+  const order = () => board.state.inbox.map(item => item.cardId).join('');
+  const marks = () => board.state.inbox.filter(item => item.placed).map(item => item.cardId).join('');
+  assert.deepEqual([order().length, marks()], [4, '']);
+  await board.placeInbox({ id: 'c:d', position: 'top' });
+  await board.placeInbox({ id: 'c:c', after: 'c:d' });
+  assert.equal(order().slice(0, 2), 'dc', 'the second placement does not pull the first one down');
+  // an urgent question asked later does not pass what the owner put at the top, and passes the rest
+  await board.ask('b', 'urgent?', undefined, undefined, undefined, undefined, { impact: 'production' });
+  assert.equal(order(), 'dcba');
+  assert.equal(marks(), 'dc');
+  // a group moves as one block
+  await board.placeInbox({ ids: ['c:b', 'c:a'], position: 'top', shown: board.state.inbox.map(item => item.id) });
+  assert.equal(order(), 'badc');
+  await assert.rejects(() => board.placeInbox({ ids: ['c:b', 'c:nope'], position: 'top' }), /inbox item not found/);
+  await assert.rejects(() => board.placeInbox({ ids: ['c:b', 'c:b'], position: 'top' }), /inbox item not found/);
+  await assert.rejects(() => board.placeInbox({ ids: [], position: 'top' }), /inbox item not found/);
+  // back to automatic: only the ones named
+  await board.placeInbox({ ids: ['c:b', 'c:a', 'c:c'], position: 'auto' });
+  assert.deepEqual([order().slice(0, 2), marks()], ['db', 'd']);
+  // the bottom stays the bottom
+  await board.placeInbox({ id: 'c:b', position: 'bottom' });
+  assert.equal(order().at(-1), 'b');
+  // the answered question takes its placement with it: the next one on that card is computed
+  await board.closeQuestion(ids.d, 'done', 'owner');
+  clock.at = new Date(clock.at.getTime() + 60_000);
+  await board.ask('d', 'again?', undefined, undefined, undefined, undefined, { impact: 'internal' });
+  assert.equal(marks(), 'b');
+  const againStore = new Store(store.path); await againStore.load(); const restarted = new BoardService(config(), againStore, () => clock.at); await restarted.refresh();
+  assert.deepEqual(restarted.state.inbox.map(item => item.cardId).join(''), order());
+});
+
+test('an item placed in the middle keeps its neighbour and does not become the top when the one above is answered', async () => {
+  clock.at = new Date('2026-12-01T12:00:00Z');
+  const { board } = await setup('place-middle');
+  const ids: Record<string, string> = {};
+  for (const [id, hours] of [['a', 30], ['b', 40], ['c', 50]] as const) ids[id] = (await board.ask(id, `${id}?`, undefined, undefined, undefined, undefined, { due: due(hours) })).id;
+  const order = () => board.state.inbox.map(item => item.cardId).join('');
+  await board.placeInbox({ id: 'c:c', before: 'c:b' });
+  assert.equal(order(), 'acb');
+  await board.closeQuestion(ids.a, 'done', 'owner');
+  await board.ask('d', 'urgent?', undefined, undefined, undefined, undefined, { impact: 'production' });
+  assert.equal(order(), 'dcb');
 });
 
 test('facts edit validates strictly, clears and records the setter', async () => {
