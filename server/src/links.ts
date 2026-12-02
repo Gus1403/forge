@@ -35,8 +35,15 @@ export function validManualLink(value: string) {
   try { const url = new URL(value); return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password; } catch { return false; }
 }
 function within(path: string, root: string) { const rel = relative(root, path); return rel === '' || rel !== '..' && !rel.startsWith('../') && !isAbsolute(rel); }
-async function verified(handle: FileHandle, root: string) {
-  const [target, details] = await Promise.all([realpath(`/proc/self/fd/${handle.fd}`), handle.stat()]);
+async function openedPath(handle: FileHandle, path: string) {
+  if (process.platform !== 'darwin') return realpath(`/proc/self/fd/${handle.fd}`);
+  const [target, opened] = await Promise.all([realpath(path), handle.stat()]);
+  const named = await stat(target);
+  if (opened.dev !== named.dev || opened.ino !== named.ino) throw new Error('opened file changed');
+  return target;
+}
+async function verified(handle: FileHandle, root: string, path: string) {
+  const [target, details] = await Promise.all([openedPath(handle, path), handle.stat()]);
   if (!details.isFile() || !within(target, root)) return null;
   return details;
 }
@@ -68,7 +75,7 @@ export async function linkedFile(config: Config, card: Card, path: string) {
   try {
     handle = await open(path, 'r');
     const roots = await Promise.all((config.fileRoots || []).map(root => realpath(resolve(root)).catch(() => null)));
-    const target = await realpath(`/proc/self/fd/${handle.fd}`);
+    const target = await openedPath(handle, path);
     const details = await handle.stat();
     if (!details.isFile() || details.size > FILE_LIMIT || !roots.some(root => root && within(target, root))) return null;
     return { body: await readBounded(handle, details.size), type: mime[extname(path).toLowerCase()] || 'application/octet-stream' };
@@ -80,7 +87,7 @@ export async function sessionId(config: Config, home: string, pid: number) {
   try {
     const root = await homeSubdir(config, home, 'sessions');
     handle = await open(join(home, 'sessions', `${pid}.json`), 'r');
-    const details = await verified(handle, root);
+    const details = await verified(handle, root, join(home, 'sessions', `${pid}.json`));
     if (!details || details.size > 1024 * 1024) return null;
     const session = JSON.parse((await readBounded(handle, details.size)).toString('utf8'));
     return typeof session.sessionId === 'string' && /^[\w-]+$/.test(session.sessionId) ? session.sessionId as string : null;
@@ -115,13 +122,13 @@ async function transcriptHandle(config: Config, home: string, id: string) {
     let handle: FileHandle | undefined;
     try {
       handle = await open(path, 'r');
-      const details = await verified(handle, root);
+      const details = await verified(handle, root, path);
       if (!details) throw new Error('invalid transcript');
       // Appends change size and mtime constantly; only inode replacement requires rebuilding the path index.
       const fingerprint = `${details.dev}:${details.ino}`;
       if (cached && cached.fingerprint !== fingerprint) { pathCache.delete(key); projectIndexes.delete(home); await handle.close(); continue; }
       pathCache.set(key, { path, fingerprint });
-      return { handle, size: details.size };
+      return { handle, size: details.size, path };
     } catch { await handle?.close(); pathCache.delete(key); projectIndexes.delete(home); }
   }
   return null;
@@ -139,7 +146,7 @@ export async function conversationFiles(config: Config, home: string, pid?: numb
     const found = await transcriptHandle(config, home, id);
     if (!found) break;
     try {
-      const path = await realpath(`/proc/self/fd/${found.handle.fd}`);
+      const path = await openedPath(found.handle, found.path);
       files.push({ path, id });
       const length = Math.min(found.size, 256 * 1024);
       let tail = (await readBounded(found.handle, length, found.size - length)).toString('utf8');
@@ -173,7 +180,7 @@ export async function transcriptLaunchedUnits(config: Config, home: string, pid?
     launchCache.delete(key); launchCache.set(key, cached);
     if (launchCache.size > 256) launchCache.delete(launchCache.keys().next().value as string);
     const collectBackground = async () => {
-      const project = basename(dirname(await realpath(`/proc/self/fd/${transcript.handle.fd}`)));
+      const project = basename(dirname(await openedPath(transcript.handle, transcript.path)));
       const root = join('/tmp', `claude-${process.getuid?.() ?? 0}`, project, id, 'tasks');
       for (const [tool, pending] of cached!.background) {
         if (!/^[-\w]{1,100}\.output$/.test(basename(pending.path)) || dirname(pending.path) !== root) continue;
@@ -181,7 +188,7 @@ export async function transcriptLaunchedUnits(config: Config, home: string, pid?
         try {
           handle = await open(pending.path, constants.O_RDONLY | constants.O_NOFOLLOW);
           const info = await handle.stat();
-          if (!info.isFile() || info.birthtimeMs + 5000 < pending.launch.calledAt || await realpath(`/proc/self/fd/${handle.fd}`) !== pending.path) continue;
+          if (!info.isFile() || info.birthtimeMs + 5000 < pending.launch.calledAt || await openedPath(handle, pending.path) !== pending.path) continue;
           const length = Math.min(info.size, 65536);
           const output = (await readBounded(handle, length)).toString('utf8');
           const matched = pending.launch.named.filter(unit => output.includes(`Running as unit: ${unit}.service`));

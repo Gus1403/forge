@@ -30,6 +30,23 @@ export async function sampleCpu(all: Process[], roots: number[]) {
 
 export async function processes(roots?: number[]): Promise<Process[]> {
   if (roots) {
+    // macOS has no /proc. Keep the same root-scoped result using its ps snapshot.
+    if (process.platform === 'darwin') {
+      const all = await processes();
+      const byPid = new Map(all.map(proc => [proc.pid, proc]));
+      const children = new Map<number, Process[]>();
+      for (const proc of all) children.set(proc.ppid, [...(children.get(proc.ppid) || []), proc]);
+      const found: Process[] = [], seen = new Set<number>(), pending = [...roots];
+      while (pending.length) {
+        const pid = pending.pop()!;
+        if (seen.has(pid)) continue;
+        seen.add(pid);
+        const proc = byPid.get(pid);
+        if (proc) found.push(proc);
+        pending.push(...(children.get(pid) || []).map(item => item.pid));
+      }
+      return found;
+    }
     const found: Process[] = [], seen = new Set<number>();
     let pending = roots.filter(pid => pid > 0);
     while (pending.length) {
@@ -61,7 +78,9 @@ export async function processes(roots?: number[]): Promise<Process[]> {
 }
 function isAgent(proc: Process, expected: string) {
   const first = proc.args.trim().split(/\s+/).slice(0, 2).map(part => basename(part));
-  return basename(proc.comm) === expected || first.includes(expected);
+  // The macOS native Claude installer executes a version-named binary.
+  const nativeClaude = process.platform === 'darwin' && expected === 'claude' && /^\S*\/\.local\/share\/claude\/versions\/[^/\s]+(?:\s|$)/.test(proc.args);
+  return basename(proc.comm) === expected || first.includes(expected) || nativeClaude;
 }
 /** The agent's home: its `homeEnv` variable, else the CLI's own default home (`defaultHome`, e.g. Claude Code uses
  * ~/.claude when CLAUDE_CONFIG_DIR is unset), so a session started without the variable still has its transcript. */
@@ -71,7 +90,7 @@ export async function agentHome(pid: number, key: string, fallback?: string): Pr
     const prefix = `${key}=`;
     const entry = env.toString().split('\0').find(part => part.startsWith(prefix));
     return entry?.slice(prefix.length) || (fallback ? expand(fallback) : null);
-  } catch { return null; }
+  } catch { return process.platform === 'darwin' && fallback ? expand(fallback) : null; }
 }
 export async function claudeBypassEnabled(pid: number): Promise<boolean> {
   const env = await readFile(`/proc/${pid}/environ`).catch(() => null);
