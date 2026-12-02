@@ -165,8 +165,12 @@ export async function createSession(board: BoardService, input: Record<string, u
     await tmux(board.config, ['set-option', '-t', exactSessionTarget(name), '@forja_created', '1']);
     if (!routineCardId && (onStarted || agent.process === kind)) await board.showStartingSession(name, kind, model, accountLabel(home));
     let card = await waitForSessionReady(board, routineCardId || name, kind, name, !routineCardId ? board.pane(name)?.id : undefined);
-    await send(board.config, board.pane(routineCardId || name)!.id, first);
-    if (onStarted) { onStarted(board.card(name)!); acknowledged = true; }
+    // A concurrent inventory pass may replace the provisional pane binding after readiness. Deliver to the exact
+    // tmux session we created, even if that pass has not identified its process yet.
+    const deliveryPane = (await panes(board.config)).find(item => item.session === name && item.sessionId === createdId && !item.dead);
+    if (!deliveryPane) throw new Error('agent did not start');
+    await send(board.config, deliveryPane.id, first);
+    if (onStarted) { onStarted(board.card(name) || card); acknowledged = true; }
     if (agent.process === kind) await initialDelivery(board, routineCardId || name, first);
     if (!routineCardId && board.store.cards[name]) { board.store.cards[name].createdAt ||= board.now().toISOString(); await board.store.save(); }
     if (sourceNote) card = await board.patch(name, { work: sourceNote.work, touches: sourceNote.touches, requestedBy: sourceNote.createdBy || sourceNote.requestedBy });

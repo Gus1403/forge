@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { waitForSessionReady } from '../src/sessions.js';
+import { createSession, waitForSessionReady } from '../src/sessions.js';
 import { panes, tmux } from '../src/tmux.js';
-import type { BoardService } from '../src/cards.js';
-import type { Config } from '../src/config.js';
+import { BoardService } from '../src/cards.js';
+import { validate, type Config } from '../src/config.js';
+import { Store } from '../src/store.js';
 
 test('a new Codex thread accepts its folder trust prompt and reaches the composer', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'forja-codex-trust-'));
@@ -45,6 +46,41 @@ test('a created Claude pane reaches its composer while a board inventory is unav
   } finally {
     await tmux(config, ['kill-server']).catch(() => {});
     if (prior === undefined) delete process.env.FORJA_TMUX_SOCKET; else process.env.FORJA_TMUX_SOCKET = prior;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a ready terminal start delivers through its created pane when a board pass drops the binding', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'forja-start-delivery-'));
+  const prior = process.env.FORJA_TMUX_SOCKET;
+  const priorAuth = process.env.FORJA_ALLOW_NO_AUTH;
+  process.env.FORJA_TMUX_SOCKET = `forja-start-delivery-${process.pid}`;
+  process.env.FORJA_ALLOW_NO_AUTH = '1';
+  try {
+    const home = join(dir, '.claude');
+    const fake = join(dir, 'fakeclaude');
+    const received = join(dir, 'received.txt');
+    await mkdir(home);
+    await writeFile(fake, `#!/bin/sh\nprintf 'READY\\n'\nwhile IFS= read -r line; do printf '%s\\n' "$line" >> '${received}'; done\n`);
+    await chmod(fake, 0o755);
+    const config = validate({
+      listen: { host: '127.0.0.1', port: 0 }, auth: { mode: 'none' },
+      boards: [{ id: 'work', name: 'Work', columns: ['You', 'Working', 'Rest', 'Archive'], groups: ['you', 'working', 'rest', 'archived'], default: true }],
+      agents: { claude: { label: 'Claude', process: 'fakeclaude', models: ['test'], homesGlob: home, homeEnv: 'CLAUDE_CONFIG_DIR', launch: fake, readyPattern: 'READY' } },
+      sessionCwd: dir,
+    });
+    const store = new Store(join(dir, 'state.json')); await store.load();
+    const board = new BoardService(config, store);
+    board.pane = () => undefined;
+    const card = await createSession(board, { name: 'binding-race', task: 'hello once', agent: 'claude', model: 'test' }, undefined, undefined, () => {});
+    assert.equal(card.id, 'binding-race');
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline && !(await readFile(received, 'utf8').catch(() => '')).includes('hello once')) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.match(await readFile(received, 'utf8'), /hello once/);
+  } finally {
+    await tmux({} as Config, ['kill-server']).catch(() => {});
+    if (prior === undefined) delete process.env.FORJA_TMUX_SOCKET; else process.env.FORJA_TMUX_SOCKET = prior;
+    if (priorAuth === undefined) delete process.env.FORJA_ALLOW_NO_AUTH; else process.env.FORJA_ALLOW_NO_AUTH = priorAuth;
     await rm(dir, { recursive: true, force: true });
   }
 });
