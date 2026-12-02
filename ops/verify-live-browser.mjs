@@ -53,7 +53,7 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
       page.on('pageerror', error => { if (!/serviceWorker.*sandboxed and lacks the 'allow-same-origin' flag/.test(error.message)) errors.push(error.message); });
       // a service token may not read a session's conversation (docs/ref-api.md: 403 by design); every Claude card asks it
       const ownerOnly = message => /status of 403/.test(message.text()) && /\/api\/(events\?conversation=|cards\/[^/?]+\/conversation)/.test(message.location()?.url || '');
-      page.on('console', message => { if (message.type() === 'error' && !ownerOnly(message)) errors.push(message.text()); if (/content security policy|violates the following/i.test(message.text())) csp.push(message.text()); });
+      page.on('console', message => { if (message.type() === 'error' && !ownerOnly(message)) errors.push(message.text()); if (/content security policy|violates the following/i.test(message.text())) { const at = message.location(); csp.push(`${message.text()} [source: ${at?.url || 'unknown'}:${at?.lineNumber ?? '?'}]`); } });
       page.on('requestfailed', request => { if (!request.failure()?.errorText?.includes('ERR_ABORTED')) errors.push(`${request.url()} ${request.failure()?.errorText}`); });
       try {
         const stateResponse = await context.request.get(base + '/api/state');
