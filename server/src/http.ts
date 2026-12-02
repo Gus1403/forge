@@ -113,7 +113,9 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
     const host = requestHost(req);
     if (!host) return false;
     if (!devices || board.config.auth.mode !== 'cloudflare-access') return true;
-    return host === board.config.devices!.host.replace(/:[0-9]{1,5}$/, '').replace(/\.$/, '').toLowerCase() || host === new URL(accessHost!).hostname.toLowerCase();
+    // Every hostname Cloudflare Access fronts (the primary may be served under several), the device host, nothing else.
+    const listed = (board.config.auth.accessHosts || []).map(item => item.replace(/\.$/, '').toLowerCase());
+    return host === board.config.devices!.host.replace(/:[0-9]{1,5}$/, '').replace(/\.$/, '').toLowerCase() || host === new URL(accessHost!).hostname.toLowerCase() || listed.includes(host);
   };
   const deviceStreams = new Map<ServerResponse, string>();
   const deviceSockets = new Map<WebSocket, string>();

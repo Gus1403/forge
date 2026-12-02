@@ -16,7 +16,7 @@ export interface Config {
   hostMode?: { id: string; tokenFile: string };
   hosts?: HostConfig[];
   localHostLabel?: string;
-  auth: { mode: 'none' | 'cloudflare-access'; teamDomain?: string; audience?: string; allowEmails?: string[]; allowServiceTokens?: string[]; certsUrl?: string; publicOrigin?: string };
+  auth: { mode: 'none' | 'cloudflare-access'; teamDomain?: string; audience?: string; allowEmails?: string[]; allowServiceTokens?: string[]; certsUrl?: string; publicOrigin?: string; accessHosts?: string[] };
   push?: { vapidFile?: string; subject?: string };
   devices?: { host: string };
   apns?: { keyFile: string; keyId: string; teamId: string; bundleId: string; endpoints?: { sandbox: string; production: string } };
@@ -140,6 +140,8 @@ export function validate(config: Config): Config {
   if (config.devices && config.auth.mode === 'cloudflare-access') {
     const origin = config.auth.publicOrigin || config.publicUrl;
     if (!origin || new URL(origin).protocol !== 'https:' || new URL(origin).hostname === config.devices.host.replace(/:[0-9]{1,5}$/, '').replace(/\.$/, '')) throw new Error('Device host requires a distinct Access origin');
+    const device = config.devices.host.replace(/:[0-9]{1,5}$/, '').replace(/\.$/, '').toLowerCase();
+    if (config.auth.accessHosts !== undefined && (!Array.isArray(config.auth.accessHosts) || config.auth.accessHosts.some(host => typeof host !== 'string' || !/^[a-z0-9.-]+$/i.test(host) || host.includes('..') || host.toLowerCase() === device))) throw new Error('Invalid accessHosts');
   }
   if (config.apns) {
     const a = config.apns;

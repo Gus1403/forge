@@ -235,6 +235,8 @@ test('the Access host still requires its JWT and a JWT never authenticates the d
   const jwk = { ...await exportJWK(publicKey), kid: 'owner' };
   const config = validate({ ...configOf(dir), auth: { mode: 'cloudflare-access', teamDomain: 'access.example.test', audience: 'forge', allowEmails: ['owner@example.test'], publicOrigin: 'https://access.example.test' } });
   assert.throws(() => validate({ ...config, auth: { ...config.auth, publicOrigin: undefined }, publicUrl: undefined }), /distinct Access origin/);
+  assert.throws(() => validate({ ...config, auth: { ...config.auth, accessHosts: ['app.test'] } }), /Invalid accessHosts/);
+  assert.throws(() => validate({ ...config, auth: { ...config.auth, accessHosts: ['bad host'] } }), /Invalid accessHosts/);
   const board = new BoardService(config, new Store(join(dir, 'state.json')));
   const server = createHttp(board, createLocalJWKSet({ keys: [jwk] }));
   try {
@@ -251,6 +253,13 @@ test('the Access host still requires its JWT and a JWT never authenticates the d
     for (const host of ['APP.TEST', 'app.test:443', 'app.test.', 'app.test.:443']) assert.equal(await read(host, jwt), 401, host);
     for (const host of ['other.example.test', '127.0.0.1']) assert.equal(await read(host, jwt), 401, host);
     assert.equal(await read('access.example.test:443', jwt), 200);
+    // A second hostname fronted by the same Access application is accepted only when listed.
+    assert.equal(await read('second.example.test', jwt), 401);
+    board.config.auth.accessHosts = ['second.example.test'];
+    assert.equal(await read('second.example.test', jwt), 200);
+    assert.equal(await read('second.example.test'), 401);
+    assert.equal(await read('other.example.test', jwt), 401);
+    delete board.config.auth.accessHosts;
     const ambiguous = (headers: string[]) => new Promise<number>((resolve, reject) => {
       const request = httpRequest(base + '/api/state', { headers }, response => { response.resume(); response.on('end', () => resolve(response.statusCode || 0)); });
       request.on('error', reject); request.end();
