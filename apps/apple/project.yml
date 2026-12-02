@@ -1,15 +1,19 @@
 name: Forge
+configs:
+  Debug: debug
+  Release: release
+  AppStore: release
 options:
   bundleIdPrefix: ai.example
   deploymentTarget: { iOS: "17.0", macOS: "14.0" }
   developmentLanguage: en
   createIntermediateGroups: true
-configFiles: { Debug: Config/Base.xcconfig, Release: Config/Base.xcconfig }
+configFiles: { Debug: Config/Base.xcconfig, Release: Config/Base.xcconfig, AppStore: Config/Base.xcconfig }
 settings:
   base:
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "1.0.0"
-    CURRENT_PROJECT_VERSION: "1"
+    CURRENT_PROJECT_VERSION: "2"
     CODE_SIGN_STYLE: Automatic
     DEVELOPMENT_TEAM: $(FORGE_TEAM_ID)
     GENERATE_INFOPLIST_FILE: NO
@@ -19,6 +23,7 @@ settings:
   configs:
     Debug: { APS_ENVIRONMENT: development }
     Release: { APS_ENVIRONMENT: production }
+    AppStore: { APS_ENVIRONMENT: production }
 
 targets:
   ForgeCore-iOS: &core
@@ -50,6 +55,11 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+      configs:
+        Release:
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: Apple Distribution
+          PROVISIONING_PROFILE_SPECIFIER: Forge iOS App Store
     info:
       path: Config/Forge-iOS-Info.plist
       properties: &appInfo
@@ -87,6 +97,11 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: $(FORGE_BUNDLE_ID).share
         TARGETED_DEVICE_FAMILY: "1"
         APPLICATION_EXTENSION_API_ONLY: YES
+      configs:
+        Release:
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: Apple Distribution
+          PROVISIONING_PROFILE_SPECIFIER: Forge Share App Store
     info:
       path: Config/ForgeShare-Info.plist
       properties:
@@ -94,6 +109,7 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleLocalizations: [en, es]
+        ITSAppUsesNonExemptEncryption: false
         ForgeAppGroup: $(FORGE_APP_GROUP)
         NSFaceIDUsageDescription: Forge uses Face ID to open the app.
         NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
@@ -126,6 +142,17 @@ targets:
         COMBINE_HIDPI_IMAGES: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+      configs:
+        Release:
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: Developer ID Application
+          PROVISIONING_PROFILE_SPECIFIER: Forge macOS Developer ID
+          CODE_SIGN_ENTITLEMENTS: Signing/Forge-macOS-DeveloperID.entitlements
+        AppStore:
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: Apple Distribution
+          PROVISIONING_PROFILE_SPECIFIER: Forge macOS App Store Package
+          CODE_SIGN_ENTITLEMENTS: Signing/Forge-macOS-AppStore.entitlements
     info:
       path: Config/Forge-macOS-Info.plist
       properties:
@@ -135,14 +162,6 @@ targets:
         # rank None: the Dock icon takes dropped files, and Forge is never offered to open them
         CFBundleDocumentTypes:
           - { CFBundleTypeName: File, CFBundleTypeRole: Viewer, LSHandlerRank: None, LSItemContentTypes: [public.data, public.content] }
-    entitlements:
-      path: Config/Forge-macOS.entitlements
-      properties:
-        com.apple.developer.aps-environment: $(APS_ENVIRONMENT)
-        com.apple.security.application-groups: [$(FORGE_APP_GROUP)]
-        keychain-access-groups: ["$(AppIdentifierPrefix)ai.example.forge.shared"]
-        com.apple.security.device.camera: true
-        com.apple.security.device.audio-input: true
 
   ForgeTests-iOS: &tests
     type: bundle.unit-test
@@ -171,6 +190,10 @@ schemes:
     build: { targets: { Forge-macOS: all } }
     run: { config: Debug }
     archive: { config: Release }
+  Forge-macOS-TestFlight:
+    build: { targets: { Forge-macOS: all } }
+    run: { config: Debug }
+    archive: { config: AppStore }
   ForgeTests-iOS:
     build: { targets: { ForgeTests-iOS: all } }
     test: { targets: [ForgeTests-iOS] }
