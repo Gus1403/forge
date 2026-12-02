@@ -51,7 +51,7 @@ for (const [name, card, facts, expected, code] of [
 
 test('dated, amount, customer age, askedAt and id determine order; clock raises a level', async () => {
   clock.at = new Date('2026-12-01T12:00:00Z');
-  const { board } = await setup('order');
+  const { board } = await setup('order', { priorityCurrencyWeights: { USD: 18 } });
   await board.ask('a', 'A?', undefined, undefined, undefined, undefined, { due: due(100), amount: '100 MXN' });
   await board.ask('b', 'B?', undefined, undefined, undefined, undefined, { due: due(100), amount: '10 USD' });
   await board.ask('c', 'C?', undefined, undefined, undefined, undefined, { due: due(80) });
@@ -62,7 +62,7 @@ test('dated, amount, customer age, askedAt and id determine order; clock raises 
 
 test('configured USD conversion changes the amount tie break', async () => {
   clock.at = new Date('2026-12-01T12:00:00Z');
-  const { board } = await setup('exchange', { priorityUsdMxn: 5 });
+  const { board } = await setup('exchange', { priorityCurrencyWeights: { USD: 5 } });
   await board.ask('b', 'USD?', undefined, undefined, undefined, undefined, { due: due(100), amount: '10 USD', askedAt: new Date(clock.at.getTime() - 3600000).toISOString() });
   await board.ask('a', 'MXN?', undefined, undefined, undefined, undefined, { due: due(100), amount: '100 MXN' });
   assert.deepEqual(board.state.inbox.filter(item => ['a', 'b'].includes(item.cardId || '')).map(item => item.cardId), ['a', 'b']);
@@ -199,7 +199,7 @@ test('stale recheck waits five days, delivers once, and counts outcomes; shadow 
   assert.equal(sent.length, 0);
   clock.at = new Date(clock.at.getTime() + 86400000);
   await (board as unknown as { staleRecheckPass: () => Promise<void> }).staleRecheckPass();
-  assert.match(sent[0], /^\[PREGUNTA-VIEJA\] id=.* abierta=5d vence=— titulo=Old title$/);
+  assert.match(sent[0], /^\[STALE-QUESTION\] id=.* open=5d due=— title=Old title$/);
   await (board as unknown as { staleRecheckPass: () => Promise<void> }).staleRecheckPass();
   assert.equal(sent.length, 1);
   await board.closeQuestion(q.id, 'done', 'session');
@@ -257,13 +257,13 @@ test('a sleeping session stale recheck uses the normal wake delivery route', asy
   board.card('a')!.agentState = 'gone'; board.card('a')!.canWake = true;
   await wired.staleRecheckPass();
   assert.equal(wakes, 1);
-  assert.match(delivered, /^\[PREGUNTA-VIEJA\]/);
+  assert.match(delivered, /^\[STALE-QUESTION\]/);
 });
 
 for (const [name, zone, raw, expected] of [
-  ['a date alone lasts until that day ends in Mexico City', undefined, '2026-12-02', '2026-12-03T05:59:59.999Z'],
-  ['a time without an offset is local', undefined, '2026-12-02T10:00', '2026-12-02T16:00:00.000Z'],
-  ['seconds without an offset are local', undefined, '2026-12-02T10:00:30', '2026-12-02T16:00:30.000Z'],
+  ['a date alone lasts until that day ends in the configured zone', 'America/Mexico_City', '2026-12-02', '2026-12-03T05:59:59.999Z'],
+  ['a time without an offset is local', 'America/Mexico_City', '2026-12-02T10:00', '2026-12-02T16:00:00.000Z'],
+  ['seconds without an offset are local', 'America/Mexico_City', '2026-12-02T10:00:30', '2026-12-02T16:00:30.000Z'],
   ['an explicit offset is kept', undefined, '2026-12-02T10:00-05:00', '2026-12-02T15:00:00.000Z'],
   ['Z is kept', undefined, '2026-12-02T10:00Z', '2026-12-02T10:00:00.000Z'],
   ['a 23 hour day', 'America/New_York', '2026-03-08', '2026-03-09T03:59:59.999Z'],
@@ -287,7 +287,7 @@ for (const [name, zone, raw, expected] of [
 
 test('a question due today by date alone is not overdue until the owner\'s day ends', async () => {
   clock.at = new Date('2026-12-03T05:00:00Z'); // 23:00 on Dec 2 in Mexico City
-  const { board } = await setup('due-today');
+  const { board } = await setup('due-today', { ownerTimeZone: 'America/Mexico_City' });
   await board.ask('a', 'Today?', undefined, undefined, undefined, undefined, { due: '2026-12-02' });
   assert.equal(board.card('a')!.questions[0].priority.reason.code, 'due_24h');
   clock.at = new Date('2026-12-03T06:00:00Z'); await board.refresh();

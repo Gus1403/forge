@@ -34,8 +34,10 @@ export interface Config {
   /** Iteration 13, NEW MACHINERY (log-only first): `forge questions --close-stale` closes into "Cerradas sin ti" only when `on`. */
   staleCheck?: { mode?: 'log' | 'on' };
   staleRecheck?: { mode?: 'off' | 'shadow' | 'live'; days?: number; perHour?: number };
-  priorityUsdMxn?: number;
-  /** The owner's IANA zone (default America/Mexico_City): what a `--due` date or a time without an offset means. */
+  /** Optional weights for comparing amounts in different currencies; unspecified currencies use weight 1. */
+  priorityCurrencyWeights?: Record<string, number>;
+  defaultQuestionCurrency?: string;
+  /** The owner's IANA zone (default UTC): what a date or time without an offset means. */
   ownerTimeZone?: string;
   automations?: { scheduler?: 'off' | 'log' | 'on'; dataDir?: string };
   boards: BoardConfig[];
@@ -105,7 +107,8 @@ export function validate(config: Config): Config {
   if (config.automations !== undefined && (typeof config.automations !== 'object' || config.automations === null || Object.keys(config.automations).some(key => !['scheduler', 'dataDir'].includes(key)) || config.automations.scheduler !== undefined && !['off', 'log', 'on'].includes(config.automations.scheduler) || config.automations.dataDir !== undefined && (typeof config.automations.dataDir !== 'string' || !config.automations.dataDir.trim()))) throw new Error('Invalid automations config');
   if (config.cleanup !== undefined && (typeof config.cleanup !== 'object' || config.cleanup === null || Array.isArray(config.cleanup) || Object.keys(config.cleanup).some(key => !['empty', 'finished'].includes(key)) || [config.cleanup.empty, config.cleanup.finished].some(value => value !== undefined && !['off', 'log', 'on'].includes(value)))) throw new Error('Invalid cleanup config');
   if (config.staleRecheck !== undefined && (!config.staleRecheck || typeof config.staleRecheck !== 'object' || Array.isArray(config.staleRecheck) || Object.keys(config.staleRecheck).some(key => !['mode', 'days', 'perHour'].includes(key)) || config.staleRecheck.perHour !== undefined && (!Number.isInteger(config.staleRecheck.perHour) || config.staleRecheck.perHour < 1 || config.staleRecheck.perHour > 100) || config.staleRecheck.mode !== undefined && !['off', 'shadow', 'live'].includes(config.staleRecheck.mode) || config.staleRecheck.days !== undefined && (!Number.isInteger(config.staleRecheck.days) || config.staleRecheck.days < 1 || config.staleRecheck.days > 365))) throw new Error('Invalid staleRecheck config');
-  if (config.priorityUsdMxn !== undefined && (!Number.isFinite(config.priorityUsdMxn) || config.priorityUsdMxn < 0.0001 || config.priorityUsdMxn > 1_000_000)) throw new Error('Invalid priorityUsdMxn config');
+  if (config.defaultQuestionCurrency !== undefined && !/^[A-Z]{3}$/.test(config.defaultQuestionCurrency)) throw new Error('Invalid defaultQuestionCurrency config');
+  if (config.priorityCurrencyWeights !== undefined && (!config.priorityCurrencyWeights || typeof config.priorityCurrencyWeights !== 'object' || Array.isArray(config.priorityCurrencyWeights) || Object.entries(config.priorityCurrencyWeights).some(([currency, weight]) => !/^[A-Z]{3}$/.test(currency) || !Number.isFinite(weight) || weight <= 0))) throw new Error('Invalid priorityCurrencyWeights config');
   if (config.ownerTimeZone !== undefined) {
     if (typeof config.ownerTimeZone !== 'string' || !config.ownerTimeZone) throw new Error('Invalid ownerTimeZone config');
     try { new Intl.DateTimeFormat('en-US', { timeZone: config.ownerTimeZone }); } catch { throw new Error('Invalid ownerTimeZone config'); }
@@ -184,6 +187,11 @@ export async function loadConfig(): Promise<Config> {
   if (config.addons?.path) {
     const addon = await loadAddon(config.addons.path);
     config.addon = addon;
+    if (addon.priority) {
+      config.ownerTimeZone ??= addon.priority.timeZone;
+      config.defaultQuestionCurrency ??= addon.priority.defaultCurrency;
+      config.priorityCurrencyWeights ??= addon.priority.currencyWeights;
+    }
     if (addon.boards?.definitions) config.boards = addon.boards.definitions;
     if (addon.boards?.routines) config.routines = addon.boards.routines;
     if (addon.questions?.hooks) config.hooks = { ...config.hooks, ...addon.questions.hooks };

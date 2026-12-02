@@ -1614,7 +1614,7 @@ export class BoardService {
     const items: InboxItem[] = [];
     const later = questionPriority({}, this.clock());
     const level = { urgent: 0, important: 1, later: 3 };
-    const mxn = (q: Question) => this.amountMxn(q);
+    const weightedAmount = (q: Question) => this.amountForPriority(q);
     const group = (card: Card | undefined, id: string, label: string) => card?.customer?.name ? { key: `customer:${card.customer.name.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()}`, label: card.customer.name } : { key: `card:${id}`, label };
     for (const card of cards) {
       if (card.kind === 'note') continue;
@@ -1623,7 +1623,7 @@ export class BoardService {
       for (const q of questions) q.priority = questionPriority(q, this.clock());
       // Inside one card the newest equally ranked question shows first (owner's rule 2026-10-17); between items the
       // longest-waiting one ranks first (`orderInbox`, 2026-12-01 GO).
-      questions.sort((x, y) => Number(!!x.answerPending) - Number(!!y.answerPending) || level[x.priority.level] - level[y.priority.level] || (x.due ? Date.parse(x.due) : Infinity) - (y.due ? Date.parse(y.due) : Infinity) || mxn(y) - mxn(x) || Date.parse(y.askedAt) - Date.parse(x.askedAt) || x.id.localeCompare(y.id));
+      questions.sort((x, y) => Number(!!x.answerPending) - Number(!!y.answerPending) || level[x.priority.level] - level[y.priority.level] || (x.due ? Date.parse(x.due) : Infinity) - (y.due ? Date.parse(y.due) : Infinity) || weightedAmount(y) - weightedAmount(x) || Date.parse(y.askedAt) - Date.parse(x.askedAt) || x.id.localeCompare(y.id));
       const held = questions.length < card.questions.length;
       const questionSignal = questions.some(q => !q.answerPending) || !questions.length && inYou && card.why === 'question' && !held;
       const repliedSignal = questions.some(q => q.answerPending);
@@ -1640,7 +1640,7 @@ export class BoardService {
     }
     return this.orderInbox(items);
   }
-  private amountMxn(q: Question) { return q.amount ? q.amount.value * (q.amount.currency === 'USD' ? this.config.priorityUsdMxn ?? 18 : 1) : 0; }
+  private amountForPriority(q: Question) { return q.amount ? q.amount.value * (this.config.priorityCurrencyWeights?.[q.amount.currency] ?? 1) : 0; }
   /**
    * Para ti's one order, at two grains: the items (Todas, each at its most important question's place) and every open
    * decision question across them (Una a una). The same comparison and the same owner's placements sort both.
@@ -1651,7 +1651,7 @@ export class BoardService {
     // what is being answered goes after everything; a notice goes between important and later
     const rank = ({ item, q }: Row) => q?.answerPending ? 4 : item.priority === 'decision' || item.priority === 'customer' ? level[(q?.priority || item.computedPriority)?.level || 'later'] : 2;
     const dueAt = ({ q }: Row) => q?.due ? Date.parse(q.due) : Infinity;
-    const amount = ({ q }: Row) => q ? this.amountMxn(q) : 0;
+    const amount = ({ q }: Row) => q ? this.amountForPriority(q) : 0;
     const waited = ({ q }: Row) => q?.waits?.who === 'customer' ? Date.parse(q.waits.since) : Infinity;
     const asked = ({ item, q }: Row) => Date.parse(q?.askedAt || item.since);
     const compare = (a: Row, b: Row) => rank(a) - rank(b) || dueAt(a) - dueAt(b) || amount(b) - amount(a) || waited(a) - waited(b) || asked(a) - asked(b) || a.item.id.localeCompare(b.item.id) || (a.q?.id || '').localeCompare(b.q?.id || '');
@@ -1820,7 +1820,8 @@ export class BoardService {
         if (q.recheckedAt && now - Date.parse(q.recheckedAt) < gap) continue;
         if (mode === 'shadow' && this.store.recheckEvents.some(item => item.questionId === q.id && item.mode === 'shadow' && now - Date.parse(item.at) < gap)) continue;
         const label = (q.label || pageAsk(q.text).text.split('\n')[0]).replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 120);
-        const line = `[PREGUNTA-VIEJA] id=${q.id} abierta=${Math.floor((now - Date.parse(q.askedAt)) / 86_400_000)}d vence=${q.due || '—'} titulo=${label}`;
+        const facts = { id: q.id, daysOpen: Math.floor((now - Date.parse(q.askedAt)) / 86_400_000), due: q.due, label };
+        const line = this.config.addon?.priority?.formatStale?.(facts) ?? `[STALE-QUESTION] id=${facts.id} open=${facts.daysOpen}d due=${facts.due || '—'} title=${facts.label}`;
         const cardId = q.cardId || this.cardForSession(this.resolveSession(q.session));
         if (mode === 'live') {
           try { if (this.card(cardId)) await this.messageToSession(cardId, line); else if (this.livePanes.get(q.session)) await this.sendToUnboundPane(this.livePanes.get(q.session)!, line); else continue; }
@@ -2711,7 +2712,7 @@ export class BoardService {
     if (typeof text !== 'string' || !text.trim() || text.length > 10000 || [recommendation, context, label].some(value => value !== undefined && (typeof value !== 'string' || value.length > 10000))) throw new Error('invalid question');
     const pageBody = page === undefined ? undefined : await this.pageBytes(page);
     const forCard = this.questionFor(id, options.for);
-    const facts = parseQuestionFacts(options as Record<string, unknown>, this.config.ownerTimeZone ?? 'America/Mexico_City');
+    const facts = parseQuestionFacts(options as Record<string, unknown>, this.config.ownerTimeZone ?? 'UTC', this.config.defaultQuestionCurrency ?? 'USD');
     const question: StoredQuestion = { id: randomUUID(), cardId: this.card(id) ? id : null, ...(forCard ? { for: forCard } : {}), session: this.card(id)?.session || id, text: text.trim(), recommendation, context, askedAt: new Date(askedAt).toISOString(), ...facts, ...(Object.keys(facts).length ? { factsBy: options.factsBy || id, factsAt: this.clock().toISOString() } : {}), ...(page ? { storedPage: true, pageDrafts: pageBody!.includes(this.pageSyncObject()) && !pageBody!.includes('forja-page-answer') } : {}), ...(options.pageKey ? { pageKey: options.pageKey } : {}), ...(label ? { label } : {}), ...(options.silent ? { notifyError: 'silent migration' } : { notifyAfter: new Date(this.clock().getTime() + 60000).toISOString() }), ...(typeof options.notifyId === 'string' ? { notifyId: options.notifyId } : {}), ...(legacyId ? { legacyId } : {}), via: 'board' };
 
 
@@ -3047,7 +3048,7 @@ export class BoardService {
     const q = this.store.questions[id]; if (!q || q.closedAt || q.pendingAnswer) throw new Error('question not found');
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('invalid facts');
     if (Object.keys(input).some(key => !['due', 'amount', 'impact'].includes(key)) || !Object.keys(input).length) throw new Error('due, amount or impact required');
-    const facts = parseQuestionFacts(input, this.config.ownerTimeZone ?? 'America/Mexico_City', true);
+    const facts = parseQuestionFacts(input, this.config.ownerTimeZone ?? 'UTC', this.config.defaultQuestionCurrency ?? 'USD', true);
     for (const key of ['due', 'amount', 'impact'] as const) if (key in input) {
       if (key in facts) Object.assign(q, { [key]: facts[key] }); else delete q[key];
     }

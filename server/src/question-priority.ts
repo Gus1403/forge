@@ -20,7 +20,7 @@ function dueInstant(raw: string, timeZone: string) {
   if (raw.length === 10) return zonedInstant(Date.parse(`${raw}T00:00:00Z`) + DAY, timeZone) - 1;
   return /(?:Z|[+-]\d{2}:\d{2})$/.test(raw) ? Date.parse(raw) : zonedInstant(Date.parse(`${raw}Z`), timeZone);
 }
-export function parseQuestionFacts(input: Record<string, unknown>, timeZone: string, patch = false): QuestionFacts {
+export function parseQuestionFacts(input: Record<string, unknown>, timeZone: string, defaultCurrency: string, patch = false): QuestionFacts {
   const out: QuestionFacts = {};
   for (const key of ['due', 'amount', 'impact'] as const) {
     if (!(key in input)) continue;
@@ -39,7 +39,7 @@ export function parseQuestionFacts(input: Record<string, unknown>, timeZone: str
       if (typeof raw === 'string') {
         const match = raw.trim().match(/^(\d+(?:\.\d{1,2})?)(?:\s+([A-Za-z]{3}))?$/);
         if (!match) throw new Error('invalid amount: use a non-negative number and optional 3-letter currency');
-        value = Number(match[1]); currency = (match[2] || 'MXN').toUpperCase();
+        value = Number(match[1]); currency = (match[2] || defaultCurrency).toUpperCase();
       } else if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
         const amount = raw as Record<string, unknown>;
         if (Object.keys(amount).some(field => !['value', 'currency'].includes(field))) throw new Error('invalid amount');
