@@ -70,12 +70,40 @@ export async function processes(roots?: number[]): Promise<Process[]> {
     }
     return found;
   }
-  const { stdout } = await execFileAsync('ps', ['-eo', 'pid=,ppid=,stat=,comm=,args='], { timeout: 5000, maxBuffer: 8 * 1024 * 1024 });
-  return stdout.split('\n').flatMap(line => {
-    const match = line.match(/^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(.*)$/);
-    return match && !/^[ZX]/.test(match[3]) ? [{ pid: Number(match[1]), ppid: Number(match[2]), comm: match[4], args: match[5] }] : [];
-  });
+  return processList();
 }
+
+// One machine-wide process listing at a time, and the last good one kept for a short while. On a loaded Mac a full `ps`
+// took 3–5.5 s inside launchd (measured 2026-12-01, load ~800 on 16 cores): a 5 s limit killed it, and every board pass
+// and session start failed with it. Concurrent callers share one call; a failed or slow call answers with the last
+// listing of the last minute instead of failing, and an older or absent listing still fails as before.
+const PS_TIMEOUT_MS = Number(process.env.FORJA_PS_TIMEOUT_MS) || (process.platform === 'darwin' ? 20000 : 5000);
+const PS_STALE_MS = 60000;
+let psRunning: Promise<Process[]> | null = null;
+let psLast: { at: number; list: Process[] } | null = null;
+export const psCounters = { calls: 0, shared: 0, staleServed: 0, failed: 0 };
+function processList(): Promise<Process[]> {
+  if (psRunning) { psCounters.shared++; return psRunning; }
+  psCounters.calls++;
+  psRunning = execFileAsync('ps', ['-eo', 'pid=,ppid=,stat=,comm=,args='], { timeout: PS_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 })
+    .then(({ stdout }) => {
+      const list = stdout.split('\n').flatMap(line => {
+        const match = line.match(/^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(.*)$/);
+        return match && !/^[ZX]/.test(match[3]) ? [{ pid: Number(match[1]), ppid: Number(match[2]), comm: match[4], args: match[5] }] : [];
+      });
+      psLast = { at: Date.now(), list };
+      return list;
+    })
+    .catch(error => {
+      if (psLast && Date.now() - psLast.at <= PS_STALE_MS) { psCounters.staleServed++; console.error(`process listing failed; using the one from ${Math.round((Date.now() - psLast.at) / 1000)} s ago`); return psLast.list; }
+      psCounters.failed++;
+      throw error;
+    })
+    .finally(() => { psRunning = null; });
+  return psRunning;
+}
+/** Tests only: forget the shared listing state. */
+export function resetProcessList() { psRunning = null; psLast = null; Object.assign(psCounters, { calls: 0, shared: 0, staleServed: 0, failed: 0 }); }
 function isAgent(proc: Process, expected: string) {
   const first = proc.args.trim().split(/\s+/).slice(0, 2).map(part => basename(part));
   // The macOS native Claude installer executes a version-named binary.
