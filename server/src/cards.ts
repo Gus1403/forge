@@ -1619,7 +1619,9 @@ export class BoardService {
       const inYou = card.column === column(this.config.boards.find(board => board.id === card.board)!, 'you');
       const questions = card.questions.filter(q => !this.heldOff(q.id));
       for (const q of questions) q.priority = questionPriority(q, this.clock());
-      questions.sort(questionOrder);
+      // Inside one card the newest equally ranked question shows first (owner's rule 2026-10-17); between items the
+      // longest-waiting one ranks first (`best` below, 2026-12-01 GO).
+      questions.sort((x, y) => Number(!!x.answerPending) - Number(!!y.answerPending) || level[x.priority.level] - level[y.priority.level] || (x.due ? Date.parse(x.due) : Infinity) - (y.due ? Date.parse(y.due) : Infinity) || mxn(y) - mxn(x) || Date.parse(y.askedAt) - Date.parse(x.askedAt) || x.id.localeCompare(y.id));
       const held = questions.length < card.questions.length;
       const questionSignal = questions.some(q => !q.answerPending) || !questions.length && inYou && card.why === 'question' && !held;
       const repliedSignal = questions.some(q => q.answerPending);
