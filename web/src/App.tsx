@@ -92,6 +92,15 @@ export function App({ forja }: { forja: ReturnType<typeof useForja> }) {
   // a document belongs to the thread (or Para ti) that opened it: going elsewhere closes it (only a move does: a child
   // row opens its thread and its document together)
   const openId = openCard?.id ?? null;
+  const needsCount = paraTiCount(inbox).total;
+  useEffect(() => {
+    const handler = (window as Window & { webkit?: { messageHandlers?: { forge?: { postMessage: (value: unknown) => void } } } }).webkit?.messageHandlers?.forge;
+    handler?.postMessage({ type: 'needs', count: needsCount });
+  }, [needsCount]);
+  useEffect(() => {
+    const handler = (window as Window & { webkit?: { messageHandlers?: { forge?: { postMessage: (value: unknown) => void } } } }).webkit?.messageHandlers?.forge;
+    handler?.postMessage(openCard ? { type: 'thread', id: openCard.id, title: openCard.title } : { type: 'thread', id: null });
+  }, [openId, openCard?.title]);
   // the machines threads run on, and the moves between them: the open thread follows its own move
   useEffect(() => {
     if (phase === 'ready') void refreshHosts();

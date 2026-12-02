@@ -2,6 +2,19 @@
 
 Forge serves JSON from a loopback HTTP listener, server sent events for state and conversation updates, a terminal WebSocket, and a local Unix socket for the CLI. A configured host-mode server may listen on its Tailscale address with bearer-token access. The server validates identity, origin, content type, session ownership and state before mutations. Outside host mode, `auth.mode: none` is allowed only with `FORJA_ALLOW_NO_AUTH=1`.
 
+## Native devices
+
+The primary server may configure `devices:{host:"app.forge.example.test"}`. The tunnel routes that host to the same loopback listener without Cloudflare Access. Host matching uses the incoming `Host` header; on that host every page, API route, SSE stream, upload and `/ws/term` upgrade requires a valid `forge_device` cookie. Missing, malformed and revoked cookies receive 401. The only exception is `POST /api/devices/claim`. Access-host authentication and origin checks remain in force. Unsafe device-host requests require JSON (or the existing upload content type) and a same-host `Origin` when one is sent.
+
+- `POST /api/devices/pair` on the Access host, owner only: `{code,expiresAt,url}`. The code is 128 random bits encoded as 26 base32 characters, valid for five minutes and consumed once. `url` is `forge://pair?host=<device host>&code=<code>`.
+- `POST /api/devices/claim` on the device host: `{code,name,platform:"ios"|"macos",apnsToken?,apnsEnv?:"sandbox"|"production"}`. At most ten attempts per minute per connecting IP. On success: `{deviceId}` and `Set-Cookie: forge_device=<256-bit random token>; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=34560000` (400 days). The store saves only SHA-256 hashes of codes and device tokens.
+- `GET /api/devices` on the Access host: `{devices:[{id,name,platform,createdAt,lastSeenAt,apnsEnv?,push:boolean}]}`. It never includes the cookie or APNs token. `DELETE /api/devices/:id` on the Access host revokes any device; on the device host it revokes only the caller's own device. It returns 204 and closes that device's open SSE and terminal WebSockets immediately.
+- `PUT /api/devices/me/apns` on the device host: `{apnsToken,apnsEnv}` with a 64-character hexadecimal APNs token; returns 204.
+
+Optional `apns:{keyFile,keyId,teamId,bundleId}` enables native push independently of Web Push. The P-256 `.p8` key file must have mode 0600. Forge sends ES256 JWT bearer tokens over HTTP/2 to Apple's sandbox or production endpoint according to each device's `apnsEnv`, using the same question and delivery events and text as Web Push. The APNs payload includes `aps.alert`, `aps.thread-id` set to the card id, and `url:"#/card/<id>"`. A 410 or `BadDeviceToken` response clears the saved APNs token. Sent, failed and cleared counters are logged. `apns.endpoints` can target loopback HTTP/2 fakes only with `FORJA_APNS_ALLOW_LOCAL=1` for tests; production endpoints are fixed to Apple.
+
+
+
 ## State and discovery
 
 | Method | Path | Purpose |

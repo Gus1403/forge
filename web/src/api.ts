@@ -9,6 +9,12 @@ export class ApiError extends Error {
     super(`HTTP ${status}`);
   }
 }
+export interface DeviceView { id: string; name: string; platform: 'ios' | 'macos'; createdAt: string; lastSeenAt: string; push: boolean }
+export const deviceApi = {
+  list: () => request<{ devices: DeviceView[] }>('GET', '/api/devices'),
+  pair: () => request<{ code: string; expiresAt: string; url: string }>('POST', '/api/devices/pair'),
+  revoke: (id: string) => request<void>('DELETE', `/api/devices/${encodeURIComponent(id)}`),
+};
 
 let onUnauthorized: () => void = () => {};
 const sessionIds = new Map<string, string>();

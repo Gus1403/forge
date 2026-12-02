@@ -18,6 +18,8 @@ export interface Config {
   localHostLabel?: string;
   auth: { mode: 'none' | 'cloudflare-access'; teamDomain?: string; audience?: string; allowEmails?: string[]; allowServiceTokens?: string[]; certsUrl?: string; publicOrigin?: string };
   push?: { vapidFile?: string; subject?: string };
+  devices?: { host: string };
+  apns?: { keyFile: string; keyId: string; teamId: string; bundleId: string; endpoints?: { sandbox: string; production: string } };
   conversation?: { enabled?: boolean; shadow?: boolean };
   naming?: { enabled: boolean; agent?: string; model?: string };
   dictation?: { keyEnv?: string; keyFile?: string; keyVar?: string; model?: string; baseUrl?: string };
@@ -129,6 +131,12 @@ export function validate(config: Config): Config {
     let url: URL;
     try { url = new URL(config.publicUrl); } catch { throw new Error('Invalid publicUrl'); }
     if (url.protocol !== 'https:' || !url.hostname || url.username || url.password || url.pathname !== '/' || url.search || url.hash || config.publicUrl.endsWith('/')) throw new Error('Invalid publicUrl');
+  }
+  if (config.devices && (typeof config.devices.host !== 'string' || !/^[a-z0-9.-]+(?::[0-9]{1,5})?$/.test(config.devices.host) || config.devices.host.includes('..'))) throw new Error('Invalid device host');
+  if (config.apns) {
+    const a = config.apns;
+    if (!a.keyFile || !/^[A-Z0-9]{10}$/.test(a.keyId) || !/^[A-Z0-9]{10}$/.test(a.teamId) || !/^[A-Za-z0-9.-]+$/.test(a.bundleId)) throw new Error('Invalid APNs config');
+    if (a.endpoints && !(process.env.FORJA_APNS_ALLOW_LOCAL === '1' && ['sandbox', 'production'].every(env => /^http:\/\/127\.0\.0\.1:[0-9]+\/?$/.test(a.endpoints![env as 'sandbox' | 'production'])))) throw new Error('Invalid APNs endpoints');
   }
   const bound = new Set<string>();
   for (const routine of config.routines || []) {

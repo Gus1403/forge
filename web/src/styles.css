@@ -832,3 +832,11 @@ html.resizing iframe, html.resizing .xterm { pointer-events: none !important; }
 .stuckh .stb .bar { width: 100%; max-width: 22px; min-height: 2px; border-radius: 4px 4px 2px 2px; background: var(--bd2); display: flex; align-items: flex-end; overflow: hidden; }
 .stuckh .stb .nud { display: block; width: 100%; background: var(--pri); }
 .stuckh .stb small { font-size: 10.5px; color: var(--tx3); }
+.device-settings { display: grid; justify-items: start; gap: 16px; }
+.device-pair { display: grid; justify-items: start; gap: 10px; max-width: 100%; }
+.device-pair img { max-width: 100%; height: auto; border-radius: 12px; }
+.device-pair code { max-width: min(100%, 48ch); overflow-wrap: anywhere; user-select: all; font-size: 12px; }
+.device-list { width: 100%; }
+.device-list .setr { gap: 12px; }
+.device-list small { display: block; }
+.device-list button { min-height: 40px; flex: none; }

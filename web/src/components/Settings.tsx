@@ -12,9 +12,10 @@ import { ChevronRight } from 'lucide-react';
 import { useHosts } from '../hosts';
 import { Machines } from './Hosts';
 import { refreshAutomations, useAutomations } from '../automations';
+import { DevicesSettings } from './DevicesSettings';
 
 const c = m.forge.config;
-export const SECTIONS = ['cuentas', 'maquinas', 'dormir', 'automatizaciones', 'avisos', 'apariencia', 'salud'] as const;
+export const SECTIONS = ['cuentas', 'dispositivos', 'maquinas', 'dormir', 'automatizaciones', 'avisos', 'apariencia', 'salud'] as const;
 type Section = (typeof SECTIONS)[number];
 
 interface Props {
@@ -57,6 +58,7 @@ export function Settings({ section, state, cards, accounts, toast }: Props) {
         <div className="cfgb" data-section={sec}>
           <h2>{c.sections[sec]}</h2>
           {sec === 'cuentas' && <Accounts data={accounts} cards={cards} />}
+          {sec === 'dispositivos' && <DevicesSettings toast={toast} />}
           {sec === 'maquinas' && <Machines cards={cards} boards={state.boards} toast={toast} />}
           {sec === 'dormir' && <Sleep state={state} cards={cards} />}
           {sec === 'automatizaciones' && <AutomationsLine />}

@@ -12,7 +12,7 @@ export async function start() {
   const store = new Store(); await store.load();
   const board = new BoardService(config, store);
   // Web Push only when configured: a server without `push` never notifies a phone
-  const push = config.push ? await new PushService(board).init() : undefined;
+  const push = config.push || config.apns ? await new PushService(board).init() : undefined;
   await board.refresh();
   const socket = await startAgentSocket(board);
   const server = createHttp(board, undefined, push);

@@ -5437,6 +5437,52 @@ async function languageSwitch(view) {
   await s.close();
 }
 
+async function devicesSettings(view) {
+  await mock('/__mock/reset');
+  const c = L.forge.config.devices;
+  const s = await session(view, { context: { permissions: ['clipboard-read', 'clipboard-write'] }, initScript: () => {
+    window.__forgeBridge = [];
+    window.webkit = { messageHandlers: { forge: { postMessage: value => window.__forgeBridge.push(value) } } };
+  } });
+  const { page } = s;
+  await page.goto(`${WEB}/#/config/dispositivos`);
+  await page.locator('[data-section="dispositivos"] .device-list [data-device]').waitFor();
+  check(await page.locator('[data-cfg="dispositivos"]').textContent() === L.forge.config.sections.dispositivos, `[${view}] Devices navigation is translated`);
+  check(await page.locator('.device-list [data-device]').count() === 1, `[${view}] paired device appears`);
+  check((await page.locator('.device-list').innerText()).includes(c.pushOn), `[${view}] push status appears`);
+  await page.getByRole('button', { name: c.add }).click();
+  await page.locator('[data-pair] img').waitFor();
+  check((await page.locator('[data-pair] img').getAttribute('src'))?.startsWith('data:image/png;base64,'), `[${view}] pairing QR rendered`);
+  check((await page.locator('[data-pair] code').textContent())?.startsWith('forge://pair?host='), `[${view}] pairing link shown`);
+  check((await page.locator('[data-pair]').innerText()).includes(c.expires), `[${view}] expiry countdown shown`);
+  await s.noOverflow('Devices pairing');
+  await s.shot('devices-pair');
+  await page.getByRole('button', { name: c.copy }).click();
+  check(await page.evaluate(() => navigator.clipboard.readText()) === await page.locator('[data-pair] code').textContent(), `[${view}] pairing link copied`);
+  await page.getByRole('button', { name: c.revoke }).click();
+  await page.locator('.device-list [data-device]').waitFor({ state: 'detached' });
+  await page.reload();
+  await page.locator('[data-section="dispositivos"]').waitFor();
+  check(await page.locator('.device-list [data-device]').count() === 0, `[${view}] revocation survives reload`);
+  await s.shot('devices-revoked');
+  const messages = await page.evaluate(() => window.__forgeBridge);
+  check(messages.some(value => value.type === 'needs' && Number.isInteger(value.count)), `[${view}] native needs message`);
+  const before = messages.findLast(value => value.type === 'needs')?.count;
+  const decision = (await apiState()).inbox.find(item => item.cardId && item.priority === 'decision');
+  if (decision) {
+    await mock('/__mock/scenario', { patch: { id: decision.cardId, questions: [] } });
+    await until(async () => (await page.evaluate(() => window.__forgeBridge.findLast(value => value.type === 'needs')?.count)) < before, `[${view}] native needs count changes with Para ti`);
+  }
+  await page.goto(`${WEB}/#/card/prog-tablero`);
+  await page.locator('.thead').waitFor();
+  const thread = await page.evaluate(() => window.__forgeBridge.findLast(value => value.type === 'thread'));
+  check(thread?.id === 'prog-tablero' && typeof thread.title === 'string', `[${view}] native thread message`);
+  await page.goto(`${WEB}/#/config/dispositivos`);
+  const cleared = await page.evaluate(() => window.__forgeBridge.findLast(value => value.type === 'thread'));
+  check(cleared?.id === null, `[${view}] native thread clear message`);
+  await s.close();
+}
+
 
 // ---- the "/" menu lists the session's real skills (owner 2026-11-13, like the Codex app): "/" at the start or after
 // a space opens it (never inside a URL or a path); Skills first, then Comandos (only for a message that is just the
@@ -6544,6 +6590,7 @@ try {
   for (const view of ['desk', 'phone']) if (want('ten') || want('oldserver')) await oldServer(view);
   for (const view of ['desk', 'phone']) for (const scheme of ['light', 'dark']) if (want('ten') || want('skills')) await skillsMenu(view, scheme);
   for (const view of ['desk', 'phone']) if (want('ten') || want('language')) await languageSwitch(view);
+  for (const view of ['desk', 'phone']) if (want('devices')) await devicesSettings(view);
   for (const view of ['desk', 'phone']) for (const scheme of ['light', 'dark']) if (want('ten') || want('brand')) await brandMark(view, scheme);
   for (const view of ['desk', 'phone']) if (want('ten') || want('anytime')) await anytimeSettings(view);
   for (const view of ['desk', 'phone']) if (want('ten') || want('stuck')) await stuckMarks(view);

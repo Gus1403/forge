@@ -2,6 +2,11 @@
 
 Forge watches Claude Code and Codex sessions, combines their activity with board state, and serves a local board and conversation view. Sessions are grouped into boards. Questions, notes, pages, and automation runs remain attached to their cards. The CLI and web app use the same server state.
 
+## Devices
+
+Settings → Devices lists paired native apps, their last seen time, and whether push is active. Add device creates a five-minute, single-use QR code and a copyable `forge://pair` link. The app claims the code on the device host, receives a secure cookie, and loads Forge there. Revoking a device closes its live streams and blocks later requests. When a native bridge is present, the web page sends it the current question count and open thread.
+
+
 The primary server reads a JSON config, listens on loopback, and stores state under `~/.local/state/forja`. Configure authentication before exposing it through an access proxy. Optional add-ons can supply organization-specific boards, message labels, question transport, and external pages; see [the add-on contract](ref-addons.md).
 
 A board defines its columns by `groups`: `you`, `working`, and `rest` are required; `todo` and `archived` are optional. A `default` board receives unmatched sessions. A board with `routines` holds automation sessions. A board with `customers` may receive sessions from a configured membership hook.

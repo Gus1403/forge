@@ -729,7 +729,8 @@ const es = {
     sidebar: 'Sesiones',
     config: {
       title: 'Configuración',
-      sections: { cuentas: 'Cuentas', maquinas: 'Máquinas', dormir: 'Dormir sesiones', automatizaciones: 'Automatizaciones', avisos: 'Notificaciones', apariencia: 'Apariencia', salud: 'Salud de Forge' } as Record<string, string>,
+      sections: { cuentas: 'Cuentas', dispositivos: 'Dispositivos', maquinas: 'Máquinas', dormir: 'Dormir sesiones', automatizaciones: 'Automatizaciones', avisos: 'Notificaciones', apariencia: 'Apariencia', salud: 'Salud de Forge' } as Record<string, string>,
+      devices: { add: 'Agregar dispositivo', copy: 'Copiar enlace', copied: 'Enlace copiado', expires: 'Caduca en', expired: 'El código caducó', none: 'Aún no hay dispositivos.', revoke: 'Revocar', lastSeen: 'Visto', pushOn: 'Avisos activados', pushOff: 'Avisos desactivados', failed: 'No se pudieron cargar los dispositivos.' },
       accountsSub: 'Tus suscripciones de Claude y Codex. Forge reparte las sesiones entre ellas y las cambia sola cuando una se queda sin uso.',
       autoResumes: (n: number) => (n === 1 ? '1 cambio automático hasta hoy' : `${n} cambios automáticos hasta hoy`),
       observed: (ago: string) => `Leído ${ago}`,
@@ -1620,7 +1621,8 @@ const en: Messages = {
     sidebar: 'Sessions',
     config: {
       title: 'Settings',
-      sections: { cuentas: 'Accounts', maquinas: 'Machines', dormir: 'Sleeping sessions', automatizaciones: 'Automations', avisos: 'Notifications', apariencia: 'Appearance', salud: 'Forge health' } as Record<string, string>,
+      sections: { cuentas: 'Accounts', dispositivos: 'Devices', maquinas: 'Machines', dormir: 'Sleeping sessions', automatizaciones: 'Automations', avisos: 'Notifications', apariencia: 'Appearance', salud: 'Forge health' } as Record<string, string>,
+      devices: { add: 'Add device', copy: 'Copy link', copied: 'Link copied', expires: 'Expires in', expired: 'Code expired', none: 'No devices yet.', revoke: 'Revoke', lastSeen: 'Seen', pushOn: 'Notifications on', pushOff: 'Notifications off', failed: 'Could not load devices.' },
       accountsSub: 'Your Claude and Codex subscriptions. Forge spreads sessions across them and switches on its own when one runs out.',
       autoResumes: (n: number) => (n === 1 ? '1 automatic switch so far' : `${n} automatic switches so far`),
       observed: (ago: string) => `Read ${ago}`,

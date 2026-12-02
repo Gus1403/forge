@@ -5,6 +5,7 @@ import { request as httpRequest } from 'node:http';
 import { expand } from './config.js';
 import type { BoardService } from './cards.js';
 import type { State } from './types.js';
+import { ApnsSender } from './apns.js';
 
 export interface PushSubscriptionRecord extends webpush.PushSubscription { owner: string; createdAt: string }
 
@@ -27,8 +28,11 @@ export class PushService {
   private pushedQuestions: Set<string>;
   private primed: boolean;
   private unsubscribe: (() => void) | undefined;
+  private apns?: ApnsSender;
   constructor(private board: BoardService) { this.previous = board.state; this.primed = board.state.cards.length > 0; this.pushedQuestions = new Set(board.state.inbox.flatMap(item => item.questions.map(q => q.id))); }
   async init() {
+    if (this.board.config.apns) this.apns = await new ApnsSender(this.board.config.apns, this.board.store).init();
+    if (this.board.config.push) {
     const file = expand(this.board.config.push?.vapidFile || '~/.config/forja/vapid.json');
     await mkdir(dirname(file), { recursive: true });
     try {
@@ -38,6 +42,7 @@ export class PushService {
     await chmod(file, 0o600);
     this.keys = JSON.parse(await readFile(file, 'utf8')) as webpush.VapidKeys;
     if (!this.keys.publicKey || !this.keys.privateKey) throw new Error('Invalid VAPID key file');
+    }
     this.unsubscribe = this.board.subscribe(next => this.onSnapshot(next));
     return this;
   }
@@ -75,10 +80,12 @@ export class PushService {
         this.pushedQuestions.add(q.id);
         // The owner already got a notice for an imported outside ask or a silently moved question.
         if (this.board.quietQuestion(q.id)) continue;
-        for (const subscription of [...this.board.store.subscriptions]) void this.deliver(subscription, payload(item, q), true);
+        if (this.board.config.push) for (const subscription of [...this.board.store.subscriptions]) void this.deliver(subscription, payload(item, q), true);
+        for (const device of [...this.board.store.devices]) if (device.apnsToken) void this.apns?.send(device, JSON.parse(payload(item, q)), true);
       }
       if (!pushed(item) || old.has(item.id) || freshQuestions.length) continue;
-      for (const subscription of [...this.board.store.subscriptions]) void this.deliver(subscription, payload(item), false);
+      if (this.board.config.push) for (const subscription of [...this.board.store.subscriptions]) void this.deliver(subscription, payload(item), false);
+      for (const device of [...this.board.store.devices]) if (device.apnsToken) void this.apns?.send(device, JSON.parse(payload(item)), false);
     }
   }
   private async deliver(item: PushSubscriptionRecord, message: string, urgent: boolean) {

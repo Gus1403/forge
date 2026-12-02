@@ -28,6 +28,7 @@ import { prepareMove, rollbackMove, importMove, commitMove, abortImportedMove } 
 import { protocolDir } from './protocol/client.js';
 import { conversationRead } from './conversation.js';
 import { forgeThreadRequest, threadState } from './forge-threads.js';
+import { Devices } from './devices.js';
 
 const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' };
 function json(res: ServerResponse, status: number, value: unknown) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); }
@@ -96,6 +97,14 @@ export const stateChangeKey = (state: State) => JSON.stringify({ ...state, now: 
 const stampsKey = (state: State) => JSON.stringify(state.cards.map(card => [card.id, card.activityAt, card.since, card.workedAt ?? null, card.activity?.job?.quietMs == null ? null : Math.floor(card.activity.job.quietMs / 30000)]));
 export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, push?: PushService) {
   const auth = new Auth(board.config, keySource);
+  const devices = board.config.devices && !board.config.hostMode ? new Devices(board.store, board.config.devices.host) : null;
+  const deviceHost = (req: IncomingMessage) => !!devices && String(req.headers.host || '').toLowerCase() === board.config.devices!.host.toLowerCase();
+  const deviceStreams = new Map<ServerResponse, string>();
+  const deviceSockets = new Map<WebSocket, string>();
+  const closeDevice = (id: string) => {
+    for (const [res, deviceId] of deviceStreams) if (deviceId === id) { res.end(); res.destroy(); deviceStreams.delete(res); }
+    for (const [ws, deviceId] of deviceSockets) if (deviceId === id) { ws.close(1008, 'revoked'); ws.terminate(); deviceSockets.delete(ws); }
+  };
   const hosts = new Hosts(board);
   board.hosts = hosts;
   const conversation = new ConversationService(board);
@@ -139,10 +148,36 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       path = new URL(req.url || '/', 'http://localhost').pathname;
       const unsafe = req.method !== 'GET' && req.method !== 'HEAD';
       const forbidden = unsafe && (!originAllowed(req) || !validType(req, path));
-      const identity = await auth.identity(req);
-      if (!identity) { json(res, forbidden ? 403 : 401, { error: forbidden ? 'forbidden' : 'unauthorized' }); return; }
+      const onDeviceHost = deviceHost(req);
+      if (onDeviceHost && req.method === 'POST' && path === '/api/devices/claim') {
+        if (forbidden) { json(res, 403, { error: 'forbidden' }); return; }
+        if (!devices!.limit(req)) { json(res, 429, { error: 'rate limited' }); return; }
+        const claimed = await devices!.claim(JSON.parse((await body(req)).toString()));
+        if (!claimed) { json(res, 400, { error: 'invalid code' }); return; }
+        res.setHeader('Set-Cookie', `forge_device=${claimed.token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=34560000`);
+        json(res, 200, { deviceId: claimed.deviceId }); return;
+      }
+      const device = onDeviceHost ? devices!.authenticate(req) : null;
+      const identity = onDeviceHost ? device ? { email: board.config.auth.allowEmails?.[0] || 'device', owner: board.config.auth.allowEmails?.[0] || 'device', exp: Date.parse(device.createdAt) / 1000 + 400 * 86400 } : null : await auth.identity(req);
+      if (!identity) { json(res, onDeviceHost ? 401 : forbidden ? 403 : 401, { error: onDeviceHost ? 'unauthorized' : forbidden ? 'forbidden' : 'unauthorized' }); return; }
       emailHash = createHash('sha256').update(identity.email).digest('hex').slice(0, 10);
       if (forbidden) { json(res, 403, { error: 'forbidden' }); return; }
+      if (onDeviceHost && req.method === 'PUT' && path === '/api/devices/me/apns') {
+        if (!await devices!.apns(device!, JSON.parse((await body(req)).toString()))) { json(res, 400, { error: 'invalid APNs token' }); return; }
+        res.writeHead(204); res.end(); return;
+      }
+      if (!onDeviceHost && devices && req.method === 'POST' && path === '/api/devices/pair') {
+        if (identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; }
+        json(res, 200, await devices.pair()); return;
+      }
+      if (!onDeviceHost && devices && req.method === 'GET' && path === '/api/devices') { if (identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; } json(res, 200, { devices: devices.list() }); return; }
+      const revoked = devices && req.method === 'DELETE' && path.match(/^\/api\/devices\/([a-f0-9-]{36})$/);
+      if (revoked) {
+        if (onDeviceHost && device?.id !== revoked[1]) { json(res, 403, { error: 'forbidden' }); return; }
+        if (identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; }
+        if (!await devices!.revoke(revoked[1])) { json(res, 404, { error: 'not found' }); return; }
+        closeDevice(revoked[1]); res.writeHead(204); res.end(); return;
+      }
       if (board.config.hostMode) {
         const prep = path.match(/^\/api\/host\/prepare\/([\w-]+)$/);
         const rollback = path.match(/^\/api\/host\/rollback\/([\w-]+)$/);
@@ -261,6 +296,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         json(res, 200, { ok: true }); return;
       }
       if (req.method === 'GET' && path === '/api/events') {
+        if (device) { deviceStreams.set(res, device.id); res.once('close', () => deviceStreams.delete(res)); }
         const query = new URL(req.url || '/', 'http://localhost').searchParams;
         const cardId = query.get('conversation');
         const watchedTask = query.get('task');
@@ -354,10 +390,11 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         }
         if (closed || res.destroyed) { unwatch?.(); return; }
         let parityTimer: NodeJS.Timeout | undefined;
+        if (device && !board.store.devices.some(item => item.id === device.id)) { json(res, 401, { error: 'unauthorized' }); return; }
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
         const state = board.publicState();
         const timer = expiryTimer(identity.exp, () => res.end());
-        const cleanup = () => { closed = true; if (timer) clearTimeout(timer.timer); if (parityTimer) clearInterval(parityTimer); clients.delete(res); unwatch?.(); unwatch = null; unwatchProtocol?.(); unwatchProtocol = null; };
+        const cleanup = () => { closed = true; deviceStreams.delete(res); if (timer) clearTimeout(timer.timer); if (parityTimer) clearInterval(parityTimer); clients.delete(res); unwatch?.(); unwatch = null; unwatchProtocol?.(); unwatchProtocol = null; };
         clients.set(res, only === 'conversation' ? { stable: '', stamps: '', sentAt: 0, timer, only: true, cleanup } : { stable: stateChangeKey(state), stamps: stampsKey(state), sentAt: Date.now(), timer, cleanup });
         res.on('close', cleanup);
         if (only !== 'conversation') res.write(`event: state\ndata: ${JSON.stringify(state)}\n\n`);
@@ -415,10 +452,10 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         if (req.method === 'POST' && action === 'pause') { json(res, 200, await board.automations.pause(id)); return; }
         if (req.method === 'POST' && action === 'resume') { json(res, 200, await board.automations.resume(id)); return; }
       }
-      if (req.method === 'GET' && path === '/api/push/key') { if (!push) throw new Error('unavailable'); json(res, 200, { publicKey: push.publicKey() }); return; }
-      if (req.method === 'POST' && path === '/api/push/subscribe') { if (!push) throw new Error('unavailable'); await push.subscribe(identity.owner, JSON.parse((await body(req)).toString())); res.writeHead(204); res.end(); return; }
-      if (req.method === 'POST' && path === '/api/push/unsubscribe') { if (!push) throw new Error('unavailable'); await push.unsubscribeEndpoint(identity.owner, JSON.parse((await body(req)).toString()).endpoint); res.writeHead(204); res.end(); return; }
-      if (req.method === 'POST' && path === '/api/push/test') { if (!push) throw new Error('unavailable'); await push.test(identity.owner); res.writeHead(204); res.end(); return; }
+      if (req.method === 'GET' && path === '/api/push/key') { if (!push || !board.config.push) throw new Error('unavailable'); json(res, 200, { publicKey: push.publicKey() }); return; }
+      if (req.method === 'POST' && path === '/api/push/subscribe') { if (!push || !board.config.push) throw new Error('unavailable'); await push.subscribe(identity.owner, JSON.parse((await body(req)).toString())); res.writeHead(204); res.end(); return; }
+      if (req.method === 'POST' && path === '/api/push/unsubscribe') { if (!push || !board.config.push) throw new Error('unavailable'); await push.unsubscribeEndpoint(identity.owner, JSON.parse((await body(req)).toString()).endpoint); res.writeHead(204); res.end(); return; }
+      if (req.method === 'POST' && path === '/api/push/test') { if (!push || !board.config.push) throw new Error('unavailable'); await push.test(identity.owner); res.writeHead(204); res.end(); return; }
       if (req.method === 'POST' && path === '/api/cards') {
         const input = JSON.parse((await body(req)).toString());
         if (typeof input.title !== 'string' || !input.title.trim()) throw new Error('title required');
@@ -846,9 +883,11 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
   });
   server.on('upgrade', async (req, socket, head) => {
     try {
-    const identity = await auth.identity(req);
+    const onDeviceHost = deviceHost(req);
+    const device = onDeviceHost ? devices!.authenticate(req) : null;
+    const identity = onDeviceHost ? device ? { email: 'device', owner: 'device', exp: Date.parse(device.createdAt) / 1000 + 400 * 86400 } : null : await auth.identity(req);
     if (!identity) { sendUpgradeError(socket, 401); return; }
-    if (!board.config.hostMode && !originAllowed(req, true, board.config.auth.publicOrigin)) { sendUpgradeError(socket, 403); return; }
+    if (!board.config.hostMode && !originAllowed(req, true, onDeviceHost ? undefined : board.config.auth.publicOrigin)) { sendUpgradeError(socket, 403); return; }
     const url = new URL(req.url || '/', 'http://localhost');
     if (url.pathname !== '/ws/term') { sendUpgradeError(socket, 403); return; }
     const id = url.searchParams.get('card') || '';
@@ -857,6 +896,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       const host = hosts.host(remoteHost), token = await hosts.token(host);
       const target = new URL(req.url || '/', host.url); target.protocol = 'ws:';
       wss.handleUpgrade(req, socket, head, client => {
+        if (device) { if (!board.store.devices.some(item => item.id === device.id)) { client.close(1008, 'revoked'); return; } deviceSockets.set(client, device.id); client.on('close', () => deviceSockets.delete(client)); }
         const peer = new WebSocket(target, { headers: { authorization: `Bearer ${token}` }, maxPayload: 64 * 1024 });
         const queued: { message: import('ws').RawData; binary: boolean }[] = [];
         peer.on('open', () => { for (const item of queued.splice(0)) peer.send(item.message, { binary: item.binary }); });
@@ -878,6 +918,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       else { sendUpgradeError(socket, 503); return; }
     }
     wss.handleUpgrade(req, socket, head, ws => {
+      if (device) { if (!board.store.devices.some(item => item.id === device.id)) { ws.close(1008, 'revoked'); return; } deviceSockets.set(ws, device.id); ws.on('close', () => deviceSockets.delete(ws)); }
       terminals.set(ws, id);
       const timer = expiryTimer(identity.exp, () => ws.close(1008, 'expired'));
       ws.on('close', () => { terminals.delete(ws); if (timer) clearTimeout(timer.timer); });
