@@ -1139,6 +1139,8 @@ async function run() {
     await d.getByRole('menuitem', { name: tr('Reabrir') }).click();
     assert.equal((await reopening).status(), 200, 'Reabrir accepted the saved conversation');
     await until(async () => (await cardOf('it10-close'))?.session === 'it10-close', 15000);
+    // The resumed CLI paints after tmux reattaches the session: wait for it like every other pane read.
+    await until(async () => /RESUMED:/.test(await capture('it10-close')), 15000);
     assert.match(await capture('it10-close'), /RESUMED:/);
     // Borrar of a working session says it stops it, and only that confirmation sends force
     await say('it10-close', 'WORK');
