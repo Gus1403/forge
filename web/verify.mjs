@@ -6311,6 +6311,14 @@ async function hostsSection(view) {
   check((await chip.locator('.v').textContent()) === 'Mac', `${tag} with the last one unreachable it starts on one that answers`);
   await page.keyboard.press('Escape');
 
+  // (a thread is not moved there either: its menu says why)
+  await page.goto(`${WEB}/#/card/prog-limite`);
+  await page.waitForSelector('.thead[data-id="prog-limite"]');
+  await openThreadMenu(page);
+  await page.locator('.cmpop [data-act="move-host"]:disabled', { hasText: H.offline }).waitFor();
+  await s.shot('maquinas-2b-sin-conexion');
+  await page.keyboard.press('Escape');
+
   // ---- a thread says where it runs, in its header and in Técnico
   await mock('/__mock/scenario', { hosts: MACHINES, lastHost: 'local', move: { sleepMs: 900, copyMs: 900, wakeMs: 900 } });
   await page.goto(`${WEB}/#/card/prog-limite`);

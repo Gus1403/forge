@@ -300,7 +300,7 @@ export function CardMenu({ card: c, board, toast, upsert, onDone, facts, where, 
             ))}
           {/* Multiple hosts: one line per other machine; a thread that cannot move now says why */}
           {targets.map((h) => {
-            const why = moving ? m.forge.hosts.moving(moving.label) : busy ? m.forge.hosts.why[busy] : !h.online ? m.forge.hosts.offline : '';
+            const why = moving ? m.forge.hosts.moving(moving.label) : busy ? m.forge.hosts.why[busy] : !h.online || hosts.some((x) => x.id === hostOf(c) && !x.online) ? m.forge.hosts.offline : '';
             return (
               <button key={h.id} role="menuitem" data-act="move-host" data-host={h.id} disabled={!!why} aria-disabled={!!why || undefined} onClick={run(() => askMove({ card: c, to: h, back: btn.current }))}>
                 <MonitorUp size={14} aria-hidden="true" />
