@@ -60,11 +60,13 @@ export function questionPriority(q: QuestionFacts & { waits?: QuestionWaits }, n
   const remaining = q.due ? Date.parse(q.due) - now.getTime() : Infinity;
   const params: Record<string, string | number> = q.due ? { due: q.due } : {};
   const result = (level: ComputedPriority['level'], code: string, extra: Record<string, string | number> = {}): ComputedPriority => ({ level, reason: { code, params: { ...params, ...extra } } });
+  // A missed date is urgent for 48 h; after that it is important ("past due") and the stale re-check asks its session.
+  const live = remaining > -2 * DAY;
   if (q.impact === 'production') return result('urgent', 'production');
-  if (q.due && remaining <= DAY) return result('urgent', remaining <= 0 ? 'due_overdue' : 'due_24h');
-  if (q.impact === 'money' && q.due && remaining <= 7 * DAY) return result('urgent', 'money_7d');
+  if (q.due && remaining <= DAY && live) return result('urgent', remaining <= 0 ? 'due_overdue' : 'due_24h');
+  if (q.impact === 'money' && q.due && remaining <= 7 * DAY && live) return result('urgent', 'money_7d');
   if (q.waits?.who === 'customer' && now.getTime() - Date.parse(q.waits.since) < DAY) return result('urgent', 'customer_waiting_now');
-  if (q.impact === 'customer' && !q.due) return result('urgent', 'customer_reply');
+  if (q.due && !live) return result('important', 'due_overdue');
   if (q.due && remaining <= 7 * DAY) return result('important', 'due_7d');
   if (q.waits?.who === 'customer') return result('important', 'customer_waiting_long');
   if (q.impact === 'customer') return result('important', 'customer_impact');

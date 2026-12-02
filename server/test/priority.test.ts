@@ -32,7 +32,10 @@ for (const [name, card, facts, expected, code] of [
   ['overdue', 'a', { due: '2026-11-30T12:00:00Z' }, 'urgent', 'due_overdue'],
   ['money in 7 days', 'a', { impact: 'money', due: '2026-12-05T12:00:00Z' }, 'urgent', 'money_7d'],
   ['production', 'a', { impact: 'production' }, 'urgent', 'production'],
-  ['customer needs reply', 'a', { impact: 'customer' }, 'urgent', 'customer_reply'],
+  // 2026-12-01 owner session: affecting a customer is important; only a customer waiting now is urgent (agreed design).
+  ['customer impact without date', 'a', { impact: 'customer' }, 'important', 'customer_impact'],
+  ['missed more than 48 h ago', 'a', { due: '2026-11-29T11:00:00Z' }, 'important', 'due_overdue'],
+  ['money missed more than 48 h ago', 'a', { impact: 'money', due: '2026-11-28T12:00:00Z' }, 'important', 'due_overdue'],
   ['due in 7 days', 'a', { due: '2026-12-05T12:00:00Z' }, 'important', 'due_7d'],
   ['customer impact dated later', 'a', { impact: 'customer', due: '2026-12-20T12:00:00Z' }, 'important', 'customer_impact'],
   ['money impact', 'a', { impact: 'money' }, 'important', 'money_impact'],
