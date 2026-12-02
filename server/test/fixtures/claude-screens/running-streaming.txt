@@ -1,0 +1,40 @@
+  And all the while, beneath the surface,
+  the warm sun lifts the water into air,
+  a little at a time, unseen,
+  and sends it drifting inland.
+
+  Over fields and towns and forests,
+  over the mountains, cold and high,
+  the clouds let go their burden,
+  and it falls as snow.
+
+  So the sea gives back the river,
+  drop by drop, at the edge of a stone,
+  and nothing the water carries
+  is ever truly gone.
+
+[38;5;246m✻[39m [38;5;246mBaked for 12s · done 8:07 AM[39m
+
+[38;5;246m[48;5;237m❯ [38;5;231mWrite a 250-word essay about bridges. No tools.[39m
+
+[38;5;231m[49m●[39m [1mThe Quiet Promise of Bridges
+
+[0m  A bridge is a promise written in stone and steel. It tells everyone who sets foot on it that the gap below doesn't
+  have to stop them, and that the other side can be reached. Few structures carry so much meaning while asking for so
+  little attention.
+
+  The first bridges were probably fallen trees across streams, an accident that some early traveler had the sense to
+  use. From there, people learned to stack stones into arches, string rope across gorges and eventually stretch steel
+  cables over bays several miles wide. Each step forward reflected a growing confidence that geography was a problem to
+  be solved, not a fate to be accepted.
+
+  Yet bridges are more than feats of engineering. They change the places they touch. A village cut off by a river
+  becomes part of a larger world once a bridge arrives. Markets grow, families spread across both banks, and ideas
+  travel as easily as goods. A bridge can turn two towns into one community, or bring two rival nations into regular
+  contact.
+
+
+[38;5;244m───────────────────────────────────────────────────────────────────────────────────────────────────── create-hello-txt ─
+[38;5;246m❯ [39m
+[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m  [38;5;246m⏸ manual mode on · esc to interrupt[39m

@@ -1,0 +1,4 @@
+Would you like to run this command?
+  1. Yes, run it
+› 2. No, cancel
+  Esc to cancel

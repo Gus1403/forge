@@ -1,0 +1,10 @@
+● El resumen terminó.
+  Con una segunda línea.
+
+✻ Churned for 26s · done 1:09 AM
+
+──────────────────────────────────────────────────
+❯
+──────────────────────────────────────────────────
+  Opus 5.5 | ctx: 45.2k/200.0k (23%) | chat-live
+  ⏵⏵ bypass permissions on

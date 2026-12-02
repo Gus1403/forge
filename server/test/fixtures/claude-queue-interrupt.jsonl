@@ -1,0 +1,4 @@
+{"type":"queue-operation","operation":"enqueue","timestamp":"2026-11-13T05:44:23.756Z","sessionId":"fixture","content":"Interrupt one."}
+{"type":"queue-operation","operation":"enqueue","timestamp":"2026-11-13T05:44:24.406Z","sessionId":"fixture","content":"Interrupt two."}
+{"type":"queue-operation","operation":"dequeue","timestamp":"2026-11-13T05:44:24.640Z","sessionId":"fixture"}
+{"type":"queue-operation","operation":"dequeue","timestamp":"2026-11-13T05:44:24.640Z","sessionId":"fixture"}

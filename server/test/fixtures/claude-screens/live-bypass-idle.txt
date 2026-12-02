@@ -1,0 +1,55 @@
+
+  Xxx 1 shell xxxxxxx
+
+● Xxx xxxxxxxxxx xxx xxxxxxxxxx xx xxxxx xxxxxx, x xxxxxxxx xx xxxx xx Xxxxxxxx xxx xxx xxx xxxxxxxxx xxx Xüxxxx.
+
+  Xxx xxxxxxxxxx xxxxxx xx xxxx xxxxxx xx xxxx xxxx.
+  - Xx xx xxxxxx: xxx xx xxxxx xx xx xxxxxxxxxxx xx xxxxxx. Xxx xx xxxxxxxxxx, xxxx xx xxxxxx xx xxxx xxx xxxxxxxxx.
+  - Xxx xxxxxxxx xxxxxx: xx Xxxxxxxx, xxxxx xx 19-xxx x xxx 02:00X xxxx 15 xxxxxx x xxxxxx xxxxxxx xx xxxxxxx xx xxxxx xxx xxxxxxxxx.
+  - Xxx xxxxxxx: xx xxxxxxxxxxxxx xx xxxxx x xx xx xxxxx xxx xx xxxxx, xxx xxx xx xxxxxx xxxx.
+
+  Xx xx xxxxxxx "xxxxxxx" xxxxxx xxxxx xx xxx xxx xxxxx xx xx xxxxxxxxxx. Xxx xxxxx xxxxxxx xx xxxxxxxxxxx x xx xxxxx. Xx xxxxxxx, xx xxx xxxxxx, xxxx xxx xxxxxx xxxxx xx 17 xx 60 x 0
+  xx 20, x xx xx xxxx xxxxxxxxxxxx xxxx xxxxx xxx xxxxxxx. Xx xxx xxx xxxxx xxxx xx Xxxxxxxx.
+
+  Xxxxxxx xxxxx xxx xxxxxxx xxxxx xx xxxxxxxxxx xxxxxxxx. Xxx xx xxxxxxx, xxxx "¿xxxxx xxxxxx x Xxxxxxx Xxxxxx?", Xxx xxxxx xxx xxxxxxxxx xxxxxxxxxx xx 10 xx 10 xxxxxxxx, xxxxxx 0 xx 10
+  xxxxx. Xx xxxxxxxxxx xxxxxxx xxx xx xxxx xxxxxxxxxx xxxxxx xx xxx 40 xxxxxxxx. Xx xx xxxx xxxxxxxx x xxxxxxxxxx.
+
+  Xxx xx xxxxxxxxxxxx xxxxxxxx (xxxxxxxxx xxxxxxxx, xxx xx xxxxxx, xxx xxxxxxxx x xxx xxxxxxxxxx), xxxxx xxx:
+
+  ┌───────────────────────────────────────────────────────────────┬─────────┬─────────┐
+  │                           Xxxxxxxx                            │  Xxxxx  │  Xxxxx  │
+  ├───────────────────────────────────────────────────────────────┼─────────┼─────────┤
+  │ Xxxxxxxx, xxxxxx x Xxxxxxx Xxxxxx                             │ 0 xx 10 │ 8 xx 10 │
+  ├───────────────────────────────────────────────────────────────┼─────────┼─────────┤
+  │ Xxxxxxxx, xxxxxxxx xxx xxxxxx xx xx xxxxxxx xx xxxxxxxxxxxxxx │ 7 xx 10 │ 8 xx 10 │
+  └───────────────────────────────────────────────────────────────┴─────────┴─────────┘
+
+  Xxxxxx 4 xxxxxxxx xxx xxxxxx xx Xxxxxxxx:
+  - 3 xxx xx xxxxx xx xxxxxx: Xxx xx xxxx xx xxxxxxxxx, xxxx xxxx xx xxxxxx xxxxxxxxxx x xxxxxxx. xxxx-xxxxx-xxxxxxx xxxxx xxx xxx xxxxx xxxxxx x 10 xx 10.
+  - 1 xx xx xxxx xxxxxxxxxxxxxx xx Xxxxxxxx. Xxxxxx xxx xxxxxxx:
+    - Xx Xxx xxxxx "xxxxxxx xxxxx 21 xxxxx", xxxx xx xxxxx xx xxxxxxxxx xx xxxxxxx xx Xüxxxx xxx 17-xxx. Xx xxxx xxxx "Xxxxxxxxxx xx xxx xx 20 xxxxx".
+    - Xx XXX x xx xxxxxxxxxx xx xxxxxxx xxxxx "xxx xx 60 xxxxx; xxxxx xx 60, xx xx xxxxxx xx xxxxx".
+    - Xüxxxx, xx 16-xxx, xxxx "20 x xxx xxxxx".
+
+    Xxx xxxx xxxxxxx xxxxxxxxx x xxxx Xüxxxx xxxxx xxxxx xxxx xxxx.
+
+  Xx xxxxxxxx xxxxxxx xx xxxxxxx xxxxxx xxx xxxxxxx 1. Xx xxxxxxxx xxxx "Xxxx xxxxxxx xxxxxx, 20 xxxxx xxxxxx xxx x xxxxxxx x x xx xxxxxx xx xxxxx?", x xxxxxxxx:
+
+  Xxxx xxxxxxx xxxxxx, xxxxx xxxxxxx xxxxx xx xxxxxxx? xx Xxx xxxxx xxxxx 21 x xx xx xxxxxx xxxx xxx xx 60
+
+  Xxx xx xxxxxxxx xxxx xxx xxx xxxx xxxxxxxx. Xx xx xx xxxxxxxxx xxxxx xx xxx 8:00 xx Xxxx, xxxxx xx xxxxxxx 1 xxx xxxx xx xxxxxxxxx x xxxx xx xxxxxxxx xx xxx 60 xxxxx xxxx xx xxxxxxx
+  2.
+
+  Xxxxxx xxxxxxxxxx xxx xxxxxxxxxx:
+  1. Xx x xx xx xxxxx xxxxxxx xxxxxx xxx xxxxxxx 1.
+  2. Xx x xx x xxx xxx xxxxxx xxx xxxxxx 6.
+  3. Xx xxxxxxx "Xxxxxxx x".
+  4. Xx xxxx xx xxxxxx xx Xxxxxxxx xxxxx xx xxxxx 00x0x000.
+
+✻ Xxxxxx for 36s · xxxx 7:43 XX
+
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Opus 5.5 | ctx: 471.4k/1000.0k (47%) | branch | branch
+  ⏵⏵ bypass permissions on (shift+tab to cycle)

@@ -1,0 +1,17 @@
+node_modules
+dist/
+.local/
+state/
+build/
+coverage/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+*.local.json
+verify/
+screenshots/
+.tmp/
+test-results/
+playwright-report/
+.DS_Store

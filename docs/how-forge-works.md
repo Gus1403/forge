@@ -1,0 +1,13 @@
+# How Forge works
+
+Forge watches Claude Code and Codex sessions, combines their activity with board state, and serves a local board and conversation view. Sessions are grouped into boards. Questions, notes, pages, and automation runs remain attached to their cards. The CLI and web app use the same server state.
+
+The primary server reads a JSON config, listens on loopback, and stores state under `~/.local/state/forja`. Configure authentication before exposing it through an access proxy. Optional add-ons can supply organization-specific boards, message labels, question transport, and external pages; see [the add-on contract](ref-addons.md).
+
+A board defines its columns by `groups`: `you`, `working`, and `rest` are required; `todo` and `archived` are optional. A `default` board receives unmatched sessions. A board with `routines` holds automation sessions. A board with `customers` may receive sessions from a configured membership hook.
+
+## Multiple hosts
+
+A primary server can list remote Forge hosts through `hosts` in private config. The primary remains the browser entry point and forwards remote card actions through a bearer token held on the server. `localHostLabel` names the primary. A remote server uses `hostMode`, listens on a configured Tailscale address, and requires the same token. Cards expose their host in state.
+
+An idle session can move to another host. Forge sleeps the source, copies its working directory and native conversation, then resumes the same native session on the destination. Git worktrees become standalone repositories on the destination so the branch and uncommitted changes survive. A failed transfer leaves the source available. Moving all sessions processes eligible sessions one at a time. See [the API reference](ref-api.md#multiple-hosts).

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Sample workshop choice</title></head>
+<body>
+<main><h1>Choose a workshop room</h1><p>The east room has daylight. The west room has a projector.</p><button id="east">East room</button><button id="west">West room</button></main>
+<script>
+function walkStore(key) {
+  let ready = false, pending = null, timer;
+  const flush = () => { if (ready && pending && window.pageSync) { const answer = pending; pending = null; window.pageSync.save(answer); } };
+  document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
+  const store = {
+    load() { try { return JSON.parse(localStorage.getItem(key) || '{}'); } catch { return {}; } },
+    async remote() {
+      if (document.readyState === 'loading') await new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve, { once: true }));
+      const saved = window.pageSync ? await window.pageSync.load() : {};
+      ready = true;
+      const local = store.load();
+      if ((local._ts || 0) <= (saved?._ts || 0)) { pending = null; return saved || {}; }
+      const merged = { ...(saved || {}), ...local };
+      pending = merged; flush(); return merged;
+    },
+    save(answer) {
+      answer._ts = Date.now();
+      try { localStorage.setItem(key, JSON.stringify(answer)); } catch {}
+      if (window.pageSync || document.readyState === 'loading') { pending = answer; clearTimeout(timer); timer = setTimeout(flush, 3000); }
+    }
+  };
+  return store;
+}
+function showTab(k) { document.body.dataset.room = k; }
+const store = walkStore('sample-room');
+store.remote().then(answer => { if (answer.choice) showTab(answer.choice); });
+for (const room of ['east', 'west']) document.getElementById(room).onclick = () => { store.save({ choice: room }); showTab(room); };
+</script>
+</body></html>

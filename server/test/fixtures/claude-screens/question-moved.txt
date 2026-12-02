@@ -1,0 +1,40 @@
+
+
+  Ran 1 shell command
+
+● I ran touch made2.txt, and it finished without errors.
+
+✻ Churned for 12s · done 7:59 AM
+
+❯ Use the Edit tool to replace the word world with planet in notes.txt. Do nothing else.
+
+  Read 1 file
+
+● Update(notes.txt)
+  ⎿  Added 1 line, removed 1 line
+      1  hello
+      2 -world
+      2 +planet
+
+● In notes.txt, line 2 now says planet instead of world. I had to read the file first because the Edit tool won't run on
+  a file that hasn't been read.
+
+✻ Cogitated for 15s · done 7:59 AM
+
+❯ Use the AskUserQuestion tool to ask me which color I prefer, with options Red, Green and Blue. Then stop.
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ☐ Color
+
+Which color do you prefer?
+
+  1. Red
+     Red
+❯ 2. Green
+     Green
+  3. Blue
+     Blue
+  4. Type something.
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  5. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel

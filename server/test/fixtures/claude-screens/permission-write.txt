@@ -1,0 +1,40 @@
+
+
+[38;5;114m●[39m [1mUpdate[0m(]8;id=1rc;file:///tmp/fixture/cwd/notes.txt\notes.txt]8;;\)
+[38;5;246m  ⎿  [39mAdded [1m1[0m line, removed [1m1[0m line
+     [2m[38;5;231m 1 [0m[38;5;231m hello[39m
+     [38;5;167m[48;5;52m 2 -[38;5;231mplanet                                                                                                  [39m[49m
+     [38;5;77m[48;5;22m 2 +[38;5;231mworld                                                                                                   [39m[49m
+
+[38;5;231m●[39m In [38;5;153mnotes.txt[39m, line 2 says [38;5;153mworld[39m again instead of [38;5;153mplanet[39m.
+
+[38;5;246m✻[39m [38;5;246mChurned for 5s · done 8:09 AM[39m
+
+[38;5;246m[48;5;237m❯ [38;5;231mUse the AskUserQuestion tool to ask me which fruit I prefer, options Apple, Pear and Plum. Then stop.[39m
+[49m
+[38;5;246m● [39mUser answered Claude's questions:
+[38;5;246m  ⎿  · Which fruit do you prefer? → Pear[39m
+
+[38;5;231m●[39m You picked Pear.
+
+[38;5;246m✻[39m [38;5;246mCooked for 4s · done 8:10 AM[39m
+
+[38;5;246m[48;5;237m❯ [38;5;231mPlan: create a file bye.txt containing bye. Two-line plan, call ExitPlanMode right away without exploring.[39m
+[49m
+[38;5;246m●[39m [1mUpdated plan[0m
+
+[38;5;153m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m [1m[38;5;153mOverwrite file[0m
+ [38;5;246m../../../../../../../home/owner/.claude-3/plans/plan-create-a-file-lucky-bengio.md[39m
+[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+[39m [38;5;167m[48;5;52m 1 -[38;5;231m1. Create `hello.txt` in the working directory with the content `hi` (Write tool).                                [39m[49m
+ [38;5;167m[48;5;52m 2 -[38;5;231m2. Verify by reading `hello.txt` back and confirming it contains `hi`.                                            [39m[49m
+ [38;5;77m[48;5;22m 1 +[38;5;231m1. Create `[48;5;28mbye[48;5;22m.txt` in the working directory with the content `[48;5;28mbye[48;5;22m` (Write tool).                                 [39m[49m
+ [38;5;77m[48;5;22m 2 +[38;5;231m2. Verify by reading `[48;5;28mbye[48;5;22m.txt` back and confirming it contains `[48;5;28mbye[48;5;22m`.                                             [39m[49m
+[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+[39m Do you want to overwrite [1mplan-create-a-file-lucky-bengio.md[0m?
+ [38;5;153m❯[39m [38;5;246m1. [38;5;153mYes[39m
+   [38;5;246m2. [39mYes, and always allow access to [1m/home/owner/.claude-3/plans[0m for this session [1m(shift+tab)[0m
+   [38;5;246m3. [39mNo
+
+ [38;5;246mEsc to cancel · Tab to amend[39m

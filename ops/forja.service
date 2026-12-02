@@ -1,0 +1,12 @@
+[Unit]
+Description=Forge server
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/path/to/forja
+ExecStart=/usr/bin/env npx tsx server/src/main.ts
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

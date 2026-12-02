@@ -1,0 +1,40 @@
+
+
+[38;5;246m[48;5;237m❯ [38;5;231mUse the Bash tool to run exactly: touch made3.txt . Do nothing else.[39m
+[49m
+  [38;5;246mRan [1m1[0m[38;5;246m shell command [39m
+
+[38;5;231m●[39m I ran [38;5;153mtouch made3.txt[39m, and it finished without errors.
+
+[38;5;246m✻[39m [38;5;246mWorked for 4s · done 8:09 AM[39m
+
+[38;5;246m[48;5;237m❯ [38;5;231mUse the Edit tool to replace the word planet with world in notes.txt. Do nothing else.[39m
+[49m
+[38;5;114m●[39m [1mUpdate[0m(]8;id=1rc;file:///tmp/fixture/cwd/notes.txt\notes.txt]8;;\)
+[38;5;246m  ⎿  [39mAdded [1m1[0m line, removed [1m1[0m line
+     [2m[38;5;231m 1 [0m[38;5;231m hello[39m
+     [38;5;167m[48;5;52m 2 -[38;5;231mplanet                                                                                                  [39m[49m
+     [38;5;77m[48;5;22m 2 +[38;5;231mworld                                                                                                   [39m[49m
+
+[38;5;231m●[39m In [38;5;153mnotes.txt[39m, line 2 says [38;5;153mworld[39m again instead of [38;5;153mplanet[39m.
+
+[38;5;246m✻[39m [38;5;246mChurned for 5s · done 8:09 AM[39m
+
+[38;5;246m[48;5;237m❯ [38;5;231mUse the AskUserQuestion tool to ask me which fruit I prefer, options Apple, Pear and Plum. Then stop.[39m
+[38;5;246m[49m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[38;5;16m[48;5;153m ☐ Fruit [39m[49m
+
+[1m[38;5;231mWhich fruit do you prefer?[0m
+
+[38;5;153m❯[39m [38;5;246m1.[39m [38;5;153mApple[39m
+     [38;5;246mApple[39m
+  [38;5;246m2.[39m Pear
+     [38;5;246mPear[39m
+  [38;5;246m3.[39m Plum
+     [38;5;246mPlum[39m
+  [38;5;246m4. Type something.[39m
+[38;5;246m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m  5. Chat about this
+
+[38;5;246mEnter to select · ↑/↓ to navigate · Esc to cancel[39m
+[38;5;244m───────────────────────────────────────────────────────────────────────────────────────────────────── create-hello-txt ─

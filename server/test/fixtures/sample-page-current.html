@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Sample workshop choice</title></head>
+<body>
+<main><h1>Choose a workshop room</h1><p>The east room has daylight. The west room has a projector.</p><textarea id="reason" aria-label="Reason"></textarea><button id="send">Send choice</button></main>
+<script>
+const choice = { room: 'east', reason: '' };
+document.getElementById('send').onclick = () => {
+  choice.reason = document.getElementById('reason').value;
+  window.parent.postMessage({ type: 'forja-page-answer', text: JSON.stringify(choice) }, '*');
+};
+</script>
+</body></html>

@@ -1,0 +1,345 @@
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { generateKeyPair, SignJWT } from 'jose';
+import { nextRunAt, validateSchedule } from '../src/automation-schedule.js';
+import { BoardService } from '../src/cards.js';
+import { validate, type Config } from '../src/config.js';
+import { Store } from '../src/store.js';
+import { createHttp } from '../src/http.js';
+import { startAgentSocket } from '../src/agent-socket.js';
+import { tmux } from '../src/tmux.js';
+
+delete process.env.TMUX; delete process.env.TMUX_PANE;
+process.env.FORJA_TMUX_SOCKET = `forja-test-auto-${process.pid}`;
+process.env.FORJA_ALLOW_NO_AUTH = '1';
+const exec = promisify(execFile);
+const cli = join(import.meta.dirname, '..', '..', 'cli', 'forja');
+let root: string, fake: string, account: string;
+const wait = async (predicate: () => boolean | Promise<boolean>) => { for (let i = 0; i < 100; i++) { if (await predicate()) return; await new Promise(resolve => setTimeout(resolve, 50)); } throw new Error('timed out'); };
+
+before(async () => {
+  root = await mkdtemp(join(tmpdir(), 'forja-auto-'));
+  account = join(root, 'accounts', 'fakeagent-1'); await mkdir(account, { recursive: true });
+  fake = join(root, 'fakeagent');
+  await writeFile(fake, '#!/bin/sh\nprintf "READY\\n"\nwhile IFS= read -r line; do printf "ECHO:%s\\n" "$line"; done\n'); await chmod(fake, 0o755);
+});
+after(async () => { await exec('tmux', ['-L', process.env.FORJA_TMUX_SOCKET!, 'kill-server']).catch(() => {}); if (root) await rm(root, { recursive: true, force: true }); });
+
+async function fixture(name: string, mode: 'off' | 'log' | 'on' = 'off') {
+  const dir = join(root, name); await mkdir(dir, { recursive: true });
+  let at = '2026-11-12T12:00:00.000Z';
+  const config: Config = validate({ listen: { host: '127.0.0.1', port: 0 }, auth: { mode: 'none' }, automations: { scheduler: mode, dataDir: dir },
+    boards: [{ id: 'work', name: 'Work', columns: ['You', 'Working', 'Rest'], groups: ['you', 'working', 'rest'], default: true }, { id: 'routines', name: 'Automatizaciones', columns: ['You', 'Working', 'Rest'], groups: ['you', 'working', 'rest'], routines: true }],
+    agents: { fake: { label: 'Fake', process: 'fakeagent', models: ['test'], homesGlob: join(root, 'accounts', '*'), homeEnv: 'FAKE_HOME', launch: `${fake} --model {model}` } },
+    agentSocket: join(dir, 'agent.sock'), sessionCwd: dir, timezone: 'UTC' });
+  const store = new Store(join(dir, 'state.json')); await store.load();
+  const board = new BoardService(config, store, () => new Date(at)); await board.refresh();
+  return { board, config, dir, set: (value: string) => { at = value; } };
+}
+const input = (name: string, schedule: object = { kind: 'manual' }) => ({ name, schedule, agent: 'fake', model: 'test', instructions: `Do ${name}.` });
+
+async function blockedScheduled(name: string, maxRunMinutes = 20, mode: 'on' | 'log' = 'on') {
+  const f = await fixture(name, mode);
+  const item = await f.board.automations.create({ ...input(name, { kind: 'cron', cron: '1 12 * * *', timezone: 'UTC' }), maxRunMinutes });
+  await f.board.automations.run(item.id);
+  await f.board.automations.done(item.id, 'ok', 'Primed');
+  await f.board.automations.edit(item.id, { threadMode: 'new' });
+  f.board.card(`routine-${item.id}`)!.agent = 'claude';
+  return { ...f, item };
+}
+
+test('scheduled screen block waits, retries on a later tick and keeps the original slot', async () => {
+  const f = await blockedScheduled('retry-start');
+  f.set('2026-11-12T12:01:00.000Z'); await f.board.automations.tick();
+  const row = f.board.store.automations[f.item.id].lastRun!;
+  assert.equal(row.status, 'waiting');
+  assert.equal(row.scheduledAt, '2026-11-12T12:01:00.000Z');
+  assert.equal(row.summary, 'Esperando a que la sesión esté libre');
+  assert.equal(f.board.card(`routine-${f.item.id}`)?.lastSummary, row.summary);
+  assert.equal(f.board.card(`routine-${f.item.id}`)?.waitingSince, row.scheduledAt);
+  assert.equal(f.board.store.automations[f.item.id].nextRunAt, '2026-11-13T12:01:00.000Z');
+  f.set('2026-11-12T12:09:00.000Z'); await f.board.automations.tick();
+  assert.equal(row.status, 'waiting');
+  // A free composer lets the same scheduled row start on the next eligible tick.
+  f.board.store.automations[f.item.id].threadMode = 'same';
+  f.board.card(`routine-${f.item.id}`)!.agent = 'fake';
+  f.set('2026-11-12T12:11:00.000Z'); await f.board.automations.tick();
+  assert.equal(row.status, 'running');
+  assert.equal(f.board.card(`routine-${f.item.id}`)?.waitingSince, null);
+  assert.equal(row.scheduledAt, '2026-11-12T12:01:00.000Z');
+  assert.equal(f.board.store.automationRuns[f.item.id].length, 2);
+  assert.equal(f.board.store.automations[f.item.id].nextRunAt, '2026-11-13T12:01:00.000Z');
+});
+
+test('a blocked Claude retry returns from tick and lets the next due automation start', async () => {
+  const f = await blockedScheduled('nonblocking-retry', 20);
+  const next = await f.board.automations.create(input('next-due', { kind: 'cron', cron: '11 12 * * *', timezone: 'UTC' }));
+  f.board.card(`routine-${f.item.id}`)!.agent = 'claude';
+  f.set('2026-11-12T12:01:00.000Z'); await f.board.automations.tick();
+  const pending = f.board.store.automations[f.item.id].lastRun!;
+  assert.equal(pending.status, 'waiting');
+  f.board.store.automations[f.item.id].threadMode = 'same';
+  f.board.card(`routine-${f.item.id}`)!.agent = 'claude';
+  f.board.config.routines!.find(routine => routine.id === f.item.id)!.agent = 'claude';
+  const previous = process.env.FORJA_DRAFT_WAIT_MS;
+  process.env.FORJA_DRAFT_WAIT_MS = '10000';
+  try {
+    f.set('2026-11-12T12:11:00.000Z');
+    const started = Date.now();
+    await f.board.automations.tick();
+    assert.ok(Date.now() - started < 8000, `a blocked retry must not wait for the draft timeout (${Date.now() - started} ms)`);
+    assert.equal(pending.status, 'waiting');
+    assert.equal(f.board.store.automations[next.id].lastRun?.status, 'running');
+  } finally {
+    if (previous === undefined) delete process.env.FORJA_DRAFT_WAIT_MS;
+    else process.env.FORJA_DRAFT_WAIT_MS = previous;
+  }
+});
+
+test('blocked scheduled start fails only after its original max-run window and never auto-pauses', async () => {
+  const f = await blockedScheduled('retry-expiry', 20);
+  for (let day = 12; day <= 14; day++) {
+    f.board.card(`routine-${f.item.id}`)!.agent = 'claude';
+    f.set(`2026-11-${day}T12:01:00.000Z`); await f.board.automations.tick();
+    assert.equal(f.board.store.automations[f.item.id].lastRun?.status, 'waiting');
+    f.set(`2026-11-${day}T12:21:01.000Z`); await f.board.automations.tick();
+    assert.equal(f.board.store.automations[f.item.id].lastRun?.status, 'failed');
+    assert.equal(f.board.store.automations[f.item.id].consecutiveFailures, 0);
+    assert.equal(f.board.store.automations[f.item.id].enabled, true);
+  }
+  assert.equal(f.board.store.automations[f.item.id].nextRunAt, '2026-11-15T12:01:00.000Z');
+});
+
+test('a pending run keeps the next regular slot and records overlap without losing its retry', async () => {
+  const f = await blockedScheduled('retry-overlap', 1800);
+  f.set('2026-11-12T12:01:00.000Z'); await f.board.automations.tick();
+  f.board.card(`routine-${f.item.id}`)!.agent = 'claude';
+  f.set('2026-11-13T12:01:00.000Z'); await f.board.automations.tick();
+  assert.deepEqual(f.board.store.automationRuns[f.item.id].slice(-2).map(row => row.status), ['waiting', 'skipped']);
+  assert.equal(f.board.store.automations[f.item.id].nextRunAt, '2026-11-14T12:01:00.000Z');
+  assert.equal(f.board.card(`routine-${f.item.id}`)?.waitingSince, '2026-11-12T12:01:00.000Z');
+  f.board.store.automations[f.item.id].threadMode = 'same';
+  f.board.card(`routine-${f.item.id}`)!.agent = 'fake';
+  f.set('2026-11-13T12:11:00.000Z'); await f.board.automations.tick();
+  assert.equal(f.board.store.automationRuns[f.item.id][1].status, 'running');
+  assert.equal(f.board.store.automationRuns[f.item.id][1].scheduledAt, '2026-11-12T12:01:00.000Z');
+  assert.ok((await tmux(f.config, ['capture-pane', '-p', '-t', `=${f.item.session}:`])).includes('Ejecución 2'));
+});
+
+test('the daily wrapper retries a blocked agent run in log mode after restart with its context', async () => {
+  const f = await blockedScheduled('wrapper-retry', 20, 'log');
+  await assert.rejects(f.board.automations.run(f.item.id, 'agent', null, 'wrapper evidence context'), /screen blocked/);
+  assert.equal(f.board.store.automations[f.item.id].lastRun?.status, 'waiting');
+  assert.equal(f.board.store.automations[f.item.id].lastRun?.scheduledAt, null);
+  assert.equal('retryContext' in (await f.board.automations.detail(f.item.id)).runs[0], false);
+  const saved = new Store(join(f.dir, 'state.json')); await saved.load();
+  let at = '2026-11-12T12:09:00.000Z';
+  const board = new BoardService(f.config, saved, () => new Date(at)); await board.refresh();
+  await board.automations.tick();
+  assert.equal(saved.automations[f.item.id].lastRun?.status, 'waiting');
+  saved.automations[f.item.id].threadMode = 'same';
+  board.card(`routine-${f.item.id}`)!.agent = 'fake';
+  at = '2026-11-12T12:11:00.000Z';
+  await wait(async () => { await board.automations.tick(); return saved.automations[f.item.id].lastRun?.status === 'running'; });
+  const row = saved.automations[f.item.id].lastRun!;
+  assert.equal(row.status, 'running'); assert.equal(row.trigger, 'agent'); assert.equal(row.scheduledAt, null);
+  assert.equal(saved.automations[f.item.id].consecutiveFailures, 0);
+  assert.ok((await tmux(f.config, ['capture-pane', '-p', '-t', `=${f.item.session}:`])).includes('wrapper evidence context'));
+});
+
+test('a blocked wrapper start expires without counting toward auto-pause', async () => {
+  const f = await blockedScheduled('wrapper-expiry', 20, 'log');
+  for (let day = 12; day <= 14; day++) {
+    f.board.card(`routine-${f.item.id}`)!.agent = 'claude';
+    f.set(`2026-11-${day}T12:00:00.000Z`);
+    await assert.rejects(f.board.automations.run(f.item.id, 'agent', null, `day ${day}`), /screen blocked/);
+    assert.equal(f.board.store.automations[f.item.id].lastRun?.status, 'waiting');
+    f.set(`2026-11-${day}T12:21:00.000Z`); await f.board.automations.tick();
+    assert.equal(f.board.store.automations[f.item.id].lastRun?.status, 'failed');
+    assert.equal(f.board.store.automations[f.item.id].consecutiveFailures, 0);
+    assert.equal(f.board.store.automations[f.item.id].enabled, true);
+  }
+});
+
+test('cron computes civil time across DST, month ends, lists, ranges and steps', () => {
+  const cases: [string, string, string, string][] = [
+    ['30 2 * * *', 'America/New_York', '2026-03-07T07:30:00Z', '2026-03-09T06:30:00.000Z'],
+    ['30 1 * * *', 'America/New_York', '2026-11-01T05:30:00Z', '2026-11-01T06:30:00.000Z'],
+    ['30 2 * * *', 'America/Mexico_City', '2026-03-07T08:30:00Z', '2026-03-08T08:30:00.000Z'],
+    ['0 0 31 * *', 'UTC', '2026-04-30T00:00:00Z', '2026-05-31T00:00:00.000Z'],
+    ['*/15 9-10 * * 1,3,5', 'UTC', '2026-11-11T09:00:00Z', '2026-11-11T09:15:00.000Z'],
+  ];
+  for (const [cron, timezone, after, expected] of cases) assert.equal(nextRunAt(validateSchedule({ kind: 'cron', cron, timezone }), new Date(after)), expected, cron);
+  assert.throws(() => validateSchedule({ kind: 'cron', cron: '*/0 * * * *', timezone: 'UTC' }), /invalid cron/);
+});
+
+test('API CRUD persists file instructions, gives list length, preserves legacy card shape, archives directory', async () => {
+  const f = await fixture('crud');
+  const http = createHttp(f.board); await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${(http.address() as { port: number }).port}`;
+  const api = async (path: string, method = 'GET', value?: object) => { const res = await fetch(url + path, { method, headers: method === 'GET' ? {} : { 'content-type': 'application/json' }, body: value ? JSON.stringify(value) : undefined }); return { status: res.status, data: res.status === 204 ? null : await res.json() }; };
+  try {
+    const created = await api('/api/automations', 'POST', input('Daily report'));
+    assert.equal(created.status, 201); const { id, dir } = created.data;
+    assert.equal(await readFile(join(dir, 'instructions.md'), 'utf8'), 'Do Daily report.');
+    assert.equal(await readFile(join(dir, 'notes.md'), 'utf8'), '');
+    assert.equal((await stat(join(dir, 'runs'))).isDirectory(), true);
+    const listed = (await api('/api/automations')).data.automations[0];
+    assert.equal(listed.instructionsLength, Buffer.byteLength('Do Daily report.')); assert.equal('instructions' in listed, false);
+    assert.equal(f.board.card(`routine-${id}`)?.kind, 'routine'); assert.equal(f.board.card(`routine-${id}`)?.title, 'Daily report');
+    assert.equal(f.board.state.boards.find(board => board.routines)?.name, 'Automatizaciones');
+    const edited = await api(`/api/automations/${id}`, 'PATCH', { instructions: 'New body', name: 'Morning report' });
+    assert.equal(edited.data.instructions, 'New body'); assert.equal((await api(`/api/automations/${id}`)).data.instructions, 'New body');
+    assert.equal((await api(`/api/automations/${id}/pause`, 'POST')).data.enabled, false);
+    assert.equal((await api(`/api/automations/${id}/resume`, 'POST')).data.enabled, true);
+    assert.equal((await api(`/api/automations/${id}`, 'DELETE')).status, 204);
+    assert.equal((await api(`/api/automations/${id}`)).status, 404);
+    const deleted = join(f.dir, 'automations', '.deleted');
+    assert.ok((await readdir(deleted)).some(entry => entry.startsWith(id + '-')));
+  } finally { await new Promise<void>(resolve => http.close(() => resolve())); }
+});
+
+test('log scheduler records due instant once and starts no agent; overlap skips and timeout leaves pane alone', async () => {
+  const shadow = await fixture('shadow', 'log');
+  const item = await shadow.board.automations.create(input('Shadow', { kind: 'cron', cron: '1 12 * * *', timezone: 'UTC' }));
+  shadow.set('2026-11-12T12:01:00.000Z'); await shadow.board.automations.tick(); await shadow.board.automations.tick();
+  const lines = (await readFile(join(shadow.dir, 'automations.jsonl'), 'utf8')).trim().split('\n');
+  assert.equal(lines.length, 1); assert.equal(JSON.parse(lines[0]).id, item.id); assert.equal(shadow.board.store.automationRuns[item.id].length, 0);
+  assert.equal(shadow.board.card(`routine-${item.id}`)?.session, null);
+  const f = await fixture('overlap', 'on');
+  const active = await f.board.automations.create({ ...input('Active', { kind: 'cron', cron: '* * * * *', timezone: 'UTC' }), maxRunMinutes: 1 });
+  await f.board.automations.start(active.id);
+  f.set('2026-11-12T12:01:00.000Z'); await f.board.automations.tick();
+  assert.deepEqual(f.board.store.automationRuns[active.id].map(row => row.status), ['running', 'skipped']);
+  f.set('2026-11-12T12:01:01.000Z'); await f.board.automations.tick();
+  assert.equal(f.board.store.automationRuns[active.id][0].status, 'timeout');
+  assert.equal(f.board.store.automations[active.id].consecutiveFailures, 1);
+  assert.equal(f.board.card(`routine-${active.id}`)?.lastStatus, 'failed');
+  const long = await fixture('long-overlap', 'on');
+  const lasting = await long.board.automations.create({ ...input('Lasting', { kind: 'cron', cron: '* * * * *', timezone: 'UTC' }), maxRunMinutes: 180 });
+  await long.board.automations.start(lasting.id);
+  for (let n = 1; n <= 101; n++) { long.set(new Date(Date.parse('2026-11-12T12:00:00Z') + n * 60000).toISOString()); await long.board.automations.tick(); }
+  assert.equal(long.board.store.automationRuns[lasting.id].length, 100);
+  assert.ok(long.board.store.automationRuns[lasting.id].some(row => row.status === 'running'));
+  await long.board.automations.done(lasting.id, 'ok', 'Finished');
+});
+
+test('failed scheduled starts count to three then pause with a visible reason', async () => {
+  const f = await fixture('failures', 'on');
+  f.config.agents.fake.homesGlob = join(f.dir, 'missing', '*');
+  const item = await f.board.automations.create(input('Failure', { kind: 'cron', cron: '* * * * *', timezone: 'UTC' }));
+  for (let n = 1; n <= 3; n++) {
+    f.set(`2026-11-12T12:0${n}:00.000Z`); await f.board.automations.tick();
+    assert.equal(f.board.store.automations[item.id].consecutiveFailures, n);
+  }
+  assert.equal(f.board.store.automations[item.id].enabled, false);
+  assert.match(f.board.store.automations[item.id].pausedReason || '', /Tres ejecuciones/);
+  assert.deepEqual(f.board.store.automationRuns[item.id].map(row => row.status), ['failed', 'failed', 'failed']);
+  assert.equal(f.board.card(`routine-${item.id}`)?.lastStatus, 'failed');
+});
+
+test('scheduler starts one due fake-agent run with its scheduled instant', async () => {
+  const f = await fixture('scheduled-start', 'on');
+  const item = await f.board.automations.create(input('Scheduled', { kind: 'cron', cron: '1 12 * * *', timezone: 'UTC' }));
+  f.set('2026-11-12T12:01:00.000Z'); await f.board.automations.tick();
+  const run = f.board.store.automationRuns[item.id][0];
+  assert.equal(run.trigger, 'schedule'); assert.equal(run.scheduledAt, '2026-11-12T12:01:00.000Z'); assert.equal(run.status, 'running');
+  assert.equal(f.board.card(`routine-${item.id}`)?.session, item.session);
+  assert.ok((await tmux(f.config, ['capture-pane', '-p', '-t', `=${item.session}:`])).includes('instructions.md'));
+  await f.board.automations.done(item.id, 'ok', 'Scheduled done');
+});
+
+test('fake agent gets one prompt and same thread persists; new mode rotates an owned session', async () => {
+  const f = await fixture('threads', 'off');
+  const same = await f.board.automations.create(input('Same'));
+  const fresh = await f.board.automations.create({ ...input('Fresh'), threadMode: 'new' });
+  await f.board.automations.run(same.id);
+  assert.equal(f.board.card(`routine-${same.id}`)?.session, same.session);
+  const firstSame = f.board.card(`routine-${same.id}`)?.sessionId;
+  assert.ok((await tmux(f.config, ['capture-pane', '-p', '-t', `=${same.session}:`])).includes('instructions.md'));
+  await f.board.automations.done(same.id, 'ok', 'Done');
+  await f.board.automations.run(same.id); assert.equal(f.board.card(`routine-${same.id}`)?.sessionId, firstSame);
+  await f.board.automations.done(same.id);
+  await f.board.automations.run(fresh.id); const firstFresh = f.board.store.automations[fresh.id].session;
+  await f.board.automations.done(fresh.id);
+  f.config.agents.fake.resume = `${fake} --resume {id}`;
+  await f.board.store.set({ ...f.board.store.cards[`routine-${fresh.id}`], resumeId: 'old-thread', resumeHome: account, resumeCwd: f.dir });
+  await f.board.refresh();
+  await f.board.automations.run(fresh.id); const secondFresh = f.board.store.automations[fresh.id].session;
+  assert.notEqual(secondFresh, firstFresh);
+  assert.notEqual(f.board.store.cards[`routine-${fresh.id}`].resumeId, 'old-thread');
+  assert.equal(await tmux(f.config, ['has-session', '-t', `=${firstFresh}:`]).then(() => true, () => false), false);
+  await f.board.automations.done(fresh.id);
+});
+
+test('CLI verbs, nested creation refusal, routine aliases and pagination use the socket contract', async () => {
+  const f = await fixture('cli', 'off');
+  const socket = await startAgentSocket(f.board); const env = { ...process.env, FORJA_AGENT_SOCKET: f.config.agentSocket! };
+  try {
+    const created = JSON.parse((await exec(cli, ['automation', 'create', '--name', 'CLI report', '--schedule', 'manual', '--instructions', 'Run.'], { env })).stdout);
+    const id = created.id;
+    assert.equal(created.createdBy, 'agent');
+    assert.equal((await exec(cli, ['automation', 'dir', id], { env })).stdout.trim(), created.dir);
+    assert.equal(JSON.parse((await exec(cli, ['automation', 'list', '--json'], { env })).stdout).automations.length, 1);
+    await exec(cli, ['automation', 'edit', id, '--name', 'Edited', '--instructions', 'Updated.'], { env });
+    assert.equal((await readFile(join(created.dir, 'instructions.md'), 'utf8')), 'Updated.');
+    await exec(cli, ['routine', 'run', id], { env });
+    const sessionId = (await tmux(f.config, ['display-message', '-p', '-t', `=${created.session}:`, '#{session_id}'])).trim();
+    const inside = { ...env, TMUX: `/tmp/private,123,${sessionId}` };
+    await assert.rejects(exec(cli, ['automation', 'create', '--name', 'Nested', '--schedule', 'manual', '--instructions', 'No.'], { env: inside }), /cannot create another automation/);
+    await exec(cli, ['routine', 'done', '--status', 'ok', '--summary', 'Done'], { env: inside });
+    await assert.rejects(exec(cli, ['automation', 'create', '--name', 'Still nested', '--schedule', 'manual', '--instructions', 'No.'], { env: inside }), /cannot create another automation/);
+    assert.equal(JSON.parse((await exec(cli, ['automation', 'show', '--json'], { env: inside })).stdout).id, id);
+    await exec(cli, ['automation', 'edit', '--name', 'Self edited'], { env: inside });
+    assert.equal(f.board.store.automations[id].name, 'Self edited');
+    assert.equal(JSON.parse((await exec(cli, ['automation', 'runs', '--json'], { env: inside })).stdout).runs.length, 1);
+    await exec(cli, ['automation', 'run', id], { env });
+    await exec(cli, ['automation', 'done', id, '--status', 'ok', '--summary', 'Second'], { env });
+    assert.equal(f.board.store.automationRuns[id][0].status, 'ok');
+    await exec(cli, ['automation', 'start', id], { env: inside });
+    await exec(cli, ['automation', 'done', '--status', 'needs', '--summary', 'Review'], { env: inside });
+    assert.deepEqual(JSON.parse((await exec(cli, ['automation', 'runs', id, '--json'], { env })).stdout).runs.map((row: { status: string }) => row.status), ['needs', 'ok', 'ok']);
+    assert.deepEqual(f.board.automations.runs(id, 2).map(row => row.n), [1]);
+    await exec(cli, ['automation', 'pause', id], { env }); await exec(cli, ['automation', 'resume', id], { env });
+    await exec(cli, ['automation', 'delete', id, '--yes'], { env });
+  } finally { await new Promise<void>(resolve => socket.close(() => resolve())); }
+});
+
+test('service token reads automation detail and is forbidden on every automation mutation', async () => {
+  const f = await fixture('service');
+  const item = await f.board.automations.create(input('Read only'));
+  const { publicKey, privateKey } = await generateKeyPair('RS256');
+  f.config.auth = { mode: 'cloudflare-access', teamDomain: 'test.example', audience: 'forge', allowServiceTokens: ['service-token'] };
+  const token = await new SignJWT({ common_name: 'service-token' }).setProtectedHeader({ alg: 'RS256' }).setIssuer('https://test.example').setAudience('forge').setExpirationTime('1h').sign(privateKey);
+  const http = createHttp(f.board, async () => publicKey); await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${(http.address() as { port: number }).port}`;
+  const call = (path: string, method = 'GET', body?: object) => fetch(url + path, { method, headers: { 'cf-access-jwt-assertion': token, ...(method === 'GET' ? {} : { 'content-type': 'application/json' }) }, body: body && JSON.stringify(body) });
+  try {
+    assert.equal((await call(`/api/automations/${item.id}`)).status, 200);
+    for (const [path, method, body] of [['/api/automations', 'POST', input('Denied')], [`/api/automations/${item.id}`, 'PATCH', { name: 'Denied' }], [`/api/automations/${item.id}`, 'DELETE', undefined], [`/api/automations/${item.id}/run`, 'POST', undefined], [`/api/automations/${item.id}/pause`, 'POST', undefined], [`/api/automations/${item.id}/resume`, 'POST', undefined]] as const) assert.equal((await call(path, method, body)).status, 403);
+  } finally { await new Promise<void>(resolve => http.close(() => resolve())); }
+});
+
+test('the schedule reads in plain words', async () => {
+  const { cadence } = await import('../src/automations.js');
+  assert.equal(cadence({ kind: 'cron', cron: '0 15,22 * * 1,2,3,4,5,6,0', timezone: 'UTC' }), 'Todos los días · 15:00 y 22:00 · UTC');
+  assert.equal(cadence({ kind: 'cron', cron: '0 21 * * 1,5', timezone: 'UTC' }), 'lun, vie · 21:00 · UTC');
+  assert.equal(cadence({ kind: 'cron', cron: '0 9 * * *', timezone: 'America/New_York' }), 'Todos los días · 09:00 · New York');
+  assert.equal(cadence({ kind: 'cron', cron: '30 8 * * 1-5', timezone: 'America/Mexico_City' }), 'Lunes a viernes · 08:30 · Mexico City');
+  assert.equal(cadence({ kind: 'manual' }), 'Manual');
+});
+
+test('detail carries what the automation session wrote in notes.md (empty when the file is gone)', async () => {
+  const f = await fixture('notes');
+  const created = await f.board.automations.create(input('Notes report'));
+  assert.equal((await f.board.automations.detail(created.id)).notes, '');
+  await writeFile(join(created.dir, 'notes.md'), 'Último corte: 12 nov.\n');
+  assert.equal((await f.board.automations.detail(created.id)).notes, 'Último corte: 12 nov.\n');
+  await rm(join(created.dir, 'notes.md'));
+  assert.equal((await f.board.automations.detail(created.id)).notes, '');
+});

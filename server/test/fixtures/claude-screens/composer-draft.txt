@@ -1,0 +1,40 @@
+[38;5;246m  ⎿  [39mAdded [1m1[0m line, removed [1m1[0m line
+     [2m[38;5;231m 1 [0m[38;5;231m hello[39m
+     [38;5;167m[48;5;52m 2 -[38;5;231mplanet                                                                                                  [39m[49m
+     [38;5;77m[48;5;22m 2 +[38;5;231mworld                                                                                                   [39m[49m
+
+[38;5;231m●[39m In [38;5;153mnotes.txt[39m, line 2 says [38;5;153mworld[39m again instead of [38;5;153mplanet[39m.
+
+[38;5;246m✻[39m [38;5;246mChurned for 5s · done 8:09 AM[39m
+
+[38;5;246m[48;5;237m❯ [38;5;231mUse the AskUserQuestion tool to ask me which fruit I prefer, options Apple, Pear and Plum. Then stop.[39m
+
+[38;5;246m[49m● [39mUser answered Claude's questions:
+[38;5;246m  ⎿  · Which fruit do you prefer? → Pear[39m
+
+[38;5;231m●[39m You picked Pear.
+
+[38;5;246m✻[39m [38;5;246mCooked for 4s · done 8:10 AM[39m
+
+[38;5;246m[48;5;237m❯ [38;5;231mPlan: create a file bye.txt containing bye. Two-line plan, call ExitPlanMode right away without exploring.[39m
+
+[38;5;114m[49m●[39m [1mUpdated plan[0m
+[38;5;246m  ⎿  /plan to preview[39m
+[38;5;246m  ⎿  [38;5;239mUser rejected Claude's plan:[39m
+     [38;5;73m╭────────────────────────────────────────────────────────────────────────────────╮[39m
+     [38;5;73m│[39m 1. Create [38;5;153mhello.txt[39m in the working directory with the content [38;5;153mhi[39m (Write tool). [38;5;73m│[39m
+     [38;5;73m│[39m 2. Verify by reading [38;5;153mhello.txt[39m back and confirming it contains [38;5;153mhi[39m.             [38;5;73m│[39m
+     [38;5;73m╰────────────────────────────────────────────────────────────────────────────────╯[39m
+
+[38;5;246m✻[39m [38;5;246mWorked for 3s · done 8:10 AM[39m
+
+[38;5;246m[48;5;237m❯[39m [38;5;231m/model[39m [49m
+[38;5;246m  ⎿  [39mKept model as [38;5;153mOpus 5.5[39m
+
+[38;5;246m[48;5;237m❯[39m [38;5;231m/effort low[39m
+[38;5;246m[49m  ⎿  [39mKept effort level as high
+
+[38;5;244m───────────────────────────────────────────────────────────────────────────────────────────────────── create-hello-txt ─
+[39m❯ a draft the owner is still typing
+[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m  [38;5;246m⏸ manual mode on[39m

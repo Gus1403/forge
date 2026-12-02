@@ -1,0 +1,40 @@
+  float above the problem. They push into the dark, one meter at a time, trusting that the far side is really there.
+
+  Early tunnels were dug by hand, often by miners following a vein of ore or engineers carrying water to a thirsty city.
+  Ancient builders cut channels through hills with chisels and fire, sometimes digging from both ends and meeting in
+  the middle with remarkable accuracy. Today, boring machines as long as a city block grind through bedrock under
+  mountains, rivers and even the sea itself.
+
+  Tunnels are mostly invisible. People admire bridges from a distance and photograph them at sunset, but tunnels show
+  only their entrances. Their real work is done out of sight, holding back millions of tons of earth and water so that
+  trains, cars and pipelines can pass without anyone giving it a thought.
+
+  That hiddenness makes tunnels a fitting image for certain kinds of human effort. Some problems can't be crossed in a
+  single graceful span. They have to be worked through slowly, in conditions where progress is hard to see and the light
+  at the end feels more like faith than fact.
+
+  People often say there is light at the end of the tunnel, and the phrase holds the whole idea. Tunnels ask for
+  patience and trust in careful work. They remind us that the most direct path isn't always the easiest one, but it can
+  still be the path that gets us home.
+
+[38;5;246m✻[39m [38;5;246mChurned for 7s · done 8:08 AM[39m
+
+[38;5;246m[48;5;237m❯ [38;5;231mUse the Bash tool to run exactly: touch made3.txt . Do nothing else.[39m
+[49m
+[38;5;246m [39m Creating empty file made3.txt
+[38;5;246m  ⎿  $ touch made3.txt[39m
+
+[38;5;153m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m [1m[38;5;153mBash command[0m
+ [38;5;246mCreate empty file made3.txt[39m
+[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+[39m touch made3.txt
+[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+[39m Permission rule [1mBash[0m requires confirmation for this command.
+ [38;5;246m/permissions to update rules[39m
+
+ Do you want to proceed?
+ [38;5;153m❯[39m [38;5;246m1. [38;5;153mYes[39m
+   [38;5;246m2. [39mNo
+
+ [38;5;246mEsc to cancel · Tab to amend[39m

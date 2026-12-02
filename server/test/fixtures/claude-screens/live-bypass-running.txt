@@ -1,0 +1,55 @@
+  │ Xxx xxxxxxxx                            │ 1   │
+  ├─────────────────────────────────────────┼─────┤
+  │ Xx xxxxxxx xx xxxxxxx xx xxxxxxxxx      │ 1   │
+  └─────────────────────────────────────────┴─────┘
+
+  337 + 4 = 341, xx xxxxx xxxxxx xxx xxxx. Xx xxxxxx xxx xxxx xx xxxxxxx x xx xxx xx xxxxxx.
+
+  Xx xxxxxxxx: ¿xxxxxxxxx xxx Xxx xxx xxxx 337 XXX x xxxxxx xxx xxxxxxxxx xxxxxxx xxx xxxx xxx?
+  - Xx xxxxxxxxxxxxx: xx.
+  - Xxx xxxx: xx xxxx xx xxxxxx xxxxxxxxxxxxx, xx xxxxx xxxxxxxx xx xxxxx xxxxxxxx.
+  - Xxxxx: xxxxx xx 2 XXX xx xxxxxx.
+  - Xxx xxx xx xx xxxx: xxxxxxx xx xxxxxxxxx xx xx xxxxxxxx xx xxxxxxxxxx.
+  - Xxxxxxx: xx xxxxxx xx xxxxxxxxx xxxxxxxx x xxxx xx xxxxxx xxx xx xxxxx xxxxx.
+
+  Xxxxxxxx xxxxx:
+  - Xxxxxxxxxxxx xx xxxxxxxxxxxx: xxxxxxxx «Xx xx xxx xxxxxxxxxx» x xxx xxxxxxxxxx xxxxxxx xx xxxxxx xx
+    xxxxxxxxxx. Xxxx xx xxxxxx xx xxxxx.
+  - Xxxxx: xx xxxxxx xxx xxx xx xxxxxxxx xxxxx xx xxxxxx xxxxxxx x xx xxxxxx xxxx x xxxx xxxxxx, xxx xxx xxx
+    xxxxxxx xxxxxxxx xxx xxxx xx xxxxxx Opus.
+
+✻ Xxxxx for 14m 20s · xxxx 7:39 XX
+
+● Xxxxxxxxxx xxxxxxx "Xxxx for xxxx xxxxx xxxx" xxxxxxxxx (xxxx xxxx 0)
+
+  Xxxx 1 xxxx, xxx 2 shell xxxxxxxx 
+
+● Xx xxxxxxx xx xxx xxxxxxxxxxxx xx xxxxxxxxxxxx xxxx xx xxxxxx xx xxxxx x xx xxxx xxxxxxx xx xx xxxx xx
+  xxxxxxxxxxx (xxxx 3 xxxxxxx).
+
+  Xxxxxx xxxxx xx xxxxxxxxxx, xxxxxx xx xx xxxxxx xx xxxxxx xxxxxxxx «Xx xx xxx xxxxxxxxxx» x xxxxxxxxxx.
+
+✻ Xxxxxx for 36s · xxxx 7:49 XX
+
+● Xxxxxxxxxx xxxxxxx "Xxxxx xxxxxxxxxx xxx xxxx xxxxxx" xxxxxxxxx (xxxx xxxx 0)
+
+  Xxx 2 shell xxxxxxxx 
+
+● Xx xxxxxxxxxx xx xxxx xx xxxxxxxxxx x xxxxxxxxxx. Xxxxx xxxxxxx xx xx xxxxxx xx xxxxxx xxxxxxxxxxx "Xx xx xxx
+  xxxxxxxxxx" x xxxxxxxxxxxx, xxxxxxx xxx Xxx x, xx Xxxxx xxxxx xxx xxxxxx, xxx xx xxxxxx Opus.
+
+  Xxxxxx xxxxxxxxx xxxx xxxxxxxxxxxx xxxx xxx Xxxxx · 56s
+  ⎿  $ XXXXXX=$(xxx -x '/^XXXXX (xxx-xxxxxxxxxx)/,$x' /xxx/xx-xxx-x0x0.xxx | xxx 'x/XX xxxxxxxxxx xxxxxx xx xxx
+     xxxx./XX xxxxxxxxxx xxxxxx xxxxxx xxxxxx xxx xxxxxxxxx xxxxxxx xx xxxxxx xx xxxx xxxxx./'); xxx > 
+     /xxx/xx-xxx-xx0.xxx <<XXX
+     Xxxxxxxxxx xxxxxxxxxxxx, xxxxx 4: xxxxx xxxxxxxxxx xxxx + xxxxxxxxx … (57s · 2 xxxxx)
+     (xxxx+x xxxx+x (xxxxx) to xxx xx xxxxxxxxxx)
+
+✻ Xxxxxxx… (2m 56s · ↓ 1.7k tokens)
+  ⎿  Xxx: Xxx /xxx to xxx x xxxxx xxxx xxxxxxxx xxxxxxx xxxxxxxxxxxx Xxxxxx'x xxxxxxx xxxx
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Opus 5.5 (1M context) | ctx: 437.9k/1000.0k (44%) | branch | branch
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents

@@ -1,0 +1,122 @@
+{
+  "listen": {
+    "host": "127.0.0.1",
+    "port": 4780
+  },
+  "auth": {
+    "mode": "cloudflare-access",
+    "teamDomain": "your-team.cloudflareaccess.com",
+    "audience": "access-application-aud-tag",
+    "allowEmails": [
+      "you@example.com"
+    ],
+    "allowServiceTokens": []
+  },
+  "push": {
+    "vapidFile": "~/.config/forja/vapid.json",
+    "subject": "mailto:admin@localhost"
+  },
+  "conversation": {
+    "enabled": false,
+    "shadow": false
+  },
+  "dictation": {
+    "keyEnv": "OPENAI_API_KEY",
+    "model": "whisper-1"
+  },
+  "harness": {
+    "handoffBytes": 204800
+  },
+  "automations": {
+    "scheduler": "log"
+  },
+  "boards": [
+    {
+      "id": "work",
+      "name": "Work",
+      "columns": [
+        "For you",
+        "Working",
+        "Resting",
+        "To do",
+        "Archived"
+      ],
+      "groups": [
+        "you",
+        "working",
+        "rest",
+        "todo",
+        "archived"
+      ],
+      "default": true
+    },
+    {
+      "id": "projects",
+      "name": "Projects",
+      "columns": [
+        "For you",
+        "Working",
+        "Resting",
+        "Archived"
+      ],
+      "groups": [
+        "you",
+        "working",
+        "rest",
+        "archived"
+      ],
+      "match": [
+        "^project-"
+      ]
+    },
+    {
+      "id": "automations",
+      "name": "Automations",
+      "columns": [
+        "For you",
+        "Working",
+        "Resting"
+      ],
+      "groups": [
+        "you",
+        "working",
+        "rest"
+      ],
+      "routines": true
+    }
+  ],
+  "routines": [],
+  "agents": {
+    "claude": {
+      "label": "Claude Code",
+      "process": "claude",
+      "models": [
+        "claude-opus-5-5",
+        "claude-sonnet-5-5"
+      ],
+      "homesGlob": "~/.claude*",
+      "homeEnv": "CLAUDE_CONFIG_DIR",
+      "defaultHome": "~/.claude",
+      "launch": "claude --model {model}",
+      "workingPattern": "(?:^|\\n)\\s*[^\\w\\s]\\s+[A-Z][a-z]+…\\s+\\(\\d+[hms]",
+      "resume": "claude --resume {id} --model {model}"
+    },
+    "codex": {
+      "label": "Codex",
+      "process": "codex",
+      "models": [
+        "gpt-6-sol"
+      ],
+      "homesGlob": "~/.codex*",
+      "homeEnv": "CODEX_HOME",
+      "defaultHome": "~/.codex",
+      "launch": "codex -m {model}",
+      "resume": "codex resume {id} -m {model}",
+      "workingPattern": "[Ee]sc to interrupt"
+    }
+  },
+  "autoCloseIdleDays": 7,
+  "linkHosts": [],
+  "fileRoots": [],
+  "hooks": {}
+}

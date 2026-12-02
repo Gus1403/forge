@@ -1,0 +1,12 @@
+› Run a long command, then reply.
+
+• I’ll run the command in Bash and wait for it to finish.
+
+◦ Working (9s • esc to interrupt) · 1 background terminal running · /ps to view…
+
+• Messages to be submitted after next tool call (press esc to interrupt and send
+  immediately)
+  ↳ First queued text.
+  ↳ Second queued text.
+
+› Ask Codex to do anything

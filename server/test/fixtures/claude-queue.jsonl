@@ -1,0 +1,4 @@
+{"type":"queue-operation","operation":"enqueue","timestamp":"2026-11-13T05:38:00.974Z","sessionId":"fixture","content":"Primero en cola."}
+{"type":"queue-operation","operation":"enqueue","timestamp":"2026-11-13T05:38:01.816Z","sessionId":"fixture","content":"Segundo en cola."}
+{"type":"queue-operation","operation":"dequeue","timestamp":"2026-11-13T05:38:05.000Z","sessionId":"fixture"}
+{"type":"queue-operation","operation":"remove","timestamp":"2026-11-13T05:38:05.100Z","sessionId":"fixture","content":"Segundo en cola.","reason":"absorbed_mid_turn","commandUuid":"fixture-command","deliveryId":"fixture-delivery"}

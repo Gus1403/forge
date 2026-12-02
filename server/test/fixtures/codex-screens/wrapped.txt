@@ -1,0 +1,7 @@
+• READY
+  07:47
+› Run this exact command once: FORJA_AGENT_SOCKET=/tmp/scratch/forge-build/
+  run/state/agent.sock node /repo/cli/forge ask --recommendation Yes --context
+  Test "Proceed with terminal?". Then reply ASKED.
+
+  Reply READY                                         ⚠ 2 warnings · f2 to view
