@@ -21,6 +21,10 @@ final class MockForge: @unchecked Sendable {
     var claimReply: Reply?
     var failChunks = 0
     var sendReply: Reply?
+    /// The next sends answer 503, like a board that is restarting.
+    var failSends = 0
+    /// The next send finds its uploads forgotten, like the first try after a restart.
+    var staleSends = 0
     var state: [String: Any] = ["cards": [], "inbox": []]
     private var parts: [String: (name: String, size: Int, data: [Int: Data], done: Bool)] = [:]
     let chunkSize = 8
@@ -92,7 +96,11 @@ final class MockForge: @unchecked Sendable {
             if request.method == "DELETE" { return Reply(status: 204) }
             let path = request.path.split(separator: "/").map(String.init)
             if request.path.hasSuffix("/wake") { return .json(["id": path[2]]) }
-            if request.path.hasSuffix("/send") { return sendReply ?? .json(["ok": true]) }
+            if request.path.hasSuffix("/send") {
+                if failSends > 0 { failSends -= 1; return .json(["error": "request failed"], 503) }
+                if staleSends > 0 { staleSends -= 1; return .json(["error": "stale upload"], 400) }
+                return sendReply ?? .json(["ok": true])
+            }
             if request.path.hasSuffix("/uploads") {
                 let id = "up-\(parts.count + 1)"
                 parts[id] = (request.json["name"] as! String, request.json["size"] as! Int, [:], false)

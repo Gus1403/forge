@@ -6,11 +6,15 @@ public struct ThreadClient: Sendable {
     private let http: HTTPClient
     public let device: DeviceCredentials
     private let retryDelays: [Double]
+    /// Waits between whole sends while the board is restarting or unreachable: about 30 s in all.
+    private let sendDelays: [Double]
 
-    public init(device: DeviceCredentials, http: HTTPClient = HTTPClient(), retryDelays: [Double] = [0.5, 1, 2]) {
+    public init(device: DeviceCredentials, http: HTTPClient = HTTPClient(), retryDelays: [Double] = [0.5, 1, 2],
+                sendDelays: [Double] = [0.5, 1, 2, 4, 8, 15]) {
         self.device = device
         self.http = http
         self.retryDelays = retryDelays
+        self.sendDelays = sendDelays
     }
 
     public func board() async throws -> Board {
@@ -21,11 +25,34 @@ public struct ThreadClient: Sendable {
 
     private struct Started: Decodable { let uploadId: String; let chunkSize: Int }
     private struct Start: Encodable { let name: String; let size: Int; let composeOnly = true }
-    private struct Send: Encodable { let text: String; let uploadIds: [String]?; let requireComposer = true }
+    private struct Send: Encodable { let text: String; let uploadIds: [String]?; let idempotencyKey: String; let requireComposer = true }
 
     /// Wakes a sleeping thread, uploads each file in order, then sends the text and the files as one message.
-    /// `progress` is 0...1 over all the bytes.
-    public func send(text: String, files: [URL], to thread: ForgeThread, progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws {
+    /// `progress` is 0...1 over all the bytes. While the board restarts or cannot be reached, the whole send is tried
+    /// again with the same `key`, so the board delivers it once however many tries reach it; `retrying` says a new
+    /// try is starting.
+    public func send(text: String, files: [URL], to thread: ForgeThread, key: String = UUID().uuidString,
+                     progress: @escaping @Sendable (Double) -> Void = { _ in }, retrying: @escaping @Sendable () -> Void = {}) async throws {
+        var attempt = 0
+        while true {
+            do { return try await deliver(text: text, files: files, to: thread, key: key, progress: progress) }
+            catch let error as ForgeError {
+                guard attempt < sendDelays.count, Self.transient(error) else { throw error }
+                try await Task.sleep(nanoseconds: UInt64(sendDelays[attempt] * 1_000_000_000))
+                attempt += 1
+                retrying()
+            }
+        }
+    }
+
+    /// A restart, a timeout or a busy board. A restart also forgets unfinished uploads ("stale upload"): the next try
+    /// uploads the files again.
+    static func transient(_ error: ForgeError) -> Bool {
+        if case .server(let status, let reason) = error, status == 400 { return reason == "stale upload" }
+        return retryable(error)
+    }
+
+    private func deliver(text: String, files: [URL], to thread: ForgeThread, key: String, progress: @escaping @Sendable (Double) -> Void) async throws {
         let route = "/api/cards/\(pathEncoded(thread.id))"
         if thread.asleep && thread.canWake { try await post("\(route)/wake", ["ready": true]) }
         let sizes = try files.map(Self.size)
@@ -38,7 +65,7 @@ public struct ThreadClient: Sendable {
                 ids.append(try await upload(file, size: size, route: route) { progress(Double(base + $0) / Double(total)) })
                 before += size
             }
-            let body = try JSONEncoder().encode(Send(text: text, uploadIds: ids.isEmpty ? nil : ids))
+            let body = try JSONEncoder().encode(Send(text: text, uploadIds: ids.isEmpty ? nil : ids, idempotencyKey: key))
             let (data, response) = try await http.send("POST", "\(route)/send", host: device.host, token: device.token, body: body)
             try check(data, response)
         } catch {
@@ -99,7 +126,7 @@ public struct ThreadClient: Sendable {
         }
     }
 
-    private static func retryable(_ error: ForgeError) -> Bool {
+    static func retryable(_ error: ForgeError) -> Bool {
         switch error {
         case .unreachable: return true
         case .server(let status, _): return status == 408 || status == 429 || (status >= 500 && status != 507)

@@ -13,8 +13,11 @@ final class SendModel: ObservableObject {
     @Published var threads: [ForgeThread] = []
     @Published var selected: String?
     @Published var search = ""
-    @Published var message: String
-    @Published private(set) var files: [URL]
+    /// Editing the message or the files makes it a new message, with a new key.
+    @Published var message: String { didSet { if message != oldValue { key = UUID().uuidString } } }
+    @Published private(set) var files: [URL] { didSet { if files != oldValue { key = UUID().uuidString } } }
+    /// The same message keeps one key through every try, automatic or "Try again": the board delivers it once.
+    private(set) var key = UUID().uuidString
 
     private let client: ThreadClient
     /// The thread on screen when the files arrived: first in the list, and chosen.
@@ -75,10 +78,13 @@ final class SendModel: ObservableObject {
         phase = .sending(0)
         work = Task {
             do {
-                try await client.send(text: message, files: files, to: thread) { done in
+                try await client.send(text: message, files: files, to: thread, key: key, progress: { done in
                     Task { @MainActor in if self.busy { self.phase = .sending(done) } }
-                }
+                }, retrying: {
+                    Task { @MainActor in if self.busy { self.phase = .sending(0) } }
+                })
                 Preferences.touch(thread: thread.id)
+                key = UUID().uuidString
                 phase = .sent
             } catch is CancellationError { phase = .ready } catch { fail(error) }
         }
@@ -221,13 +227,18 @@ struct SendView: View {
         switch model.phase {
         case .sending(let done):
             Divider()
-            ProgressView(value: done).padding(14).accessibilityLabel(Text("Sending"))
+            HStack(spacing: 10) {
+                Text("Sending…").font(.callout).foregroundStyle(.secondary)
+                ProgressView(value: done).accessibilityLabel(Text("Sending"))
+            }
+            .padding(14)
         case .failed(let text):
             Divider()
             HStack(alignment: .firstTextBaseline) {
                 Label(text, systemImage: "exclamationmark.triangle").foregroundStyle(.red).font(.callout)
                 Spacer()
                 if model.threads.isEmpty { Button("Try again") { Task { model.phase = .loading; await model.load() } } }
+                else if model.target != nil { Button("Try again") { model.send() } }
             }
             .padding(14)
         default: EmptyView()

@@ -58,11 +58,42 @@ final class ThreadClientTests: XCTestCase {
         let mock = try MockForge()
         mock.failChunks = 99
         do {
-            try await ThreadClient(device: mock.device, retryDelays: [0]).send(text: "x", files: [try file("a", "0123456789")], to: thread())
+            try await ThreadClient(device: mock.device, retryDelays: [0], sendDelays: []).send(text: "x", files: [try file("a", "0123456789")], to: thread())
             XCTFail("expected a failure")
         } catch { XCTAssertEqual(error as? ForgeError, .server(status: 503, reason: "busy")) }
         XCTAssertTrue(mock.requests.contains { $0.method == "DELETE" && $0.path == "/api/cards/card%201/uploads/up-1" })
         XCTAssertFalse(mock.requests.contains { $0.path.hasSuffix("/send") })
+    }
+
+    func testASendDuringARestartIsTriedAgainWithTheSameKey() async throws {
+        let mock = try MockForge()
+        mock.failSends = 2
+        try await ThreadClient(device: mock.device, sendDelays: [0, 0, 0]).send(text: "hola", files: [], to: thread())
+        let sends = mock.requests.filter { $0.path.hasSuffix("/send") }
+        XCTAssertEqual(sends.count, 3)
+        let keys = Set(sends.compactMap { $0.json["idempotencyKey"] as? String })
+        XCTAssertEqual(keys.count, 1, "every try carries the same key, so the board delivers it once")
+        XCTAssertFalse(keys.first?.isEmpty ?? true)
+    }
+
+    func testUploadsForgottenByARestartAreUploadedAgainUnderTheSameKey() async throws {
+        let mock = try MockForge()
+        mock.staleSends = 1
+        try await ThreadClient(device: mock.device, sendDelays: [0]).send(text: "mira", files: [try file("a", "0123456789")], to: thread())
+        let sends = mock.requests.filter { $0.path.hasSuffix("/send") }
+        XCTAssertEqual(sends.map { $0.json["uploadIds"] as? [String] ?? [] }, [["up-1"], ["up-2"]])
+        XCTAssertEqual(Set(sends.compactMap { $0.json["idempotencyKey"] as? String }).count, 1)
+        XCTAssertEqual(mock.files["up-2"], Data("0123456789".utf8))
+    }
+
+    func testARestartThatLastsTooLongEndsWithItsReason() async throws {
+        let mock = try MockForge()
+        mock.failSends = 99
+        do {
+            try await ThreadClient(device: mock.device, sendDelays: [0, 0]).send(text: "x", files: [], to: thread())
+            XCTFail("expected a failure")
+        } catch { XCTAssertEqual(error as? ForgeError, .server(status: 503, reason: "request failed")) }
+        XCTAssertEqual(mock.requests.filter { $0.path.hasSuffix("/send") }.count, 3)
     }
 
     func testARefusedSendKeepsTheServersReason() async throws {

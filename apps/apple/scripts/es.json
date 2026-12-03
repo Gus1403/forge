@@ -20,7 +20,7 @@
 "The thread has an unsent draft in its terminal. Open it first.":"El hilo tiene un borrador sin enviar en su terminal. Ábrelo primero.",
 "The thread is waiting on a dialog. Open it first.":"El hilo está esperando en un diálogo. Ábrelo primero.","Forge has no room for more files.":"Forge no tiene espacio para más archivos.",
 "The thread is not running.":"El hilo no está corriendo.","Forge refused (%lld).":"Forge lo rechazó (%lld).","Forge refused: %@":"Forge lo rechazó: %@",
-"Up to 20 files at once.":"Hasta 20 archivos a la vez.","Message (optional)":"Mensaje (opcional)","Message":"Mensaje","Send to Forge":"Enviar a Forge","Send":"Enviar",
+"Up to 20 files at once.":"Hasta 20 archivos a la vez.","Message (optional)":"Mensaje (opcional)","Message":"Mensaje","Send to Forge":"Enviar a Forge","Send":"Enviar","Sending…":"Enviando…",
 "Remove %@":"Quitar %@","Search threads":"Buscar hilos","Loading threads":"Cargando hilos","No threads":"No hay hilos","Asleep":"Dormido","Sending":"Enviando",
 "Settings":"Configuración","App settings":"Configuración de la app","Reload":"Recargar","Working":"Trabajando","Stop":"Detener","Stop this Mac's host":"Detener el host de esta Mac",
 "Start":"Iniciar","Start this Mac's host":"Iniciar el host de esta Mac",

@@ -29,4 +29,13 @@ final class DropTests: XCTestCase {
         XCTAssertEqual(sheet.shown.map(\.id).first, "b", "choosing another thread does not move the list under the pointer")
         XCTAssertTrue(sheet.canSend)
     }
+
+    func testOneMessageKeepsOneKeyUntilItChanges() throws {
+        let device = DeviceCredentials(host: try XCTUnwrap(DeviceHost("forge.example.com")), deviceId: "mac", token: "t")
+        let sheet = SendModel(device: device, files: [URL(fileURLWithPath: "/tmp/shot.png")], thread: "b")
+        let first = sheet.key
+        XCTAssertEqual(sheet.key, first, "a retry of the same message reuses its key")
+        sheet.message = "otra cosa"
+        XCTAssertNotEqual(sheet.key, first, "an edited message is a new message")
+    }
 }
