@@ -93,7 +93,7 @@ test('a live conversation retracts an already streamed limit when the handoff ar
     const config = validate({ listen: { host: '127.0.0.1', port: 0 }, auth: { mode: 'none' }, boards: [{ id: 'work', name: 'Work', columns: ['You', 'Working', 'Rest'], groups: ['you', 'working', 'rest'], default: true }], agents: { claude: { label: 'Claude', process: 'claude', models: ['test'], homesGlob: home, homeEnv: 'CLAUDE_CONFIG_DIR', launch: 'claude' } }, sessionCwd: dir });
     const file = join(home, 'projects', 'sample', 'handoff-live.jsonl');
     await writeFile(file, [user('Finish the report', 0), limit("You've hit your weekly limit", 1)].map(row).join(''));
-    const board = { config, card: () => ({ id: 'card', agent: 'claude', conversation: true }), conversationSource: () => ({ home, id: 'handoff-live' }), pane: () => undefined, subscribe: () => () => {}, store: { cards: {} } } as any;
+    const board = { config, card: () => ({ id: 'card', agent: 'claude', conversation: true }), conversationSource: () => ({ home, id: 'handoff-live' }), pane: () => undefined, subscribe: () => () => {}, store: { cards: {}, path: join(dir, 'state.json') } } as any;
     service = new ConversationService(board, false);
     const before = await service.page('card');
     assert.deepEqual(before.events.map(event => event.k), ['user', 'error']);
