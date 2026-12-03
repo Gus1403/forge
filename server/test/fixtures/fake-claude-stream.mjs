@@ -26,7 +26,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   const content = v.message?.content, prompt = typeof content === 'string' ? content : content?.map(part => part.text || '').join('\n') || '';
   if (Array.isArray(content) && content.some(part => part.type === 'image')) writeFileSync(join(home, 'image-received.json'), JSON.stringify(content.map(part => ({ type: part.type, media_type: part.source?.media_type, bytes: part.source?.data?.length || 0 }))));
   if (Array.isArray(content) && content.some(part => part.type === 'text' && part.text?.startsWith('Attached file: '))) writeFileSync(join(home, 'file-received.json'), JSON.stringify(content.filter(part => part.type === 'text' && part.text?.startsWith('Attached file: '))));
-  row({ type: 'user', message: { role: 'user', content: prompt } });
+  // like the real CLI, a message with an image or document keeps its blocks in the transcript (text alone stays a string)
+  row({ type: 'user', message: { role: 'user', content: Array.isArray(content) && content.some(part => part.type !== 'text') ? content : prompt } });
   const messageId = `msg-${randomUUID()}`;
   active = { messageId, timer: null };
   if (process.env.FAKE_AUTH_FAIL === '1' && prompt.startsWith('[FORGE_HARNESS_HANDOFF]')) { finish('Failed to authenticate: OAuth session expired and could not be refreshed', true); return; }

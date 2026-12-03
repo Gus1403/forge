@@ -178,7 +178,7 @@ function Viewer({ list, start, onClose }: { list: SentAttachment[]; start: numbe
   };
 
   return createPortal(
-    <div ref={box} className="aview" role="dialog" aria-modal="true" aria-label={t().viewer} tabIndex={-1} style={drag ? { background: `rgba(0, 0, 0, ${Math.max(0.35, 0.92 - drag / 400)})` } : undefined}>
+    <div ref={box} className="aview" role="dialog" aria-modal="true" aria-label={t().viewer} tabIndex={-1} style={drag ? { background: `rgba(8, 9, 11, ${Math.max(0.35, 1 - drag / 400)})` } : undefined}>
       <div className="avbar">
         <span className="avn">
           {many && <b>{t().ofN(at + 1, list.length)}</b>}

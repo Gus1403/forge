@@ -58,12 +58,13 @@ export interface QuestionOption {
   recommended?: boolean;
 }
 
-/** An answer held for its Undo window (contract §2): delivered once at `deliverAt` unless undone before. */
+/** An answer held for its Undo window (contract §2): delivered once at `deliverAt` unless undone before. The server also
+ * shows an answer on its way from the older routes (Sí/No, a page) here, with no `deliverAt`: that one has no Undo. */
 export interface PendingAnswer {
   optionIds?: string[];
   text?: string;
   at: string;
-  deliverAt: string;
+  deliverAt?: string;
 }
 
 export interface Question {

@@ -7044,6 +7044,11 @@ async function sentFiles(view, scheme) {
   const v = await page.evaluate(() => { const a = document.querySelector('.aview'); const r = a.getBoundingClientRect(); return { full: r.width === innerWidth && r.height === innerHeight, pos: a.querySelector('.avn b')?.textContent, src: a.querySelector('img')?.getAttribute('src'), dl: a.querySelector('a[download]')?.getAttribute('download'), focus: a.contains(document.activeElement) }; });
   check(v.full && v.pos === A.ofN(1, 6) && /\/attachments\/[^/]+\/0$/.test(v.src) && v.dl === 'pantalla-1.png' && v.focus, `${tag} the viewer: ${JSON.stringify(v)}`);
   await until(() => page.locator('.aview img').evaluate((x) => x.complete && x.naturalWidth > 0), `${tag} the full picture loads`);
+  // opaque and dark in both themes: nothing of the page shows behind the picture, the counter and the bar
+  const alpha = (c) => { const p = /rgba?\(([^)]+)\)/.exec(c)?.[1].split(',').map(Number) ?? []; return { rgb: p.slice(0, 3), a: p.length > 3 ? p[3] : 1 }; };
+  await until(() => page.locator('.aview').evaluate((a) => getComputedStyle(a).opacity === '1'), `${tag} the viewer has faded in`);
+  const bg = await page.evaluate(() => ({ view: getComputedStyle(document.querySelector('.aview')).backgroundColor, bar: getComputedStyle(document.querySelector('.avbar')).backgroundColor }));
+  check(alpha(bg.view).a === 1 && alpha(bg.view).rgb.every((x) => x <= 24) && alpha(bg.bar).a === 1 && alpha(bg.bar).rgb.every((x) => x <= 24), `${tag} an opaque dark backdrop and a solid bar: ${JSON.stringify(bg)}`);
   await shot('02-visor');
   const scale = () => page.locator('.aview img').evaluate((x) => Number(/scale\(([\d.]+)\)/.exec(x.style.transform)?.[1] ?? 1));
   // zoom in and out

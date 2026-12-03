@@ -52,9 +52,11 @@ function heldOf(q: Question): Held | null {
   const mine = heldAnswers.get(q.id);
   if (mine) return mine;
   const p = q.pendingAnswer;
-  if (!p) return null;
-  const at = Date.parse(p.deliverAt);
-  return { optionIds: p.optionIds ?? [], text: p.text ?? '', deliverAt: Number.isFinite(at) ? at : Date.now() + HOLD_MS };
+  // only a hold still inside its window can be undone; one without `deliverAt` (a Sí/No or page answer) or past it is
+  // on its way (the server retries a session that could not take it yet): `answerPending` shows that
+  const at = p?.deliverAt ? Date.parse(p.deliverAt) : NaN;
+  if (!p || !Number.isFinite(at) || at <= Date.now()) return null;
+  return { optionIds: p.optionIds ?? [], text: p.text ?? '', deliverAt: at };
 }
 
 /** The reply's `pendingAnswer`, on the question or alone (contract §2: "the response returns it"). */
@@ -104,7 +106,7 @@ export async function sendFromCard(q: Question, picked: string[], words: string,
       toast(m.answered(what));
       return true;
     }
-    const at = Date.parse(p.deliverAt);
+    const at = p.deliverAt ? Date.parse(p.deliverAt) : NaN;
     const deliverAt = Number.isFinite(at) ? at : Date.now() + HOLD_MS;
     setHeld(q.id, { optionIds: p.optionIds ?? picked, text: p.text ?? text, deliverAt });
     armDelivery(q.id, deliverAt);

@@ -1108,13 +1108,14 @@ const server = http.createServer(async (req, res) => {
       const c = db.cards.find((x) => (x.questions ?? []).some((q) => q.id === qu[1]));
       const q = c?.questions.find((x) => x.id === qu[1]);
       if (!q) return send(res, 404, { error: 'question not found' });
-      if (!q.pendingAnswer || !holds.has(q.id)) return send(res, 409, { error: 'nothing to undo' });
+      if (!q.pendingAnswer || !holds.has(q.id)) return send(res, 409, { error: 'already delivered' });
       clearTimeout(holds.get(q.id));
       holds.delete(q.id);
       delete q.pendingAnswer;
       touch(c);
       emit();
-      return send(res, 200, { ok: true, question: { id: q.id, pendingAnswer: null } });
+      // the real server's reply: the question as it is now (open, nothing held)
+      return send(res, 200, { question: q });
     }
     const held = p.match(/^\/api\/questions\/([\w:-]+)\/answer$/);
     const heldCard = held && req.method === 'POST' ? db.cards.find((x) => (x.questions ?? []).some((q) => q.id === held[1])) : null;
@@ -1124,7 +1125,7 @@ const server = http.createServer(async (req, res) => {
       const text = typeof body.text === 'string' ? body.text.trim() : '';
       if (!optionIds.length && !text) return send(res, 400, { error: 'optionIds or text required' });
       if (optionIds.some((id) => !(q.options ?? []).some((o) => o.id === id)) || (optionIds.length > 1 && !q.multi)) return send(res, 400, { error: 'unknown option' });
-      if (q.pendingAnswer) return send(res, 409, { error: 'answer already held' });
+      if (q.pendingAnswer) return send(res, 409, { error: 'already delivered' });
       const at = Date.now();
       q.pendingAnswer = { optionIds, text, at: new Date(at).toISOString(), deliverAt: new Date(at + HOLD_MS).toISOString() };
       holds.set(
@@ -1143,7 +1144,8 @@ const server = http.createServer(async (req, res) => {
       );
       touch(heldCard);
       emit();
-      return send(res, 200, { id: q.id, pendingAnswer: q.pendingAnswer });
+      // the real server's reply: `pendingAnswer` at the top level, and the question with it
+      return send(res, 200, { ok: true, pendingAnswer: q.pendingAnswer, question: q });
     }
     const qa = p.match(/^\/api\/questions\/([\w:-]+)\/answer$/);
     if (qa && req.method === 'POST') {
