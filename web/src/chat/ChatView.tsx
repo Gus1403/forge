@@ -9,6 +9,7 @@ import { useThreads } from './mention';
 import { useFileDrop } from './drop';
 import { useSaveNote } from '../components/saveNote';
 import { Activity as ActivityIcon, ArrowDown, ArrowUp, Bell, Brain, TriangleAlert, Check, ChevronDown, ChevronRight, CircleAlert, Clock, Copy, FileText, Globe, Moon, Pencil, Search, SquareTerminal, Wrench, X } from 'lucide-react';
+import { SentFiles } from './Attachments';
 import { api, ApiError } from '../api';
 import { agentLabel, chatTime, cx, modelName, waitLine } from '../format';
 import { m } from '../messages';
@@ -594,11 +595,15 @@ function UserBubble({ ev }: { ev: Ev<'user'> }) {
   return (
     <div className={cx('cu', ev.from && !relayed && 'from', relayed && 'relayed')}>
       {ev.from && <div className="cuf">{relayed ? t.relayed : t.fromSession(ev.from)}</div>}
-      <div className="cub">
-        {text && <div className="cut">{text}</div>}
-        {ev.pasted?.map((p, i) => <Pasted key={i} text={p.text} lines={p.lines} />)}
-        {!!ev.images && <div className="cuimg">{t.images(ev.images)}</div>}
-      </div>
+      {/* what he attached, seen again after sending (contract §4); an older server only counts the images */}
+      {!!ev.attachments?.length && <SentFiles list={ev.attachments} />}
+      {(text || !!ev.pasted?.length || (!!ev.images && !ev.attachments?.length)) && (
+        <div className="cub">
+          {text && <div className="cut">{text}</div>}
+          {ev.pasted?.map((p, i) => <Pasted key={i} text={p.text} lines={p.lines} />)}
+          {!!ev.images && !ev.attachments?.length && <div className="cuimg">{t.images(ev.images)}</div>}
+        </div>
+      )}
     </div>
   );
 }

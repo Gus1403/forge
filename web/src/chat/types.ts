@@ -26,7 +26,7 @@ export interface AskQuestion {
 }
 
 export type ChatEvent =
-  | (Base & { k: 'user'; text: string; images?: number; from?: string; /** Round 4: text he pasted, one entry per block (docs/ref-api.md). */ pasted?: { text: string; lines: number }[] })
+  | (Base & { k: 'user'; text: string; images?: number; /** Contract §4: what he attached, in message order. */ attachments?: SentAttachment[]; from?: string; /** Round 4: text he pasted, one entry per block (docs/ref-api.md). */ pasted?: { text: string; lines: number }[] })
   | (Base & { k: 'text'; md: string; phase?: string })
   | (Base & { k: 'thinking'; ms?: number; text?: string })
   | (Base & { k: 'tool'; kind: ToolKind; name: string; label: string; path?: string; summary?: string; status?: ToolStatus; error?: boolean; ms?: number; bg?: boolean; cmd?: string; out?: string; /** WebSearch: its query and, once in, its result links. */ query?: string; results?: { title: string; url: string }[]; /** WebFetch: the page it read. */ url?: string })
@@ -191,3 +191,12 @@ export interface SkillsPayload {
 
 /** A thread's own wake (Despertar, or opening it asleep): its progress, why it failed, and the retry. */
 export interface WakeState { waking: boolean; error: string; retry: () => void }
+
+/** A file or image sent with one of his messages (contract §4); `available: false` has no URL. */
+export interface SentAttachment {
+  kind: 'image' | 'file';
+  name: string;
+  url?: string;
+  thumbUrl?: string;
+  available: boolean;
+}

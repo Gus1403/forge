@@ -1,0 +1,442 @@
+// The question card (contract §5, like the Codex app's question panel): the question on one line with its level, why it
+// is where it is, the answers it offers as numbered rows (the recommended one marked), its own answer box ("O escribe tu
+// respuesta…" with the microphone, Skip and Send), and "Más contexto" folding the recommendation and the context. The
+// same card shows in Para ti one by one, pinned above a thread's composer and beside its terminal.
+//
+// An answer from the card is held by the server for a few seconds (contract §2): the card says "Enviado" in place with
+// Deshacer, a toast says the same, and Undo gives the card back exactly as it was (the same picks, the same words).
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Check, ChevronDown, CircleHelp, ExternalLink, Mic, Pencil, Square, Star } from 'lucide-react';
+import { api, ApiError } from '../api';
+import { cx } from '../format';
+import { m } from '../messages';
+import { docs, hide, type ToastAction } from '../store';
+import type { PendingAnswer, Question, QuestionOption } from '../types';
+import { clock, useDictation, useDictationReady } from '../chat/dictation';
+import { LevelBadge, Reason } from './Priority';
+import { answerable, type Acts, type Subject } from './TeToca';
+
+export type Toast = (text: string, action?: ToastAction) => void;
+
+/** How long the server holds an answer when it does not say (contract §2). */
+const HOLD_MS = 5000;
+
+// ---------- answers held for their Undo window (one store for every card that shows the question) ----------
+interface Held {
+  optionIds: string[];
+  text: string;
+  /** When the server delivers it (ms); until the server answered, our own estimate. */
+  deliverAt: number;
+}
+const heldAnswers = new Map<string, Held>();
+const heldListeners = new Set<() => void>();
+let heldVersion = 0;
+function setHeld(id: string, h: Held | null) {
+  if (h) heldAnswers.set(id, h);
+  else heldAnswers.delete(id);
+  heldVersion++;
+  for (const fn of heldListeners) fn();
+}
+function useHeldVersion() {
+  return useSyncExternalStore(
+    (fn) => {
+      heldListeners.add(fn);
+      return () => heldListeners.delete(fn);
+    },
+    () => heldVersion,
+  );
+}
+
+/** The question's answer on its way, ours (this tab) or the server's (another device, a reload). */
+function heldOf(q: Question): Held | null {
+  const mine = heldAnswers.get(q.id);
+  if (mine) return mine;
+  const p = q.pendingAnswer;
+  if (!p) return null;
+  const at = Date.parse(p.deliverAt);
+  return { optionIds: p.optionIds ?? [], text: p.text ?? '', deliverAt: Number.isFinite(at) ? at : Date.now() + HOLD_MS };
+}
+
+/** The reply's `pendingAnswer`, on the question or alone (contract §2: "the response returns it"). */
+function pendingFrom(out: unknown): PendingAnswer | null {
+  if (!out || typeof out !== 'object') return null;
+  const o = out as { pendingAnswer?: PendingAnswer | null; question?: { pendingAnswer?: PendingAnswer | null } };
+  return o.pendingAnswer ?? o.question?.pendingAnswer ?? null;
+}
+
+/** What was chosen, in words: the options' labels joined by "; ", then " — " and his own words. */
+export function choiceText(q: Pick<Question, 'options'>, optionIds: string[], text: string): string {
+  const labels = optionIds.map((id) => q.options?.find((o) => o.id === id)?.label ?? id);
+  return [labels.join('; '), text.trim()].filter(Boolean).join(' — ');
+}
+
+const timers = new Map<string, number>();
+/** At its delivery the question leaves this page (the server closes it); an Undo before that cancels this. */
+function armDelivery(id: string, deliverAt: number) {
+  window.clearTimeout(timers.get(id));
+  timers.set(
+    id,
+    window.setTimeout(() => {
+      timers.delete(id);
+      drafts.delete(id);
+      hide.question(id, true);
+      setHeld(id, null);
+    }, Math.max(0, deliverAt - Date.now()) + 150),
+  );
+}
+
+/**
+ * Sends an answer from a card: the card says "Enviado" at once, the toast offers Deshacer until the server delivers it.
+ * An older server that answers at once (no `pendingAnswer`) just takes the question away. False when it was refused.
+ */
+export async function sendFromCard(q: Question, picked: string[], words: string, toast: Toast): Promise<boolean> {
+  const text = words.trim();
+  if (!picked.length && !text) return false;
+  const what = choiceText(q, picked, text);
+  setHeld(q.id, { optionIds: picked, text, deliverAt: Date.now() + HOLD_MS });
+  try {
+    const out = await api.answerCard(q.id, { ...(picked.length ? { optionIds: picked } : {}), ...(text ? { text } : {}) });
+    const p = pendingFrom(out);
+    if (!p) {
+      drafts.delete(q.id);
+      setHeld(q.id, null);
+      hide.question(q.id, true);
+      toast(m.answered(what));
+      return true;
+    }
+    const at = Date.parse(p.deliverAt);
+    const deliverAt = Number.isFinite(at) ? at : Date.now() + HOLD_MS;
+    setHeld(q.id, { optionIds: p.optionIds ?? picked, text: p.text ?? text, deliverAt });
+    armDelivery(q.id, deliverAt);
+    toast(m.forge.card.sentChoice(what), { label: m.forge.card.undo, run: () => void undoFromCard(q, toast), ms: Math.max(1500, deliverAt - Date.now()) });
+    return true;
+  } catch (err) {
+    setHeld(q.id, null);
+    if (!(err instanceof ApiError && err.status === 401)) toast(m.answerFailed);
+    return false;
+  }
+}
+
+/** Takes the held answer back: the card is open again exactly as it was. Too late: it was delivered. */
+export async function undoFromCard(q: Question, toast: Toast): Promise<boolean> {
+  const kept = heldOf(q);
+  window.clearTimeout(timers.get(q.id));
+  timers.delete(q.id);
+  try {
+    await api.undoAnswer(q.id);
+    // what was chosen goes back to the card that shows it (a card that only had the server's hold reads it here)
+    if (kept) restored.set(q.id, { picked: kept.optionIds, text: kept.text });
+    setHeld(q.id, null);
+    hide.question(q.id, false);
+    toast(m.forge.card.undone);
+    return true;
+  } catch (err) {
+    setHeld(q.id, null);
+    hide.question(q.id, true);
+    if (!(err instanceof ApiError && err.status === 401)) toast(m.forge.card.undoLate);
+    return false;
+  }
+}
+/** What an Undo gives back to a card that did not keep it itself (another card, a reload in the window). */
+const restored = new Map<string, { picked: string[]; text: string }>();
+/** What he chose on a card and has not sent, by question. */
+const drafts = new Map<string, { picked: string[]; text: string }>();
+
+// ---------- keys ----------
+/** A key the card may take: no menu, dialog or panel open, and the focus on no text field. */
+const freeForKeys = (e: KeyboardEvent) => {
+  if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return false;
+  if (document.querySelector('.cmpop, .cdlg, .pal, .cpop, .cslash, .sortm, .dp, .aview')) return false;
+  const el = e.target instanceof Element ? e.target : null;
+  return !el?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), .xterm, [role="dialog"], [role="menu"], [role="listbox"]');
+};
+
+// ---------- the card ----------
+interface Props {
+  q: Question;
+  subject: Subject;
+  acts: Acts;
+  toast: Toast;
+  /** 1–9 pick and Enter sends (a desk, the card in view). */
+  keys: boolean;
+  touch: boolean;
+  /** Sí / No (the server marks the question answerable and it has no options and no page). */
+  yesNo: boolean;
+  /** Its keys shown on Sí / No / Ya no aplica (a desk). */
+  keyHints?: boolean;
+  /** Skip: the next decision (Para ti), the next question or folding the card (a thread). */
+  onSkip?: () => void;
+  /** The question as a heading (Para ti) or a line (a thread). */
+  heading?: 'h2' | 'p';
+  /** More buttons beside the page (Para ti: the result, "Responder en el hilo"). */
+  extra?: React.ReactNode;
+  /** A line under the reason (who waits since when). */
+  waits?: React.ReactNode;
+  /** The context starts open (a thread's terminal card has room for it folded only). */
+  contextOpen?: boolean;
+  /** Esc is "Ya no aplica" here (shown on its button). */
+  escHint?: boolean;
+}
+
+export function QuestionCard({ q, subject, acts, toast, keys, touch, yesNo, keyHints = false, onSkip, heading = 'p', extra, waits, contextOpen = false, escHint = false }: Props) {
+  useHeldVersion();
+  const held = heldOf(q);
+  const options = q.options?.length ? q.options : null;
+  const multi = !!q.multi && !!options;
+  // what he chose stays with the question while he looks elsewhere (Skip, another decision, the card folded)
+  const was = restored.get(q.id) ?? drafts.get(q.id);
+  const [picked, setPicked] = useState<string[]>(() => was?.picked ?? []);
+  const [text, setText] = useState(() => was?.text ?? '');
+  useEffect(() => {
+    if (picked.length || text) drafts.set(q.id, { picked, text });
+    else drafts.delete(q.id);
+  }, [q.id, picked, text]);
+  const [more, setMore] = useState(contextOpen);
+  // an Undo from somewhere else (the toast, another card) gives back what was chosen
+  useEffect(() => {
+    if (held) return;
+    const back = restored.get(q.id);
+    if (!back) return;
+    restored.delete(q.id);
+    setPicked(back.picked);
+    setText(back.text);
+  }, [held, q.id]);
+  // a held answer with its timer (another device's, or after a reload) leaves when it is delivered
+  const deliverAt = held?.deliverAt ?? 0;
+  useEffect(() => {
+    if (deliverAt && !timers.has(q.id)) armDelivery(q.id, deliverAt);
+  }, [deliverAt, q.id]);
+  const can = !q.answerPending && answerable(subject, q) && !held;
+  const pick = useCallback(
+    (id: string) => {
+      if (!can) return;
+      setPicked((p) => (multi ? (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]) : p.length === 1 && p[0] === id ? [] : [id]));
+    },
+    [can, multi],
+  );
+  const send = useCallback(async () => {
+    if (!can) return;
+    const valid = picked.filter((id) => options?.some((o) => o.id === id));
+    if (!valid.length && !text.trim()) return;
+    await sendFromCard(q, valid, text, toast);
+  }, [can, picked, text, options, q, toast]);
+  const sendRef = useRef(send);
+  sendRef.current = send;
+
+  // 1–9 pick, Enter sends what is picked (never while typing, in a menu or a dialog)
+  useEffect(() => {
+    if (!keys || !can || !options) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!freeForKeys(e)) return;
+      const n = /^[1-9]$/.test(e.key) ? Number(e.key) : 0;
+      if (n && n <= options.length) {
+        e.preventDefault();
+        e.stopPropagation();
+        pick(options[n - 1].id);
+      } else if (e.key === 'Enter' && picked.length && !(e.target instanceof Element && e.target.closest('button, a'))) {
+        e.preventDefault();
+        e.stopPropagation();
+        void sendRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [keys, can, options, pick, picked.length]);
+
+  const Heading = heading;
+  const labelled = !!q.label && q.label !== q.text;
+  const hasMore = !!(q.recommendation || q.context);
+  return (
+    <div className={cx('qc', held && 'held')} data-held={held ? '' : undefined}>
+      {labelled && <p className="ql">{q.label}</p>}
+      <div className={cx('qtop', q.priority && 'prl')}>
+        <div className="qrow">
+          <CircleHelp className="qi" size={17} aria-hidden="true" />
+          <Heading className="qt">{q.text}</Heading>
+          {q.priority && <LevelBadge p={q.priority} />}
+        </div>
+        {(q.priority || waits) && (
+          <div className="qsub">
+            {q.priority && <Reason p={q.priority} q={q} />}
+            {waits}
+          </div>
+        )}
+      </div>
+      {options && (
+        <div className="qopts" role={multi ? 'group' : 'radiogroup'} aria-label={q.text}>
+          {multi && <p className="qmulti">{m.forge.card.pickSeveral}</p>}
+          {options.map((o, i) => (
+            <OptionRow key={o.id} o={o} n={i + 1} multi={multi} on={(held ? held.optionIds : picked).includes(o.id)} disabled={!can} onPick={() => pick(o.id)} />
+          ))}
+        </div>
+      )}
+      {held ? (
+        <Sent q={q} held={held} toast={toast} />
+      ) : q.answerPending ? (
+        <p className="small muted">{m.answerSending}</p>
+      ) : (
+        can && <AnswerBox text={text} setText={setText} touch={touch} ready={!!(picked.length || text.trim())} onSend={() => void send()} onSkip={onSkip} />
+      )}
+      <div className="btns qft">
+        {yesNo && !options && !held && (
+          <>
+            <button className="b p yn" aria-label={m.yes} aria-keyshortcuts={keyHints ? m.yesKey : undefined} onClick={() => void acts.answer(subject, q, m.yes, true)}>
+              {m.yes}
+              {keyHints && <kbd>{m.yesKey}</kbd>}
+            </button>
+            <button className="b yn" aria-label={m.no} aria-keyshortcuts={keyHints ? m.noKey : undefined} onClick={() => void acts.answer(subject, q, m.no)}>
+              {m.no}
+              {keyHints && <kbd>{m.noKey}</kbd>}
+            </button>
+          </>
+        )}
+        {q.page && (
+          <button className="b qpage" data-page={q.id} onClick={() => docs.open({ kind: 'page', cardId: subject.cardId, questionId: q.id, title: m.pageFor })}>
+            {m.viewPage}
+            <ExternalLink size={13} aria-hidden="true" />
+          </button>
+        )}
+        {extra}
+        {hasMore && (
+          <button className="linkb qmore" aria-expanded={more} onClick={() => setMore((x) => !x)}>
+            {m.forge.card.moreContext}
+            <ChevronDown size={14} className={cx('chev', more && 'up')} aria-hidden="true" />
+          </button>
+        )}
+        <span className="sp" />
+        {!held && (
+          <button className="b quiet" aria-label={m.notApplicable} aria-keyshortcuts={escHint ? 'Escape' : undefined} onClick={() => void acts.dismiss(subject, q)}>
+            {m.notApplicable}
+            {escHint && <kbd>Esc</kbd>}
+          </button>
+        )}
+        {/* nothing to answer here (no box): Skip still goes on */}
+        {onSkip && !(can && !held) && (
+          <button className="skip linkb" aria-keyshortcuts="ArrowRight" onClick={onSkip}>
+            {m.forge.card.skip}
+          </button>
+        )}
+      </div>
+      {hasMore && (
+        <div className="qmorebody" hidden={!more}>
+          {q.recommendation && (
+            <div className="box rec">
+              <b>{m.forge.recommendation}</b>
+              {q.recommendation}
+            </div>
+          )}
+          {q.context && (
+            <div className="box ctx">
+              <b>{m.forge.context}</b>
+              {q.context}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function OptionRow({ o, n, multi, on, disabled, onPick }: { o: QuestionOption; n: number; multi: boolean; on: boolean; disabled: boolean; onPick: () => void }) {
+  return (
+    <button type="button" className={cx('qo', on && 'on', o.recommended && 'star')} role={multi ? 'checkbox' : 'radio'} aria-checked={on} data-opt={o.id} aria-disabled={disabled || undefined} aria-keyshortcuts={n <= 9 ? String(n) : undefined} onClick={() => !disabled && onPick()}>
+      <span className={cx('qn', multi && 'box')} aria-hidden="true">
+        {multi ? on ? <Check size={13} strokeWidth={3} /> : null : n}
+      </span>
+      <span className="qob">
+        <span className="qol">
+          <span className="qlab">{o.label}</span>
+          {o.recommended && (
+            <em className="qrec">
+              <Star size={11} aria-hidden="true" />
+              {m.forge.card.recommended}
+            </em>
+          )}
+        </span>
+        {o.consequence && <span className="qoc">{o.consequence}</span>}
+      </span>
+      {multi && <span className="qkey" aria-hidden="true">{n}</span>}
+    </button>
+  );
+}
+
+/** "Enviado: <what>" in place, with Deshacer and how long until it is delivered. */
+function Sent({ q, held, toast }: { q: Question; held: Held; toast: Toast }) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(Date.now()), 250);
+    return () => window.clearInterval(t);
+  }, []);
+  const left = Math.max(0, Math.ceil((held.deliverAt - now) / 1000));
+  const what = choiceText(q, held.optionIds, held.text);
+  return (
+    <div className="qsent" role="status">
+      <Check size={15} aria-hidden="true" />
+      <span className="qsw">{m.forge.card.sentChoice(what)}</span>
+      <span className="qsl">{m.forge.card.delivering(left)}</span>
+      <button className="b sm qundo" onClick={() => void undoFromCard(q, toast)}>
+        {m.forge.card.undo}
+      </button>
+    </div>
+  );
+}
+
+/** The card's own box: his words, the microphone, Skip and Send. Enter sends on a desk; a new line on a phone. */
+function AnswerBox({ text, setText, touch, ready, onSend, onSkip }: { text: string; setText: (t: string) => void; touch: boolean; ready: boolean; onSend: () => void; onSkip?: () => void }) {
+  const area = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = area.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  }, [text]);
+  const mic = useDictationReady();
+  const dict = useDictation(m.forge.card.question, (said) => setText(text && !/\s$/.test(text) ? `${text} ${said}` : `${text}${said}`));
+  const recording = dict.phase === 'recording';
+  return (
+    <div className={cx('qbox', recording && 'rec')}>
+      <label className="qin">
+        <Pencil size={14} className="qpen" aria-hidden="true" />
+        <textarea
+          ref={area}
+          rows={1}
+          value={text}
+          placeholder={dict.phase === 'transcribing' ? m.forge.card.transcribing : m.forge.card.writeOwn}
+          aria-label={m.forge.card.writeOwnLabel}
+          enterKeyHint={touch ? 'enter' : 'send'}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !touch) {
+              e.preventDefault();
+              if (ready) onSend();
+            } else if (e.key === 'Escape') {
+              e.stopPropagation();
+              e.currentTarget.blur();
+            }
+          }}
+        />
+      </label>
+      <span className="qbtn">
+        {mic &&
+          (recording ? (
+            <button className="cci qmic on" aria-label={m.forge.card.stopRecording} title={m.forge.card.stopRecording} onClick={dict.finish}>
+              <Square size={13} fill="currentColor" aria-hidden="true" />
+              <span className="qclock">{clock(dict.seconds)}</span>
+            </button>
+          ) : (
+            <button className="cci qmic" aria-label={m.chat.dictate} title={m.chat.dictate} disabled={dict.phase !== 'idle'} onClick={dict.start}>
+              <Mic size={17} aria-hidden="true" />
+            </button>
+          ))}
+        {onSkip && (
+          <button className="b quiet skip qskip" aria-keyshortcuts="ArrowRight" onClick={onSkip}>
+            {m.forge.card.skip}
+          </button>
+        )}
+        <button className="b p qsend" disabled={!ready} onClick={onSend}>
+          {m.forge.card.send}
+        </button>
+      </span>
+    </div>
+  );
+}

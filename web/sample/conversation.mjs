@@ -302,7 +302,12 @@ export function createConversations({ replyMs = 3000, push }) {
   }
   function append(card, list) {
     const c = get(card);
-    const out = list.map((e) => ({ id: `${e.k}:live:${++c.seq}`, at: new Date().toISOString(), ...e }));
+    const out = list.map((e) => {
+      const ev = { id: `${e.k}:live:${++c.seq}`, at: new Date().toISOString(), ...e };
+      // the bytes of what he uploaded stay here, served by the attachment route
+      (ev.attachments ?? []).forEach((a, i) => a.bytes && (c.bytes ??= new Map()).set(`${ev.id}#${i}`, a.bytes));
+      return withAttachmentUrls(card, ev);
+    });
     // like the server, an id already in the transcript is the same event, updated (a step running, then done)
     for (const e of out) {
       const i = c.events.findIndex((x) => x.id === e.id);
@@ -382,19 +387,20 @@ export function createConversations({ replyMs = 3000, push }) {
   }
 
   /** The owner wrote (POST /send): the message, Pensando…, the reply typed in live, then formatted. */
-  function said(card, text) {
+  /** `attachments`: what he sent with it (contract §4), in order; the server reads them from the transcript. */
+  function said(card, text, attachments) {
     const c = get(card);
     if (c.status.working) {
       c.queue.push(text);
       setStatus(card, { queuedCount: c.queue.length, queued: [...c.queue] });
       return;
     }
-    turn(card, text);
+    turn(card, text, attachments);
   }
-  function turn(card, text) {
+  function turn(card, text, attachments) {
     const c = get(card);
     const started = Date.now();
-    append(card, [{ k: 'user', text }]);
+    append(card, [{ k: 'user', text, ...(attachments?.length ? { attachments } : {}) }]);
     setStatus(card, { working: { verb: 'Thinking', elapsedMs: 0, tokens: 0 }, phase: 'running', screen: { kind: 'running' } });
     const reply = `Recibido: «${text.slice(0, 80)}». Lo hago **ahora** y te aviso aquí cuando quede.`;
     later(c, Math.round(replyMs / 2), () => {
@@ -624,4 +630,20 @@ export function createConversations({ replyMs = 3000, push }) {
     return { status: 200, body: { ok: true, status: 'stopped' } };
   }
   return { get, reset, page, said, key, control, task, tasks, expand, append, setStatus, emit, switched, stream, finishStream, partialFrames, stopTask };
+}
+
+/**
+ * Contract §4: a user event's attachments are addressed by the card, the event id and their index; one that is no longer
+ * there (`available: false`) has no address. The bytes stay with the mock (`bytes`, or a generated picture).
+ */
+export function withAttachmentUrls(card, e) {
+  if (e.k !== 'user' || !Array.isArray(e.attachments)) return e;
+  return {
+    ...e,
+    attachments: e.attachments.map((a, i) => {
+      if (a.available === false) return { kind: a.kind, name: a.name, available: false };
+      const url = `/api/cards/${encodeURIComponent(card.id)}/attachments/${encodeURIComponent(e.id)}/${i}`;
+      return { kind: a.kind, name: a.name, url, ...(a.kind === 'image' ? { thumbUrl: `${url}?thumb=1` } : {}), available: true };
+    }),
+  };
 }

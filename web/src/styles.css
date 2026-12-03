@@ -887,3 +887,112 @@ html.resizing iframe, html.resizing .xterm { pointer-events: none !important; }
 .device-list .setr { gap: 12px; }
 .device-list small { display: block; }
 .device-list button { min-height: 40px; flex: none; }
+
+/* ---- the question card (contract §5, like the Codex app's question panel): the question with its level, why, the
+   answers as numbered rows, its own answer box, "Más contexto" ---- */
+.qp { background: var(--sf); border: 1px solid var(--bd2); border-radius: 14px; margin-bottom: 8px; padding: 12px 14px 10px; box-shadow: 0 6px 22px var(--shadow, rgba(15, 23, 42, .07)); }
+.qp + .ccb, .qp + .say, .qp + .ttc { border-top-left-radius: inherit; border-top-right-radius: inherit; }
+.qp .lbl { margin-bottom: 4px; }
+.qp .lbl .qpx { flex: none; width: 26px; height: 26px; margin: -4px -6px -4px 0; border: 0; border-radius: 7px; background: transparent; color: var(--tx3); display: grid; place-items: center; }
+.qp .lbl .qpx:hover { background: var(--hov); color: var(--tx); }
+.qp.folded { padding: 0; }
+.qpf { width: 100%; display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 12px; border: 0; background: transparent; color: var(--tx2); font-size: 13px; font-weight: 550; text-align: left; border-radius: 14px; }
+.qpf:hover { color: var(--tx); }
+.qpf > svg:first-child { color: var(--pri-h); flex: none; }
+.qpf .l { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.qpf .chev.shut { transform: rotate(-90deg); }
+.qc { display: flex; flex-direction: column; min-width: 0; }
+.qc .ql { margin: 0 0 3px; font-size: 12.5px; font-weight: 600; color: var(--tx3); }
+.qc .qtop { display: block; margin: 0 0 10px; }
+.qc .qrow { display: flex; align-items: flex-start; gap: 8px; }
+.qc .qi { flex: none; margin-top: 2px; color: var(--pri-h); }
+.qc .qt { flex: 1; min-width: 0; margin: 0; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; font-size: 14.5px; }
+.qc .qrow .lvl { margin-top: 1px; }
+.qc .qsub { margin: 3px 0 0 25px; display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; }
+.qc .qsub .qw { margin: 0; font-size: 12.5px; }
+.dec .qc .qt { font-size: 20px; line-height: 1.35; letter-spacing: -.012em; margin: 0; }
+.dec .qc .qi { margin-top: 5px; }
+.dec .qc .qrow .lvl { margin-top: 5px; }
+.phone .dec .qc .qt { font-size: 18px; }
+/* the answers: one row each, a number chip, the label, its consequence under it, "★ Recomendada" */
+.qopts { display: flex; flex-direction: column; gap: 2px; margin: 0 0 10px 0; }
+.qmulti { margin: 0 0 4px 2px; font-size: 12px; color: var(--tx3); }
+.qo { display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 8px 10px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--tx); text-align: left; font: inherit; cursor: pointer; }
+.qo:hover:not([aria-disabled]) { background: var(--hov); }
+.qo:focus-visible { outline: 2px solid var(--pri); outline-offset: -1px; }
+.qo.on { background: var(--pri-s); border-color: var(--pri-bd); }
+.qo[aria-disabled] { cursor: default; }
+.qo[aria-disabled]:not(.on) { opacity: .55; }
+.qn { flex: none; width: 22px; height: 22px; margin-top: -1px; border-radius: 6px; background: var(--bg3); color: var(--tx2); font-size: 12px; font-weight: 600; display: grid; place-items: center; font-variant-numeric: tabular-nums; }
+.qo.on .qn { background: var(--pri); color: #fff; }
+.qn.box { background: transparent; border: 1.5px solid var(--bd2); border-radius: 5px; width: 18px; height: 18px; margin: 1px 2px 0; }
+.qo.on .qn.box { background: var(--pri); border-color: var(--pri); color: #fff; }
+.qob { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.qol { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+.qlab { font-size: 14px; font-weight: 550; line-height: 1.4; overflow-wrap: anywhere; }
+.qoc { font-size: 12.5px; color: var(--tx2); line-height: 1.4; overflow-wrap: anywhere; }
+.qrec { display: inline-flex; align-items: center; gap: 3px; font-style: normal; font-size: 11.5px; font-weight: 600; color: var(--pri-h); white-space: nowrap; }
+.qrec svg { fill: currentColor; }
+.qkey { flex: none; font-size: 11px; color: var(--tx3); border: 1px solid var(--bd2); border-radius: 4px; padding: 0 4px; line-height: 15px; margin-top: 2px; }
+.dec .qlab { font-size: 15px; }
+.dec .qo { padding: 10px 12px; }
+/* its own answer box: a rounded field with a pencil, the microphone, Skip and Send */
+.qbox { display: flex; align-items: flex-end; gap: 6px; border: 1px solid var(--bd2); border-radius: 14px; background: var(--bg2); padding: 5px 5px 5px 12px; transition: border-color .15s; }
+.qbox:focus-within { border-color: var(--pri-bd); background: var(--sf); }
+.qin { flex: 1; min-width: 0; display: flex; align-items: flex-start; gap: 8px; cursor: text; }
+.qpen { flex: none; color: var(--tx3); margin-top: 9px; }
+.qin textarea { flex: 1; min-width: 0; border: 0; background: transparent; resize: none; padding: 6px 0; min-height: 32px; max-height: 160px; line-height: 1.45; font: inherit; font-size: 14px; color: var(--tx); outline: none; }
+.qbtn { flex: none; display: flex; align-items: center; gap: 4px; }
+.qbtn .b { height: 32px; border-radius: 10px; }
+.qbtn .qsend:disabled { background: var(--bd2); border-color: var(--bd2); color: var(--tx3); opacity: 1; }
+.qbtn .qskip { color: var(--tx2); }
+.qmic.on { width: auto; padding: 0 10px; gap: 6px; display: inline-flex; align-items: center; color: var(--lv-u, #dc2626); font-size: 12px; font-variant-numeric: tabular-nums; }
+.qc .btns.qft { margin-top: 8px; gap: 6px; }
+.qc .btns .b { height: 32px; }
+.qc .btns .sp { flex: 1; }
+.qc .btns .qmore { display: inline-flex; align-items: center; gap: 3px; height: 32px; margin: 0; padding: 0 6px; font-size: 12.5px; }
+.qc .btns .qmore .chev { transition: transform .15s; }
+.qc .btns .qmore .chev.up { transform: rotate(180deg); }
+.qc .btns .skip.linkb { display: inline-flex; align-items: center; height: 32px; margin: 0; padding: 0 6px; font-size: 13px; }
+.qc .btns .b.quiet { color: var(--tx3); }
+.qmorebody { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
+.qmorebody .box { border: 1px solid var(--bd); background: var(--bg2); border-radius: 10px; padding: 10px 12px; line-height: 1.5; color: var(--tx2); font-size: 13px; overflow-wrap: anywhere; white-space: pre-wrap; margin: 0; }
+.qmorebody .box b { display: block; font-size: 11px; letter-spacing: .05em; text-transform: uppercase; color: var(--tx3); margin-bottom: 3px; font-weight: 600; white-space: normal; }
+.dec .qmorebody .box { font-size: 14px; padding: 12px 14px; }
+/* "Enviado" in place, with Deshacer and how long until it is delivered */
+.qsent { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; padding: 8px 8px 8px 12px; border-radius: 12px; background: var(--pri-s); border: 1px solid var(--pri-bd); color: var(--tx); font-size: 13.5px; }
+.qsent > svg { color: var(--pri-h); flex: none; }
+.qsw { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; font-weight: 550; }
+.qsl { font-size: 12px; color: var(--tx2); font-variant-numeric: tabular-nums; }
+.qsent .qundo { flex: none; }
+.dec .qc .btns.qft { margin-top: 12px; }
+.dec .qc .btns .b { height: 36px; padding: 0 14px; font-size: 13.5px; }
+.dec .qbox { padding: 6px 6px 6px 14px; }
+.dec .qbtn .b { height: 36px; padding: 0 16px; }
+/* the card on the Terminal tab sits in its own frame: no second border */
+.tqb .qc .qt { font-size: 13.5px; }
+.tqb .qo { padding: 6px 8px; }
+.tqb .qlab { font-size: 13px; }
+.tqb .qbtn .b { height: 30px; }
+/* a grouped row's answers in Todas, one click each */
+.ikb .qor .qn { width: 18px; height: 18px; font-size: 11px; background: transparent; border: 1px solid currentColor; opacity: .75; }
+/* a phone: rows a finger can hit, the box's buttons under its text */
+.phone .qo { padding: 10px; min-height: 44px; }
+.phone .qbox { flex-wrap: wrap; padding: 6px 6px 6px 12px; }
+.phone .qin { flex-basis: 100%; }
+.phone .qin textarea { font-size: 16px; }
+.phone .qbtn { margin-left: auto; }
+.phone .qbtn .b { height: 40px; }
+.phone .qmic { width: 40px; height: 40px; }
+.phone .qc .btns .b { height: 40px; }
+.phone .qc .btns .qmore, .phone .qc .btns .skip.linkb { height: 40px; }
+.phone .qp .lbl .qpx { width: 36px; height: 36px; }
+/* Para ti: the line above already has the ? of who asks */
+.dec .qc .qi { display: none; }
+.dec .qc .qsub { margin-left: 0; }
+/* a phone's thread: the card never takes the whole screen (it scrolls inside), no key hints */
+.phone .qkey { display: none; }
+.phone .cabove .qp { max-height: 52vh; overflow-y: auto; overscroll-behavior: contain; }
+.phone .cabove .qo { padding: 8px 6px; }
+.phone .cabove .qbtn .b, .phone .cabove .qmic { height: 36px; }
+.phone .cabove .qc .btns .b, .phone .cabove .qc .btns .qmore, .phone .cabove .qc .btns .skip.linkb { height: 36px; }

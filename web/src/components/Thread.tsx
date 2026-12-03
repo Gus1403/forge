@@ -3,7 +3,7 @@
 // the session's own view (SessionView), and the card's open question pinned above the composer with Sí / No (what is
 // written in the composer then answers it). Opening a thread is what "seen" means.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronLeft, ChevronRight, CircleHelp, ExternalLink, FileText, Gauge, SendHorizontal } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, CircleHelp, ExternalLink, FileText, Gauge, X } from 'lucide-react';
 import { api, ApiError, linkHref } from '../api';
 import { linkAttrs } from '../links';
 import { agentLabel, backAt, cardName, cx, openQuestions, sideJob, statusOf, waitLine } from '../format';
@@ -11,8 +11,8 @@ import { m } from '../messages';
 import { docs, href, isHiddenQuestion, openedFromInbox, rename, stored, useHiddenVersion, useNow, useRenaming } from '../store';
 import type { AgentOption, Board, Card, KeyName, Question } from '../types';
 import { useConvTab } from '../chat/Conversation';
-import { PriorityLine } from './Priority';
-import { answerable, Context, makeActs, resultOf, SayBox, subjectFromCard, Thinking, Thread as Entries, type Acts, type Subject } from './TeToca';
+import { QuestionCard, type Toast } from './QuestionCard';
+import { answerable, makeActs, resultOf, SayBox, subjectFromCard, Thinking, Thread as Entries, type Acts, type Subject } from './TeToca';
 import { CardMenu } from './CardMenu';
 import { CrossFade, Glyph } from './Glyph';
 import { RenameBox } from './Sidebar';
@@ -33,7 +33,7 @@ interface Props {
   boards: Board[];
   phone: boolean;
   touch: boolean;
-  toast: (text: string) => void;
+  toast: Toast;
   upsert: (card: Card) => void;
   /** After Archivar or Borrar of this thread. */
   onGone: () => void;
@@ -114,21 +114,29 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
   const queue = pinnedQueue(c, cards);
   const [pinAt, setPinAt] = useState(0);
   const cur = queue.length ? queue[Math.min(pinAt, queue.length - 1)] : null;
-  const canAnswer = cur && !cur.q.answerPending && answerable(cur.subject, cur.q) ? (text: string) => acts.answer(cur.subject, cur.q, text) : null;
-  // what is written answers the pinned question, unless the owner chose to write to the session without answering it
-  // (the question stays open and pinned); a new pinned question starts again in answer mode
-  const [free, setFree] = useState(false);
-  const curId = cur?.q.id ?? null;
-  useEffect(() => setFree(false), [curId, c.id]);
-  const answerWith = free ? null : canAnswer;
+  // the question card has its own answer box (contract §5): the composer always writes to the session, so a message
+  // never answers the question and the question stays open and pinned. Skip on the only question folds the card.
+  const [folded, setFolded] = useState<string | null>(null);
   // his own rename shows at once and stays (never a cross-fade, never the old name in between): the pending patch
   useMoves();
   const named = withPatch(c);
   const name = cardName(named);
-  const placeholder = !canAnswer ? undefined : free ? m.writeTo(name) : m.forge.answerPlaceholder;
   // the 10 points, 5: S, N and Esc answer it on a desk while the Conversación shows (its keys on the buttons)
   const keys = !touch && (!conv || tab === 'chat');
-  const pinned = cur ? <Pinned item={cur} index={Math.min(pinAt, queue.length - 1)} total={queue.length} acts={acts} composer={!!canAnswer && (conv || !!c.canMessage)} free={free} onFree={setFree} onNext={() => setPinAt((i) => (i + 1) % queue.length)} keys={keys} /> : null;
+  const pinned = cur ? (
+    <Pinned
+      item={cur}
+      index={Math.min(pinAt, queue.length - 1)}
+      total={queue.length}
+      acts={acts}
+      toast={toast}
+      touch={touch}
+      folded={folded === cur.q.id}
+      onFold={(on) => setFolded(on ? cur.q.id : null)}
+      onNext={() => setPinAt((i) => (i + 1) % queue.length)}
+      keys={keys}
+    />
+  ) : null;
   // the same questions on the Terminal tab (owner 2026-11-13: "why can't I see on the right the questions the session
   // has?"): a card beside the terminal when THIS PANE is wide, under it below that, above the key row on a phone. The
   // pane, not the window (owner 2026-11-14): with the page panel open (or the sidebar) a wide window still leaves a
@@ -146,6 +154,8 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
         index={Math.min(pinAt, queue.length - 1)}
         total={queue.length}
         acts={acts}
+        toast={toast}
+        touch={touch}
         side={wide}
         openByDefault={!phone && (fromInbox.current || newer)}
         onPrev={() => setPinAt((i) => (Math.min(i, queue.length - 1) - 1 + queue.length) % queue.length)}
@@ -246,8 +256,6 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
                 ) : undefined
               }
               agents={agents}
-              answerWith={conv ? answerWith : undefined}
-              placeholder={conv ? placeholder : undefined}
             />
             {termQ}
             {phone && termShown && !protocol && (
@@ -284,8 +292,6 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
           }
           acts={acts}
           touch={touch}
-          answerWith={answerWith}
-          placeholder={placeholder}
         />
       )}
     </div>
@@ -305,7 +311,7 @@ function WaitHead({ card: c }: { card: Card }) {
 }
 
 /** A thread without a conversation: the pinned question, the last words exchanged about it, and a box to write. */
-function Bottom({ card: c, pinned, acts, touch, answerWith, placeholder }: { card: Card; pinned: React.ReactNode; acts: Acts; touch: boolean; answerWith: ((text: string) => Promise<boolean>) | null; placeholder?: string }) {
+function Bottom({ card: c, pinned, acts, touch }: { card: Card; pinned: React.ReactNode; acts: Acts; touch: boolean }) {
   const s = subjectFromCard(c, cardName(c));
   // (what moved is written to where it continues)
   const canMessage = c.canMessage && !c.movedTo;
@@ -320,7 +326,7 @@ function Bottom({ card: c, pinned, acts, touch, answerWith, placeholder }: { car
             {s.awaitingReply && <Thinking />}
           </div>
         )}
-        {canMessage && <SayBox name={s.name} touch={touch} placeholder={placeholder} onSend={(text) => (answerWith ? answerWith(text) : acts.message(s, text))} />}
+        {canMessage && <SayBox name={s.name} touch={touch} onSend={(text) => acts.message(s, text)} />}
       </div>
     </div>
   );
@@ -423,7 +429,7 @@ function usePaneWide(ref: React.RefObject<HTMLElement | null>, min: number): boo
  * collapsible to one line ("1 pregunta abierta · <title>", remembered per thread). Sí / No, Ya no aplica and a one-line
  * answer all go through the answer route (`POST /answer`), never as keys typed into the pane.
  */
-function TermQuestion({ cardId, item, index, total, acts, side, openByDefault, onPrev, onNext }: { cardId: string; item: PinItem; index: number; total: number; acts: Acts; side: boolean; openByDefault: boolean; onPrev: () => void; onNext: () => void }) {
+function TermQuestion({ cardId, item, index, total, acts, toast, touch, side, openByDefault, onPrev, onNext }: { cardId: string; item: PinItem; index: number; total: number; acts: Acts; toast: Toast; touch: boolean; side: boolean; openByDefault: boolean; onPrev: () => void; onNext: () => void }) {
   const { q, subject } = item;
   const key = `forja.termq.${cardId}`;
   const [open, setOpen] = useState(() => {
@@ -434,19 +440,8 @@ function TermQuestion({ cardId, item, index, total, acts, side, openByDefault, o
     setOpen(!open);
     stored.set(key, open ? 'shut' : 'open');
   };
-  const [text, setText] = useState('');
-  const [busy, setBusy] = useState(false);
-  const can = !q.answerPending && answerable(subject, q);
-  const yesNo = can && !q.page;
+  const yesNo = !q.page && !q.options?.length && !q.answerPending && !q.pendingAnswer && answerable(subject, q);
   const title = q.label && q.label !== q.text ? q.label : q.text;
-  const send = async () => {
-    const words = text.trim();
-    if (!words || busy || !can) return;
-    setBusy(true);
-    const ok = await acts.answer(subject, q, words);
-    setBusy(false);
-    if (ok) setText('');
-  };
   return (
     <aside className={cx('tq', side ? 'beside' : 'dock', open ? 'open' : 'shut', q.old && 'old')} data-q={q.id} role="region" aria-label={item.label}>
       <div className="tqh">
@@ -469,57 +464,8 @@ function TermQuestion({ cardId, item, index, total, acts, side, openByDefault, o
       </div>
       {open && (
         <div className="tqb">
-          <PriorityLine q={q} />
-          {q.label && q.label !== q.text && <p className="ql">{q.label}</p>}
-          <p className="qt">{q.text}</p>
-          {q.recommendation && (
-            <p className="rec">
-              <b>{m.recommends}</b> {q.recommendation}
-            </p>
-          )}
-          {q.context && <Context text={q.context} folded />}
-          {q.answerPending ? (
-            <p className="small muted">{m.answerSending}</p>
-          ) : (
-            <>
-              <div className="btns">
-                {yesNo && (
-                  <>
-                    <button className="b p yn" onClick={() => void acts.answer(subject, q, m.yes, true)}>
-                      {m.yes}
-                    </button>
-                    <button className="b yn" onClick={() => void acts.answer(subject, q, m.no)}>
-                      {m.no}
-                    </button>
-                  </>
-                )}
-                {q.page && (
-                  <button className="b p" data-page={q.id} onClick={() => docs.open({ kind: 'page', cardId: subject.cardId, questionId: q.id, title: m.pageFor })}>
-                    <FileText size={14} aria-hidden="true" />
-                    {m.viewPage}
-                  </button>
-                )}
-                <span className="sp" />
-                <button className="b quiet" onClick={() => void acts.dismiss(subject, q)}>
-                  {m.notApplicable}
-                </button>
-              </div>
-              {can && (
-                <form
-                  className="tqa"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void send();
-                  }}
-                >
-                  <input value={text} onChange={(e) => setText(e.target.value)} placeholder={m.forge.answerPlaceholder} aria-label={m.forge.answerPlaceholder} enterKeyHint="send" />
-                  <button className="tqs" type="submit" aria-label={m.forge.sendAnswer} disabled={!text.trim() || busy}>
-                    <SendHorizontal size={15} />
-                  </button>
-                </form>
-              )}
-            </>
-          )}
+          {/* (the terminal owns the keys here: no number keys) */}
+          <QuestionCard key={q.id} q={q} subject={subject} acts={acts} toast={toast} keys={false} touch={touch} yesNo={yesNo} onSkip={total > 1 ? onNext : undefined} />
         </div>
       )}
     </aside>
@@ -536,12 +482,13 @@ const freeForKeys = (e: KeyboardEvent) => {
   return !el?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), .xterm, [role="dialog"], [role="menu"], [role="listbox"]');
 };
 
-function Pinned({ item, index, total, acts, composer, free, onFree, onNext, keys }: { item: PinItem; index: number; total: number; acts: Acts; composer: boolean; free: boolean; onFree: (free: boolean) => void; onNext: () => void; /** S, N and Esc answer it (a desk, the Conversación shown). */ keys: boolean }) {
+function Pinned({ item, index, total, acts, toast, touch, folded, onFold, onNext, keys }: { item: PinItem; index: number; total: number; acts: Acts; toast: Toast; touch: boolean; /** Skipped: one line until he opens it again. */ folded: boolean; onFold: (folded: boolean) => void; onNext: () => void; /** S, N, 1–9 and Esc answer it (a desk, the Conversación shown). */ keys: boolean }) {
   const { q, subject } = item;
-  const yesNo = !q.page && !q.answerPending && answerable(subject, q);
+  const yesNo = !q.page && !q.options?.length && !q.answerPending && !q.pendingAnswer && answerable(subject, q);
+  const live = keys && !folded;
   // (before the composer's own "typed anywhere goes to the box": the capture phase)
   useEffect(() => {
-    if (!keys || q.answerPending) return;
+    if (!live || q.answerPending || q.pendingAnswer) return;
     const onKey = (e: KeyboardEvent) => {
       if (!freeForKeys(e)) return;
       const k = e.key.toLowerCase();
@@ -558,7 +505,18 @@ function Pinned({ item, index, total, acts, composer, free, onFree, onNext, keys
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [keys, yesNo, q, subject, acts]);
+  }, [live, yesNo, q, subject, acts]);
+  const title = q.label && q.label !== q.text ? q.label : q.text;
+  if (folded)
+    return (
+      <div className={cx('qp', 'folded', q.old && 'old')} data-q={q.id} role="region" aria-label={item.label}>
+        <button className="qpf" aria-expanded={false} title={m.forge.card.unfold} onClick={() => onFold(false)}>
+          <CircleHelp size={15} aria-hidden="true" />
+          <span className="l">{m.forge.openQuestions(total, title)}</span>
+          <ChevronDown size={15} className="chev shut" aria-hidden="true" />
+        </button>
+      </div>
+    );
   return (
     <div className={cx('qp', q.old && 'old')} data-q={q.id} role="region" aria-label={item.label}>
       <div className="lbl">
@@ -571,51 +529,11 @@ function Pinned({ item, index, total, acts, composer, free, onFree, onNext, keys
             {m.next}
           </button>
         )}
+        <button className="cmc qpx" aria-label={m.forge.card.fold} title={m.forge.card.fold} onClick={() => onFold(true)}>
+          <X size={15} aria-hidden="true" />
+        </button>
       </div>
-      <PriorityLine q={q} />
-      {q.label && q.label !== q.text && <p className="ql">{q.label}</p>}
-      <p className="qt">{q.text}</p>
-      {q.recommendation && (
-        <p className="rec">
-          <b>{m.recommends}</b> {q.recommendation}
-        </p>
-      )}
-      {q.context && <Context text={q.context} />}
-      {q.answerPending ? (
-        <p className="small muted">{m.answerSending}</p>
-      ) : (
-        <div className="btns">
-          {yesNo && (
-            <>
-              <button className="b p yn" aria-label={m.yes} aria-keyshortcuts={keys ? m.yesKey : undefined} onClick={() => void acts.answer(subject, q, m.yes, true)}>
-                {m.yes}
-                {keys && <kbd>{m.yesKey}</kbd>}
-              </button>
-              <button className="b yn" aria-label={m.no} aria-keyshortcuts={keys ? m.noKey : undefined} onClick={() => void acts.answer(subject, q, m.no)}>
-                {m.no}
-                {keys && <kbd>{m.noKey}</kbd>}
-              </button>
-            </>
-          )}
-          {q.page && (
-            <button className="b p" data-page={q.id} onClick={() => docs.open({ kind: 'page', cardId: subject.cardId, questionId: q.id, title: m.pageFor })}>
-              <FileText size={14} aria-hidden="true" />
-              {m.viewPage}
-            </button>
-          )}
-          {composer && !free && <span className="or">{m.forge.orWrite}</span>}
-          {composer && (
-            <button className="linkb mode" data-mode={free ? 'answer' : 'message'} onClick={() => onFree(!free)}>
-              {free ? m.forge.backToAnswer : m.forge.writeFree}
-            </button>
-          )}
-          <span className="sp" />
-          <button className="b quiet" aria-label={m.notApplicable} aria-keyshortcuts={keys ? 'Escape' : undefined} onClick={() => void acts.dismiss(subject, q)}>
-            {m.notApplicable}
-            {keys && <kbd>Esc</kbd>}
-          </button>
-        </div>
-      )}
+      <QuestionCard key={q.id} q={q} subject={subject} acts={acts} toast={toast} keys={live} touch={touch} yesNo={yesNo} keyHints={keys} escHint={keys} onSkip={total > 1 ? onNext : () => onFold(true)} />
     </div>
   );
 }

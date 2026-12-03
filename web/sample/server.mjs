@@ -6,6 +6,7 @@
 // Iteration 9: the conversation routes and the parity contract live in sample/conversation.mjs.
 import http from 'node:http';
 import { createECDH, createHash } from 'node:crypto';
+import { deflateSync } from 'node:zlib';
 import { WebSocketServer } from 'ws';
 import { createEngine } from './engine.mjs';
 import { createConversations } from './conversation.mjs';
@@ -16,6 +17,10 @@ const PORT = Number(process.env.MOCK_PORT || 8787);
 const QUIET = process.env.MOCK_QUIET === '1';
 const WAKE_MS = Number(process.env.MOCK_WAKE_MS || 1000);
 const REPLY_MS = Number(process.env.MOCK_REPLY_MS || 3000);
+/** Contract §2: how long an answer from the question card is held for its Undo before it is delivered. */
+const HOLD_MS = Number(process.env.MOCK_HOLD_MS || 5000);
+/** Held answers: question id → its delivery timer. */
+const holds = new Map();
 
 // Iteration 7: every column is derived; `groups` says what each column holds.
 const BOARDS = [
@@ -354,6 +359,28 @@ async function putPart(req, res, url, p, u) {
   return send(res, 200, { ok: true });
 }
 const complete = (u) => u.parts.size === Math.ceil(u.size / UPLOAD_CHUNK);
+/** The bytes of a sent attachment: what was uploaded, else a generated picture (its colour from its index). */
+function attachmentBytes(c, ev, i) {
+  const raw = conv.get(c).bytes?.get(`${ev.id}#${i}`);
+  if (raw) return raw;
+  const a = ev.attachments[i];
+  if (a.kind !== 'image') return Buffer.from(`%PDF-1.4\n% ${a.name}\n%%EOF\n`);
+  const colors = [[37, 99, 235], [22, 163, 74], [217, 119, 6], [220, 38, 38], [124, 58, 237], [8, 145, 178]];
+  return png(...(i % 2 ? [480, 640] : [960, 600]), colors[i % colors.length]);
+}
+/** A PNG of one colour with a lighter band, w × h. */
+function png(w, h, [r, g, b]) {
+  const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+  const crc = (buf) => { let c = 0xffffffff; for (const x of buf) c = crcTable[(c ^ x) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  const chunk = (type, data) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const td = Buffer.concat([Buffer.from(type), data]); const cr = Buffer.alloc(4); cr.writeUInt32BE(crc(td)); return Buffer.concat([len, td, cr]); };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
+  const rows = Buffer.alloc((w * 3 + 1) * h);
+  for (let y = 0; y < h; y++) {
+    const band = y > h * 0.4 && y < h * 0.6;
+    for (let x = 0; x < w; x++) { const o = y * (w * 3 + 1) + 1 + x * 3; rows[o] = band ? 255 : r; rows[o + 1] = band ? 255 : g; rows[o + 2] = band ? 255 : b; }
+  }
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
+}
 function sha256(u) {
   const hash = createHash('sha256');
   for (let i = 0; i < u.parts.size; i++) hash.update(u.parts.get(i));
@@ -614,6 +641,65 @@ function seedPriority() {
 }
 const reply = (res, c) => send(res, 200, out(c));
 
+/**
+ * `/__mock/scenario {cards: true}`: question cards (contract §5). A question with three answers, one recommended; one
+ * whose answers are independent (`multi`); one with no answers (the box alone, Sí / No); one with a page and answers.
+ * Every other question is cleared, so Para ti holds only these.
+ */
+function seedCards() {
+  const ago = (min) => new Date(Date.now() - min * 60000).toISOString();
+  for (const c of db.cards) {
+    c.questions = [];
+    if (['question', 'finished', 'done', 'customer'].includes(c.why)) Object.assign(c, { seenAt: new Date().toISOString(), why: 'stopped' });
+  }
+  db.engine.external.length = 0;
+  db.engine.closed.length = 0;
+  const ask = (id, q) => {
+    const c = find(id);
+    Object.assign(c, { turn: 'you', why: 'question', agentState: 'waiting', workActive: false });
+    c.questions = [...c.questions, { via: 'board', ...q }];
+    if (q.page?.state === 'tablero') db.pages.set(q.id, { question: q, state: 'open' });
+  };
+  ask('prog-theme', {
+    id: 'qo1',
+    text: '¿Pausamos el cobro escalonado con tarjeta?',
+    askedAt: ago(12),
+    recommendation: 'Pausar: hoy no hay ninguna cuenta con tarjeta y el código queda guardado.',
+    context: 'Hoy no hay ninguna cuenta con tarjeta. El cambio lleva tres días y le faltan dos pasos más. Se retoma en días si llega la primera.',
+    options: [
+      { id: 'o1', label: 'Pausar hasta que exista la primera', consequence: 'El código queda guardado; se retoma en días.', recommended: true },
+      { id: 'o2', label: 'Seguir partiéndolo en pasos chicos', consequence: 'Varios días más de trabajo.' },
+      { id: 'o3', label: 'Terminarlo esta semana', consequence: 'Se frena el resto del trabajo del tablero.' },
+    ],
+    optionsBy: 'session',
+  });
+  ask('prog-docs', {
+    id: 'qm1',
+    text: '¿Qué ejemplos agrego a la documentación?',
+    askedAt: ago(30),
+    recommendation: 'Los tres primeros: son los que más preguntan.',
+    multi: true,
+    options: [
+      { id: 'o1', label: 'Primeros pasos', consequence: 'Una página nueva.', recommended: true },
+      { id: 'o2', label: 'Subir archivos grandes', consequence: 'Dos ejemplos con capturas.' },
+      { id: 'o3', label: 'Atajos de teclado' },
+      { id: 'o4', label: 'Varias máquinas', consequence: 'Necesita una segunda máquina de prueba.' },
+    ],
+  });
+  ask('prog-agenda', { id: 'qn1', text: '¿Comparto la agenda con todo el equipo?', askedAt: ago(45), recommendation: 'Sí: ya la revisaron dos personas.', context: 'Hoy solo la ve quien la creó.' });
+  ask('prog-sync', {
+    id: 'qg1',
+    label: 'Diseño del panel de mensajes',
+    text: '¿Cuál de los dos diseños uso?',
+    askedAt: ago(60),
+    page: { url: '/pages/qg1', state: 'tablero' },
+    options: [
+      { id: 'o1', label: 'Diseño A, en dos columnas', recommended: true },
+      { id: 'o2', label: 'Diseño B, en una columna' },
+    ],
+  });
+}
+
 /** Like the server: the tmux session and the resumed agent take a moment. */
 function resume(c) {
   setTimeout(() => {
@@ -711,6 +797,8 @@ const server = http.createServer(async (req, res) => {
       pageFiles.clear();
       newFiles.clear();
       db.autos.reset();
+      for (const t of holds.values()) clearTimeout(t);
+      holds.clear();
       db = boot();
       conv.reset();
       push = newPush();
@@ -766,6 +854,7 @@ const server = http.createServer(async (req, res) => {
         }
       }
       if (body.priority) seedPriority();
+      if (body.cards) seedCards();
       if (body.patch) {
         const target = find(body.patch.id);
         Object.assign(touch(target), body.patch);
@@ -1013,6 +1102,49 @@ const server = http.createServer(async (req, res) => {
       if (r.status === 200 && db.pages.has(qd[1])) db.pages.get(qd[1]).state = 'closed';
       return r.status === 200 ? send(res, 200, { ok: true }) : send(res, r.status, { error: 'not found' });
     }
+    // Contract §2: an answer from the question card is held for its Undo window, then delivered once and closed
+    const qu = p.match(/^\/api\/questions\/([\w:-]+)\/undo$/);
+    if (qu && req.method === 'POST') {
+      const c = db.cards.find((x) => (x.questions ?? []).some((q) => q.id === qu[1]));
+      const q = c?.questions.find((x) => x.id === qu[1]);
+      if (!q) return send(res, 404, { error: 'question not found' });
+      if (!q.pendingAnswer || !holds.has(q.id)) return send(res, 409, { error: 'nothing to undo' });
+      clearTimeout(holds.get(q.id));
+      holds.delete(q.id);
+      delete q.pendingAnswer;
+      touch(c);
+      emit();
+      return send(res, 200, { ok: true, question: { id: q.id, pendingAnswer: null } });
+    }
+    const held = p.match(/^\/api\/questions\/([\w:-]+)\/answer$/);
+    const heldCard = held && req.method === 'POST' ? db.cards.find((x) => (x.questions ?? []).some((q) => q.id === held[1])) : null;
+    if (heldCard) {
+      const q = heldCard.questions.find((x) => x.id === held[1]);
+      const optionIds = Array.isArray(body.optionIds) ? body.optionIds.map(String) : [];
+      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      if (!optionIds.length && !text) return send(res, 400, { error: 'optionIds or text required' });
+      if (optionIds.some((id) => !(q.options ?? []).some((o) => o.id === id)) || (optionIds.length > 1 && !q.multi)) return send(res, 400, { error: 'unknown option' });
+      if (q.pendingAnswer) return send(res, 409, { error: 'answer already held' });
+      const at = Date.now();
+      q.pendingAnswer = { optionIds, text, at: new Date(at).toISOString(), deliverAt: new Date(at + HOLD_MS).toISOString() };
+      holds.set(
+        q.id,
+        setTimeout(() => {
+          holds.delete(q.id);
+          if (!(heldCard.questions ?? []).includes(q)) return;
+          const labels = optionIds.map((id) => q.options.find((o) => o.id === id).label).join('; ');
+          const words = [labels, text].filter(Boolean).join(' — ');
+          delete q.pendingAnswer;
+          db.engine.answer(heldCard.id, q.id, words);
+          deliver(heldCard, words, q.label || q.text);
+          db.log.push({ method: 'DELIVER', path: '/__mock/delivered', body: { cardId: heldCard.id, questionId: q.id, line: `[OWNER] Sobre «${q.label || q.text}»: ${words}` }, at: Date.now() });
+          emit();
+        }, HOLD_MS),
+      );
+      touch(heldCard);
+      emit();
+      return send(res, 200, { id: q.id, pendingAnswer: q.pendingAnswer });
+    }
     const qa = p.match(/^\/api\/questions\/([\w:-]+)\/answer$/);
     if (qa && req.method === 'POST') {
       const r = db.engine.answerOutside(qa[1], String(body.text || ''));
@@ -1159,6 +1291,19 @@ const server = http.createServer(async (req, res) => {
       }
       return send(res, 404, { error: 'not found' });
     }
+    // Contract §4: a file or image he sent, by card, event and index (`?thumb=1` the same picture: no image library here)
+    const at = p.match(/^\/api\/cards\/([^/]+)\/attachments\/([^/]+)\/(\d+)$/);
+    if (at && req.method === 'GET') {
+      const c = find(decodeURIComponent(at[1]));
+      const ev = c && conv.get(c).events.find((e) => e.id === decodeURIComponent(at[2]));
+      const a = ev?.attachments?.[Number(at[3])];
+      if (!a || a.available === false) return send(res, 404, { error: 'not found' });
+      db.log.push({ method: 'GET', path: p, thumb: url.searchParams.get('thumb') === '1', at: Date.now() });
+      const raw = attachmentBytes(c, ev, Number(at[3]));
+      const type = a.kind === 'image' ? (/\.jpe?g$/i.test(a.name) ? 'image/jpeg' : 'image/png') : /\.pdf$/i.test(a.name) ? 'application/pdf' : 'application/octet-stream';
+      res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff', 'Content-Disposition': `inline; filename="${a.name.replace(/[^\w.-]/g, '_')}"`, 'Content-Length': raw.length });
+      return res.end(raw);
+    }
     // like the server: a file is announced, sent in chunks (any order, several at once, a chunk may come again), then
     // finished, which types its path into the terminal or keeps its id for the composer's /send
     const um = p.match(/^\/api\/cards\/([^/]+)\/uploads(?:\/([^/]+)(\/finish)?)?$/);
@@ -1188,7 +1333,7 @@ const server = http.createServer(async (req, res) => {
         const path = `/srv/forja/state/uploads/20261017/0000-${u.name}`;
         db.log.push({ method: 'POST', path: p, filename: u.name, bytes: u.size, sha256: sha256(u), composeOnly: u.composeOnly, at: Date.now() });
         if (u.composeOnly) {
-          pendingUploads.set(id, { card: c.id, path });
+          pendingUploads.set(id, { card: c.id, path, name: u.name, bytes: Buffer.concat([...Array(u.parts.size).keys()].map((i) => u.parts.get(i))) });
           return send(res, 200, { path, uploadId: id, composed: false });
         }
         termWrite(c, `${path} `);
@@ -1318,15 +1463,17 @@ const server = http.createServer(async (req, res) => {
           delete c.mockTermDraft;
         }
         let paths = [];
+        let sentFiles = [];
         if (body.uploadIds !== undefined) {
           if (!Array.isArray(body.uploadIds) || body.uploadIds.some((id) => pendingUploads.get(id)?.card !== c.id)) return send(res, 409, { error: 'stale upload' });
-          paths = body.uploadIds.map((id) => pendingUploads.get(id).path);
+          sentFiles = body.uploadIds.map((id) => pendingUploads.get(id));
+          paths = sentFiles.map((f) => f.path);
           for (const id of body.uploadIds) pendingUploads.delete(id);
         }
         if (paths.length) termWrite(c, `${paths.join(' ')} `);
         termWrite(c, `${String(body.text || '').replace(/\r?\n/g, '\r\n')}\r\n${ESC}[1;97m● Recibido.${ESC}[0m\r\n\r\n${PROMPT}`);
         takeWindow(c);
-        if (db.engine.hasConversation(c)) conv.said(c, String(body.text || ''));
+        if (db.engine.hasConversation(c)) conv.said(c, String(body.text || ''), sentFiles.map((f) => ({ kind: /\.(png|jpe?g|gif|webp)$/i.test(f.name) ? 'image' : 'file', name: f.name, bytes: f.bytes })));
         return send(res, 200, { ok: true });
       }
       if (action === 'key') {

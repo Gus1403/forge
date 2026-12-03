@@ -11,10 +11,11 @@ import { m } from '../messages';
 import { automationOf, useAutomations } from '../automations';
 import { docs, hide, href, inboxKey, openedFromInbox, useNow } from '../store';
 import type { Board, Card, ClosedQuestion, ComputedPriority, InboxItem, Question, State } from '../types';
-import { answerable, InlineBox, makeActs, resultOf, subjectFromItem, WaitsLine, type Acts } from './TeToca';
+import { answerable, makeActs, resultOf, subjectFromItem, WaitsLine, type Acts } from './TeToca';
 import { Glyph } from './Glyph';
 import { decisionRows, isNotice, oneByOne, placeInbox, rowKey, unitsOf, useUnitDrag, type DecisionRowItem, type Drop, type Unit } from './paraTiOrder';
 import { LevelBadge, PriorityLine, Reason } from './Priority';
+import { QuestionCard, sendFromCard, type Toast } from './QuestionCard';
 
 interface Props {
   inbox: InboxItem[];
@@ -27,7 +28,7 @@ interface Props {
   touch: boolean;
   /** `#/inbox/<item id>`: open on that item's first decision. */
   item: string | null;
-  toast: (text: string) => void;
+  toast: Toast;
   upsert: (card: Card) => void;
   /** The inbox as the server answered a move. */
   setInbox: (order: Pick<State, 'inbox' | 'inboxQuestionOrder'>) => void;
@@ -107,7 +108,7 @@ export function ParaTi({ inbox, questionOrder, cards, boards, stuck, touch, item
   const skip = useCallback(() => steps.current(1), []);
   const backOne = useCallback(() => steps.current(-1), []);
   const q = row?.q ?? null;
-  const yesNo = !!q && !!subject && !q.page && !q.answerPending && answerable(subject, q);
+  const yesNo = !!q && !!subject && !q.page && !q.options?.length && !q.answerPending && !q.pendingAnswer && answerable(subject, q);
   // S, N and → on the decision shown (never while typing, in a menu, a dialog or the terminal)
   useEffect(() => {
     if (mode !== 'one' || !row) return;
@@ -159,7 +160,7 @@ export function ParaTi({ inbox, questionOrder, cards, boards, stuck, touch, item
           {!rows.length && !notices.length && <p className="empty">{m.forge.nothingForYou}</p>}
           {mode === 'one' && <Notices items={ahead} byId={byId} acts={acts} />}
           {row && subject && mode === 'one' && (
-            <Decision key={q?.id ?? row.item.id} row={row} card={card} folder={folder(card)} index={index} total={rows.length} acts={acts} touch={touch} yesNo={yesNo} onSkip={skip} />
+            <Decision key={q?.id ?? row.item.id} row={row} card={card} folder={folder(card)} index={index} total={rows.length} acts={acts} toast={toast} touch={touch} yesNo={yesNo} onSkip={skip} />
           )}
           {rows.length > 0 && mode === 'all' && (
             <All
@@ -206,7 +207,7 @@ function Notices({ items, byId, acts, head = false }: { items: InboxItem[]; byId
  * questions of the same customer (or card) in a row fold into one. A row moves by dragging it (a desk), with Alt+↑ / ↓
  * on it, or with "Subir arriba"; what the owner put somewhere says so and can go back to the automatic order.
  */
-function All({ items, byId, acts, touch, toast, setInbox, open, setOpen, onOpen }: { items: InboxItem[]; byId: Map<string, Card>; acts: Acts; touch: boolean; toast: (t: string) => void; setInbox: Props['setInbox']; /** The groups opened, kept while he looks at one question and comes back. */ open: Set<string>; setOpen: React.Dispatch<React.SetStateAction<Set<string>>>; onOpen: (r: DecisionRowItem) => void }) {
+function All({ items, byId, acts, touch, toast, setInbox, open, setOpen, onOpen }: { items: InboxItem[]; byId: Map<string, Card>; acts: Acts; touch: boolean; toast: Toast; setInbox: Props['setInbox']; /** The groups opened, kept while he looks at one question and comes back. */ open: Set<string>; setOpen: React.Dispatch<React.SetStateAction<Set<string>>>; onOpen: (r: DecisionRowItem) => void }) {
   const list = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const units = unitsOf(items);
@@ -303,7 +304,7 @@ function All({ items, byId, acts, touch, toast, setInbox, open, setOpen, onOpen 
               {u.rows.map((r) => (
                 <li key={`${inboxKey(r.item)}:${r.q?.id ?? ''}`}>
                   <Row r={r} card={r.item.cardId ? byId.get(r.item.cardId) : undefined} onOpen={onOpen} under={u.label} />
-                  <RowAnswer r={r} card={r.item.cardId ? byId.get(r.item.cardId) : undefined} acts={acts} />
+                  <RowAnswer r={r} card={r.item.cardId ? byId.get(r.item.cardId) : undefined} acts={acts} toast={toast} />
                 </li>
               ))}
             </ul>
@@ -389,13 +390,21 @@ function Row({ r, card, onOpen, placed, under }: { r: DecisionRowItem; card: Car
 }
 
 /** A question inside an opened group is answered or dropped where it is, by its own id. */
-function RowAnswer({ r: { item, q }, card, acts }: { r: DecisionRowItem; card: Card | undefined; acts: Acts }) {
+function RowAnswer({ r: { item, q }, card, acts, toast }: { r: DecisionRowItem; card: Card | undefined; acts: Acts; toast: Toast }) {
   if (!q) return null;
   const s = subjectFromItem(item, card, itemName(item, card));
-  if (q.answerPending) return <p className="small muted ikb">{m.answerSending}</p>;
+  if (q.answerPending || q.pendingAnswer) return <p className="small muted ikb">{m.answerSending}</p>;
+  // a question with its own answers: each is one click here (with Deshacer); words and several picks open it one by one
+  const options = !q.multi && answerable(s, q) ? q.options : undefined;
   return (
     <div className="btns ikb">
-      {!q.page && answerable(s, q) && (
+      {options?.map((o, i) => (
+        <button key={o.id} className={cx('b sm qor', o.recommended && 'p')} data-opt={o.id} onClick={() => void sendFromCard(q, [o.id], '', toast)}>
+          <span className="qn" aria-hidden="true">{i + 1}</span>
+          {o.label}
+        </button>
+      ))}
+      {!q.page && !q.options?.length && answerable(s, q) && (
         <>
           <button className="b sm p yn" onClick={() => void acts.answer(s, q, m.yes, true)}>
             {m.yes}
@@ -428,13 +437,11 @@ function ItemAgo({ at }: { at: string }) {
 }
 
 /** The decision shown: who asks (a link to its thread), the question, who waits, the recommendation, the context. */
-function Decision({ row, card, folder, index, total, acts, touch, yesNo, onSkip }: { row: DecisionRowItem; card: Card | undefined; folder: string; index: number; total: number; acts: Acts; touch: boolean; yesNo: boolean; onSkip: () => void }) {
-  const [box, setBox] = useState(false);
+function Decision({ row, card, folder, index, total, acts, toast, touch, yesNo, onSkip }: { row: DecisionRowItem; card: Card | undefined; folder: string; index: number; total: number; acts: Acts; toast: Toast; touch: boolean; yesNo: boolean; onSkip: () => void }) {
   const now = useNow();
   const name = itemName(row.item, card);
   const s = subjectFromItem(row.item, card, name);
   const q = row.q;
-  const labelled = !!q?.label && q.label !== q.text;
   // what the card finished with stays in view beside its question (a routine's result, a session's delivery)
   const result = card ? resultOf(card) : undefined;
   const resultLink = result && card ? linkHref(card.id, result) : null;
@@ -452,79 +459,58 @@ function Decision({ row, card, folder, index, total, acts, touch, yesNo, onSkip 
         {folder && <span className="fd">{folder}</span>}
       </div>
       {q ? (
-        <>
-          <PriorityLine q={q} />
-          {labelled && <p className="ql">{q.label}</p>}
-          <h2>{q.text}</h2>
-          {q.waits && <WaitsLine q={q} />}
-          {q.recommendation && (
-            <div className="box rec">
-              <b>{m.forge.recommendation}</b>
-              {q.recommendation}
-            </div>
-          )}
-          {q.context && (
-            <div className="box ctx">
-              <b>{m.forge.context}</b>
-              {q.context}
-            </div>
-          )}
-        </>
-      ) : (
-        <h2>{whyText(row.item.why, row.item.line, row.item.since, now).text}</h2>
-      )}
-      {q?.answerPending ? (
-        <p className="small muted">{m.answerSending}</p>
-      ) : (
-        <div className="btns">
-          {yesNo && q && (
+        <QuestionCard
+          q={q}
+          subject={s}
+          acts={acts}
+          toast={toast}
+          keys={!touch}
+          touch={touch}
+          yesNo={yesNo}
+          keyHints={!touch}
+          heading="h2"
+          onSkip={total > 1 ? onSkip : undefined}
+          waits={q.waits && <WaitsLine q={q} />}
+          extra={
             <>
-              <button className="b p yn" aria-keyshortcuts="S" onClick={() => void acts.answer(s, q, m.yes, true)}>
-                {m.yes} <kbd>{m.yesKey}</kbd>
-              </button>
-              <button className="b yn" aria-keyshortcuts="N" onClick={() => void acts.answer(s, q, m.no)}>
-                {m.no} <kbd>{m.noKey}</kbd>
-              </button>
+              {resultLink && (
+                <a className="b" data-result="" {...linkAttrs(resultLink)}>
+                  {card?.kind === 'routine' ? m.viewResult : m.openDelivery}
+                  <ExternalLink size={13} aria-hidden="true" />
+                </a>
+              )}
+              {card && (
+                <a className="b quiet" href={href.card(card.id)} onClick={() => openedFromInbox.add(card.id)}>
+                  {m.forge.answerInThread}
+                </a>
+              )}
             </>
-          )}
-          {q?.page && (
-            <button className="b p" data-page={q.id} onClick={() => docs.open({ kind: 'page', cardId: row.item.cardId, questionId: q.id, title: m.pageFor })}>
-              <FileText size={14} aria-hidden="true" />
-              {m.viewPage}
-            </button>
-          )}
-          {resultLink && (
-            <a className="b" data-result="" {...linkAttrs(resultLink)}>
-              {card?.kind === 'routine' ? m.viewResult : m.openDelivery}
-              <ExternalLink size={13} aria-hidden="true" />
-            </a>
-          )}
-          {card ? (
-            <a className="b" href={href.card(card.id)} onClick={() => openedFromInbox.add(card.id)}>
-              {m.forge.answerInThread}
-            </a>
-          ) : (
-            q &&
-            answerable(s, q) && (
-              <button className={cx('b', box && 'on')} aria-expanded={box} onClick={() => setBox((x) => !x)}>
-                {m.answer}
+          }
+        />
+      ) : (
+        <>
+          <h2>{whyText(row.item.why, row.item.line, row.item.since, now).text}</h2>
+          <div className="btns">
+            {resultLink && (
+              <a className="b" data-result="" {...linkAttrs(resultLink)}>
+                {card?.kind === 'routine' ? m.viewResult : m.openDelivery}
+                <ExternalLink size={13} aria-hidden="true" />
+              </a>
+            )}
+            {card && (
+              <a className="b" href={href.card(card.id)} onClick={() => openedFromInbox.add(card.id)}>
+                {m.forge.answerInThread}
+              </a>
+            )}
+            {total > 1 && (
+              <button className="skip" aria-keyshortcuts="ArrowRight" onClick={onSkip}>
+                {m.forge.skip}
+                <ArrowRight size={14} aria-hidden="true" />
               </button>
-            )
-          )}
-          {q && (
-            <button className="b quiet" onClick={() => void acts.dismiss(s, q)}>
-              {m.notApplicable}
-            </button>
-          )}
-          {total > 1 && (
-            <button className="skip" aria-keyshortcuts="ArrowRight" onClick={onSkip}>
-              {m.forge.skip}
-              <ArrowRight size={14} aria-hidden="true" />
-            </button>
-          )}
-        </div>
+            )}
+          </div>
+        </>
       )}
-      {box && q && <InlineBox touch={touch} placeholder={m.answerPlaceholder} onCancel={() => setBox(false)} onSend={(text) => acts.answer(s, q, text)} />}
     </div>
   );
 }

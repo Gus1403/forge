@@ -575,9 +575,9 @@ async function forgeList(view, scheme) {
   await page.goto(`${WEB}/#/inbox/x:ext-1`);
   await page.waitForSelector('.dec[data-id="x:ext-1"]');
   check(!(await page.locator('.dec .from a').count()) && !(await page.locator('.dec a.b', { hasText: tr('Responder en el hilo') }).count()), `${tag} an outside question has no thread to answer in`);
-  await page.locator('.dec .btns button', { hasText: tr('Responder') }).click();
-  await page.locator('.dec .ie textarea').fill('Sí, ofrécelo una vez.');
-  await page.locator('.dec .ie button[type="submit"]').click();
+  // (contract §5: the card's own answer box replaces the "Responder" toggle)
+  await page.locator('.dec .qbox textarea').fill('Sí, ofrécelo una vez.');
+  await page.locator('.dec .qsend').click();
   await until(async () => (await log()).some((e) => e.path === '/api/questions/x:ext-1/answer' && e.body.text === tr('Sí, ofrécelo una vez.')), `${tag} an outside question answered through /api/questions/:id/answer`);
   // today's notices keep their place: Visto clears a delivery without opening it
   await page.goto(`${WEB}/#/inbox`);
@@ -608,24 +608,25 @@ async function forgeList(view, scheme) {
   check((await seenAnswered) && (await log()).some((e) => e.path === '/api/cards/prog-theme/seen'), `${tag} the thread is seen`);
   await page.reload(); // what this page answered before the reset stays hidden in its memory
   await page.waitForSelector('.chatv .cc .qp');
-  const pin = await page.evaluate(() => ({ label: document.querySelector('.qp .lbl')?.innerText.replace(/\s+/g, ' ').trim(), text: document.querySelector('.qp .qt')?.textContent, yn: document.querySelectorAll('.qp .yn').length, or: document.querySelector('.qp .or')?.textContent, ph: document.querySelector('.ccb textarea')?.getAttribute('placeholder') }));
-  check(pin.label === `${L.forge.needsYou} · ${L.forge.ofN(1, 3)} ${L.next}` && pin.text === tr('¿Quito el tema experimental de la galería?') && pin.yn === 2 && pin.or === tr('o escribe tu respuesta abajo') && pin.ph === tr('Responde con tus palabras…'), `${tag} the pinned question: ${JSON.stringify(pin)}`);
+  // contract §5: the card has its own answer box; the composer below always writes to the session
+  const pin = await page.evaluate(() => ({ label: document.querySelector('.qp .lbl')?.innerText.replace(/\s+/g, ' ').trim(), text: document.querySelector('.qp .qt')?.textContent, yn: document.querySelectorAll('.qp .yn').length, or: document.querySelector('.qp .qbox textarea')?.getAttribute('placeholder'), ph: document.querySelector('.ccb textarea')?.getAttribute('placeholder') }));
+  check(pin.label === `${L.forge.needsYou} · ${L.forge.ofN(1, 3)} ${L.next}` && pin.text === tr('¿Quito el tema experimental de la galería?') && pin.yn === 2 && pin.or === L.forge.card.writeOwn && !!pin.ph && pin.ph !== L.forge.answerPlaceholder && pin.ph.startsWith(L.chat.placeholder('').slice(0, -1)), `${tag} the pinned question: ${JSON.stringify(pin)}`);
   await noOverflow('pinned question');
   // the header is the name with its ? ring, whole (round 4; on a phone the tabs go on their own row under it)
   const hd = await page.locator('.thead h1').evaluate((el) => ({ text: el.textContent, cut: el.scrollWidth > el.clientWidth, ring: !!document.querySelector('.thead .hg .fq') }));
   check(hd.text === 'Theme' && !hd.cut && hd.ring, `${tag} the thread's name and its ring, not cut: ${JSON.stringify(hd)}`);
   await shot('12-hilo-pregunta');
-  await page.locator('.ccb textarea').fill('Quítalo, no se usa en las pruebas');
-  await submit(page, page.locator('.ccb textarea'));
-  await until(async () => (await log()).some((e) => e.path === '/api/cards/prog-theme/answer' && e.body.questionId === 'q1c' && e.body.text === tr('Quítalo, no se usa en las pruebas')), `${tag} words in the composer answer the pinned question`);
+  await page.locator('.qp .qbox textarea').fill('Quítalo, no se usa en las pruebas');
+  await page.locator('.qp .qsend').click();
+  await until(async () => (await log()).some((e) => e.path === '/api/questions/q1c/answer' && e.body.text === tr('Quítalo, no se usa en las pruebas')), `${tag} words in the card's box answer the pinned question`);
   check(!(await log()).some((e) => e.path === '/api/cards/prog-theme/send'), `${tag} an answer is not also typed into the pane`);
-  await page.waitForSelector('.qp[data-q="q1c"]', { state: 'detached' });
+  // (held for its Undo window, then delivered)
+  await page.waitForSelector('.qp[data-q="q1c"]', { state: 'detached', timeout: 12000 });
   check((await page.locator('.qp .lbl').innerText()).startsWith(tr('Necesita tu decisión · 1 de 2')), `${tag} the next question is pinned`);
-  // Escribirle sin contestar: the composer writes to the session (POST /send) and the question stays open and pinned;
-  // Contestar la pregunta goes back to answering it
+  // writing without answering: the composer writes to the session (POST /send) and the question stays open and pinned
+  // (contract §5: the composer has no answer mode any more; the card's own box answers)
   const held = await page.locator('.qp').getAttribute('data-q');
-  await page.locator('.qp .linkb.mode', { hasText: tr('Escribirle sin contestar') }).click();
-  check((await page.locator('.ccb textarea').getAttribute('placeholder')) === tr('Escribirle a Theme…') && !(await page.locator('.qp .or').count()), `${tag} message mode: the composer writes to the session`);
+  check((await page.locator('.ccb textarea').getAttribute('placeholder')).startsWith(L.chat.placeholder('').slice(0, -1)) && (await page.locator('.qp .qbox').count()) === 1, `${tag} the composer writes to the session, the card keeps its own box`);
   await page.locator('.ccb textarea').fill('Antes dime quién lo pidió');
   await submit(page, page.locator('.ccb textarea'));
   await until(async () => (await log()).some((e) => e.path === '/api/cards/prog-theme/send' && e.body.text === tr('Antes dime quién lo pidió')), `${tag} message mode posts /send`);
@@ -633,8 +634,7 @@ async function forgeList(view, scheme) {
   const stillOpen = (await (await fetch(`${MOCK}/api/state`)).json()).cards.find((c) => c.id === 'prog-theme').questions.find((q) => q.id === held);
   check(!!stillOpen && !stillOpen.answerPending && (await page.locator(`.qp[data-q="${held}"]`).count()) === 1, `${tag} after a message the question is still open and pinned`);
   await shot('12b-hilo-escribirle-sin-contestar');
-  await page.locator('.qp .linkb.mode', { hasText: tr('Contestar la pregunta') }).click();
-  check((await page.locator('.ccb textarea').getAttribute('placeholder')) === tr('Responde con tus palabras…') && (await page.locator('.qp .or').count()) === 1, `${tag} Contestar la pregunta: back to answer mode`);
+  check((await page.locator(`.qp[data-q="${held}"] .qbox textarea`).count()) === 1, `${tag} the card can still be answered after the message`);
   // Ya no aplica on the pinned one
   await page.locator('.qp button', { hasText: tr('Ya no aplica') }).click();
   await until(async () => (await log()).some((e) => e.path.endsWith('/dismiss') && /^q1b?$/.test(e.path.split('/')[3])), `${tag} Ya no aplica posts /dismiss`);
@@ -2650,8 +2650,7 @@ async function roundFour(view) {
   // ---- the terminal's box already holds text: he sees what it says; his message stays; he can send his in its place
   await mock('/__mock/scenario', { patch: { id: 'prog-theme', mockTermDraft: 'texto que dejaste a medias en la terminal' } });
   await page.goto(`${WEB}/#/card/prog-theme`);
-  await page.waitForSelector('.qp .linkb.mode');
-  await page.locator('.qp .linkb.mode').click();
+  await page.waitForSelector('.qp .qbox');
   await page.locator('.ccb textarea').fill('MI-MENSAJE-R4');
   page.expectedStatus = 409; // the refusal is the point; set before Enter, it can answer before press() returns
   await submit(page, page.locator('.ccb textarea'));
@@ -3106,12 +3105,13 @@ async function waitingQuestions(view) {
   await page.locator(view === 'phone' ? tr('.dp .dh button[aria-label="Volver"]') : tr('.dp .dh button[aria-label="Cerrar el panel"]')).click();
   await page.waitForSelector('.dp', { state: 'detached' });
   if (view === 'phone') await shot('79-hilo-esperando');
-  // the answer is the program's: the composer answers it on the asking card, and the customer thread waits no more
-  await page.locator('.ccb textarea').fill('Sí, adelante');
-  await submit(page, page.locator('.ccb textarea'));
-  await page.waitForSelector('.qp[data-q="qw1"]', { state: 'detached' });
-  const sent = (await log()).filter((e) => e.path.endsWith('/answer') && e.body?.questionId === 'qw1');
-  check(sent.length === 1 && sent[0].path === '/api/cards/prog-batches/answer' && sent[0].body.text === tr('Sí, adelante'), `${tag} answered on the asking card: ${JSON.stringify(sent.map((e) => e.path))}`);
+  // the answer is the program's: the card's own box answers it on the asking card, and the customer thread waits no more
+  await page.locator('.qp[data-q="qw1"] .qbox textarea').fill('Sí, adelante');
+  await page.locator('.qp[data-q="qw1"] .qsend').click();
+  await page.waitForSelector('.qp[data-q="qw1"]', { state: 'detached', timeout: 12000 });
+  const sent = (await log()).filter((e) => (e.path.endsWith('/answer') && e.body?.questionId === 'qw1') || e.path === '/api/questions/qw1/answer');
+  const reached = (await log()).filter((e) => e.method === 'DELIVER' && e.body.questionId === 'qw1');
+  check(sent.length === 1 && sent[0].path === '/api/questions/qw1/answer' && sent[0].body.text === tr('Sí, adelante') && reached.length === 1 && reached[0].body.cardId === 'prog-batches', `${tag} answered on the asking card: ${JSON.stringify(sent.map((e) => e.path))} ${JSON.stringify(reached.map((e) => e.body.cardId))}`);
   check(!(await page.locator('.qp').count()) && !(await page.locator('.cbk.k-user.pend').count()), `${tag} after the answer nothing is pinned and nothing was typed into the customer's session`);
   await s.close();
 }
@@ -3515,11 +3515,12 @@ async function termQuestions(view) {
   await page.locator('.tq .b.yn', { hasText: tr('Sí') }).click();
   await until(async () => (await log()).slice(sent0).some((e) => e.path === `/api/cards/${card}/answer` && e.body.questionId === first && e.body.affirm === true), `${tag} Sí posts /answer with affirm`);
   await until(async () => (await page.locator('.tq').getAttribute('data-q')) !== first, `${tag} the next question takes its place`);
-  // words: the one-line field answers the question shown
+  // words: the card's own box (contract §5) answers the question shown
   const second = await page.locator('.tq').getAttribute('data-q');
-  await page.locator('.tq .tqa input').fill('Mejor el lunes');
-  await page.locator('.tq .tqa input').press('Enter');
-  await until(async () => (await log()).slice(sent0).some((e) => e.path === `/api/cards/${card}/answer` && e.body.questionId === second && e.body.text === tr('Mejor el lunes')), `${tag} words post /answer`);
+  await page.locator('.tq .qbox textarea').fill('Mejor el lunes');
+  if (view === 'phone') await page.locator('.tq .qsend').click();
+  else await page.locator('.tq .qbox textarea').press('Enter');
+  await until(async () => (await log()).slice(sent0).some((e) => e.path === `/api/questions/${second}/answer` && e.body.text === tr('Mejor el lunes')), `${tag} words post /answer`);
   check(!(await log()).slice(sent0).some((e) => /\/(send|key|message)$/.test(e.path)), `${tag} nothing typed into the pane by the browser`);
   // closed or open, remembered per thread
   await page.locator('.tq').waitFor();
@@ -6805,6 +6806,325 @@ async function paraTiPriority(view, scheme) {
   await s.close();
 }
 
+// ---- the question card (contract §5, like the Codex app's question panel): the question on one line with its level,
+// numbered answers with the recommended one marked, its own answer box (mic, Skip, Send) apart from the thread's
+// composer, "Más contexto" folding the recommendation and the context, the page beside its answers; an answer from the
+// card is held five seconds with "Enviado · Deshacer" and Undo gives the card back exactly as it was ----
+const CARD_SHOTS = process.env.VERIFY_SHOTS_DIR || '';
+async function cardShot(s, view, name, opts) {
+  await s.shot(name, opts);
+  if (CARD_SHOTS) {
+    mkdirSync(CARD_SHOTS, { recursive: true });
+    copyFileSync(path.join(out, `${view}-${name}.png`), path.join(CARD_SHOTS, `${view}-${name}.png`));
+  }
+}
+async function questionCards(view, scheme) {
+  await mock('/__mock/reset');
+  await mock('/__mock/scenario', { cards: true });
+  const s = await session(view, { context: { colorScheme: scheme } });
+  const { page, noOverflow } = s;
+  const tag = `[${view}-${scheme} ${LANG} tarjeta de pregunta]`;
+  const C = L.forge.card;
+  const shot = (n, o) => cardShot(s, view, `cards-${n}-${scheme}-${LANG}`, o);
+  const posted = async (re) => (await log()).filter((e) => e.method === 'POST' && re.test(e.path));
+  const answers = (q) => posted(new RegExp(`^/api/questions/${q}/answer$`));
+  const undos = (q) => posted(new RegExp(`^/api/questions/${q}/undo$`));
+  const delivered = async (q) => (await log()).filter((e) => e.method === 'DELIVER' && e.body.questionId === q);
+  const open = async (q) => (await apiState()).cards.flatMap((c) => c.questions).find((x) => x.id === q);
+  const blur = () => page.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : undefined));
+  const checked = (root) => page.evaluate((r) => [...document.querySelectorAll(`${r} .qo`)].filter((o) => o.getAttribute('aria-checked') === 'true').map((o) => o.dataset.opt), root);
+  // a key on a desk, the finger on a phone
+  const pick = async (root, n) => {
+    if (view === 'desk') {
+      await blur();
+      await page.keyboard.press(String(n));
+    } else await page.locator(`${root} .qo`).nth(n - 1).tap();
+  };
+
+  // ---- Para ti one by one: three answers, one recommended
+  await page.goto(`${WEB}/#/inbox/${encodeURIComponent('c:prog-theme')}`);
+  await page.waitForSelector('.dec[data-q="qo1"] .qopts');
+  const D = '.dec[data-q="qo1"]';
+  const face = await page.evaluate((r) => {
+    const d = document.querySelector(r);
+    return {
+      q: d.querySelector('.qrow .qt')?.textContent,
+      level: d.querySelector('.qrow .lvl')?.dataset.level ?? null,
+      why: d.querySelector('.qsub .rsn')?.textContent ?? null,
+      opts: [...d.querySelectorAll('.qo')].map((o) => `${o.querySelector('.qn')?.textContent}|${o.querySelector('.qlab')?.textContent}|${o.querySelector('.qoc')?.textContent ?? ''}|${o.querySelector('.qrec')?.textContent ?? ''}|${o.getAttribute('role')}`),
+      ph: d.querySelector('.qbox textarea')?.getAttribute('placeholder'),
+      folded: d.querySelector('.qmorebody')?.hidden,
+      send: d.querySelector('.qsend')?.disabled,
+      skip: !!d.querySelector('.qbox .qskip'),
+      mic: !!d.querySelector('.qbox .qmic'),
+      yn: d.querySelectorAll('.yn').length,
+    };
+  }, D);
+  check(face.q === '¿Pausamos el cobro escalonado con tarjeta?' && face.level === 'later' && face.why === L.forge.prio.noDeadline, `${tag} the question on one line, its level and why: ${JSON.stringify(face)}`);
+  check(
+    face.opts.join(' / ') === [`1|Pausar hasta que exista la primera|El código queda guardado; se retoma en días.|${C.recommended}|radio`, '2|Seguir partiéndolo en pasos chicos|Varios días más de trabajo.||radio', '3|Terminarlo esta semana|Se frena el resto del trabajo del tablero.||radio'].join(' / '),
+    `${tag} numbered answers, the recommended one marked: ${face.opts.join(' / ')}`,
+  );
+  check(face.ph === C.writeOwn && face.folded === true && face.send === true && face.skip && face.mic && face.yn === 0, `${tag} its own box (mic, Skip, Send off until something is chosen), the context folded, no Sí / No: ${JSON.stringify(face)}`);
+  await noOverflow('tarjeta con respuestas');
+  await shot('01-una');
+  // "Más contexto" unfolds the recommendation and the context, and folds them again
+  await page.locator(`${D} .qmore`).click();
+  const more = await page.locator(`${D} .qmorebody`).evaluate((b) => ({ shown: !b.hidden && b.getBoundingClientRect().height > 0, text: b.innerText }));
+  check(more.shown && more.text.includes('Pausar: hoy no hay ninguna cuenta con tarjeta') && more.text.includes('El cambio lleva tres días'), `${tag} Más contexto shows the recommendation and the context: ${JSON.stringify(more)}`);
+  check((await page.locator(`${D} .qmore`).getAttribute('aria-expanded')) === 'true', `${tag} the fold says it is open`);
+  await noOverflow('más contexto');
+  await shot('02-contexto');
+  await page.locator(`${D} .qmore`).click();
+  check(await page.locator(`${D} .qmorebody`).evaluate((b) => b.hidden), `${tag} and folds again`);
+  // key 2 picks (a radio: 3 then 2 leaves only 2), Send delivers, "Enviado · Deshacer"
+  await pick(D, 3);
+  await pick(D, 2);
+  check((await checked(D)).join() === 'o2' && !(await page.locator(`${D} .qsend`).isDisabled()), `${tag} 2 picks the second answer, alone: ${await checked(D)}`);
+  check(!(await answers('qo1')).length, `${tag} picking sends nothing`);
+  await page.locator(`${D} .qsend`).click();
+  await until(async () => (await answers('qo1')).length === 1, `${tag} Send posts the answer`);
+  check(JSON.stringify((await answers('qo1'))[0].body) === JSON.stringify({ optionIds: ['o2'] }), `${tag} with the option's id only: ${JSON.stringify((await answers('qo1'))[0]?.body)}`);
+  await page.waitForSelector(`${D} .qsent`);
+  await page.waitForSelector('.toast.show .tact');
+  const sent = await page.evaluate((r) => ({ line: document.querySelector(`${r} .qsent .qsw`)?.textContent, box: !!document.querySelector(`${r} .qbox`), toast: document.querySelector('.toast.show')?.textContent, undo: document.querySelector('.toast.show .tact')?.textContent }), D);
+  check(sent.line === C.sentChoice('Seguir partiéndolo en pasos chicos') && !sent.box && sent.toast === `${C.sentChoice('Seguir partiéndolo en pasos chicos')}${C.undo}` && sent.undo === C.undo, `${tag} sent in place and in the toast, with Deshacer: ${JSON.stringify(sent)}`);
+  check(!!(await open('qo1'))?.pendingAnswer, `${tag} the server holds it`);
+  await noOverflow('enviado');
+  await shot('03-enviado', { withToast: true });
+  // Undo (the toast's): the card comes back exactly as it was, and nothing is delivered
+  await page.locator('.toast.show .tact').click();
+  await until(async () => (await undos('qo1')).length === 1, `${tag} Deshacer posts /undo`);
+  await page.waitForSelector(`${D} .qsent`, { state: 'detached' });
+  check((await checked(D)).join() === 'o2' && !(await page.locator(`${D} .qsend`).isDisabled()) && (await page.locator(`${D} .qbox textarea`).inputValue()) === '', `${tag} Undo gives the card back as it was`);
+  await until(async () => (await page.locator('.toast.show').textContent().catch(() => '')) === C.undone, `${tag} it says the question is open again`);
+  check(!(await open('qo1'))?.pendingAnswer, `${tag} the server holds nothing`);
+  // the answer and his words together; the card's own Deshacer
+  await page.locator(`${D} .qbox textarea`).fill('Solo si no frena lo demás');
+  await page.locator(`${D} .qsend`).click();
+  await until(async () => (await answers('qo1')).length === 2, `${tag} the second Send`);
+  check(JSON.stringify((await answers('qo1'))[1].body) === JSON.stringify({ optionIds: ['o2'], text: 'Solo si no frena lo demás' }), `${tag} the option and the words: ${JSON.stringify((await answers('qo1'))[1].body)}`);
+  await page.locator(`${D} .qsent .qundo`).click();
+  await until(async () => (await undos('qo1')).length === 2, `${tag} the card's own Deshacer`);
+  await page.waitForSelector(`${D} .qbox textarea`);
+  check((await page.locator(`${D} .qbox textarea`).inputValue()) === 'Solo si no frena lo demás' && (await checked(D)).join() === 'o2', `${tag} the words and the pick come back`);
+  // sent again and left alone: delivered once after the window, and the next decision takes its place
+  await page.locator(`${D} .qsend`).click();
+  await page.waitForSelector(D, { state: 'detached', timeout: 12000 });
+  await until(async () => (await delivered('qo1')).length === 1, `${tag} delivered after the window`);
+  await new Promise((r) => setTimeout(r, 800));
+  const lines = await delivered('qo1');
+  check(lines.length === 1 && lines[0].body.line === '[OWNER] Sobre «¿Pausamos el cobro escalonado con tarjeta?»: Seguir partiéndolo en pasos chicos — Solo si no frena lo demás', `${tag} exactly one line reaches the session: ${JSON.stringify(lines.map((l) => l.body.line))}`);
+  check(!(await open('qo1')), `${tag} and the question is closed`);
+
+  // ---- several answers at once (`multi`): checkboxes, keys toggle, Send sends them together
+  await page.goto(`${WEB}/#/inbox/${encodeURIComponent('c:prog-docs')}`);
+  const M = '.dec[data-q="qm1"]';
+  await page.waitForSelector(`${M} .qopts`);
+  const roles = await page.evaluate((r) => ({ roles: [...document.querySelectorAll(`${r} .qo`)].map((o) => o.getAttribute('role')), hint: document.querySelector(`${r} .qmulti`)?.textContent, group: document.querySelector(`${r} .qopts`)?.getAttribute('role') }), M);
+  check(roles.roles.join() === 'checkbox,checkbox,checkbox,checkbox' && roles.group === 'group' && roles.hint === C.pickSeveral, `${tag} several answers are checkboxes: ${JSON.stringify(roles)}`);
+  await pick(M, 1);
+  await pick(M, 3);
+  await pick(M, 4);
+  await pick(M, 4);
+  check((await checked(M)).join() === 'o1,o3', `${tag} keys toggle: ${await checked(M)}`);
+  await noOverflow('varias respuestas');
+  await shot('04-varias');
+  await page.locator(`${M} .qsend`).click();
+  await until(async () => (await answers('qm1')).length === 1, `${tag} Send sends them`);
+  check(JSON.stringify((await answers('qm1'))[0].body) === JSON.stringify({ optionIds: ['o1', 'o3'] }), `${tag} together: ${JSON.stringify((await answers('qm1'))[0].body)}`);
+  await page.waitForSelector(`${M} .qsent`);
+  check((await page.locator(`${M} .qsent .qsw`).textContent()) === C.sentChoice('Primeros pasos; Atajos de teclado'), `${tag} what was sent, joined`);
+  await page.locator(`${M} .qsent .qundo`).click();
+  await page.waitForSelector(`${M} .qbox`);
+  check((await checked(M)).join() === 'o1,o3', `${tag} Undo keeps both checked`);
+
+  // ---- no answers offered: the box alone, with Sí / No (the server marks it answerable, no page)
+  await page.goto(`${WEB}/#/inbox/${encodeURIComponent('c:prog-agenda')}`);
+  const N = '.dec[data-q="qn1"]';
+  await page.waitForSelector(`${N} .qbox`);
+  check(!(await page.locator(`${N} .qopts`).count()) && (await page.locator(`${N} .yn`).count()) === 2, `${tag} no answers: the box and Sí / No`);
+  await noOverflow('sin respuestas');
+  await shot('05-sin-opciones');
+  await page.locator(`${N} .qbox textarea`).fill('Sí, pero sin los datos de pago');
+  if (view === 'desk') await page.locator(`${N} .qbox textarea`).press('Enter');
+  else await page.locator(`${N} .qsend`).click();
+  await until(async () => (await answers('qn1')).length === 1, `${tag} words alone are an answer`);
+  check(JSON.stringify((await answers('qn1'))[0].body) === JSON.stringify({ text: 'Sí, pero sin los datos de pago' }), `${tag} with the text only`);
+  await page.locator(`${N} .qsent .qundo`).click();
+  await page.waitForSelector(`${N} .qbox`);
+
+  // ---- a page with answers: "Ver página ↗" opens it (it can be answered there too)
+  await page.goto(`${WEB}/#/inbox/${encodeURIComponent('c:prog-sync')}`);
+  const G = '.dec[data-q="qg1"]';
+  await page.waitForSelector(`${G} .qopts`);
+  check((await page.locator(`${G} .qo`).count()) === 2 && (await page.locator(`${G} .qpage`).textContent()) === L.viewPage && (await page.locator(`${G} .ql`).textContent()) === 'Diseño del panel de mensajes', `${tag} a page beside its answers`);
+  await noOverflow('con página');
+  await shot('06-pagina');
+  await page.locator(`${G} .qpage`).click();
+  await page.waitForSelector('.dp .pg iframe[src="/pages/qg1"]');
+  await page.locator(view === 'phone' ? tr('.dp .dh button[aria-label="Volver"]') : tr('.dp .dh button[aria-label="Cerrar el panel"]')).click();
+  await page.waitForSelector('.dp', { state: 'detached' });
+
+  // ---- pinned in the thread: the card's own box answers; the composer writes to the session without answering
+  await page.goto(`${WEB}/#/card/prog-docs`);
+  await page.waitForSelector('.chatv .qp[data-q="qm1"] .qbox');
+  const P = '.qp[data-q="qm1"]';
+  const twoBoxes = await page.evaluate(() => ({ card: document.querySelector('.qp .qbox textarea')?.getAttribute('placeholder'), composer: document.querySelector('.ccb textarea')?.getAttribute('placeholder') }));
+  check(twoBoxes.card === C.writeOwn && !!twoBoxes.composer && twoBoxes.composer !== C.writeOwn && twoBoxes.composer !== L.forge.answerPlaceholder, `${tag} the thread's card and its composer are two boxes: ${JSON.stringify(twoBoxes)}`);
+  check((await checked(P)).join() === 'o1,o3', `${tag} what he chose in Para ti stays with the question in the thread: ${await checked(P)}`);
+  await noOverflow('hilo con tarjeta');
+  await shot('07-hilo');
+  await page.locator('.ccb textarea').fill('Antes dime cuánto tarda cada uno');
+  await submit(page, page.locator('.ccb textarea'));
+  await until(async () => (await posted(/^\/api\/cards\/prog-docs\/send$/)).some((e) => e.body.text === 'Antes dime cuánto tarda cada uno'), `${tag} the composer writes to the session`);
+  check(!(await answers('qm1')).some((e) => e.body.text === 'Antes dime cuánto tarda cada uno') && (await page.locator(P).count()) === 1 && !(await open('qm1')).pendingAnswer, `${tag} a message answers nothing and the question stays pinned`);
+  await pick(P, 2);
+  await page.locator(`${P} .qbox textarea`).fill('Y los ejemplos con capturas');
+  await page.locator(`${P} .qsend`).click();
+  await until(async () => (await answers('qm1')).length === 2, `${tag} the card's Send in the thread`);
+  check(JSON.stringify((await answers('qm1'))[1].body) === JSON.stringify({ optionIds: ['o1', 'o3', 'o2'], text: 'Y los ejemplos con capturas' }), `${tag} its answer: ${JSON.stringify((await answers('qm1'))[1].body)}`);
+  await page.waitForSelector(`${P} .qsent`);
+  await noOverflow('hilo enviado');
+  await shot('08-hilo-enviado', { withToast: true });
+  await page.locator(`${P} .qsent .qundo`).click();
+  await page.waitForSelector(`${P} .qbox`);
+  // Skip on the thread's only question folds the card to one line; it opens again
+  await page.locator(`${P} .qskip`).click();
+  await page.waitForSelector('.qp.folded[data-q="qm1"]');
+  await noOverflow('plegada');
+  await shot('09-plegada');
+  await page.locator('.qp.folded .qpf').click();
+  await page.waitForSelector(`${P} .qbox`);
+  check((await checked(P)).join() === 'o1,o2,o3' && (await page.locator(`${P} .qbox textarea`).inputValue()) === 'Y los ejemplos con capturas', `${tag} folded and opened, the card keeps what he chose: ${await checked(P)}`);
+  await s.close();
+}
+
+// ---- what he sent stays visible (contract §4): thumbnails (up to 4, then "+N"), a file chip, an image no longer there;
+// a thumbnail opens the viewer (zoom, previous / next, download, Esc or a click outside closes; on a phone pinch zooms
+// and a swipe down closes) ----
+async function sentFiles(view, scheme) {
+  await mock('/__mock/reset');
+  const s = await session(view, { context: { colorScheme: scheme } });
+  const { page, noOverflow } = s;
+  const tag = `[${view}-${scheme} ${LANG} adjuntos enviados]`;
+  const A = L.chat.attachments;
+  const shot = (n, o) => cardShot(s, view, `sent-${n}-${scheme}-${LANG}`, o);
+  const img = (name) => ({ kind: 'image', name });
+  await page.goto(`${WEB}/#/card/prog-tablero`);
+  await page.waitForSelector('.chatv .cc');
+  await mock('/__mock/conversation', {
+    card: 'prog-tablero',
+    append: [
+      { k: 'user', text: 'Mira esta captura del error', attachments: [img('captura-error.png')] },
+      { k: 'user', text: 'Las seis pantallas del flujo', attachments: [1, 2, 3, 4, 5, 6].map((n) => img(`pantalla-${n}.png`)) },
+      { k: 'user', text: 'Y el informe', attachments: [{ kind: 'file', name: 'informe-octubre.pdf' }] },
+      { k: 'user', text: 'La de la semana pasada', attachments: [{ kind: 'image', name: 'vieja.png', available: false }] },
+    ],
+  });
+  const bubble = (text) => page.locator('.cbk.k-user', { hasText: text }).last();
+  await bubble('La de la semana pasada').waitFor();
+  const loaded = (b) => b.locator('.cuth img').evaluateAll((xs) => xs.every((x) => x.complete && x.naturalWidth > 0));
+  await until(async () => (await loaded(bubble('Mira esta captura'))) && (await loaded(bubble('Las seis pantallas'))), `${tag} the thumbnails load`, 8000);
+  const one = await bubble('Mira esta captura').evaluate((b) => ({ n: b.querySelectorAll('.cuth img').length, lazy: b.querySelector('.cuth img')?.getAttribute('loading'), src: b.querySelector('.cuth img')?.getAttribute('src'), count: b.querySelector('.cuimg')?.textContent ?? null }));
+  check(one.n === 1 && one.lazy === 'lazy' && /\/attachments\/[^/]+\/0\?thumb=1$/.test(one.src) && one.count === null, `${tag} one image: its thumbnail, lazy, no "1 image" line: ${JSON.stringify(one)}`);
+  const six = await bubble('Las seis pantallas').evaluate((b) => ({ n: b.querySelectorAll('.cuth').length, more: b.querySelector('.cumore')?.textContent, on: b.querySelector('.cuth:nth-child(4) .cumore') !== null }));
+  check(six.n === 4 && six.more === A.more(2) && six.on, `${tag} six images: four thumbnails, "+2" on the last: ${JSON.stringify(six)}`);
+  const pdf = await bubble('Y el informe').evaluate((b) => ({ name: b.querySelector('.cufile span')?.textContent, href: b.querySelector('a.cufile')?.getAttribute('href'), icon: !!b.querySelector('.cufile svg') }));
+  check(pdf.name === 'informe-octubre.pdf' && /\/attachments\/[^/]+\/0$/.test(pdf.href ?? '') && pdf.icon, `${tag} a file is a chip with its name and icon: ${JSON.stringify(pdf)}`);
+  const gone = await bubble('La de la semana pasada').evaluate((b) => ({ text: b.querySelector('.cuth.gone span')?.textContent, img: b.querySelectorAll('img').length, button: b.querySelectorAll('button.cuth').length }));
+  check(gone.text === A.gone && gone.img === 0 && gone.button === 0, `${tag} an image no longer there says so: ${JSON.stringify(gone)}`);
+  await bubble('Mira esta captura').scrollIntoViewIfNeeded();
+  await noOverflow('burbujas con adjuntos');
+  await shot('01-burbujas');
+
+  // the viewer: the whole screen, its position, the full picture (not the thumbnail)
+  await bubble('Las seis pantallas').locator('.cuth').first().click();
+  await page.waitForSelector('.aview img');
+  const v = await page.evaluate(() => { const a = document.querySelector('.aview'); const r = a.getBoundingClientRect(); return { full: r.width === innerWidth && r.height === innerHeight, pos: a.querySelector('.avn b')?.textContent, src: a.querySelector('img')?.getAttribute('src'), dl: a.querySelector('a[download]')?.getAttribute('download'), focus: a.contains(document.activeElement) }; });
+  check(v.full && v.pos === A.ofN(1, 6) && /\/attachments\/[^/]+\/0$/.test(v.src) && v.dl === 'pantalla-1.png' && v.focus, `${tag} the viewer: ${JSON.stringify(v)}`);
+  await until(() => page.locator('.aview img').evaluate((x) => x.complete && x.naturalWidth > 0), `${tag} the full picture loads`);
+  await shot('02-visor');
+  const scale = () => page.locator('.aview img').evaluate((x) => Number(/scale\(([\d.]+)\)/.exec(x.style.transform)?.[1] ?? 1));
+  // zoom in and out
+  await page.locator('.aview .avb', { has: page.locator('svg.lucide-zoom-in') }).click();
+  check((await scale()) === 1.5 && (await page.locator('.aview .avz').textContent()) === '150%', `${tag} zoom in`);
+  await page.locator('.aview .avb', { has: page.locator('svg.lucide-zoom-in') }).click();
+  await shot('03-visor-zoom');
+  await page.locator('.aview .avb', { has: page.locator('svg.lucide-zoom-out') }).click();
+  await page.locator('.aview .avb', { has: page.locator('svg.lucide-zoom-out') }).click();
+  check((await scale()) === 1, `${tag} zoom back out`);
+  // next and previous (the buttons; the arrows on a desk), wrapping around
+  await page.locator('.aview .avx').click();
+  check((await page.locator('.aview .avn b').textContent()) === A.ofN(2, 6) && /\/1$/.test(await page.locator('.aview img').getAttribute('src')), `${tag} next`);
+  await page.locator('.aview .avp').click();
+  await page.locator('.aview .avp').click();
+  check((await page.locator('.aview .avn b').textContent()) === A.ofN(6, 6), `${tag} previous wraps to the last`);
+  if (view === 'desk') {
+    await page.keyboard.press('ArrowRight');
+    check((await page.locator('.aview .avn b').textContent()) === A.ofN(1, 6), `${tag} → wraps to the first`);
+    await page.keyboard.press('+');
+    check((await scale()) === 1.5, `${tag} + zooms`);
+    await page.keyboard.press('-');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.aview', { state: 'detached' });
+    check(!!(await page.locator('.cbk.k-user').count()), `${tag} Esc closes it, the thread stays`);
+    // a click outside the picture closes it too
+    await bubble('Mira esta captura').locator('.cuth').click();
+    await page.waitForSelector('.aview img');
+    check((await page.locator('.aview .avn b').count()) === 0, `${tag} one image: no position`);
+    await page.mouse.click(30, 450);
+    await page.waitForSelector('.aview', { state: 'detached' });
+  } else {
+    // pinch with two fingers zooms; a swipe down closes
+    const box = await page.locator('.aview .avstage').boundingBox();
+    const cx = box.x + box.width / 2;
+    const cy = box.y + box.height / 2;
+    await page.locator('.aview .avstage').evaluate((el, [x, y]) => {
+      const ev = (type, id, px) => el.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: 'touch', clientX: px, clientY: y, bubbles: true, isPrimary: id === 1 }));
+      ev('pointerdown', 1, x - 40);
+      ev('pointerdown', 2, x + 40);
+      ev('pointermove', 1, x - 80);
+      ev('pointermove', 2, x + 80);
+      ev('pointerup', 1, x - 80);
+      ev('pointerup', 2, x + 80);
+    }, [cx, cy]);
+    await until(async () => (await scale()) >= 1.9, `${tag} a pinch zooms: ${await scale()}`);
+    const out = page.locator('.aview .avb', { has: page.locator('svg.lucide-zoom-out') });
+    for (let i = 0; i < 6 && !(await out.isDisabled()); i++) await out.click();
+    check((await scale()) === 1, `${tag} back to the whole picture`);
+    await page.locator('.aview .avstage').evaluate((el, [x, y]) => {
+      const ev = (type, py) => el.dispatchEvent(new PointerEvent(type, { pointerId: 7, pointerType: 'touch', clientX: x, clientY: py, bubbles: true, isPrimary: true }));
+      ev('pointerdown', y);
+      ev('pointermove', y + 60);
+      ev('pointermove', y + 160);
+      ev('pointerup', y + 200);
+    }, [cx, cy]);
+    await page.waitForSelector('.aview', { state: 'detached' });
+  }
+  const full = (await log()).filter((e) => e.method === 'GET' && /\/attachments\//.test(e.path));
+  check(full.some((e) => !e.thumb) && full.some((e) => e.thumb), `${tag} thumbnails and full pictures are asked separately`);
+
+  // an image sent from the composer is a thumbnail in his bubble once it is sent
+  if (view === 'desk' && scheme === 'light') {
+    // (a session that is not working: its message is a turn of its own, not queued)
+    await page.goto(`${WEB}/#/card/prog-theme`);
+    await page.waitForSelector('.chatv .cc .ccb textarea');
+    await page.locator('.ccb input[type="file"]').setInputFiles({ name: 'desde-el-composer.png', mimeType: 'image/png', buffer: samplePng() });
+    await page.locator('.ccb textarea').fill('Te mando la captura nueva');
+    await submit(page, page.locator('.ccb textarea'));
+    const mine = page.locator('.cbk.k-user:not(.pend)', { hasText: 'Te mando la captura nueva' });
+    await mine.waitFor({ timeout: 10000 });
+    await until(async () => (await mine.locator('.cuth img').count()) === 1 && (await loaded(mine)), `${tag} the image sent from the composer shows in its bubble`, 8000);
+    await mine.locator('.cuth').click();
+    await page.waitForSelector('.aview img');
+    check((await page.locator('.aview a[download]').getAttribute('download')) === 'desde-el-composer.png', `${tag} and opens in the viewer`);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.aview', { state: 'detached' });
+  }
+  await s.close();
+}
+
 let failed = false;
 try {
   // VERIFY_ONLY=desk-dark,… runs only those combinations
@@ -6859,6 +7179,9 @@ try {
   for (const view of ['desk', 'phone']) if (want('hosts')) await hostsSection(view);
   // every step in order, live, and lifecycle notices as cards (the steps contract, owner 2026-11-30)
   for (const view of ['desk', 'phone']) if (want('steps')) await stepsConversation(view);
+  // the question card and what he sent (contract §5, 2026-12-02)
+  for (const view of ['desk', 'phone']) for (const scheme of ['light', 'dark']) if (want('cards')) await questionCards(view, scheme);
+  for (const view of ['desk', 'phone']) for (const scheme of ['light', 'dark']) if (want('sent')) await sentFiles(view, scheme);
   // reading above while it streams (owner 2026-11-18)
   for (const view of ['desk', 'phone']) if (want('scroll')) await readAbove(view);
 } catch (err) {
