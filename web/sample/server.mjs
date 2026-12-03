@@ -18,7 +18,7 @@ const QUIET = process.env.MOCK_QUIET === '1';
 const WAKE_MS = Number(process.env.MOCK_WAKE_MS || 1000);
 const REPLY_MS = Number(process.env.MOCK_REPLY_MS || 3000);
 /** Contract §2: how long an answer from the question card is held for its Undo before it is delivered. */
-const HOLD_MS = Number(process.env.MOCK_HOLD_MS || 5000);
+const HOLD_MS = Number(process.env.MOCK_HOLD_MS || 0); // answers go out at once (2026-12-03)
 /** Held answers: question id → its delivery timer. */
 const holds = new Map();
 

@@ -140,6 +140,9 @@ function hook(command: string, args: string[] = [], timeout = 10000): Promise<st
     child.on('close', code => { clearTimeout(timer); code === 0 ? resolve(out) : reject(new Error('hook failed')); });
   });
 }
+/** Answers go out at once (owner decision 2026-12-03: "perfectly instant"); the hold that allowed an Undo is 0. */
+export const ANSWER_HOLD_MS = 0;
+
 export class BoardService {
   hosts?: import('./hosts.js').Hosts;
   remoteCards = new Map<string, Card[]>();
@@ -2962,7 +2965,7 @@ export class BoardService {
     if (text !== undefined && (typeof text !== 'string' || text.length > 65536)) throw new Error('invalid answer text');
     if (!optionIds && (typeof text !== 'string' || !text.trim())) throw new Error('answer requires optionIds or text');
     const at = this.clock().toISOString();
-    const pending = { ...(optionIds ? { optionIds: optionIds as string[] } : {}), ...(typeof text === 'string' && text.trim() ? { text: text.trim() } : {}), at, deliverAt: new Date(this.clock().getTime() + 5000).toISOString(), via: 'board' };
+    const pending = { ...(optionIds ? { optionIds: optionIds as string[] } : {}), ...(typeof text === 'string' && text.trim() ? { text: text.trim() } : {}), at, deliverAt: new Date(this.clock().getTime() + ANSWER_HOLD_MS).toISOString(), via: 'board' };
     q.pendingAnswer = pending;
     await this.store.save();
     void this.refresh().catch(() => console.error('board refresh failed'));

@@ -623,7 +623,7 @@ async function run() {
     await until(async () => (await capture('prog-alpha')).includes(`ECHO:[OWNER] Sobre «Seguimos?»: ${L.yes}`));
     await until(async () => { const c = await cardOf('prog-alpha'); return c.questions.length === 0 && c.why !== 'question'; });
   });
-  await step('question options: answer on the card, undo within five seconds, then deliver one choice', d, async () => {
+  await step('question options: answer on the card and the session gets that one choice at once (owner decision 2026-12-03: perfectly instant)', d, async () => {
     await d.goto(base + '/#/card/prog-alpha');
     await cli('prog-alpha', 'ask', '--label', 'Route choice', '--option', 'First route::Ships today', '--option', 'Second route::Ships tomorrow', '--recommended', '1', 'Which route?');
     const card = d.locator('.qp', { hasText: 'Which route?' });
@@ -633,26 +633,19 @@ async function run() {
     assert.equal(await card.locator('.qo.star .qrec').count(), 1, 'the recommended one is marked');
     const qid = await card.getAttribute('data-q');
     const delivered = async () => (await captureJoined('prog-alpha')).split('ECHO:[OWNER] Sobre «Route choice»:').length - 1;
-    await option(1).click();
-    await card.locator('.qsend').click();
-    const sentAt = Date.now();
-    await card.locator('.qsent').waitFor();
-    // the card says Enviado at once; the server's hold lands with the reply
-    const held = await until(async () => { const q = (await cardOf('prog-alpha')).questions.find(x => x.id === qid); return q?.pendingAnswer ? q : null; }, 3000);
-    assert.deepEqual(held.pendingAnswer.optionIds, ['o1'], `the server holds the choice: ${JSON.stringify(held)}`);
-    await snap(d, 'question-option-held');
-    await card.locator('.qundo').click();
-    await until(async () => !(await cardOf('prog-alpha')).questions.find(q => q.id === qid)?.pendingAnswer, 3000);
-    assert.ok(Date.now() - sentAt < 5000, 'undone inside the 5-second hold');
-    assert.equal(await option(1).getAttribute('aria-checked'), 'true', 'Undo gives the card back as it was');
     await option(2).click();
     await card.locator('.qsend').click();
-    await until(async () => (await delivered()) >= 1, 15000);
-    assert.match(await captureJoined('prog-alpha'), /ECHO:\[OWNER\] Sobre «Route choice»: Second route/, 'the second choice, with the owner tag from config');
+    const sentAt = Date.now();
+    // no hold: nothing offers an Undo, and the line reaches the session's pane at once
+    assert.equal(await d.locator('.qundo').count(), 0, 'no Undo is offered');
+    await until(async () => (await delivered()) >= 1, 10000);
+    const ms = Date.now() - sentAt;
+    console.log(`answer reached the pane in ${ms} ms`);
+    assert.ok(ms < 3000, `the answer reached the pane in ${ms} ms, with no hold`);
+    assert.match(await captureJoined('prog-alpha'), /ECHO:\[OWNER\] Sobre «Route choice»: Second route/, 'the chosen option, with the owner tag from config');
     await until(async () => (await cardOf('prog-alpha')).questions.every(q => q.id !== qid), 10000);
-    await d.waitForTimeout(Math.max(0, sentAt + 6500 - Date.now()));
+    await d.waitForTimeout(1500);
     assert.equal(await delivered(), 1, 'the session receives exactly one answer line');
-    assert.ok(!(await captureJoined('prog-alpha')).includes('Sobre «Route choice»: First route'), 'the undone choice never reaches the session');
     await snap(d, 'question-option-delivered');
   });
   // ---- Para ti one decision at a time, talking with a session, pages in the panel, notes given to a session, Visto
@@ -725,13 +718,13 @@ async function run() {
     await p.locator('.qp .lbl', { hasText: tr('Necesita tu decisión · 1 de 2') }).waitFor();
     await snap(p, 'hilo-preguntas-telefono');
     // the newest is pinned first: Ya no aplica on it, then the card's own box answers the next one with words (owner GO
-    // 2026-12-02: the thread's box only messages the session); the answer is held 5 s for Undo, then delivered
+    // 2026-12-02: the thread's box only messages the session); the answer is delivered at once (2026-12-03)
     await p.locator('.qp', { hasText: tr('¿Quito el modo') }).getByRole('button', { name: tr('Ya no aplica') }).click();
     const next = p.locator('.qp', { hasText: tr('¿Aviso a los revisores') });
     await next.waitFor();
     await next.locator('.qbox textarea').fill('Mejor el lunes');
     await next.locator('.qsend').click();
-    await until(async () => (await captureJoined('prog-narrow')).includes(tr('ECHO:[OWNER] Sobre «¿Aviso a los revisores en el hilo?»: Mejor el lunes')), 15000);
+    await until(async () => (await captureJoined('prog-narrow')).includes(tr('ECHO:[OWNER] Sobre «¿Aviso a los revisores en el hilo?»: Mejor el lunes')));
     await until(async () => (await cardOf('prog-narrow')).questions.length === 0);
     assert.doesNotMatch(await captureJoined('prog-narrow'), /Sobre «¿Quito el modo de prueba\?»/, 'Ya no aplica sends nothing to the session');
     // Iteration 10: with no open question the card rests and leaves Para ti.
@@ -1427,14 +1420,14 @@ async function run() {
     assert.equal(await d.locator('.dec h2').innerText(), tr('¿Comparto el parche hoy?'));
     assert.match(await d.locator('.dec .from').innerText(), /Beta · Editor/);
     assert.match(await d.locator('.dec .qw').innerText(), byLang(/^Cliente esperando desde /, /^Customer waiting since /));
-    // a typed answer is given in the thread: the pinned card's own box answers it (owner GO 2026-12-02), held 5 s for Undo
+    // a typed answer is given in the thread: the pinned card's own box answers it (owner GO 2026-12-02), delivered at once (2026-12-03)
     await d.locator('.dec a.b', { hasText: tr('Responder en el hilo') }).click();
     await d.waitForURL(/#\/card\//);
     const pinned = d.locator('.qp', { hasText: tr('¿Comparto el parche hoy?') });
     await pinned.waitFor();
     await pinned.locator('.qbox textarea').fill('Sí, compártelo hoy');
     await pinned.locator('.qsend').click();
-    await until(async () => JSON.parse(await readFile(join(dir, 'answered.json'), 'utf8').catch(() => 'null'))?.[0] === 'issue-1', 15000);
+    await until(async () => JSON.parse(await readFile(join(dir, 'answered.json'), 'utf8').catch(() => 'null'))?.[0] === 'issue-1');
     assert.deepEqual(JSON.parse(await readFile(join(dir, 'answered.json'), 'utf8')), ['issue-1', 'Sí, compártelo hoy']);
     // The answered ask leaves; its nine-day-old open ask still keeps the card in Para ti.
     await until(async () => {
@@ -3216,11 +3209,11 @@ async function run() {
     const box = await d.evaluate(() => { const t = document.querySelector('.termbox:not([hidden])').getBoundingClientRect(); const q = document.querySelector('.tq').getBoundingClientRect(); return { termBottom: t.bottom, termRight: t.right, qTop: q.top, qLeft: q.left, side: document.querySelector('.tq').classList.contains('beside') }; });
     assert.ok(box.side ? box.qLeft >= box.termRight - 1 : box.qTop >= box.termBottom - 1, `the card does not cover the terminal: ${JSON.stringify(box)}`);
     await snap(d, 'pregunta-en-terminal');
-    // the card's own box answers (owner GO 2026-12-02); the answer is held 5 s for Undo, then delivered once
+    // the card's own box answers (owner GO 2026-12-02); the answer is delivered at once, exactly once (2026-12-03)
     await card.locator('.qbox textarea').fill('Sí, publícala a las seis');
     await card.locator('.qsend').click();
     const answered = async () => (await readFile(keys, 'utf8').catch(() => '')).split('\n').filter(l => l.startsWith('line:') && l.includes('Sí, publícala a las seis') /* what he typed: data */);
-    await until(async () => (await answered()).length === 1, 15000);
+    await until(async () => (await answered()).length === 1, 10000);
     await until(async () => (await cardOf('prog-tq')).questions.length === 0, 10000);
     await d.waitForTimeout(800);
     const lines = await answered();

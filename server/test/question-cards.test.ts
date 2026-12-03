@@ -61,29 +61,38 @@ test('card answer accepts option, text and both; multi selection is explicit; op
   const q = await board.ask('example', 'Choose?', undefined, undefined, undefined, undefined, { options: [{ label: 'First' }, { label: 'Second' }] });
   assert.equal((await api(`/api/questions/${q.id}/answer`, { optionIds: ['o1', 'o2'] })).status, 400);
   assert.equal((await api(`/api/questions/${q.id}/answer`, {})).status, 400);
-  let answer = await api(`/api/questions/${q.id}/answer`, { optionIds: ['o1'] });
-  assert.equal(answer.status, 200); assert.deepEqual(answer.data.pendingAnswer.optionIds, ['o1']);
-  answer = await api(`/api/questions/${q.id}/answer`, { optionIds: ['o2'], text: 'because' });
-  assert.equal(answer.status, 200); assert.deepEqual(answer.data.pendingAnswer.optionIds, ['o2']);
-  assert.equal((await api(`/api/questions/${q.id}/undo`, {})).status, 200);
-  assert.equal(store.questions[q.id].pendingAnswer, undefined);
-  const set = await api(`/api/questions/${q.id}/options`, { options: [{ label: 'A' }, { label: 'B' }], multi: true, optionsBy: 'backfill' });
+  const answer = await api(`/api/questions/${q.id}/answer`, { optionIds: ['o2'], text: 'because' });
+  assert.equal(answer.status, 200);
+  await until(() => delivered.includes('[OWNER] Sobre «Choose?»: Second — because'));
+  // owner decision 2026-12-03 "perfectly instant": no hold, so a second answer and an Undo find it already delivered
+  assert.equal((await api(`/api/questions/${q.id}/answer`, { optionIds: ['o1'] })).status, 409);
+  assert.equal((await api(`/api/questions/${q.id}/undo`, {})).status, 409);
+  const multi = await board.ask('example', 'Which?', undefined, undefined, undefined, undefined, { options: [{ label: 'X' }, { label: 'Y' }] });
+  const set = await api(`/api/questions/${multi.id}/options`, { options: [{ label: 'A' }, { label: 'B' }], multi: true, optionsBy: 'backfill' });
   assert.equal(set.status, 200); assert.equal(set.data.question.multi, true); assert.equal(set.data.question.optionsBy, 'backfill');
-  assert.equal((await api(`/api/questions/${q.id}/answer`, { optionIds: ['o1', 'o2'] })).status, 200);
-  assert.equal((await api(`/api/questions/${q.id}/undo`, {})).status, 200);
-  assert.equal((await api(`/api/questions/${q.id}/options`, { options: null })).status, 200);
-  assert.equal(store.questions[q.id].options, undefined); assert.equal(store.questions[q.id].optionsBy, undefined);
-  assert.equal((await api(`/api/questions/${q.id}/answer`, { optionIds: ['o1'] })).status, 400);
-  assert.equal((await api(`/api/questions/${q.id}/answer`, { text: 'Free text' })).status, 200);
-  assert.equal((await api(`/api/questions/${q.id}/undo`, {})).status, 200);
+  assert.equal((await api(`/api/questions/${multi.id}/answer`, { optionIds: ['o1', 'o2'] })).status, 200);
+  await until(() => delivered.includes('[OWNER] Sobre «Which?»: A; B'));
+  const cleared = await board.ask('example', 'Words?', undefined, undefined, undefined, undefined, { options: [{ label: 'P' }, { label: 'Q' }] });
+  assert.equal((await api(`/api/questions/${cleared.id}/options`, { options: null })).status, 200);
+  assert.equal(store.questions[cleared.id].options, undefined); assert.equal(store.questions[cleared.id].optionsBy, undefined);
+  assert.equal((await api(`/api/questions/${cleared.id}/answer`, { optionIds: ['o1'] })).status, 400);
+  assert.equal((await api(`/api/questions/${cleared.id}/answer`, { text: 'Free text' })).status, 200);
+  await until(() => delivered.includes('[OWNER] Sobre «Words?»: Free text'));
 });
 
-test('last answer in hold wins, restart delivers once, and late Undo is a conflict', async () => {
+test('an answer is delivered at once and exactly once, also across a restart', async () => {
   const q = await board.ask('example', 'Ship route?', undefined, undefined, undefined, 'Route', { options: [{ label: 'One' }, { label: 'Two' }] });
-  assert.equal((await api(`/api/questions/${q.id}/answer`, { optionIds: ['o1'] })).status, 200);
+  const before = delivered.length;
+  const started = Date.now();
   assert.equal((await api(`/api/questions/${q.id}/answer`, { optionIds: ['o2'], text: 'with note' })).status, 200);
-  assert.equal(delivered.length, 0);
-  now = new Date(now.getTime() + 4999); await board.refresh(); assert.equal(delivered.length, 0);
+  await until(() => delivered.length > before);
+  const ms = Date.now() - started;
+  console.log(`answer delivered in ${ms} ms`);
+  assert.ok(ms < 1000, `delivered in ${ms} ms`);
+  assert.deepEqual(delivered.slice(before), ['[OWNER] Sobre «Route»: Two — with note']);
+  assert.equal((await api(`/api/questions/${q.id}/answer`, { optionIds: ['o1'] })).status, 409);
+  // the delivery is recorded (question closed, answer saved) before the process restarts
+  await until(() => store.answers.some(row => row.questionId === q.id) && !!store.questions[q.id]?.closedAt);
   await new Promise<void>(resolve => socket.close(() => resolve()));
   await new Promise<void>(resolve => server.close(() => resolve()));
   const loaded = new Store(join(dir, 'state.json')); await loaded.load();
@@ -91,12 +100,10 @@ test('last answer in hold wins, restart delivers once, and late Undo is a confli
   (board as any).deliverLine = async (_question: unknown, line: string) => { delivered.push(line); };
   server = createHttp(board); await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}`;
-  now = new Date(now.getTime() + 2); await board.refresh();
-  await until(() => loaded.answers.some(row => row.questionId === q.id));
-  assert.deepEqual(delivered, ['[OWNER] Sobre «Route»: Two — with note']);
-  assert.equal((await api(`/api/questions/${q.id}/undo`, {})).status, 409);
   socket = await startAgentSocket(board);
-  await board.refresh(); assert.equal(delivered.length, 1);
+  now = new Date(now.getTime() + 10000); await board.refresh();
+  assert.equal(delivered.length, before + 1, `a restart delivers nothing again: ${JSON.stringify(delivered.slice(before))}`);
+  assert.equal((await api(`/api/questions/${q.id}/undo`, {})).status, 409);
 });
 
 test('a single option and free text each deliver the chosen answer', async () => {

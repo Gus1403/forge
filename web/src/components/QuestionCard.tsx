@@ -19,7 +19,8 @@ import { answerable, type Acts, type Subject } from './TeToca';
 export type Toast = (text: string, action?: ToastAction) => void;
 
 /** How long the server holds an answer when it does not say (contract §2). */
-const HOLD_MS = 5000;
+// Answers are delivered at once (owner decision 2026-12-03: "perfectly instant"); no hold, no Undo.
+const HOLD_MS = 0;
 
 // ---------- answers held for their Undo window (one store for every card that shows the question) ----------
 interface Held {
@@ -99,7 +100,8 @@ export async function sendFromCard(q: Question, picked: string[], words: string,
   try {
     const out = await api.answerCard(q.id, { ...(picked.length ? { optionIds: picked } : {}), ...(text ? { text } : {}) });
     const p = pendingFrom(out);
-    if (!p) {
+    const delivered = !p || !(p.deliverAt && Date.parse(p.deliverAt) > Date.now());
+    if (delivered) {
       drafts.delete(q.id);
       setHeld(q.id, null);
       hide.question(q.id, true);
@@ -110,7 +112,7 @@ export async function sendFromCard(q: Question, picked: string[], words: string,
     const deliverAt = Number.isFinite(at) ? at : Date.now() + HOLD_MS;
     setHeld(q.id, { optionIds: p.optionIds ?? picked, text: p.text ?? text, deliverAt });
     armDelivery(q.id, deliverAt);
-    toast(m.forge.card.sentChoice(what), { label: m.forge.card.undo, run: () => void undoFromCard(q, toast), ms: Math.max(1500, deliverAt - Date.now()) });
+    toast(m.forge.card.sentChoice(what));
     return true;
   } catch (err) {
     setHeld(q.id, null);
@@ -362,23 +364,13 @@ function OptionRow({ o, n, multi, on, disabled, onPick }: { o: QuestionOption; n
   );
 }
 
-/** "Enviado: <what>" in place, with Deshacer and how long until it is delivered. */
-function Sent({ q, held, toast }: { q: Question; held: Held; toast: Toast }) {
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    const t = window.setInterval(() => setNow(Date.now()), 250);
-    return () => window.clearInterval(t);
-  }, []);
-  const left = Math.max(0, Math.ceil((held.deliverAt - now) / 1000));
+/** "Enviado: <what>" in place while the answer goes out (it is delivered at once; no countdown, no Undo). */
+function Sent({ q, held }: { q: Question; held: Held; toast?: Toast }) {
   const what = choiceText(q, held.optionIds, held.text);
   return (
     <div className="qsent" role="status">
       <Check size={15} aria-hidden="true" />
       <span className="qsw">{m.forge.card.sentChoice(what)}</span>
-      <span className="qsl">{m.forge.card.delivering(left)}</span>
-      <button className="b sm qundo" onClick={() => void undoFromCard(q, toast)}>
-        {m.forge.card.undo}
-      </button>
     </div>
   );
 }

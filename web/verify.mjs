@@ -6877,47 +6877,30 @@ async function questionCards(view, scheme) {
   await shot('02-contexto');
   await page.locator(`${D} .qmore`).click();
   check(await page.locator(`${D} .qmorebody`).evaluate((b) => b.hidden), `${tag} and folds again`);
-  // key 2 picks (a radio: 3 then 2 leaves only 2), Send delivers, "Enviado · Deshacer"
+  // key 2 picks (a radio: 3 then 2 leaves only 2); Send delivers it at once (owner decision 2026-12-03: "perfectly instant",
+  // which replaced the 5-second hold and its Undo)
   await pick(D, 3);
   await pick(D, 2);
   check((await checked(D)).join() === 'o2' && !(await page.locator(`${D} .qsend`).isDisabled()), `${tag} 2 picks the second answer, alone: ${await checked(D)}`);
   check(!(await answers('qo1')).length, `${tag} picking sends nothing`);
+  const sentAt = Date.now();
   await page.locator(`${D} .qsend`).click();
   await until(async () => (await answers('qo1')).length === 1, `${tag} Send posts the answer`);
   check(JSON.stringify((await answers('qo1'))[0].body) === JSON.stringify({ optionIds: ['o2'] }), `${tag} with the option's id only: ${JSON.stringify((await answers('qo1'))[0]?.body)}`);
-  await page.waitForSelector(`${D} .qsent`);
-  await page.waitForSelector('.toast.show .tact');
-  const sent = await page.evaluate((r) => ({ line: document.querySelector(`${r} .qsent .qsw`)?.textContent, box: !!document.querySelector(`${r} .qbox`), toast: document.querySelector('.toast.show')?.textContent, undo: document.querySelector('.toast.show .tact')?.textContent }), D);
-  check(sent.line === C.sentChoice('Seguir partiéndolo en pasos chicos') && !sent.box && sent.toast === `${C.sentChoice('Seguir partiéndolo en pasos chicos')}${C.undo}` && sent.undo === C.undo, `${tag} sent in place and in the toast, with Deshacer: ${JSON.stringify(sent)}`);
-  check(!!(await open('qo1'))?.pendingAnswer, `${tag} the server holds it`);
+  await until(async () => (await delivered('qo1')).length === 1, `${tag} delivered at once`, 3000);
+  const deliveredMs = Date.now() - sentAt;
+  console.log(`${tag} answer delivered ${deliveredMs} ms after Send`);
+  check(deliveredMs < 1500, `${tag} delivered with no hold: ${deliveredMs} ms`);
+  await page.waitForSelector(D, { state: 'detached', timeout: 3000 });
+  check(!(await page.locator('.qundo').count()) && !(await page.locator('.toast.show .tact').count()), `${tag} nothing offers an Undo`);
   await noOverflow('enviado');
   await shot('03-enviado', { withToast: true });
-  // Undo (the toast's): the card comes back exactly as it was, and nothing is delivered
-  await page.locator('.toast.show .tact').click();
-  await until(async () => (await undos('qo1')).length === 1, `${tag} Deshacer posts /undo`);
-  await page.waitForSelector(`${D} .qsent`, { state: 'detached' });
-  check((await checked(D)).join() === 'o2' && !(await page.locator(`${D} .qsend`).isDisabled()) && (await page.locator(`${D} .qbox textarea`).inputValue()) === '', `${tag} Undo gives the card back as it was`);
-  await until(async () => (await page.locator('.toast.show').textContent().catch(() => '')) === C.undone, `${tag} it says the question is open again`);
-  check(!(await open('qo1'))?.pendingAnswer, `${tag} the server holds nothing`);
-  // the answer and his words together; the card's own Deshacer
-  await page.locator(`${D} .qbox textarea`).fill('Solo si no frena lo demás');
-  await page.locator(`${D} .qsend`).click();
-  await until(async () => (await answers('qo1')).length === 2, `${tag} the second Send`);
-  check(JSON.stringify((await answers('qo1'))[1].body) === JSON.stringify({ optionIds: ['o2'], text: 'Solo si no frena lo demás' }), `${tag} the option and the words: ${JSON.stringify((await answers('qo1'))[1].body)}`);
-  await page.locator(`${D} .qsent .qundo`).click();
-  await until(async () => (await undos('qo1')).length === 2, `${tag} the card's own Deshacer`);
-  await page.waitForSelector(`${D} .qbox textarea`);
-  check((await page.locator(`${D} .qbox textarea`).inputValue()) === 'Solo si no frena lo demás' && (await checked(D)).join() === 'o2', `${tag} the words and the pick come back`);
-  // sent again and left alone: delivered once after the window, and the next decision takes its place
-  await page.locator(`${D} .qsend`).click();
-  await page.waitForSelector(D, { state: 'detached', timeout: 12000 });
-  await until(async () => (await delivered('qo1')).length === 1, `${tag} delivered after the window`);
   await new Promise((r) => setTimeout(r, 800));
   const lines = await delivered('qo1');
-  check(lines.length === 1 && lines[0].body.line === '[OWNER] Sobre «¿Pausamos el cobro escalonado con tarjeta?»: Seguir partiéndolo en pasos chicos — Solo si no frena lo demás', `${tag} exactly one line reaches the session: ${JSON.stringify(lines.map((l) => l.body.line))}`);
+  check(lines.length === 1 && lines[0].body.line === '[OWNER] Sobre «¿Pausamos el cobro escalonado con tarjeta?»: Seguir partiéndolo en pasos chicos', `${tag} exactly one line: ${JSON.stringify(lines.map((l) => l.body.line))}`);
   check(!(await open('qo1')), `${tag} and the question is closed`);
 
-  // ---- several answers at once (`multi`): checkboxes, keys toggle, Send sends them together
+  // ---- several answers at once (`multi`): checkboxes, keys toggle (they are sent together in the thread below)
   await page.goto(`${WEB}/#/inbox/${encodeURIComponent('c:prog-docs')}`);
   const M = '.dec[data-q="qm1"]';
   await page.waitForSelector(`${M} .qopts`);
@@ -6928,16 +6911,9 @@ async function questionCards(view, scheme) {
   await pick(M, 4);
   await pick(M, 4);
   check((await checked(M)).join() === 'o1,o3', `${tag} keys toggle: ${await checked(M)}`);
+  check(!(await answers('qm1')).length, `${tag} toggling sends nothing`);
   await noOverflow('varias respuestas');
   await shot('04-varias');
-  await page.locator(`${M} .qsend`).click();
-  await until(async () => (await answers('qm1')).length === 1, `${tag} Send sends them`);
-  check(JSON.stringify((await answers('qm1'))[0].body) === JSON.stringify({ optionIds: ['o1', 'o3'] }), `${tag} together: ${JSON.stringify((await answers('qm1'))[0].body)}`);
-  await page.waitForSelector(`${M} .qsent`);
-  check((await page.locator(`${M} .qsent .qsw`).textContent()) === C.sentChoice('Primeros pasos; Atajos de teclado'), `${tag} what was sent, joined`);
-  await page.locator(`${M} .qsent .qundo`).click();
-  await page.waitForSelector(`${M} .qbox`);
-  check((await checked(M)).join() === 'o1,o3', `${tag} Undo keeps both checked`);
 
   // ---- no answers offered: the box alone, with Sí / No (the server marks it answerable, no page)
   await page.goto(`${WEB}/#/inbox/${encodeURIComponent('c:prog-agenda')}`);
@@ -6951,8 +6927,8 @@ async function questionCards(view, scheme) {
   else await page.locator(`${N} .qsend`).click();
   await until(async () => (await answers('qn1')).length === 1, `${tag} words alone are an answer`);
   check(JSON.stringify((await answers('qn1'))[0].body) === JSON.stringify({ text: 'Sí, pero sin los datos de pago' }), `${tag} with the text only`);
-  await page.locator(`${N} .qsent .qundo`).click();
-  await page.waitForSelector(`${N} .qbox`);
+  await until(async () => (await delivered('qn1')).length === 1, `${tag} the words are delivered at once`, 3000);
+  await page.waitForSelector(N, { state: 'detached', timeout: 3000 });
 
   // ---- a page with answers: "Ver página ↗" opens it (it can be answered there too)
   await page.goto(`${WEB}/#/inbox/${encodeURIComponent('c:prog-sync')}`);
@@ -6979,24 +6955,25 @@ async function questionCards(view, scheme) {
   await submit(page, page.locator('.ccb textarea'));
   await until(async () => (await posted(/^\/api\/cards\/prog-docs\/send$/)).some((e) => e.body.text === 'Antes dime cuánto tarda cada uno'), `${tag} the composer writes to the session`);
   check(!(await answers('qm1')).some((e) => e.body.text === 'Antes dime cuánto tarda cada uno') && (await page.locator(P).count()) === 1 && !(await open('qm1')).pendingAnswer, `${tag} a message answers nothing and the question stays pinned`);
-  await pick(P, 2);
-  await page.locator(`${P} .qbox textarea`).fill('Y los ejemplos con capturas');
-  await page.locator(`${P} .qsend`).click();
-  await until(async () => (await answers('qm1')).length === 2, `${tag} the card's Send in the thread`);
-  check(JSON.stringify((await answers('qm1'))[1].body) === JSON.stringify({ optionIds: ['o1', 'o3', 'o2'], text: 'Y los ejemplos con capturas' }), `${tag} its answer: ${JSON.stringify((await answers('qm1'))[1].body)}`);
-  await page.waitForSelector(`${P} .qsent`);
-  await noOverflow('hilo enviado');
-  await shot('08-hilo-enviado', { withToast: true });
-  await page.locator(`${P} .qsent .qundo`).click();
-  await page.waitForSelector(`${P} .qbox`);
-  // Skip on the thread's only question folds the card to one line; it opens again
+  // Skip on the thread's only question folds the card to one line; it opens again with what he chose
   await page.locator(`${P} .qskip`).click();
   await page.waitForSelector('.qp.folded[data-q="qm1"]');
   await noOverflow('plegada');
   await shot('09-plegada');
   await page.locator('.qp.folded .qpf').click();
   await page.waitForSelector(`${P} .qbox`);
-  check((await checked(P)).join() === 'o1,o2,o3' && (await page.locator(`${P} .qbox textarea`).inputValue()) === 'Y los ejemplos con capturas', `${tag} folded and opened, the card keeps what he chose: ${await checked(P)}`);
+  check((await checked(P)).join() === 'o1,o3', `${tag} folded and opened, the card keeps what he chose: ${await checked(P)}`);
+  // the card's Send in the thread: the options and his words together, delivered at once, exactly once
+  await pick(P, 2);
+  await page.locator(`${P} .qbox textarea`).fill('Y los ejemplos con capturas');
+  await page.locator(`${P} .qsend`).click();
+  await until(async () => (await answers('qm1')).length === 1, `${tag} the card's Send in the thread`);
+  check(JSON.stringify((await answers('qm1'))[0].body) === JSON.stringify({ optionIds: ['o1', 'o3', 'o2'], text: 'Y los ejemplos con capturas' }), `${tag} its answer, together: ${JSON.stringify((await answers('qm1'))[0]?.body)}`);
+  await until(async () => (await delivered('qm1')).length === 1, `${tag} delivered at once`, 3000);
+  await noOverflow('hilo enviado');
+  await shot('08-hilo-enviado', { withToast: true });
+  await page.waitForSelector(P, { state: 'detached', timeout: 3000 });
+  check(!(await page.locator('.qundo').count()), `${tag} nothing offers an Undo in the thread`);
   await s.close();
 }
 
