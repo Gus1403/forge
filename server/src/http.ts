@@ -644,7 +644,12 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       const answerQuestion = path.match(/^\/api\/questions\/([\w:-]+)\/answer$/);
       if (req.method === 'POST' && answerQuestion) {
         if (identity.owner.startsWith('service:') && board.card(board.questionCard(answerQuestion[1]) || '')?.transport === 'protocol') { json(res, 403, { error: 'forbidden' }); return; }
-        try { const question = await board.answerCardQuestion(answerQuestion[1], JSON.parse((await body(req)).toString())); json(res, 200, { ok: true, pendingAnswer: question.pendingAnswer, question }); }
+        const input = JSON.parse((await body(req)).toString());
+        if (board.store.questions[answerQuestion[1]]?.cardId === null && !board.store.questions[answerQuestion[1]]?.options && input?.optionIds === undefined) {
+          await board.answerQuestion(answerQuestion[1], input?.text);
+          json(res, 200, { ok: true }); return;
+        }
+        try { const question = await board.answerCardQuestion(answerQuestion[1], input); json(res, 200, { ok: true, pendingAnswer: question.pendingAnswer, question }); }
         catch (error) { if (error instanceof Error && error.message === 'session not running') { json(res, 409, { error: 'session not running' }); return; } throw error; }
         return;
       }
