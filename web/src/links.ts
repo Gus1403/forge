@@ -5,6 +5,8 @@
 export interface Link {
   href: string;
   newTab: boolean;
+  /** A linked file that cannot be opened (gone, a folder, too large…): why, in words. The link is then disabled. */
+  problem?: string;
 }
 
 /** The board's public address (`tool.publicUrl` in the state, when the server sends it): its links count as the board's. */
@@ -40,6 +42,12 @@ export function boardRoute(url: string): Link | null {
 }
 
 /** The anchor attributes of a link: a new tab without the opener, or this tab for a board route. */
-export function linkAttrs(link: Link): { href: string; target?: '_blank'; rel?: 'noreferrer' } {
+export function linkAttrs(link: Link): { href?: string; target?: '_blank'; rel?: 'noreferrer'; 'aria-disabled'?: true; title?: string; 'data-problem'?: '' } {
+  if (link.problem) return { 'aria-disabled': true, title: link.problem, 'data-problem': '' };
   return link.newTab ? { href: link.href, target: '_blank', rel: 'noreferrer' } : { href: link.href };
+}
+
+/** A link's words: its own label, or why it cannot open. */
+export function linkLabel(link: Link, label: string) {
+  return link.problem ?? label;
 }

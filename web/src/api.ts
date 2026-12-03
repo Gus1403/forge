@@ -1,6 +1,7 @@
 import type { AccountsView, Card, ClosedQuestion, GiveOption, HealthView, HostsView, InboxPlace, KeyName, ListMode, Lists, MoveAllRow, MoveResult, Options, Place, State, SwitchPreflight } from './types';
 import type { ControlOp, ControlResult, ConversationFrame, ConversationPage, ConversationStatus, Expanded, SkillsPayload, TaskChunk, TasksPayload } from './chat/types';
 import { boardRoute, setPublicUrl, type Link } from './links';
+import { m } from './messages';
 
 export class ApiError extends Error {
   /** The server's short machine reason (`{ error }`), e.g. "has open questions"; `draft`: what the terminal's box
@@ -215,10 +216,13 @@ const pageUploads = (questionId: string) => `/api/pages/${encodeURIComponent(que
  * A link a session made: a board route (`/#/pagina/<id>` in this tab, `/pages/<id>` as a page, links/boardRoute) as
  * such, any other absolute path through the card's file endpoint, an https URL as it is (both in a new tab).
  */
-export function linkHref(cardId: string, url: string): Link | null {
+/** `owner`: the card, so a file it links to that cannot be shown says why (`fileProblems`); a bare id when only that is known. */
+export function linkHref(owner: string | Pick<Card, 'id' | 'fileProblems'>, url: string): Link | null {
   const route = boardRoute(url);
   if (route) return route;
-  if (url.startsWith('/')) return { href: `${card(cardId)}/file?path=${encodeURIComponent(url)}`, newTab: true };
+  const cardId = typeof owner === 'string' ? owner : owner.id;
+  const problem = typeof owner === 'string' ? undefined : owner.fileProblems?.[url];
+  if (url.startsWith('/')) return problem ? { href: '', newTab: false, problem: m.fileProblem[problem] } : { href: `${card(cardId)}/file?path=${encodeURIComponent(url)}`, newTab: true };
   try {
     return ['http:', 'https:'].includes(new URL(url).protocol) ? { href: url, newTab: true } : null;
   } catch {

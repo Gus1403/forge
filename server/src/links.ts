@@ -7,8 +7,6 @@ import { codexRollout } from './rollouts.js';
 import { normalizeCodex, isSubswitchHandoff, isUsageLimitError } from '../../shared/transcript.mjs';
 
 const fileExt = new Set(['.html', '.pdf', '.md', '.png', '.jpg']);
-const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.pdf': 'application/pdf', '.md': 'text/plain; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg' };
-const FILE_LIMIT = 20 * 1024 * 1024;
 const TRANSCRIPT_LIMIT = 2 * 1024 * 1024;
 const INDEX_TTL = 120000;
 const pathCache = new Map<string, { path: string; fingerprint: string }>();
@@ -68,19 +66,6 @@ async function readBounded(handle: FileHandle, length: number, start = 0) {
     offset += result.bytesRead;
   }
   return buffer.subarray(0, offset);
-}
-export async function linkedFile(config: Config, card: Card, path: string) {
-  if (!isAbsolute(path) || !card.links?.some(link => link.url === path)) return null;
-  let handle: FileHandle | undefined;
-  try {
-    handle = await open(path, 'r');
-    const roots = await Promise.all((config.fileRoots || []).map(root => realpath(resolve(root)).catch(() => null)));
-    const target = await openedPath(handle, path);
-    const details = await handle.stat();
-    if (!details.isFile() || details.size > FILE_LIMIT || !roots.some(root => root && within(target, root))) return null;
-    return { body: await readBounded(handle, details.size), type: mime[extname(path).toLowerCase()] || 'application/octet-stream' };
-  } catch { return null; }
-  finally { await handle?.close(); }
 }
 export async function sessionId(config: Config, home: string, pid: number) {
   let handle: FileHandle | undefined;

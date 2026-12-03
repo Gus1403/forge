@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, writeFile, symlink, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { scanTranscript, linkedFile } from '../src/links.js';
+import { scanTranscript } from '../src/links.js';
+import { KeptFiles } from '../src/kept-files.js';
 import { BoardService } from '../src/cards.js';
 import { Store } from '../src/store.js';
 import { validate } from '../src/config.js';
@@ -26,9 +27,8 @@ test('file response keeps the verified descriptor when a linked pathname changes
   try {
     const path = join(f.root, 'report.html'); await writeFile(path, 'inside');
     const external = join(f.outside, 'private.html'); await writeFile(external, 'outside');
-    const card = { links: [{ url: path }] } as any;
-    const content = await linkedFile(f.config, card, path);
-    assert.ok(content);
+    const content = await new KeptFiles(() => join(f.dir, 'files')).serve(path);
+    assert.ok('body' in content);
     await rm(path); await symlink(external, path);
     assert.equal(content.body.toString(), 'inside');
   } finally { await f.close(); }

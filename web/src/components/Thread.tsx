@@ -5,7 +5,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, CircleHelp, ExternalLink, FileText, Gauge, X } from 'lucide-react';
 import { api, ApiError, linkHref } from '../api';
-import { linkAttrs } from '../links';
+import { linkAttrs, linkLabel } from '../links';
 import { agentLabel, backAt, cardName, cx, openQuestions, sideJob, statusOf, waitLine } from '../format';
 import { m } from '../messages';
 import { docs, href, isHiddenQuestion, openedFromInbox, rename, stored, useHiddenVersion, useNow, useRenaming } from '../store';
@@ -172,7 +172,7 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
   const board = boards.find((b) => b.id === c.board);
   const renaming = useRenaming(c.id, 'head');
   const result = resultOf(c);
-  const resultLink = result ? linkHref(c.id, result) : null;
+  const resultLink = result ? linkHref(c, result) : null;
   // Forge round 4: the header is the name; one chip only for a delivery or result, else for a stored page
   const pageQ = !resultLink ? openQuestions(c, isHiddenQuestion).find((q) => q.page) : undefined;
 
@@ -210,8 +210,8 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
         )}
         {resultLink ? (
           <a className="chipb p" data-chip="result" {...linkAttrs(resultLink)}>
-            {m.forge.resultChip}
-            <ExternalLink size={13} aria-hidden="true" />
+            {linkLabel(resultLink, m.forge.resultChip)}
+            {!resultLink.problem && <ExternalLink size={13} aria-hidden="true" />}
           </a>
         ) : (
           pageQ && (
@@ -367,7 +367,7 @@ function LimitWall({ card: c, agents }: { card: Card; agents: AgentOption[] }) {
 
 /** A routine without a live session: what it is, its last run and today's result. */
 function RoutineView({ card: c }: { card: Card }) {
-  const resultUrl = c.resultUrl ? linkHref(c.id, c.resultUrl) : null;
+  const resultUrl = c.resultUrl ? linkHref(c, c.resultUrl) : null;
   return (
     <div className="note routine">
       <h2>{cardName(c)}</h2>
@@ -375,8 +375,8 @@ function RoutineView({ card: c }: { card: Card }) {
       {c.work && <p>{c.work}</p>}
       {resultUrl ? (
         <a className="btn p result" {...linkAttrs(resultUrl)}>
-          {m.todayResult}
-          <ExternalLink size={15} />
+          {linkLabel(resultUrl, m.todayResult)}
+          {!resultUrl.problem && <ExternalLink size={15} />}
         </a>
       ) : (
         <p className="muted small">{m.noResult}</p>

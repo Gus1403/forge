@@ -13,6 +13,7 @@ import { ActivitySampler, taskOutputOwners } from './activity-sampler.js';
 import { legacyStuck, stuckFromTasks, type StuckCode } from './stuck.js';
 import { StuckCounter } from './stuck-counter.js';
 import { Automations } from './automations.js';
+import { KeptFiles, isLocalFile, secretRefusal, type FileProblem } from './kept-files.js';
 import type { Pane } from './tmux.js';
 import type { Activity, Card, ClosedQuestion, HarnessSegment, ListsView, Question, QuestionCloser, QuestionWaits, State, StoredCard, StoredQuestion, ThreadEntry, WaitingQuestion } from './types.js';
 import type { AskFormat } from './ask-format.js';
@@ -233,8 +234,14 @@ export class BoardService {
   private seenRunningTasks = new Map<string, import('./activity.js').ActivityTask[]>();
   private turnSeen = new Set<string>();
   private emptyLogged = new Set<string>();
+  /** Forge's own copies of the local files cards link to, and why a linked file cannot be shown. */
+  private kept: KeptFiles;
+  private fileProblems = new Map<string, FileProblem>();
+  private filesPassAt = -Infinity;
+  private filesPassing = false;
   constructor(public config: Config, public store: Store, private clock: () => Date = () => new Date(), private pageFetch: typeof fetch = fetch, private apiFetch: typeof fetch = fetch) {
     this.stuckCounter = new StuckCounter(store.path);
+    this.kept = new KeptFiles(() => join(dirname(store.path), 'files'));
     this.config.boards = config.boards.map(board => ({ ...board, columns: board.columns.filter((_, index) => board.groups[index] !== 'todo'), groups: board.groups.filter(group => group !== 'todo') }));
     this.legacyQuestions = new Set(Object.values(store.questions).filter(q => q.via === 'board' && !q.notifyId && !q.notifyAfter && !q.notifyError && !q.notifyAttempts).map(q => q.id));
     this.state = { boards: config.boards.map(({ id, name, columns, groups, routines, customers }) => ({ id, name, columns, groups, ...(routines ? { routines } : {}), ...(customers ? { customers } : {}) })), addon: addonDisplay(config), cards: [], inbox: [], inboxQuestionOrder: [], others: [], tool: { name: config.toolName || 'Forge' }, features: { conversation: !!config.conversation?.enabled }, stuck: 0, sleepy: 0, now: this.clock().toISOString() };
@@ -315,7 +322,7 @@ export class BoardService {
   private rerun: Promise<State> | null = null;
   async refresh(): Promise<State> {
     if (this.refreshPromise) { this.rerun ||= this.refreshPromise.catch(() => undefined).then(() => { this.rerun = null; return this.refresh(); }); return this.rerun; }
-    this.refreshPromise = this.rebuild().then(state => { void this.migratePass(); void this.wakerPass().catch(() => console.error('waker pass failed')); void this.sleeperPass().catch(() => console.error('sleeper pass failed')); void this.automations.tick().catch(() => console.error('automations pass failed')); void this.staleRecheckPass().catch(() => console.error('stale recheck pass failed')); this.retryPendingAnswers(); return state; }).finally(() => { this.refreshPromise = null; }); return this.refreshPromise;
+    this.refreshPromise = this.rebuild().then(state => { void this.migratePass(); void this.filesPass().catch(() => console.error('files pass failed')); void this.wakerPass().catch(() => console.error('waker pass failed')); void this.sleeperPass().catch(() => console.error('sleeper pass failed')); void this.automations.tick().catch(() => console.error('automations pass failed')); void this.staleRecheckPass().catch(() => console.error('stale recheck pass failed')); this.retryPendingAnswers(); return state; }).finally(() => { this.refreshPromise = null; }); return this.refreshPromise;
   }
   refreshing() { return !!this.refreshPromise; }
   /** What a sidebar row nests under its thread: every running task and the newest finished ones (the web shows at
@@ -1083,7 +1090,7 @@ export class BoardService {
       card.questions = card.questions.filter(question => !this.store.questions[question.id]?.closedAt);
       card.questionsOpen = card.questions.filter(question => !question.answerPending).length;
     }
-    this.state = { ...this.state, cards: ordered.cards.map((card, index) => { const { pendingBriefs: _private, pendingHarnessSetting: _pendingSetting, pendingWakeSwitch: _pendingWake, namingAttempted: _namingAttempted, activityJob: _activityJob, stoppedNotices: _stoppedNotices, stoppedLatched: _stoppedLatched, ...publicCard } = card as StoredCard & Card; const desired = this.store.cards[card.id]?.pendingWakeSwitch; return { ...publicCard, ...harnessFacts[index], ...(desired ? { agent: desired.agent, model: desired.model, ...(desired.effort ? { effort: desired.effort } : {}), transport: desired.transport } : {}), ...(this.store.cards[card.id]?.lines ? { lines: this.store.cards[card.id].lines } : {}), stuck: legacyStuck(this.stuckReason(card), card), conversation: card.transport === 'protocol' ? this.hasConversation(card) && !!card.sessionId : this.hasConversation(card) && (card.agent === 'codex' ? !!this.conversationSource(card.id) : !!card.session || !!this.conversationSource(card.id)), canMessage: card.transport === 'protocol' || !!this.messageRoute(card), ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}) }; }), ...this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString(), lists: lists.view };
+    this.state = { ...this.state, cards: ordered.cards.map((card, index) => { const { pendingBriefs: _private, pendingHarnessSetting: _pendingSetting, pendingWakeSwitch: _pendingWake, namingAttempted: _namingAttempted, activityJob: _activityJob, stoppedNotices: _stoppedNotices, stoppedLatched: _stoppedLatched, fileProblems: _fileProblems, ...publicCard } = card as StoredCard & Card; const desired = this.store.cards[card.id]?.pendingWakeSwitch; return { ...publicCard, ...harnessFacts[index], ...(desired ? { agent: desired.agent, model: desired.model, ...(desired.effort ? { effort: desired.effort } : {}), transport: desired.transport } : {}), ...(this.store.cards[card.id]?.lines ? { lines: this.store.cards[card.id].lines } : {}), stuck: legacyStuck(this.stuckReason(card), card), conversation: card.transport === 'protocol' ? this.hasConversation(card) && !!card.sessionId : this.hasConversation(card) && (card.agent === 'codex' ? !!this.conversationSource(card.id) : !!card.session || !!this.conversationSource(card.id)), canMessage: card.transport === 'protocol' || !!this.messageRoute(card), ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}), ...this.fileProblemsOf(card) }; }), ...this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString(), lists: lists.view };
     const inboxIds = this.state.inbox.filter(item => item.cardId && !item.old).map(item => item.cardId!);
     inboxIds.forEach((id, index) => this.followers.set(id, inboxIds.slice(index + 1)));
     await this.enrichActivity();
@@ -2009,6 +2016,7 @@ export class BoardService {
     if (card.kind === 'note') return this.closeNote(id, reason);
     if (typeof reason !== 'string' || !reason.trim() || reason.length > 240 || /[\r\n\u2028\u2029]/.test(reason)) throw new Error('invalid reason');
     if (result !== undefined && (typeof result !== 'string' || !validManualLink(result))) throw new Error('invalid result');
+    if (typeof result === 'string') await this.keepFile(result);
     const at = this.clock().toISOString();
     const previous = this.store.cards[id] || card;
     const pending = (previous.pending || []).filter(item => Date.parse(item.at) >= Date.parse(at));
@@ -2030,9 +2038,59 @@ export class BoardService {
     if (!route || route === 'routine') return;
     void this.messageToSession(id, `[FORGE] ${card.id} terminó lo que pediste: ${reason}${result ? ` Resultado: ${result}` : ''}`, routineDraftWait()).catch(() => console.error(`done notice ${card.id} to ${id} failed`));
   }
+  /** Every local file a card links to or delivered: its links, its result, its delivery and its runs' results. */
+  private referencedFiles(card: Card | StoredCard) {
+    const found = new Set<string>();
+    const add = (value?: string) => { if (isLocalFile(value)) found.add(value); };
+    for (const link of card.links || []) add(link.url);
+    add(card.resultUrl); add(card.delivery?.result);
+    for (const row of card.history || []) add(row.result);
+    if (card.id.startsWith('routine-')) for (const run of this.store.automationRuns[card.id.slice('routine-'.length)] || []) add(run.result);
+    return found;
+  }
+  /** A local file is copied when it is linked or delivered; a secret-shaped one is refused with the reason. */
+  private async keepFile(value: string) {
+    if (!isLocalFile(value)) return;
+    const problem = await this.kept.keep(value);
+    if (problem === 'secret') throw new Error(secretRefusal(value));
+    if (problem) this.fileProblems.set(value, problem); else this.fileProblems.delete(value);
+  }
+  /** The files of a card that cannot be shown, and why: the board shows that instead of a link that fails. */
+  private fileProblemsOf(card: Card | StoredCard): { fileProblems?: Record<string, FileProblem> } {
+    const problems = [...this.referencedFiles(card)].flatMap(path => this.fileProblems.has(path) ? [[path, this.fileProblems.get(path)!] as const] : []);
+    return problems.length ? { fileProblems: Object.fromEntries(problems) } : {};
+  }
+  /** Once a minute: copy every linked file not yet kept (so old links work too), note the ones that cannot be shown, and delete copies nothing links to. */
+  private async filesPass() {
+    if (this.filesPassing || this.clock().getTime() - this.filesPassAt < 60000) return;
+    this.filesPassing = true; this.filesPassAt = this.clock().getTime();
+    try {
+      const referenced = new Set<string>();
+      for (const card of Object.values(this.store.cards)) for (const path of this.referencedFiles(card)) referenced.add(path);
+      let changed = false;
+      for (const path of referenced) {
+        const problem = await this.kept.hasCopy(path) ? null : await this.kept.keep(path);
+        if ((this.fileProblems.get(path) ?? null) === problem) continue;
+        if (problem) this.fileProblems.set(path, problem); else this.fileProblems.delete(path);
+        changed = true;
+      }
+      for (const path of [...this.fileProblems.keys()]) if (!referenced.has(path)) this.fileProblems.delete(path);
+      await this.kept.prune(referenced);
+      if (changed) { this.state = { ...this.state, cards: this.state.cards.map(card => { const { fileProblems: _old, ...rest } = card; return { ...rest, ...this.fileProblemsOf(card) }; }) }; this.publish(); }
+    } finally { this.filesPassing = false; }
+  }
+  /** What a card's file link opens: the live file, or Forge's copy once the file is gone. Only files the card links to. */
+  async cardFile(id: string, path: string) {
+    const card = this.store.cards[id] || this.card(id);
+    if (!card || !this.referencedFiles(card).has(path)) return null;
+    const served = await this.kept.serve(path);
+    if ('problem' in served) this.fileProblems.set(path, served.problem); else this.fileProblems.delete(path);
+    return served;
+  }
   async addCardLink(id: string, title: unknown, url: unknown) {
     const card = this.card(id); if (!card) throw new Error('card not found');
     if (typeof title !== 'string' || !title.trim() || title.length > 240 || typeof url !== 'string' || !validManualLink(url)) throw new Error('invalid link');
+    await this.keepFile(url);
     const base = (this.store.cards[id] || card) as Card; const next = { ...base, links: [...(base.links || [])] }; addLink(next, title.trim(), url, this.clock().toISOString());
     await this.store.set(next);
     // A link changes only this card: show it now and let the full board pass (slow with many panes) follow.
@@ -2630,6 +2688,7 @@ export class BoardService {
       if (result === undefined) result = '';
       if (typeof result !== 'string' || result.length > 500) throw new Error('invalid result URL');
       if (result && !validManualLink(result)) throw new Error('invalid result URL');
+      if (result) await this.keepFile(result);
       const need = status === 'needs' ? 'ask' : status === 'failed' ? 'stuck' : null;
       const previousStart = this.store.cards[card.id]?.lastStartedAt;
       const next = { ...card, history: this.store.cards[card.id]?.history || card.history, need, needReason: status === 'needs' ? summary : status === 'failed' ? summary || 'Falló' : '', runningSince: null, waitingSince: null, lastRunAt: now, lastStatus: status as Card['lastStatus'], lastSummary: summary, resultUrl: result, lastStartedAt: previousStart?.slice(0, 10) === now.slice(0, 10) ? previousStart : now, updatedAt: now } as Card;

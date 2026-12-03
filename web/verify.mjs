@@ -7107,6 +7107,58 @@ async function sentFiles(view, scheme) {
   await s.close();
 }
 
+// ---- a linked file that cannot be opened (deleted before Forge kept a copy, a folder…): the button stays where it was,
+// says why and does nothing; a file that opens keeps going through the card's file endpoint (owner 2026-12-03:
+// "View result" opened a window with {"error":"not found"}) ----
+async function fileProblems(view) {
+  await mock('/__mock/reset');
+  const tag = `[${view} file problems]`;
+  const s = await session(view, { context: { colorScheme: 'dark' } });
+  const { page, noOverflow } = s;
+  const shot = (name, opts) => s.shot(`dark-${name}`, opts);
+  const GONE = '/srv/demo/runs/2026-11-03/calls.html';
+  const FOLDER = '/srv/demo/runs/2026-11-03';
+  const OK = '/srv/demo/runs/2026-11-02/calls.html';
+  const at = new Date(Date.now() - 3600000).toISOString();
+  await mock('/__mock/scenario', { patch: {
+    id: 'prog-reporte',
+    delivery: { reason: 'Llamadas del día listas', result: GONE, at },
+    links: [{ title: 'calls.html', url: GONE, at }, { title: 'runs', url: FOLDER, at }, { title: 'yesterday.html', url: OK, at }],
+    fileProblems: { [GONE]: 'gone', [FOLDER]: 'folder' },
+  } });
+  const disabled = async (locator, words, label) => {
+    await locator.first().waitFor({ timeout: 5000 }).catch(() => {});
+    check((await locator.count()) >= 1, `${label}: the control is shown (${await locator.count()})`);
+    if (!(await locator.count())) return;
+    const a = locator.first();
+    check((await a.textContent())?.trim() === words && (await a.getAttribute('href')) === null && (await a.getAttribute('aria-disabled')) === 'true', `${label}: "${await a.textContent()}" href=${await a.getAttribute('href')} aria-disabled=${await a.getAttribute('aria-disabled')}`);
+    const before = page.url();
+    await a.click({ force: true });
+    check(page.url() === before && page.context().pages().length === 1, `${label}: pressing it goes nowhere`);
+  };
+  // Para ti: today's notice
+  await page.goto(`${WEB}/#/inbox`);
+  await page.waitForSelector('.ntc[data-id="c:prog-reporte"]');
+  await disabled(page.locator('.ntc[data-id="c:prog-reporte"] .btns a.b.p'), tr('El archivo ya no existe'), `${tag} Para ti notice`);
+  check((await page.locator('.ntc[data-id="c:prog-reporte"] .btns a.b', { hasText: tr('Abrir') }).count()) === 1 && (await page.locator('.ntc[data-id="c:prog-reporte"] .btns button', { hasText: tr('Visto') }).count()) === 1, `${tag} Abrir and Visto are still there`);
+  await page.locator('.ntc[data-id="c:prog-reporte"]').scrollIntoViewIfNeeded();
+  await noOverflow('Para ti notice with a missing file');
+  await shot('80-aviso-archivo-borrado');
+  // the thread: its result chip and its links panel
+  await page.goto(`${WEB}/#/card/prog-reporte`);
+  await disabled(page.locator('.thead [data-chip="result"]'), tr('El archivo ya no existe'), `${tag} thread result chip`);
+  await fromThreadMenu(page, 'links');
+  await page.waitForSelector('.dp .sec.links li');
+  const rows = await page.locator('.dp .sec.links li a').evaluateAll((l) => l.map((a) => ({ t: a.querySelector('.t')?.textContent, s: a.querySelector('.s')?.textContent, href: a.getAttribute('href'), off: a.getAttribute('aria-disabled') })));
+  const by = Object.fromEntries(rows.map((r) => [r.t, r]));
+  check(by['calls.html']?.off === 'true' && by['calls.html'].href === null && (by['calls.html'].s ?? '').startsWith(tr('El archivo ya no existe')), `${tag} links panel: a gone file says so: ${JSON.stringify(by['calls.html'])}`);
+  check(by['runs']?.off === 'true' && (by['runs'].s ?? '').startsWith(tr('Es una carpeta, no un archivo')), `${tag} links panel: a folder says so: ${JSON.stringify(by['runs'])}`);
+  check(by['yesterday.html']?.off === null && by['yesterday.html'].href === `/api/cards/prog-reporte/file?path=${encodeURIComponent(OK)}`, `${tag} links panel: a file that opens still goes through the file endpoint: ${JSON.stringify(by['yesterday.html'])}`);
+  await noOverflow('links panel with file problems');
+  await shot('81-enlaces-con-archivo-borrado');
+  await s.close();
+}
+
 let failed = false;
 try {
   // VERIFY_ONLY=desk-dark,… runs only those combinations
@@ -7119,6 +7171,7 @@ try {
   for (const view of ['desk', 'phone']) if (want('drafts')) await walkDrafts(view);
   for (const view of ['desk', 'phone']) if (want('pages')) await boardPages(view);
   for (const view of ['desk', 'phone']) if (want('results')) await resultsWithQuestions(view);
+  for (const view of ['desk', 'phone']) if (want('results') || want('files')) await fileProblems(view);
   for (const view of ['desk', 'phone']) if (want('copy')) await pageCopy(view);
   for (const view of ['desk', 'phone']) if (want('attach')) await pageAttach(view);
   for (const view of ['desk', 'phone']) if (want('menu')) await menuNearBottom(view);

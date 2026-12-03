@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, ArrowUpToLine, Check, ChevronDown, ChevronRight, ExternalLink, FileText, Pin, RotateCcw, TriangleAlert } from 'lucide-react';
 import { api, ApiError, linkHref } from '../api';
-import { linkAttrs } from '../links';
+import { linkAttrs, linkLabel } from '../links';
 import { cardName, cx, since, stuckLine, stuckMark, whyText } from '../format';
 import { m } from '../messages';
 import { automationOf, useAutomations } from '../automations';
@@ -444,7 +444,7 @@ function Decision({ row, card, folder, index, total, acts, toast, touch, yesNo, 
   const q = row.q;
   // what the card finished with stays in view beside its question (a routine's result, a session's delivery)
   const result = card ? resultOf(card) : undefined;
-  const resultLink = result && card ? linkHref(card.id, result) : null;
+  const resultLink = result && card ? linkHref(card, result) : null;
   return (
     <div className="dec" data-id={row.item.id} data-q={q?.id}>
       <div className="prog">
@@ -475,8 +475,8 @@ function Decision({ row, card, folder, index, total, acts, toast, touch, yesNo, 
             <>
               {resultLink && (
                 <a className="b" data-result="" {...linkAttrs(resultLink)}>
-                  {card?.kind === 'routine' ? m.viewResult : m.openDelivery}
-                  <ExternalLink size={13} aria-hidden="true" />
+                  {linkLabel(resultLink, card?.kind === 'routine' ? m.viewResult : m.openDelivery)}
+                  {!resultLink.problem && <ExternalLink size={13} aria-hidden="true" />}
                 </a>
               )}
               {card && (
@@ -493,8 +493,8 @@ function Decision({ row, card, folder, index, total, acts, toast, touch, yesNo, 
           <div className="btns">
             {resultLink && (
               <a className="b" data-result="" {...linkAttrs(resultLink)}>
-                {card?.kind === 'routine' ? m.viewResult : m.openDelivery}
-                <ExternalLink size={13} aria-hidden="true" />
+                {linkLabel(resultLink, card?.kind === 'routine' ? m.viewResult : m.openDelivery)}
+                {!resultLink.problem && <ExternalLink size={13} aria-hidden="true" />}
               </a>
             )}
             {card && (
@@ -523,7 +523,7 @@ function Notice({ item, card, acts, unit, tools, placed }: { item: InboxItem; ca
   const s = subjectFromItem(item, card, name);
   const said = whyText(item.why, item.line, item.since, now);
   const result = card ? resultOf(card) : item.url;
-  const link = result && item.cardId ? linkHref(item.cardId, result) : null;
+  const link = result && item.cardId ? linkHref(card ?? item.cardId, result) : null;
   return (
     <li {...unit} className={cx('ntc', unit?.className)} data-id={item.id}>
       <span className="g">{s.dot ? <span className="fdot" /> : null}</span>
@@ -540,8 +540,8 @@ function Notice({ item, card, acts, unit, tools, placed }: { item: InboxItem; ca
         <div className="btns">
           {link && (
             <a className="b sm p" {...linkAttrs(link)}>
-              {card?.kind === 'routine' ? m.viewResult : m.openDelivery}
-              <ExternalLink size={13} aria-hidden="true" />
+              {linkLabel(link, card?.kind === 'routine' ? m.viewResult : m.openDelivery)}
+              {!link.problem && <ExternalLink size={13} aria-hidden="true" />}
             </a>
           )}
           {card && (

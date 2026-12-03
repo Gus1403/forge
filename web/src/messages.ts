@@ -263,6 +263,8 @@ const es = {
   agent: 'Agente',
   cadence: 'Frecuencia',
   todayResult: 'Ver resultado de hoy',
+  /** A linked file that cannot be opened: the button says why instead of failing. */
+  fileProblem: { gone: 'El archivo ya no existe', folder: 'Es una carpeta, no un archivo', 'too large': 'Archivo demasiado grande para mostrar', 'not viewable': 'Este archivo no se puede mostrar', secret: 'No se muestra: parece una llave' } as Record<'gone' | 'folder' | 'too large' | 'not viewable' | 'secret', string>,
   cardMissing: 'Esta tarjeta ya no existe.',
 
   account: 'Cuenta',
@@ -1253,6 +1255,7 @@ const en: Messages = {
   agent: 'Agent',
   cadence: 'Frequency',
   todayResult: "View today's result",
+  fileProblem: { gone: 'File no longer exists', folder: 'A folder, not a file', 'too large': 'File too large to show', 'not viewable': 'This file cannot be shown', secret: 'Not shown: looks like a key' },
   cardMissing: 'This card no longer exists.',
 
   account: 'Account',

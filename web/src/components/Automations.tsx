@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { CalendarClock, Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, ExternalLink, FileText, Minus, MessageSquareText, Pause, Play, Plus, Trash2 } from 'lucide-react';
 import { ApiError, linkHref } from '../api';
-import { boardRoute, linkAttrs } from '../links';
+import { boardRoute, linkAttrs, linkLabel } from '../links';
 import { cx } from '../format';
 import { m } from '../messages';
 import { docs, go, href, isHiddenQuestion, useNow, type Doc } from '../store';
@@ -896,7 +896,7 @@ function History({ id, name, runs, more, onMore, cards }: { id: string; name: st
               shownRuns.set(`${id}:${r.n}`, { run: r, name });
               docs.open({ kind: 'run', cardId: null, automationId: id, n: r.n, title: `${name} · ${whenWords(r.startedAt, null, now)}` });
             };
-            const hasResult = !!r.result && (!!boardRoute(r.result) || !!(card && linkHref(card.id, r.result)) || /^https?:/i.test(r.result));
+            const hasResult = !!r.result && (!!boardRoute(r.result) || !!(card && linkHref(card, r.result)) || /^https?:/i.test(r.result));
             return (
               <li key={r.n} data-status={r.status} data-n={r.n}>
                 <span className="g">
@@ -938,7 +938,7 @@ export function RunDoc({ doc, cards }: { doc: Extract<Doc, { kind: 'run' }>; car
   const { run: r } = got;
   const card = cardOfAutomation(cards, doc.automationId);
   const route = r.result ? boardRoute(r.result) : null;
-  const link = r.result ? (route ?? (card ? linkHref(card.id, r.result) : /^https?:/i.test(r.result) ? { href: r.result, newTab: true } : null)) : null;
+  const link = r.result ? (route ?? (card ? linkHref(card, r.result) : /^https?:/i.test(r.result) ? { href: r.result, newTab: true } : null)) : null;
   const page = route?.newTab ? route.href : null;
   return (
     <div className="sec arund" data-n={r.n}>
@@ -954,7 +954,7 @@ export function RunDoc({ doc, cards }: { doc: Extract<Doc, { kind: 'run' }>; car
       {link && (
         <a className="b" {...linkAttrs(link)} data-act="open-result">
           {link.newTab ? <ExternalLink size={14} aria-hidden="true" /> : <FileText size={14} aria-hidden="true" />}
-          {page ? a.openNewTab : a.viewResult}
+          {linkLabel(link, page ? a.openNewTab : a.viewResult)}
         </a>
       )}
       {!link && <p className="muted small">{a.noResult}</p>}

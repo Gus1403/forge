@@ -166,6 +166,8 @@ export interface Card {
   givenTo?: string;
   cadence?: string;
   resultUrl?: string;
+  /** Linked local files that cannot be opened, and why; absent when every file opens (Forge keeps a copy of each). */
+  fileProblems?: Record<string, 'gone' | 'folder' | 'too large' | 'not viewable' | 'secret'>;
   lastRunAt?: string | null;
   /** Iteration 4 (daily routines); all absent on an older server. */
   runningSince?: string | null;

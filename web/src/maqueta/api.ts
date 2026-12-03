@@ -24,7 +24,7 @@ export function sessionIdFor(_cardId: string): string | undefined {
   return undefined;
 }
 /** A link a session made: a board page route as such, https as it is; local files do not exist in the maqueta. */
-export function linkHref(_cardId: string, url: string): Link | null {
+export function linkHref(_owner: string | { id: string }, url: string): Link | null {
   const route = boardRoute(url);
   if (route) return route.newTab ? null : route;
   try {

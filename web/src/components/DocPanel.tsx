@@ -5,7 +5,7 @@
 import { useEffect, useRef } from 'react';
 import { ChevronLeft, ExternalLink, FileCode2, FileText, Globe, Image, X } from 'lucide-react';
 import { linkHref } from '../api';
-import { boardRoute, linkAttrs } from '../links';
+import { boardRoute, linkAttrs, linkLabel } from '../links';
 import { cardName, cx, dayLabel, dueLocal } from '../format';
 import { m } from '../messages';
 import { docs, useDoc, useNow } from '../store';
@@ -121,6 +121,8 @@ function linkIcon(url: string) {
   if (['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext)) return Image;
   if (['pdf', 'md', 'txt'].includes(ext)) return FileText;
   if (ext === 'html' && url.startsWith('/')) return FileCode2;
+  // any other file on this host (a CSV, a log, a folder) is a file, not a website
+  if (url.startsWith('/')) return FileText;
   return Globe;
 }
 
@@ -139,7 +141,7 @@ function linkWhere(url: string): string {
 function LinksBox({ card: c }: { card: Card }) {
   const links = (c.links ?? [])
     .flatMap((l) => {
-      const link = linkHref(c.id, l.url);
+      const link = linkHref(c, l.url);
       return link ? [{ ...l, link }] : [];
     })
     .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
@@ -155,6 +157,7 @@ function LinksBox({ card: c }: { card: Card }) {
                 <Icon size={16} aria-hidden="true" />
                 <span className="t">{l.title || where}</span>
                 <span className="s">
+                  {l.link.problem && <>{l.link.problem} · </>}
                   {where}
                   {where && l.at && ' · '}
                   <Ago at={l.at} />
@@ -193,7 +196,7 @@ function PendingBox({ card: c }: { card: Card }) {
 function HistoryBox({ card: c }: { card: Card }) {
   const now = useNow();
   const history = c.history ?? [];
-  const resultUrl = c.resultUrl ? linkHref(c.id, c.resultUrl) : null;
+  const resultUrl = c.resultUrl ? linkHref(c, c.resultUrl) : null;
   const due = dueLocal(c.dueAt, now);
   return (
     <div className="sec res hist">
@@ -201,14 +204,14 @@ function HistoryBox({ card: c }: { card: Card }) {
       {!history.length && <p className="muted small">{m.historyEmpty}</p>}
       {!history.length && resultUrl && (
         <a className="btn sm result" {...linkAttrs(resultUrl)}>
-          {m.todayResult}
-          <ExternalLink size={14} />
+          {linkLabel(resultUrl, m.todayResult)}
+          {!resultUrl.problem && <ExternalLink size={14} />}
         </a>
       )}
       {history.length > 0 && (
         <ul>
           {history.map((h) => {
-            const url = h.result ? linkHref(c.id, h.result) : null;
+            const url = h.result ? linkHref(c, h.result) : null;
             const word = m.historyStatus[h.status] || '';
             const text = h.status === 'ok' ? h.summary || word : [word, h.summary].filter(Boolean).join(' · ');
             return (
@@ -216,7 +219,7 @@ function HistoryBox({ card: c }: { card: Card }) {
                 <span className="d">{dayLabel(h.date, now)}</span>
                 <span className="t">{text}</span>
                 {url && (
-                  <a {...linkAttrs(url)} aria-label={m.viewResult} title={m.viewResult}>
+                  <a {...linkAttrs(url)} aria-label={linkLabel(url, m.viewResult)} title={linkLabel(url, m.viewResult)}>
                     <ExternalLink size={14} />
                   </a>
                 )}

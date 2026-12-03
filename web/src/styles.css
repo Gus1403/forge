@@ -996,3 +996,14 @@ html.resizing iframe, html.resizing .xterm { pointer-events: none !important; }
 .phone .cabove .qo { padding: 8px 6px; }
 .phone .cabove .qbtn .b, .phone .cabove .qmic { height: 36px; }
 .phone .cabove .qc .btns .b, .phone .cabove .qc .btns .qmore, .phone .cabove .qc .btns .skip.linkb { height: 36px; }
+
+/* A linked file that cannot be opened: the link stays where it was, says why, and does nothing when pressed. */
+a[data-problem] {
+  opacity: 0.6;
+  cursor: not-allowed;
+  pointer-events: auto;
+}
+a[data-problem]:hover {
+  filter: none;
+  text-decoration: none;
+}

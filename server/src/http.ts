@@ -9,7 +9,7 @@ import { Auth } from './auth.js';
 import { bridge } from './term.js';
 import { createSessionPromptly, options } from './sessions.js';
 import { key, send, paste, guardedSend } from './tmux.js';
-import { linkedFile } from './links.js';
+import { fileUnavailable } from './file-page.js';
 import type { PushService } from './push.js';
 import { ConversationService } from './conversation.js';
 import { ConversationParity, automaticSend, sendGuard, waitSendable } from './conversation-parity.js';
@@ -831,8 +831,8 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         if (req.method === 'GET' && match[2] === 'screen') { json(res, 200, await board.screen(id)); return; }
         if (req.method === 'GET' && match[2] === 'give-options') { json(res, 200, board.giveOptions(id)); return; }
         if (req.method === 'GET' && match[2] === 'file') {
-          const target = await linkedFile(board.config, board.card(id)!, new URL(req.url || '/', 'http://localhost').searchParams.get('path') || '');
-          if (!target) { json(res, 404, { error: 'not found' }); return; }
+          const target = await board.cardFile(id, new URL(req.url || '/', 'http://localhost').searchParams.get('path') || '');
+          if (!target || 'problem' in target) { fileUnavailable(req, res, target?.problem); return; }
           if (target.type.startsWith('text/html')) res.setHeader('Content-Security-Policy', 'sandbox allow-scripts');
           res.setHeader('Content-Type', target.type); res.setHeader('Cache-Control', 'no-store'); res.end(target.body); return;
         }

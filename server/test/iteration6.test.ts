@@ -234,7 +234,7 @@ test('inbox has one item per dotted card and external ask, ordered in the first 
   assert.ok(!board.state.inbox.some(item => item.id === 'x:latest'));
 });
 
-test('card links, transcript scan and file endpoint enforce roots and CSP', async () => {
+test('card links, transcript scan and file endpoint: linked files only, size, CSP; transcript scan keeps its roots', async () => {
   const file = join(root, 'report.html'); await writeFile(file, '<h1>Report</h1>');
   const markdown = join(root, 'notes.md'); await writeFile(markdown, '# Notes');
   const escaped = join(root, 'escape.html'); await writeFile(join(outside, 'escape.html'), 'outside'); await symlink(join(outside, 'escape.html'), escaped);
@@ -244,7 +244,10 @@ test('card links, transcript scan and file endpoint enforce roots and CSP', asyn
   const get = (path: string) => fetch(base + `/api/cards/customer-003/file?path=${encodeURIComponent(path)}`);
   const response = await get(file); assert.equal(response.status, 200); assert.equal(response.headers.get('content-security-policy'), 'sandbox allow-scripts'); assert.equal(await response.text(), '<h1>Report</h1>');
   const md = await get(markdown); assert.equal(md.headers.get('content-type'), 'text/plain; charset=utf-8');
-  for (const path of [join(root, 'unlinked.html'), escaped, large, join(outside, 'escape.html')]) assert.equal((await get(path)).status, 404);
+  for (const path of [join(root, 'unlinked.html'), join(outside, 'escape.html')]) assert.equal((await get(path)).status, 404);
+  // a file the card links to opens wherever it lives (Forge keeps a copy); one over 20 MB says so
+  assert.equal(await (await get(escaped)).text(), 'outside');
+  assert.equal((await get(large)).status, 413);
   const home = join(dir, 'claude-home'); await mkdir(join(home, 'sessions'), { recursive: true }); await mkdir(join(home, 'projects', 'project'), { recursive: true });
   await writeFile(join(home, 'sessions', '123.json'), JSON.stringify({ sessionId: 'sid-123' }));
   await writeFile(join(home, 'projects', 'project', 'sid-123.jsonl'), [

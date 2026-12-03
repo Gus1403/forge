@@ -180,7 +180,7 @@ export function CardMenu({ card: c, board, toast, upsert, onDone, facts, where, 
   const requester = facts && c.requestedBy ? facts.cards.find((x) => x.id === c.requestedBy) : undefined;
   // where the row is in its list (only threads the list shows have a place); its files and links
   const place = !life.archived ? rowPlaces.get(c.id) : undefined;
-  const links = (c.links ?? []).filter((l) => linkHref(c.id, l.url)).length;
+  const links = (c.links ?? []).filter((l) => linkHref(c, l.url)).length;
   const openDoc = (kind: 'links' | 'pending' | 'history', title: string) => {
     go(href.card(c.id));
     docs.open({ kind, cardId: c.id, title });
