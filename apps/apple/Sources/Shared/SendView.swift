@@ -1,5 +1,8 @@
 import SwiftUI
 import ForgeCore
+#if os(macOS)
+import QuickLookThumbnailing
+#endif
 
 /// Files and text on their way to one thread: from the Share Extension, a drop on the window or the Dock icon.
 @MainActor
@@ -14,6 +17,8 @@ final class SendModel: ObservableObject {
     @Published private(set) var files: [URL]
 
     private let client: ThreadClient
+    /// The thread on screen when the files arrived: first in the list, and chosen.
+    private let current: String?
     private let onUnpaired: () -> Void
     private var work: Task<Void, Never>?
 
@@ -22,6 +27,7 @@ final class SendModel: ObservableObject {
         self.files = files
         self.message = message
         selected = thread
+        current = thread
         self.onUnpaired = onUnpaired
     }
 
@@ -29,6 +35,7 @@ final class SendModel: ObservableObject {
         let recent = Preferences.recentThreads
         let rank = Dictionary(recent.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
         let ordered = threads.enumerated().sorted { a, b in
+            if (a.element.id == current) != (b.element.id == current) { return a.element.id == current }
             let x = rank[a.element.id] ?? Int.max, y = rank[b.element.id] ?? Int.max
             return x == y ? a.offset < b.offset : x < y
         }.map(\.element)
@@ -91,6 +98,33 @@ struct SendView: View {
     @FocusState private var writing: Bool
 
     var body: some View {
+        #if os(macOS)
+        // A Mac sheet: title, attachments with their thumbnails, the message, the threads, and Cancel / Send at the
+        // bottom right. Return sends, Esc cancels.
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Send to Forge").font(.headline).accessibilityAddTraits(.isHeader).padding([.horizontal, .top], 18).padding(.bottom, 10)
+            if !model.files.isEmpty { files }
+            TextField("Message (optional)", text: $model.message)
+                .textFieldStyle(.roundedBorder).padding(.horizontal, 18).padding(.vertical, 8)
+                .focused($writing)
+                .onSubmit { model.send() }
+                .accessibilityLabel(Text("Message"))
+            threads.background(.background).clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator))
+                .padding(.horizontal, 18).padding(.vertical, 8)
+            status
+            HStack {
+                Spacer()
+                Button("Cancel") { model.cancel(); close() }.keyboardShortcut(.cancelAction)
+                Button("Send") { model.send() }.disabled(!model.canSend).keyboardShortcut(.defaultAction)
+            }
+            .controlSize(.large).padding(18)
+        }
+        .frame(minWidth: 480, idealWidth: 520, minHeight: 460, idealHeight: 560)
+        .disabled(model.phase == .sent)
+        .task { await model.load(); writing = true }
+        .onChange(of: model.phase) { _, phase in if phase == .sent { close() } }
+        #else
         VStack(spacing: 0) {
             header
             Divider()
@@ -106,6 +140,7 @@ struct SendView: View {
         .disabled(model.phase == .sent)
         .task { await model.load() }
         .onChange(of: model.phase) { _, phase in if phase == .sent { close() } }
+        #endif
     }
 
     private var header: some View {
@@ -124,7 +159,11 @@ struct SendView: View {
             HStack(spacing: 8) {
                 ForEach(model.files, id: \.self) { file in
                     HStack(spacing: 6) {
+                        #if os(macOS)
+                        FileThumbnail(file: file).accessibilityHidden(true)
+                        #else
                         Image(systemName: "doc").accessibilityHidden(true)
+                        #endif
                         Text(file.lastPathComponent).lineLimit(1).truncationMode(.middle).frame(maxWidth: 180)
                         Button { model.remove(file) } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
                             .buttonStyle(.plain).disabled(model.busy)
@@ -195,3 +234,21 @@ struct SendView: View {
         }
     }
 }
+
+#if os(macOS)
+/// An image's own picture, or the file's Finder icon, beside its name in the send sheet.
+private struct FileThumbnail: View {
+    let file: URL
+    @State private var image: NSImage?
+
+    var body: some View {
+        Image(nsImage: image ?? NSWorkspace.shared.icon(forFile: file.path))
+            .resizable().aspectRatio(contentMode: .fill)
+            .frame(width: 36, height: 36).clipShape(RoundedRectangle(cornerRadius: 6))
+            .task(id: file) {
+                let request = QLThumbnailGenerator.Request(fileAt: file, size: CGSize(width: 72, height: 72), scale: 2, representationTypes: .thumbnail)
+                image = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request).nsImage
+            }
+    }
+}
+#endif

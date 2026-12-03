@@ -21,63 +21,11 @@ let devicePlatform = DevicePlatform.macos
     NSWorkspace.shared.open(url)
 }
 
-/// Files dropped on the page go to the thread on screen; anything else (text, a promised file) is the page's own.
+/// The board's own page. Files dropped or pasted on it are the page's: its composer attaches them to the open thread with
+/// their thumbnails, as in the browser. Only the Dock icon opens the native send sheet.
 final class ForgeWebView: WKWebView {
-    var onFiles: (([URL]) -> Void)?
-    private let outline = NSView()
-
     func prepare() {
         allowsBackForwardNavigationGestures = true
-        registerForDraggedTypes([.fileURL])
-    }
-
-    private func files(_ drag: NSDraggingInfo) -> [URL] {
-        guard onFiles != nil else { return [] }
-        return drag.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
-    }
-
-    override func draggingEntered(_ drag: NSDraggingInfo) -> NSDragOperation {
-        guard !files(drag).isEmpty else { return super.draggingEntered(drag) }
-        highlight(true)
-        return .copy
-    }
-
-    override func draggingUpdated(_ drag: NSDraggingInfo) -> NSDragOperation {
-        files(drag).isEmpty ? super.draggingUpdated(drag) : .copy
-    }
-
-    override func draggingExited(_ drag: NSDraggingInfo?) {
-        highlight(false)
-        super.draggingExited(drag)
-    }
-
-    override func prepareForDragOperation(_ drag: NSDraggingInfo) -> Bool {
-        files(drag).isEmpty ? super.prepareForDragOperation(drag) : true
-    }
-
-    override func performDragOperation(_ drag: NSDraggingInfo) -> Bool {
-        highlight(false)
-        let dropped = files(drag)
-        guard !dropped.isEmpty else { return super.performDragOperation(drag) }
-        onFiles?(dropped)
-        return true
-    }
-
-    override func concludeDragOperation(_ drag: NSDraggingInfo?) {
-        highlight(false)
-        if let drag, !files(drag).isEmpty { return }
-        super.concludeDragOperation(drag)
-    }
-
-    private func highlight(_ on: Bool) {
-        guard on else { return outline.removeFromSuperview() }
-        outline.frame = bounds.insetBy(dx: 4, dy: 4)
-        outline.autoresizingMask = [.width, .height]
-        outline.wantsLayer = true
-        outline.layer?.borderWidth = 3
-        outline.layer?.cornerRadius = 10
-        outline.layer?.borderColor = NSColor.controlAccentColor.cgColor
-        addSubview(outline)
     }
 }
 

@@ -211,7 +211,7 @@ final class AppModel: ObservableObject {
         if let openPageWindow { openPageWindow(request) } else { page = request }
     }
 
-    /// Files dropped on the window or the Dock icon: they go to the thread on screen, after one confirmation.
+    /// Files dropped on the Dock icon: they go to the thread on screen, after one confirmation in the send sheet.
     func send(files: [URL]) {
         guard let device, !files.isEmpty else { return }
         showWindow()

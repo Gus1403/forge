@@ -166,7 +166,7 @@ targets:
   ForgeTests-iOS: &tests
     type: bundle.unit-test
     platform: iOS
-    sources: [Tests]
+    sources: [{ path: Tests, excludes: [App] }]
     dependencies: [{ target: ForgeCore-iOS, embed: false }]
     settings:
       base:
@@ -180,6 +180,18 @@ targets:
     <<: *tests
     platform: macOS
     dependencies: [{ target: ForgeCore-macOS, embed: false }]
+
+  # The Mac app's own logic (drops, the send sheet), compiled without the app and its window.
+  ForgeAppTests-macOS:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [Tests/App, Sources/Shared, Sources/macOS/Platform.swift]
+    dependencies: [{ target: ForgeCore-macOS, embed: false }]
+    settings:
+      base:
+        PRODUCT_NAME: ForgeAppTests
+        PRODUCT_BUNDLE_IDENTIFIER: $(FORGE_BUNDLE_ID).apptests
+        GENERATE_INFOPLIST_FILE: YES
 
 schemes:
   Forge-iOS:
@@ -200,3 +212,6 @@ schemes:
   ForgeTests-macOS:
     build: { targets: { ForgeTests-macOS: all } }
     test: { targets: [ForgeTests-macOS] }
+  ForgeAppTests-macOS:
+    build: { targets: { ForgeAppTests-macOS: all } }
+    test: { targets: [ForgeAppTests-macOS] }

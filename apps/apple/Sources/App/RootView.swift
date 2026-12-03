@@ -97,13 +97,6 @@ struct LockView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(PlatformColor.background)
         .ignoresSafeArea()
-        #if os(macOS)
-        .dropDestination(for: URL.self) { urls, _ in
-            let files = urls.filter(\.isFileURL)
-            model.send(files: files)
-            return !files.isEmpty
-        }
-        #endif
     }
 }
 

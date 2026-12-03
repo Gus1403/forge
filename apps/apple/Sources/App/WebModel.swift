@@ -33,9 +33,6 @@ final class WebModel: NSObject, ObservableObject {
         view.navigationDelegate = self
         view.uiDelegate = self
         view.prepare()
-        #if os(macOS)
-        view.onFiles = { [weak self] in self?.model?.send(files: $0) }
-        #endif
     }
 
     /// Puts the device's cookie in the store, then loads the board.
