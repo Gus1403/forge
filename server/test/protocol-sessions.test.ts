@@ -786,7 +786,7 @@ test('protocol uploads use the composer IDs and reach each agent as an image', a
   }
 });
 
-test('a protocol native base64 image block is available on its sent user event', async () => {
+test('protocol native image and document blocks remain available on sent user events', async () => {
   const id = 'native-image-claude';
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lXcAAAAASUVORK5CYII=', 'base64');
   assert.equal((await api('/api/sessions', 'POST', { name: id, agent: 'claude', model: 'fake-claude', account: 'claude-1', task: 'image', transport: 'protocol' })).status, 201);
@@ -795,12 +795,19 @@ test('a protocol native base64 image block is available on its sent user event',
   assert.ok(store.cards[id].resumeId);
   const nativePath = join(dir, 'claude-1', 'projects', 'fake', `${store.cards[id].resumeId}.jsonl`);
   await appendFile(nativePath, JSON.stringify({ uuid: 'protocol-native-image', sessionId: store.cards[id].resumeId, timestamp: '2026-12-03T12:00:00Z', type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'Native image block' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png.toString('base64') } }] } }) + '\n');
+  const pdf = Buffer.from('%PDF-1.4\nsample\n');
+  await appendFile(nativePath, JSON.stringify({ uuid: 'protocol-native-document', sessionId: store.cards[id].resumeId, timestamp: '2026-12-03T12:00:01Z', type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'Native document block' }, { type: 'document', name: 'sample.pdf', source: { type: 'base64', media_type: 'application/pdf', data: pdf.toString('base64') } }] } }) + '\n');
   const page = await api(`/api/cards/${id}/conversation`);
   const native = page.value.events.find((event: any) => event.k === 'user' && event.text === 'Native image block');
   assert.equal(native.attachments[0].available, true);
   const response = await fetch(base + native.attachments[0].url);
   assert.equal(response.status, 200); assert.equal(response.headers.get('content-type'), 'image/png');
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), png);
+  const document = page.value.events.find((event: any) => event.k === 'user' && event.text === 'Native document block');
+  assert.equal(document.attachments[0].kind, 'file');
+  const documentResponse = await fetch(base + document.attachments[0].url);
+  assert.equal(documentResponse.status, 200); assert.equal(documentResponse.headers.get('content-type'), 'application/pdf');
+  assert.deepEqual(Buffer.from(await documentResponse.arrayBuffer()), pdf);
 });
 
 test('protocol worker events populate task list and detail', async () => {
