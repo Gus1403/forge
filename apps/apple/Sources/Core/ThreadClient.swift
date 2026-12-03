@@ -48,7 +48,7 @@ public struct ThreadClient: Sendable {
     /// A restart, a timeout or a busy board. A restart also forgets unfinished uploads ("stale upload"): the next try
     /// uploads the files again.
     static func transient(_ error: ForgeError) -> Bool {
-        if case .server(let status, let reason) = error, status == 400 { return reason == "stale upload" }
+        if case .server(let status, let reason) = error, status == 409 { return reason == "stale upload" }
         return retryable(error)
     }
 

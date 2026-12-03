@@ -98,7 +98,7 @@ final class MockForge: @unchecked Sendable {
             if request.path.hasSuffix("/wake") { return .json(["id": path[2]]) }
             if request.path.hasSuffix("/send") {
                 if failSends > 0 { failSends -= 1; return .json(["error": "request failed"], 503) }
-                if staleSends > 0 { staleSends -= 1; return .json(["error": "stale upload"], 400) }
+                if staleSends > 0 { staleSends -= 1; return .json(["error": "stale upload"], 409) }
                 return sendReply ?? .json(["ok": true])
             }
             if request.path.hasSuffix("/uploads") {
