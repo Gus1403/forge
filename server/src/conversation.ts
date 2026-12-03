@@ -1,4 +1,5 @@
-import { watch, constants, type FSWatcher } from 'node:fs';
+import { watch, constants, createReadStream, type FSWatcher } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import { open, stat, mkdir, appendFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
@@ -22,8 +23,19 @@ type Cursor = { session: string; file: number; offset: number; dev: number; ino:
 type Source = { id: string; home: string; pid?: number; session?: string; agent: string };
 type PublicEvent = ConversationEvent;
 export type ConversationListener = (event: 'conversation' | 'conversation-reset', value: unknown) => void;
-const safe = (events: ConversationEvent[]): PublicEvent[] => events.map(event => {
-  const { pending: _pending, text: thinkingText, ...rest } = event;
+const safe = (events: ConversationEvent[], root: string, cardId: string): PublicEvent[] => events.map(event => {
+  const { pending: _pending, text: thinkingText, attachmentInputs: inputs, ...rest } = event;
+  if (event.k === 'user' && Array.isArray(inputs) && inputs.length) {
+    let uploadRoot = '';
+    try { uploadRoot = realpathSync(root); } catch { /* uploads not created yet */ }
+    const attachments = inputs.map((input: any, index: number) => {
+      let available = typeof input.data === 'string' && !!input.data;
+      if (input.path) try { const file = realpathSync(input.path); available = !!uploadRoot && file.startsWith(uploadRoot + '/') && statSync(file).isFile(); } catch { available = false; }
+      const url = `/api/cards/${encodeURIComponent(cardId)}/attachments/${encodeURIComponent(`${cardId}~${event.id}`)}/${index}`;
+      return { kind: input.kind === 'image' ? 'image' : 'file', name: String(input.name || 'file').split('/').at(-1)?.replace(/^[0-9a-f-]{36}-/i, '').slice(0, 160) || 'file', ...(available ? { url, ...(input.kind === 'image' ? { thumbUrl: url } : {}) } : {}), available };
+    });
+    (rest as any).attachments = attachments;
+  }
   if (event.k === 'thinking') return rest;
   if (event.k === 'tool' || event.k === 'edit' || event.k === 'agent') return { ...rest, ...(event.k === 'tool' || event.k === 'edit' ? { status: event.error ? 'failed' : event.ms === undefined ? 'running' : 'done' } : {}), ...(typeof event.out === 'string' && event.out ? { summary: clip(event.out.split('\n')[0], 160, 1) } : {}) };
   return { ...rest, ...(thinkingText === undefined ? {} : { text: thinkingText }) };
@@ -198,7 +210,7 @@ class Tail {
       if (after.session !== this.session || after.dev !== this.dev || after.ino !== this.ino || after.offset < this.from) reset = true;
       else for (const event of events) { const upd = this.normalizer.offsetOf(event)?.upd; if (upd !== undefined && upd >= after.offset) recent.add(event); }
     }
-    return { reset, events: safe(events.filter(event => recent.has(event))) };
+    return { reset, events: safe(events.filter(event => recent.has(event)), join(dirname(this.service.board.store.path), 'uploads'), this.source.id) };
   }
   private async updateLive() {
     if (this.closed || !this.service.board.card(this.source.id)?.conversation) return;
@@ -230,7 +242,7 @@ class Tail {
     this.normalizer = normalizer;
     this.from = Math.max(back.before, normalizer.oldest);
     this.previous.clear();
-    const events = safe(normalizer.events);
+    const events = safe(normalizer.events, join(dirname(this.service.board.store.path), 'uploads'), this.source.id);
     for (const event of events) this.previous.set(event.id, JSON.stringify(event));
     this.remember(events);
     this.offset = size; this.partial = partial.bytes; this.skipping = partial.oversized;
@@ -297,7 +309,7 @@ class Tail {
     for (const id of [...evicted, ...(removed || [])]) this.previous.delete(id);
     if (evicted.length) this.from = Math.max(this.from, this.normalizer.oldest);
     const updates: PublicEvent[] = [];
-    for (const event of safe(changed)) {
+    for (const event of safe(changed, join(dirname(this.service.board.store.path), 'uploads'), this.source.id)) {
       const value = JSON.stringify(event);
       if (this.previous.get(event.id) === value) continue;
       const fingerprint = createHash('sha1').update(event.id).update('\0').update(value).digest('base64url');
@@ -338,6 +350,32 @@ export class ConversationService {
     }
   }
   files(source: Source) { return source.agent === 'codex' ? codexRollout(source.home, source.pid, source.session).then(file => file ? [file] : []) : conversationFiles(this.board.config, source.home, source.pid, source.session); }
+  async attachmentSource(cardId: string, eventId: string, index: number): Promise<{ kind: 'image' | 'file'; name: string; path?: string; data?: string; mediaType?: string } | null> {
+    const card = this.board.card(cardId);
+    if (!card || !Number.isInteger(index) || index < 0 || !/^u:[\w.:-]+$/.test(eventId)) return null;
+    const source = this.board.conversationSource(cardId);
+    const sources: Source[] = [...(card.segments || []).map(segment => ({ id: cardId, home: segment.home, session: segment.id, agent: segment.agent })), ...(source ? [{ id: cardId, home: source.home, pid: source.pid, session: source.id, agent: card.agent! }] : [])];
+    for (const item of sources) for (const file of await this.files(item)) {
+      let pending = Buffer.alloc(0), offset = 0;
+      for await (const chunk of createReadStream(file.path, { highWaterMark: CHUNK })) {
+        const bytes = Buffer.concat([pending, chunk as Buffer]);
+        let start = 0;
+        for (let at = 0; at < bytes.length; at++) if (bytes[at] === 10) {
+          const line = bytes.subarray(start, at), lineOffset = offset + start - pending.length;
+          start = at + 1;
+          if (line.length > MAX_LINE) continue;
+          const row = parse(line); if (!row) continue;
+          const normalized = item.agent === 'codex' ? normalizeCodex([{ ...(row as object), __forjaOffset: lineOffset }]).events : normalizeClaude([row]).events;
+          const event = normalized.find(value => value.k === 'user' && value.id === eventId);
+          if (event) return (event as any).attachmentInputs?.[index] || null;
+        }
+        offset += (chunk as Buffer).length;
+        pending = bytes.subarray(start);
+        if (pending.length > MAX_LINE) pending = Buffer.alloc(0);
+      }
+    }
+    return null;
+  }
   async page(id: string, before?: string | null, limit = 60, internal = false) {
     const card = this.board.card(id);
     if (!card) throw new Error('card not found');
@@ -382,7 +420,7 @@ export class ConversationService {
       // A Claude terminal may record a queued owner turn before the switch replays it.
       // Hide only the recorded event ids that were transferred, preserving earlier repeats.
       const transferred = new Set(card.segments?.[segmentIndex]?.replayedUserIds || []);
-      parts.unshift(safe(normalized.filter(event => !transferred.has(event.id))));
+      parts.unshift(safe(normalized.filter(event => !transferred.has(event.id)), join(dirname(this.board.store.path), 'uploads'), id));
       if (next) break;
       if (segmentIndex > 0) {
         if (remaining <= 0) {

@@ -26,6 +26,13 @@ async function journal(store: Store, card: string): Promise<Event[]> {
   cache.set(dir, { stamp, events });
   return events;
 }
+export async function protocolUserAttachment(store: Store, card: string, eventId: string, index: number): Promise<string | null> {
+  if (!/^user:\d+$/.test(eventId) || !Number.isInteger(index) || index < 0) return null;
+  const seq = Number(eventId.slice(5));
+  const event = (await journal(store, card)).find(item => item.seq === seq && item.type === 'user');
+  const files = (event as any)?.files;
+  return Array.isArray(files) && typeof files[index] === 'string' ? files[index] : null;
+}
 /** A completed turn is reaction evidence even if it began and ended between board refreshes. */
 export async function protocolLastTurnAt(store: Store, card: string): Promise<string | null> {
   return (await journal(store, card)).filter(event => event.type === 'turn-end' && event.at).at(-1)?.at || null;

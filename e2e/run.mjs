@@ -623,6 +623,19 @@ async function run() {
     await until(async () => (await capture('prog-alpha')).includes(`ECHO:[OWNER] Sobre «Seguimos?»: ${L.yes}`));
     await until(async () => { const c = await cardOf('prog-alpha'); return c.questions.length === 0 && c.why !== 'question'; });
   });
+  await step('question options: answer on the card, undo within five seconds, then deliver one choice', d, async () => {
+    await d.goto(base + '/#/card/prog-alpha');
+    await cli('prog-alpha', 'ask', '--label', 'Route choice', '--option', 'First route::Ships today', '--option', 'Second route::Ships tomorrow', '--recommended', '1', 'Which route?');
+    const card = d.locator('.qp', { hasText: 'Which route?' });
+    await card.getByText('First route', { exact: true }).click();
+    await card.getByRole('button', { name: tr('Enviar') }).click();
+    await d.getByRole('button', { name: /Undo|Deshacer/ }).click();
+    await card.getByText('Second route', { exact: true }).click();
+    await card.getByRole('button', { name: tr('Enviar') }).click();
+    await until(async () => (await captureJoined('prog-alpha')).includes('ECHO:[OWNER] Sobre «Route choice»: Second route'), 15000);
+    assert.equal((await captureJoined('prog-alpha')).split('ECHO:[OWNER] Sobre «Route choice»:').length - 1, 1);
+    await snap(d, 'question-option-delivered');
+  });
   // ---- Para ti one decision at a time, talking with a session, pages in the panel, notes given to a session, Visto
   await step('For you: one session asks 3 questions in server order; Yes closes only one', d, async () => {
     await cli('prog-narrow', 'ask', '--recommendation', 'Hoy, ya está revisada', '--context', 'La lista anterior se puede volver a poner en un minuto.', '¿Publico el tema de colores hoy?');
@@ -2867,6 +2880,29 @@ async function run() {
     assert.equal(await d.evaluate(() => localStorage.getItem('forja.newSession.liveText')), '0', 'turned off in this browser');
     await newChat(d, chosen);
     await dropNew(known);
+  });
+  await step('a sent composer image stays as a thumbnail and opens in the viewer', d, async () => {
+    const chosen = await newChat(d, 'claude:claude-opus-5-5');
+    await d.locator('.newv [data-slot="model"]').click();
+    const toggle = d.locator('.cpop [data-act="live-text"]');
+    if (await toggle.getAttribute('aria-checked') !== 'true') await toggle.click();
+    await d.keyboard.press('Escape');
+    await pickFiles(d, [{ name: 'pixel.png', mimeType: 'image/png', buffer: PIXEL }]);
+    await d.locator('.newv .ccb textarea').fill('Keep this image visible');
+    const known = await knownIds();
+    await d.locator('.newv .ccb textarea').press('Enter');
+    await d.waitForURL('**/#/card/**');
+    const sent = d.locator('.cbk.k-user:not(.pend)', { hasText: 'Keep this image visible' });
+    const thumbnail = sent.locator('img').first(); await thumbnail.waitFor({ timeout: 15000 });
+    assert.ok(await thumbnail.evaluate(img => img.complete && img.naturalWidth > 0));
+    await thumbnail.click();
+    const viewer = d.getByRole('dialog'); await viewer.waitFor();
+    assert.ok(await viewer.locator('img').first().evaluate(img => img.complete && img.naturalWidth > 0));
+    await snap(d, 'sent-image-viewer');
+    await d.keyboard.press('Escape'); await viewer.waitFor({ state: 'detached' });
+    await d.goto(base + '/#/new'); await d.locator('.newv [data-slot="model"]').click();
+    await d.locator('.cpop [data-act="live-text"]').click(); await d.keyboard.press('Escape');
+    await newChat(d, chosen); await dropNew(known);
   });
   // owner GO 2026-11-30: in a fresh browser a new Claude chat has Texto en vivo on and the real server makes a protocol
   // thread; once turned off, that browser keeps it off after a reload

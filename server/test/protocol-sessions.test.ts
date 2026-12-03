@@ -366,7 +366,12 @@ for (const kind of ['claude', 'codex'] as const) for (const transport of ['termi
     assert.equal((await api(`/api/cards/${card}/send`, 'POST', { text: 'Revisa estos archivos', uploadIds: ids, requireComposer: true })).status, 200);
     await until(async () => (await users()).length === 2, 15000);
     const [first, thread] = (await users()).map(({ id: _id, at: _at, ...event }: any) => event);
-    assert.deepEqual(first, thread, 'the first message is what a thread sends');
+    assert.deepEqual([first.k, first.text], [thread.k, thread.text], 'the first message is what a thread sends');
+    for (const event of [first, thread]) {
+      assert.deepEqual(event.attachments.map((item: any) => [item.kind, item.name.replace(/^[0-9a-f-]{36}-/, ''), item.available]), [['image', 'foto.png', true], ['file', 'informe-de-octubre.pdf', true]]);
+      assert.deepEqual(Buffer.from(await (await fetch(base + event.attachments[0].url)).arrayBuffer()), PIXEL);
+      assert.deepEqual(Buffer.from(await (await fetch(base + event.attachments[1].url)).arrayBuffer()), Buffer.from('%PDF-1.4 first'));
+    }
     // and the agent got the paths in order before the text, in its first message
     const raw = await agentInput(home, image.path);
     assert.ok(raw.length >= 1 && raw[0].indexOf(image.path) === 0 && raw[0].indexOf(doc.path) > image.path.length && raw[0].endsWith('Revisa estos archivos'), JSON.stringify(raw));
@@ -719,7 +724,7 @@ test('worker survives a Forge restart and replays ordered events from a sequence
   unsubscribe();
 });
 
-test('service token reads a protocol card but cannot mutate it', async () => {
+test('service token reads a protocol card but cannot mutate it', async t => {
   const { publicKey, privateKey } = await generateKeyPair('RS256');
   const secured = { ...config, auth: { mode: 'cloudflare-access' as const, teamDomain: 'test.invalid', audience: 'test-audience', allowServiceTokens: ['read-service'] } };
   const secureBoard = new BoardService(secured, store); await secureBoard.refresh();
@@ -729,6 +734,8 @@ test('service token reads a protocol card but cannot mutate it', async () => {
   const token = await new SignJWT({ common_name: 'read-service' }).setProtectedHeader({ alg: 'RS256' }).setIssuer('https://test.invalid').setAudience('test-audience').setIssuedAt().setExpirationTime('1h').sign(privateKey);
   try {
     const call = (path: string, method = 'GET', value?: unknown) => fetch(secureBase + path, { method, headers: { 'cf-access-jwt-assertion': token, ...(value ? { 'content-type': 'application/json' } : {}) }, body: value ? JSON.stringify(value) : undefined });
+    await t.test('an unauthenticated attachment request is refused', async () => { assert.equal((await fetch(secureBase + '/api/cards/proto-codex/attachments/proto-codex~user%3A1/0')).status, 401); });
+    await t.test('a service identity cannot read an attachment', async () => { assert.equal((await call('/api/cards/proto-codex/attachments/proto-codex~user%3A1/0')).status, 403); });
     assert.equal((await call('/api/cards/proto-codex/conversation')).status, 200);
     assert.equal((await call('/api/cards/proto-codex/conversation/status')).status, 200);
     assert.equal((await call('/api/cards/proto-codex', 'PATCH', { title: 'forbidden' })).status, 403);
@@ -754,6 +761,13 @@ test('protocol uploads use the composer IDs and reach each agent as an image', a
     assert.equal(finish.status, 200, JSON.stringify(finish.value));
     assert.equal((await api(`/api/cards/${id}/send`, 'POST', { text: 'Describe this image', uploadIds: [uploadId] })).status, 200);
     await until(async () => (await protocolStatus(store, id))?.state === 'idle');
+    const sent = (await readFile(join(dir, 'protocol', id, 'events.jsonl'), 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line)).reverse().find((event: any) => event.type === 'user' && event.files?.includes(finish.value.path)) as any;
+    assert.ok(sent, 'the sent user event keeps its uploaded image');
+    const attachmentUrl = `/api/cards/${id}/attachments/${encodeURIComponent(`${id}~user:${sent.seq}`)}/0`;
+    const attachmentResponse = await fetch(base + attachmentUrl);
+    assert.equal(attachmentResponse.status, 200);
+    assert.equal(attachmentResponse.headers.get('content-type'), 'image/png');
+    assert.deepEqual(Buffer.from(await attachmentResponse.arrayBuffer()), png);
     assert.equal((await stat(finish.value.path)).size, png.length);
     const received = JSON.parse(await readFile(join(dir, id === 'upload-claude' ? 'claude-1' : 'codex-1', 'image-received.json'), 'utf8'));
     assert.ok(id === 'upload-claude' ? received.some((part: any) => part.type === 'image' && part.media_type === 'image/png' && part.bytes > 0) : received.some((part: any) => part.type === 'localImage' && part.path === finish.value.path));

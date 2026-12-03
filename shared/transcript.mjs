@@ -350,6 +350,21 @@ function humanText(content) {
   text = text.replace(CMUX_DROP, ' ').replace(IMAGE_REF, ' ').replace(/[ \t]{2,}/g, ' ').trim();
   return { text, images: Math.max(images, drops, refs), pasted };
 }
+function attachmentInputs(content) {
+  const found = [];
+  const textBlocks = typeof content === 'string' ? [content] : Array.isArray(content) ? content.filter(block => block?.type === 'text').map(block => block.text) : [];
+  for (const text of textBlocks) if (typeof text === 'string') {
+    const marker = /\[Image: source: ([^\]\n]+)\]/g;
+    for (const match of text.matchAll(marker)) found.push({ kind: 'image', name: match[1].split('/').at(-1) || 'image', path: match[1] });
+    const path = /(?:^|\s)(\/[\w./-]*\/uploads\/[^\s\]\n]+)/gm;
+    for (const match of text.matchAll(path)) if (!found.some(item => item.path === match[1])) found.push({ kind: /\.(?:png|jpe?g|gif|webp)$/i.test(match[1]) ? 'image' : 'file', name: match[1].split('/').at(-1) || 'file', path: match[1] });
+  }
+  if (Array.isArray(content)) for (const block of content) {
+    if (block?.type === 'image' || /image/i.test(block?.type ?? '')) found.push({ kind: 'image', name: 'image', ...(block.source?.data ? { data: block.source.data, mediaType: block.source.media_type } : {}), ...(block.path ? { path: block.path } : {}) });
+    else if (block?.type === 'document' || block?.type === 'file') found.push({ kind: 'file', name: block.name || 'file', ...(block.source?.data ? { data: block.source.data, mediaType: block.source.media_type } : {}), ...(block.path ? { path: block.path } : {}) });
+  }
+  return found;
+}
 /** The same owner-facing text used for a user event, while its CLI queue still owns the message. */
 export function queuedText(content) {
   if (/^(?:<task-notification>|<local-command|<command-name>|\[FORGE_HARNESS_HANDOFF\])/i.test(content.trimStart())) return '';
@@ -632,7 +647,7 @@ export class ClaudeNormalizer {
     if (text === '/compact') return false;
     // a message another session sent into this pane ("[king 21:07Z] (prog-tablero) …")
     const from = event?.tag === ownerTag ? 'owner' : /^\[([a-z][\w-]{1,40})(?: \d{1,2}:\d{2}Z?)?\]/.exec(text)?.[1];
-    add({ k: 'user', id: id('u'), at, text: redact(event?.tag === ownerTag ? event.text : text.slice(0, TEXT_CHARS)), ...(images ? { images } : {}), ...(pasted.length && !event ? { pasted } : {}), ...(from ? { from } : {}) });
+    add({ k: 'user', id: id('u'), at, text: redact(event?.tag === ownerTag ? event.text : text.slice(0, TEXT_CHARS)), ...(images ? { images } : {}), ...(pasted.length && !event ? { pasted } : {}), ...(from ? { from } : {}), attachmentInputs: attachmentInputs(content) });
     return true;
   }
 }
@@ -697,7 +712,7 @@ export function normalizeCodex(records) {
         text = human.text;
         if (/^\[(?:FORGE|FORJA)_HARNESS_HANDOFF\]/.test(text)) break;
         if (event && event.tag !== ownerTag) events.push({ k: 'event', id: id('v'), at: start, ...event });
-        else if (text || images || human.pasted.length) events.push({ k: 'user', id: id('u'), at: start, text: event?.tag === ownerTag ? event.text : redact(text.slice(0, TEXT_CHARS)), ...(images ? { images } : {}), ...(human.pasted.length && !event ? { pasted: human.pasted } : {}), ...(event?.tag === ownerTag ? { from: 'owner' } : {}) });
+        else if (text || images || human.pasted.length) events.push({ k: 'user', id: id('u'), at: start, text: event?.tag === ownerTag ? event.text : redact(text.slice(0, TEXT_CHARS)), ...(images ? { images } : {}), ...(human.pasted.length && !event ? { pasted: human.pasted } : {}), ...(event?.tag === ownerTag ? { from: 'owner' } : {}), attachmentInputs: attachmentInputs(it.content) });
         break;
       }
       case 'AgentMessage': {

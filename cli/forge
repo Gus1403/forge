@@ -23,7 +23,7 @@ const commands = {
   thread: ['list', 'find', 'show', 'read', 'send', 'new', 'rename', 'pin', 'move', 'archive', 'reopen', 'delete', 'switch', 'wake', 'note', 'done'],
   folder: ['list', 'mode'],
   automation: ['list', 'show', 'create', 'edit', 'pause', 'resume', 'run', 'runs', 'delete', 'start', 'done', 'dir'],
-  ask: ['<question> [--due ISO|YYYY-MM-DD[THH:MM]] [--amount "N [CUR]"] [--impact customer|money|production|internal]', '--facts <id> [--due ...] [--amount ...] [--impact ...] (empty value clears)', '--mine', '--close <id>'], questions: ['(list)', '--close-stale <id>'], answer: ['<text>', '--relay <words>'],
+  ask: ['<question> [--option "label::consequence" (repeat 2–4)] [--recommended N] [--multi] [--due ISO|YYYY-MM-DD[THH:MM]] [--amount "N [CUR]"] [--impact customer|money|production|internal]', '--facts <id> [--due ...] [--amount ...] [--impact ...] (empty value clears)', '--mine', '--close <id>'], questions: ['(list)', '--close-stale <id>'], answer: ['<text>', '--relay <words>'],
   page: ['publish', 'answers', 'close'], account: ['list'],
 };
 const notes = { ask: '--due: a date alone lasts until that day ends, and a time without an offset is local, both in the owner\'s time zone (config ownerTimeZone, default America/Mexico_City). An offset or Z is kept.' };
@@ -38,8 +38,9 @@ const positionals = [];
 for (let i = 0; i < argv.length; i++) {
   if (argv[i].startsWith('--')) {
     const name = argv[i].slice(2);
-    if (name === 'mine' || name === 'json' || name === 'start' || name === 'keep' || name === 'off' || name === 'yes' || name === 'full' || name === 'wake' || name === 'top' || name === 'bottom') { flags[name] = true; continue; }
+    if (name === 'mine' || name === 'json' || name === 'start' || name === 'keep' || name === 'off' || name === 'yes' || name === 'full' || name === 'wake' || name === 'top' || name === 'bottom' || name === 'multi') { flags[name] = true; continue; }
     if (!name || i + 1 >= argv.length || argv[i + 1].startsWith('--')) { fail(`missing value for --${name}`); process.exit(); }
+    if (name === 'option') { (flags.option ||= []).push(argv[++i]); continue; }
     flags[name] = argv[++i];
     if (name === 'amount' && /^\d+(?:\.\d{1,2})?$/.test(flags[name]) && /^[A-Z]{3}$/.test(argv[i + 1] || '')) flags[name] += ` ${argv[++i]}`;
   } else positionals.push(argv[i]);
@@ -123,6 +124,11 @@ else if (head === 'card' && action === 'line') {
   else {
     args.text = positionals.slice(1).join(' ');
     if (!args.text.trim()) { fail('ask needs a question'); process.exit(); }
+    if (flags.option) {
+      args.options = flags.option.map(value => { const split = value.indexOf('::'); return split < 0 ? { label: value } : { label: value.slice(0, split), consequence: value.slice(split + 2) }; });
+      delete args.option;
+    }
+    if (flags.recommended !== undefined) args.recommended = Number(flags.recommended);
     if (typeof flags.context === 'string' && (flags.context.length > 420 || /\n\s*\n/.test(flags.context)))
       console.error(await questionDescription());
   }

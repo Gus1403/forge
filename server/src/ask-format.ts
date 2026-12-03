@@ -1,4 +1,3 @@
-import { ownerLabel } from './addons.js';
 // Iteration 13, NEW MACHINERY (log-only first): which parts of the owner's decision format a `forge ask` carries
 // (docs/ref-api.md, "Iteración 13" §3). It reads only what the asking session wrote in its own question, never an agent's
 // product output, and it never refuses: it names what is missing.
@@ -46,20 +45,10 @@ export function askFormat(input: { label?: unknown; recommendation?: unknown; co
     yesNo: YES.test(context) && NO.test(context),
     page: filled(input.page),
   };
-  const missing = (Object.keys(present) as AskPart[]).filter(part => part === 'page' ? visible === true && !present.page : !present[part]);
+  // Context is free prose. The former heading checklist is retained as log metadata only.
+  const missing: AskPart[] = [];
   return { present, visible, missing };
 }
 
-const WORDS: Record<AskPart, string> = {
-  label: '--label', recommendation: '--recommendation', whatHappened: '«Qué pasó:»', whoAsked: '«Quién pidió:»',
-  customerNotices: '«Qué nota el cliente:»', yesNo: '«Sí: … No: …»', page: '--page (algo visible cambia)',
-};
-
-/** One line for the asking session, or null when nothing is missing. */
-export function askHint(format: AskFormat, questionId: string, held: boolean) {
-  if (!format.missing.length) return null;
-  const parts = format.missing.map(part => WORDS[part]).join(', ');
-  const lead = held ? 'forge: pregunta guardada fuera de Para ti hasta que esté completa' : 'forge: pregunta guardada';
-  const fix = held ? ` Vuelve a preguntar completa y cierra esta con forge ask --close ${questionId} --replaced-by <id nueva> --reason "Reemplazada por la versión completa".` : '';
-  return `${lead}; para que ${ownerLabel()} la conteste sin abrirla le falta: ${parts}. Contexto: --context "Qué pasó: … Quién pidió: … Qué nota el cliente: … Sí: … No: …".${fix}`;
-}
+/** Heading-free context needs no format warning. */
+export function askHint(_format: AskFormat, _questionId: string, _held: boolean) { return null; }

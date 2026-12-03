@@ -94,7 +94,7 @@ export class WireAgent {
       const result = await this.call('turn/start', { threadId: this.nativeId, input, model: this.launch.model, ...(this.launch.effort ? { effort: this.launch.effort } : {}) });
       this.turnId = result.turn?.id || this.turnId;
     }
-    this.emit({ type: 'user', text: [text, ...files.filter((_, index) => !kinds[index]).map(path => `Attached file: ${basename(path).replace(/^[0-9a-f-]{36}-/i, '')}`)].filter(Boolean).join('\n'), images: kinds.filter(Boolean).length });
+    this.emit({ type: 'user', text: [text, ...files.filter((_, index) => !kinds[index]).map(path => `Attached file: ${basename(path).replace(/^[0-9a-f-]{36}-/i, '')}`)].filter(Boolean).join('\n'), images: kinds.filter(Boolean).length, files });
     return { queued: false };
   }
   private final(eventId: string, md: string) { if (!this.finalized.has(eventId)) { this.finalized.add(eventId); this.emit({ type: 'final', eventId, k: 'text', md }); } }

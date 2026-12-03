@@ -38,6 +38,7 @@ A state snapshot contains `boards`, `cards`, `inbox`, `others`, `tool`, `feature
 | `POST` | `/api/sessions` | Create a session. |
 | `PATCH`, `DELETE` | `/api/cards/:id` | Update or remove a card. |
 | `GET` | `/api/cards/:id/conversation` | A page of normalized conversation events. |
+| `GET` | `/api/cards/:id/attachments/:eventId/:index` | Read a sent image or file (`?thumb=1` currently serves the same image). Owner or paired device only. |
 | `GET` | `/api/cards/:id/history`, `/screen`, `/file`, `/give-options` | Card history, terminal screen, linked file, or handoff choices. |
 | `POST` | `/api/cards/:id/send`, `/key`, `/message`, `/wake`, `/sleep` | Interact with a session. |
 | `POST` | `/api/cards/:id/move`, `/order`, `/place`, `/close`, `/reopen`, `/seen` | Board placement and lifecycle. |
@@ -50,7 +51,8 @@ Uploads use `POST /api/cards/:id/uploads` to announce a file, `PUT /api/cards/:i
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `POST` | `/api/questions/:id/answer`, `/dismiss`, `/reopen` | Answer or change a question's state. |
+| `POST` | `/api/questions/:id/answer`, `/undo`, `/dismiss`, `/reopen` | Answer from the card, undo within five seconds, or change a question's state. |
+| `POST` | `/api/questions/:id/options` | Set, replace, or clear an open question's options. |
 | `GET` | `/api/questions/closed` | Recently closed questions. |
 | `POST` | `/api/inbox/dismiss`, `/api/inbox/:id/answer` | Handle an imported outside item. |
 | `GET` | `/pages/:id`, `/api/pages/:id` | Serve a stored page. |
@@ -65,9 +67,15 @@ The server stores question, page and notification identifiers unchanged when an 
 
 `Question.via` is `board` for local questions or the configured external channel for imported questions. Existing stored channel strings remain valid. A generic installation uses `external` for imported questions.
 
+A question may include `options` (two to four `{id,label,consequence?,recommended?}` entries), `multi`, and `optionsBy`. IDs are assigned `o1` through `o4` in order. `POST /api/questions/:id/options` accepts `{options:[{label,consequence?}],recommended?:1..4,multi?:boolean}`; `{options:null}` clears them. The owner can set `optionsBy:"backfill"` when backfilling an existing question. The owning session can set options through socket `ask-options` with `questionId` and the same option fields. Labels are at most 80 characters, consequences at most 140, and duplicate labels are refused.
+
+`POST /api/questions/:id/answer` accepts `{optionIds?:string[],text?:string}` with at least one choice or nonempty text. Multiple option IDs require `multi:true`. It returns `pendingAnswer` with `at` and `deliverAt` five seconds later. Another answer during the hold replaces it. `POST /api/questions/:id/undo` clears it until `deliverAt`; later Undo returns 409. The board pass resumes overdue deliveries after a restart. Existing text-only callers remain valid.
+
+User conversation events may include `attachments` in message order. Each item has `kind`, `name`, `available`, and, while available, `url` and an image `thumbUrl`. The attachment route checks the card and event, validates uploaded file realpaths against Forge's uploads directory, and returns private inline content with `nosniff`. A missing or disallowed file is reported as unavailable and its route returns 404.
+
 ## Agent socket
 
-The Unix socket accepts one JSON command per line and returns one JSON response. A request has `cmd`, `args`, and optional `session` and `pane`. The CLI uses commands including `board`, `ask`, `answer`, `questions`, `forge-thread`, `forge-folder`, `automation`, `note`, `done`, and page operations. Session-bound requests infer their card from tmux and reject an explicit different card. Both CLI and server validate input; the server decides ownership and persists changes.
+The Unix socket accepts one JSON command per line and returns one JSON response. A request has `cmd`, `args`, and optional `session` and `pane`. The CLI uses commands including `board`, `ask`, `answer`, `questions`, `forge-thread`, `forge-folder`, `automation`, `note`, `done`, and page operations. `forge ask` accepts repeated `--option 'label::consequence'` (two to four), `--recommended N` and `--multi`; socket `ask` accepts `options`, `recommended` and `multi`. Session-bound requests infer their card from tmux and reject an explicit different card. Both CLI and server validate input; the server decides ownership and persists changes.
 
 ## Protocol agent command
 

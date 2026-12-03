@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
@@ -64,7 +64,7 @@ test('pairing grants only the device host, authenticates every transport, and re
       '/api/pages/q', '/api/pages/q/answers', '/api/pages/q/draft', '/api/pages/q/saved-answers', '/api/pages/q/uploads', '/api/pages/q/uploads/u', '/api/pages/q/uploads/u/finish',
       '/api/questions/closed', '/api/questions/q/answer', '/api/questions/q/dismiss', '/api/questions/q/reopen', '/api/inbox/dismiss', '/api/inbox/x%3Aq/answer',
       '/api/lists/work/mode', '/api/metrics/terminal-open', '/api/cards/c', '/api/cards/c/send', '/api/cards/c/move', '/api/cards/c/wake', '/api/cards/c/conversation',
-      '/api/cards/c/conversation/skills', '/api/cards/c/conversation/status', '/api/cards/c/conversation/tasks', '/api/cards/c/conversation/tasks/t/stop', '/api/cards/c/conversation/control',
+      '/api/cards/c/conversation/skills', '/api/cards/c/conversation/status', '/api/cards/c/conversation/tasks', '/api/cards/c/conversation/tasks/t/stop', '/api/cards/c/conversation/control', '/api/cards/c/attachments/c~user%3A1/0',
       '/api/cards/c/uploads', '/api/cards/c/uploads/u', '/api/cards/c/uploads/u/finish', '/api/cards/c/switch/preflight', '/api/hosts/h/move-all',
       '/api/host/prepare/c', '/api/host/rollback/c', '/api/host/commit/c', '/api/host/protocol-path/c', '/api/host/abort-import/c', '/api/host/thread-read/c', '/api/host/import-path/00000000-0000-0000-0000-000000000000', '/api/host/started/c', '/api/host/thread-action', '/api/host/create-session', '/api/host/prepare-paths', '/api/host/import', '/api/unknown',
       '/api/inbox/x%3Aq/dismiss', '/api/cards/c/conversation/tasks/t', '/api/cards/c/conversation/t/expand',
@@ -101,6 +101,12 @@ test('pairing grants only the device host, authenticates every transport, and re
     assert.equal((await device('/api/state', 'forge_device=invalid')).status, 401);
     assert.equal((await device('/api/state', cookie)).status, 200);
     assert.equal((await device('/', cookie)).status, 200);
+    const uploadDir = join(dir, 'uploads', '20261203');
+    await mkdir(uploadDir, { recursive: true });
+    const image = join(uploadDir, 'pixel.png'); await writeFile(image, 'device image');
+    const journalDir = join(dir, 'protocol', 'device-card'); await mkdir(journalDir, { recursive: true });
+    await writeFile(join(journalDir, 'events.jsonl'), JSON.stringify({ seq: 1, type: 'user', files: [image] }) + '\n');
+    assert.equal((await device('/api/cards/device-card/attachments/device-card~user%3A1/0', cookie)).status, 200, 'a paired owner device can read a sent attachment');
     assert.equal((await device('/api/devices/pair', cookie, 'POST', {})).status, 404);
     assert.equal((await device('/api/devices', cookie)).status, 404);
     assert.equal((await raw('/api/uploads', cookie, 'POST', { name: 'csrf.txt', size: 1 }, false, 'application/json', { Origin: 'https://evil.test' })).status, 403);

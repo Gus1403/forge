@@ -1,6 +1,6 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdir, mkdtemp, writeFile, readFile, appendFile, rm } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, writeFile, readFile, appendFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -190,7 +190,7 @@ test('Codex terminal status reads the native on-screen queue that rollout omits'
   assert.equal(status.data.queuedCount, 2);
 });
 
-test('plain-text handoff derives bounded turns from Claude and Codex native files', async () => {
+test('plain-text handoff derives bounded turns from Claude and Codex native files', async t => {
   const claudeHome = join(dir, '.claude');
   await mkdir(join(claudeHome, 'sessions'), { recursive: true });
   await mkdir(join(claudeHome, 'projects', 'sample'), { recursive: true });
@@ -235,6 +235,16 @@ test('plain-text handoff derives bounded turns from Claude and Codex native file
     try { assert.ok((await conversationText(board, 'codex-conv', 200)).includes('user: Tras cambio')); }
     finally { config.conversation!.enabled = true; await board.refresh(); }
     assert.ok(!codex.includes('Primero'));
+    await t.test('Claude native base64 image block remains readable from its sent event', async () => {
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lXcAAAAASUVORK5CYII=', 'base64');
+      await appendFile(join(claudeHome, 'projects', 'sample', 'claude-test.jsonl'), row({ type: 'user', uuid: 'claude-image', timestamp: '2026-11-12T00:00:04Z', message: { content: [{ type: 'text', text: 'Image from Claude' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png.toString('base64') } }] } }));
+      const page = await api('/api/cards/claude-conv/conversation');
+      const sent = page.data.events.find((event: any) => event.k === 'user' && event.text === 'Image from Claude');
+      assert.equal(sent.attachments[0].available, true);
+      const response = await fetch(base + sent.attachments[0].url);
+      assert.equal(response.status, 200); assert.equal(response.headers.get('content-type'), 'image/png');
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()), png);
+    });
   } finally { await tmux(config, ['kill-session', '-t', 'claude-conv']).catch(() => {}); await board.refresh(); }
 });
 
@@ -247,4 +257,39 @@ test('a sleeping Codex card keeps its saved native conversation', async () => {
   const page = await api('/api/cards/codex-conv/conversation');
   assert.equal(page.status, 200);
   assert.ok(page.data.events.some((e: any) => e.k === 'user' && e.text === 'Tras cambio'));
+});
+
+test('sent terminal paths and Codex image inputs expose private attachments', async t => {
+  const uploads = join(dir, 'uploads', '20261203'); await mkdir(uploads, { recursive: true });
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lXcAAAAASUVORK5CYII=', 'base64');
+  const image = join(uploads, `${randomUUID()}-pixel.png`); await writeFile(image, png);
+  const outside = join(dir, 'outside.png'); await writeFile(outside, png);
+  const escape = join(uploads, 'escape.png'); await symlink(outside, escape);
+  await appendFile(latestRollout, row(user('uploaded-path', `See ${image}`)));
+  await appendFile(latestRollout, row(item('UserMessage', 'native-image', { content: [{ type: 'text', text: 'Native image' }, { type: 'localImage', path: image }] })));
+  await appendFile(latestRollout, row(user('outside-path', `[Image: source: ${outside}]`)));
+  await appendFile(latestRollout, row(user('symlink-path', `[Image: source: ${escape}]`)));
+  const page = await api('/api/cards/codex-conv/conversation');
+  const pathEvent = page.data.events.find((event: any) => event.k === 'user' && event.text.startsWith('See'));
+  const nativeEvent = page.data.events.find((event: any) => event.k === 'user' && event.text === 'Native image');
+  const outsideEvent = page.data.events.find((event: any) => event.k === 'user' && event.text.includes('outside'));
+  const escapeEvent = page.data.events.find((event: any) => event.k === 'user' && event.text.includes('escape'));
+  assert.equal(pathEvent.attachments[0].available, true);
+  assert.equal(pathEvent.attachments[0].thumbUrl, pathEvent.attachments[0].url);
+  assert.equal(nativeEvent.attachments[0].kind, 'image');
+  for (const event of [pathEvent, nativeEvent]) {
+    const response = await fetch(base + event.attachments[0].url);
+    assert.equal(response.status, 200); assert.equal(response.headers.get('content-type'), 'image/png');
+    assert.equal(response.headers.get('cache-control'), 'private, max-age=86400');
+    assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+    assert.match(response.headers.get('content-disposition') || '', /^inline; filename="[\w. -]+"$/);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), png);
+  }
+  assert.equal((await fetch(base + pathEvent.attachments[0].thumbUrl + '?thumb=1')).status, 200);
+  const unavailable = (event: any) => `/api/cards/codex-conv/attachments/${encodeURIComponent(`codex-conv~${event.id}`)}/0`;
+  await t.test('an outside path has no URL and its route refuses it', async () => { assert.equal(outsideEvent.attachments[0].available, false); assert.equal((await fetch(base + unavailable(outsideEvent))).status, 404); });
+  await t.test('a symlink escaping uploads has no URL and its route refuses it', async () => { assert.equal(escapeEvent.attachments[0].available, false); assert.equal((await fetch(base + unavailable(escapeEvent))).status, 404); });
+  await t.test('an out-of-range block index is refused', async () => { assert.equal((await fetch(base + pathEvent.attachments[0].url.replace(/\/0$/, '/9'))).status, 404); });
+  await t.test('an event token addressed to another card is refused', async () => { assert.equal((await fetch(base + pathEvent.attachments[0].url.replace('codex-conv~', 'other-card~'))).status, 404); });
+  await t.test('a removed upload becomes unavailable', async () => { await rm(image); const removed = await api('/api/cards/codex-conv/conversation'); assert.equal(removed.data.events.find((event: any) => event.id === pathEvent.id).attachments[0].available, false); assert.equal((await fetch(base + pathEvent.attachments[0].url)).status, 404); });
 });

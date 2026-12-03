@@ -118,17 +118,17 @@ test('B: "Cerradas sin ti" lists closes by a session, an outside agent or the ch
   } finally { await new Promise(resolve => http.close(resolve)); }
 });
 
-test('C: the ask format names what is missing, never refuses, and stays off Para ti only when the switch is on', async () => {
+test('C: a plain question needs no heading warning and appears in Para ti in both modes', async () => {
   // the pure check
   assert.deepEqual(askFormat(COMPLETE).missing, []);
   assert.equal(askFormat(COMPLETE).visible, false);
-  assert.deepEqual(askFormat({ ...COMPLETE, context: COMPLETE.context.replace('Qué nota el cliente: nada.', 'Qué nota el cliente: un botón nuevo en su panel.') }).missing, ['page']);
+  assert.deepEqual(askFormat({ ...COMPLETE, context: COMPLETE.context.replace('Qué nota el cliente: nada.', 'Qué nota el cliente: un botón nuevo en su panel.') }).missing, []);
   assert.deepEqual(askFormat({ ...COMPLETE, context: COMPLETE.context.replace('Qué nota el cliente: nada.', 'Qué nota el cliente: un botón nuevo.'), page: '/tmp/x.html' }).missing, []);
-  assert.deepEqual(askFormat({ context: 'que paso: x. quien pidio: y. Customer sees: nothing. si: a. no: b' }).missing, ['label', 'recommendation'], 'without accents and in English too');
-  assert.deepEqual(askFormat({}).missing, ['label', 'recommendation', 'whatHappened', 'whoAsked', 'customerNotices', 'yesNo']);
+  assert.deepEqual(askFormat({ context: 'A plain context sentence.' }).missing, []);
+  assert.deepEqual(askFormat({}).missing, []);
   assert.equal(askFormat({}).visible, null);
   assert.equal(askHint(askFormat(COMPLETE), 'q', false), null);
-  assert.match(askHint(askFormat({ label: 'x' }), 'q', false)!, /le falta: --recommendation, «Qué pasó:», «Quién pidió:», «Qué nota el cliente:», «Sí: … No: …»/);
+  assert.equal(askHint(askFormat({ label: 'x' }), 'q', false), null);
 
   for (const mode of ['log', 'on'] as const) {
     const { store, board } = await fresh(`format-${mode}`, mode === 'on' ? { askFormat: { mode } } : {});
@@ -136,19 +136,22 @@ test('C: the ask format names what is missing, never refuses, and stays off Para
     await board.refresh();
     const bare = await handleAgentRequest(board, { cmd: 'ask', args: { session: 'prog-a', text: '¿Algo?' } });
     assert.equal(bare.ok, true, 'never refuses');
-    assert.match(bare.hint!, mode === 'on' ? /fuera de Para ti hasta que esté completa.*forge ask --close/ : /^forge: pregunta guardada; .*le falta: --label/);
+    assert.equal(bare.hint, undefined);
     const full = await handleAgentRequest(board, { cmd: 'ask', args: { session: 'prog-a', text: '¿Todo?', ...COMPLETE } });
     assert.equal(full.hint, undefined);
     const silent = await handleAgentRequest(board, { cmd: 'ask', args: { session: 'prog-a', text: '¿Mudada?', silent: true } });
     assert.equal(silent.hint, undefined);
     await board.refresh();
     const inbox = board.state.inbox.flatMap(item => item.questions.map(q => q.id));
-    assert.equal(inbox.includes(bare.questionId!), mode === 'log', `${mode}: an incomplete question is in Para ti only in log mode`);
+    assert.equal(inbox.includes(bare.questionId!), true, `${mode}: a plain question is in Para ti`);
     assert.ok(inbox.includes(full.questionId!));
+    store.questions[bare.questionId!].formatMissing = ['whatHappened'];
+    await board.refresh();
+    assert.ok(board.state.inbox.some(item => item.questions.some(q => q.id === bare.questionId)), 'an older stored heading warning no longer hides the question');
     assert.ok(board.card('prog-a')!.questions.some(q => q.id === bare.questionId), 'the card still has it');
     const rows = (await readFile(join(dir, 'ask-format.jsonl'), 'utf8')).trim().split('\n').map(text => JSON.parse(text)).filter(row => row.mode === mode);
     const rowFor = (id: string) => rows.find(row => row.questionId === id);
-    assert.deepEqual(rowFor(bare.questionId!).missing, ['label', 'recommendation', 'whatHappened', 'whoAsked', 'customerNotices', 'yesNo']);
+    assert.deepEqual(rowFor(bare.questionId!).missing, []);
     assert.deepEqual(rowFor(full.questionId!).missing, []);
     assert.equal(rowFor(silent.questionId!), undefined, 'a silent move is not an ask to measure');
     assert.ok(!JSON.stringify(rows).includes('¿Algo?'), 'the log holds no question text');
@@ -183,7 +186,7 @@ test('D: open questions with staleness facts; a verdict is only "would close" in
   }
 });
 
-test('CLI: forge ask prints the id on stdout and the hint on stderr; forge questions lists and takes a verdict', async () => {
+test('CLI: forge ask prints only the id without a heading warning; forge questions lists and takes a verdict', async () => {
   const sock = join(dir, 'agent.sock');
   const store = new Store(join(dir, 'cli.json')); await store.load();
   const board = new BoardService(validate({ ...configFor(), agentSocket: sock } as Config), store, () => now);
@@ -195,7 +198,7 @@ test('CLI: forge ask prints the id on stdout and the hint on stderr; forge quest
     const asked = await exec(cli, ['ask', '--session', 'prog-a', '--label', 'Algo', '¿Algo?'], { env });
     const id = asked.stdout.trim();
     assert.match(id, /^[0-9a-f-]{36}$/, 'stdout is only the id, as scripts read it');
-    assert.match(asked.stderr, /^forge: pregunta guardada; .*le falta: --recommendation/);
+    assert.equal(asked.stderr, '');
     // a caller that reads both streams together and takes the last line (a pane, `2>&1 | tail -1`) still gets the id
     const both = await exec('sh', ['-c', `"$0" ask --session prog-a '¿Otra?' 2>&1 | tail -n 1`, cli], { env });
     assert.match(both.stdout.trim(), /^[0-9a-f-]{36}$/);

@@ -214,6 +214,11 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
     const by = request.session ? await sessionName(board, request.session, request.pane) : 'outside';
     return { ok: true, question: await board.setQuestionFacts(args.questionId, Object.fromEntries(['due', 'amount', 'impact'].filter(key => key in args).map(key => [key, args[key]])), by) };
   }
+  if (request.cmd === 'ask-options') {
+    if (typeof args.questionId !== 'string') throw new Error('questionId required');
+    if (!request.session || board.questionCard(args.questionId) !== board.cardForSession(await sessionName(board, request.session, request.pane))) throw new Error('question belongs to another card');
+    return { ok: true, question: await board.setQuestionOptions(args.questionId, args, 'session') };
+  }
   // Iteration 13: one line on another card (the coordination rule's trace); no wake, no note, no move.
   if (request.cmd === 'card-line') {
     const by = request.session ? await sessionName(board, request.session, request.pane) : typeof args.from === 'string' && args.from.trim() ? args.from.trim().slice(0, 80) : 'fuera de tmux';
@@ -231,7 +236,7 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
   if (request.cmd === 'link') return { ok: true, card: await board.addCardLink(id, args.title, args.url) };
   if (request.cmd === 'clear') return { ok: true, card: await board.patch(id, { need: null, needReason: '' }) };
   if (request.cmd === 'ask') {
-    const question = await board.ask(id, String(args.text || ''), args.recommendation as string | undefined, args.context as string | undefined, args.page as string | undefined, args.label as string | undefined, { askedAt: args.askedAt as string | undefined, silent: args.silent === true, notifyId: args.notifyId, legacyId: args.legacyId, for: args.for, due: args.due, amount: args.amount, impact: args.impact, factsBy: request.session ? await sessionName(board, request.session, request.pane) : 'outside' });
+    const question = await board.ask(id, String(args.text || ''), args.recommendation as string | undefined, args.context as string | undefined, args.page as string | undefined, args.label as string | undefined, { askedAt: args.askedAt as string | undefined, silent: args.silent === true, notifyId: args.notifyId, legacyId: args.legacyId, for: args.for, due: args.due, amount: args.amount, impact: args.impact, options: args.options, recommended: args.recommended, multi: args.multi, factsBy: request.session ? await sessionName(board, request.session, request.pane) : 'outside' });
     // Iteration 13, NEW MACHINERY (log-only first): what the question carries of the decision format; never refuses.
     if (args.silent === true) return { ok: true, questionId: question.id };
     const format = askFormat(args);

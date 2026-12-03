@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFile, stat, unlink, realpath, appendFile, writeFile, mkdir } from 'node:fs/promises';
-import { resolve, extname, dirname, join } from 'node:path';
+import { resolve, extname, dirname, join, basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { JWTVerifyGetKey } from 'jose';
@@ -20,7 +20,7 @@ import { Dictation } from './dictation.js';
 import { discoverSkills, primeCodexPlugins } from './skills.js';
 import { homes, normalizeSessionName } from './config.js';
 import { protocolRequest, protocolStatus, subscribeProtocol, protocolLog, protocolLogLine, type ProtocolEvent, type ProtocolStatus } from './protocol/client.js';
-import { protocolAgentEvents, protocolTask, protocolTasks, stopProtocolTask } from './protocol/tasks.js';
+import { protocolAgentEvents, protocolTask, protocolTasks, stopProtocolTask, protocolUserAttachment } from './protocol/tasks.js';
 import { AutoNamer } from './naming.js';
 import { Hosts } from './hosts.js';
 import { noteBrief } from './cards.js';
@@ -47,7 +47,7 @@ async function body(req: IncomingMessage, max = 64 * 1024): Promise<Buffer> {
   for await (const chunk of req) { length += chunk.length; if (length > max) throw new Error('body too large'); chunks.push(chunk); }
   return Buffer.concat(chunks);
 }
-function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /task gone/.test(message) ? 410 : /task not running|task group not isolated/.test(message) ? 409 : /upload quota/.test(message) ? 507 : /body too large|file too large/.test(message) ? 413 : /not found|not running|not a note|cannot wake/.test(message) ? 404 : /^(?:idle|dismiss|interrupt|draft):|exists|already on host|already answered|stale session|stale upload|incomplete upload|stale screen|screen blocked|draft in composer|stale cursor|session running|automation running|automation already running|session not created by Forge|conversation unavailable|working|has open questions|different column|different folder|cannot place|invalid column|invalid move|only the session decides it is working|cannot archive|cannot delete|cannot reopen|same agent|no pane|not a session|dialog open|switch in progress|agent working|cannot resume previous agent|agent did not stop|no account home/.test(message) ? 409 : /^handoff:|hook unavailable|did not start|agent startup blocked|first message not delivered|hook failed/.test(message) ? 502 : 400; }
+function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /task gone/.test(message) ? 410 : /task not running|task group not isolated/.test(message) ? 409 : /upload quota/.test(message) ? 507 : /body too large|file too large/.test(message) ? 413 : /not found|not running|not a note|cannot wake/.test(message) ? 404 : /^(?:idle|dismiss|interrupt|draft):|exists|already on host|already answered|already delivered|stale session|stale upload|incomplete upload|stale screen|screen blocked|draft in composer|stale cursor|session running|automation running|automation already running|session not created by Forge|conversation unavailable|working|has open questions|different column|different folder|cannot place|invalid column|invalid move|only the session decides it is working|cannot archive|cannot delete|cannot reopen|same agent|no pane|not a session|dialog open|switch in progress|agent working|cannot resume previous agent|agent did not stop|no account home/.test(message) ? 409 : /^handoff:|hook unavailable|did not start|agent startup blocked|first message not delivered|hook failed/.test(message) ? 502 : 400; }
 function originAllowed(req: IncomingMessage, websocket = false, publicOrigin?: string) {
   try {
     if (!req.headers.origin) return !websocket && (!req.headers['sec-fetch-site'] || ['same-origin', 'none'].includes(String(req.headers['sec-fetch-site'])));
@@ -141,6 +141,18 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
   let opening = 0;
   const terminals = new Map<import('ws').WebSocket, string>();
   const uploadsRoot = () => join(dirname(board.store.path), 'uploads');
+  const fileAttachments = async (cardId: string, eventId: string, files: unknown) => {
+    if (!Array.isArray(files)) return [];
+    const root = await realpath(uploadsRoot()).catch(() => '');
+    return Promise.all(files.map(async (path: unknown, index: number) => {
+      const file = typeof path === 'string' ? await realpath(path).catch(() => '') : '';
+      const available = !!root && !!file && file.startsWith(root + '/') && !!(await stat(file).catch(() => null))?.isFile();
+      const name = typeof path === 'string' ? basename(path).replace(/^[0-9a-f-]{36}-/i, '').slice(0, 160) : 'file';
+      const kind = /\.(?:png|jpe?g|gif|webp)$/i.test(name) ? 'image' : 'file';
+      const url = `/api/cards/${encodeURIComponent(cardId)}/attachments/${encodeURIComponent(`${cardId}~${eventId}`)}/${index}`;
+      return { kind, name, ...(available ? { url, ...(kind === 'image' ? { thumbUrl: url } : {}) } : {}), available };
+    }));
+  };
   const uploads = new Uploads(uploadsRoot, () => board.now());
   const accounts = new AccountsReader(board.config);
   const dictation = new Dictation(board.config.dictation, board.store.path, () => board.now());
@@ -271,8 +283,8 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         const remoteCard = /^\/api\/cards\/([^/]+)/.exec(path)?.[1];
         const remoteId = remoteCard ? decodeURIComponent(remoteCard) : remoteEvent;
         const remoteHost = remoteId ? hosts.cardHost(remoteId) : undefined;
-        if (remoteHost) { await hosts.proxy(remoteHost, req, res); return; }
-        const remoteQuestion = /^\/api\/questions\/([^/]+)\/(?:answer|dismiss|reopen|facts)$/.exec(path)?.[1];
+        if (remoteHost) { if (identity.owner.startsWith('service:') && /\/attachments\//.test(path)) { json(res, 403, { error: 'forbidden' }); return; } await hosts.proxy(remoteHost, req, res); return; }
+        const remoteQuestion = /^\/api\/questions\/([^/]+)\/(?:answer|undo|options|dismiss|reopen|facts)$/.exec(path)?.[1];
         const questionHost = remoteQuestion ? hosts.questionHost(decodeURIComponent(remoteQuestion)) : undefined;
         if (questionHost) { await hosts.proxy(questionHost, req, res); return; }
         const remotePage = /^\/(?:api\/)?pages\/([^/]+)/.exec(path)?.[1];
@@ -375,7 +387,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
               if (prior) { prior.append += String(event.append || ''); prior.seq = event.seq; }
               else pending.set(eventId, { seq: event.seq, k: String(event.k), append: String(event.append || '') });
               deltaTimer ||= setTimeout(flush, 40);
-            } else if (event.type === 'user') { flush(); write(`event: conversation\ndata: ${JSON.stringify({ cardId, events: [{ id: `user:${event.seq}`, k: 'user', text: event.text, at: event.at, ...(event.images ? { images: event.images } : {}) }] })}\n\n`); }
+            } else if (event.type === 'user') { flush(); void fileAttachments(cardId, `user:${event.seq}`, event.files).then(attachments => write(`event: conversation\ndata: ${JSON.stringify({ cardId, events: [{ id: `user:${event.seq}`, k: 'user', text: event.text, at: event.at, ...(event.images ? { images: event.images } : {}), ...(attachments.length ? { attachments } : {}) }] })}\n\n`)); }
             else if (event.type === 'final') { flush(); write(`event: conversation\ndata: ${JSON.stringify({ cardId, events: [{ id: event.eventId, k: event.k, ...(event.k === 'thinking' ? { text: event.text } : { md: event.md }), at: event.at }] })}\n\n`); }
             else if (event.type === 'item' && event.phase !== 'detail') {
               const item = event.item && typeof event.item === 'object' ? event.item as Record<string, any> : {};
@@ -632,9 +644,38 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       const answerQuestion = path.match(/^\/api\/questions\/([\w:-]+)\/answer$/);
       if (req.method === 'POST' && answerQuestion) {
         if (identity.owner.startsWith('service:') && board.card(board.questionCard(answerQuestion[1]) || '')?.transport === 'protocol') { json(res, 403, { error: 'forbidden' }); return; }
-        try { await board.answerQuestion(answerQuestion[1], JSON.parse((await body(req)).toString()).text); }
+        try { const question = await board.answerCardQuestion(answerQuestion[1], JSON.parse((await body(req)).toString())); json(res, 200, { ok: true, pendingAnswer: question.pendingAnswer, question }); }
         catch (error) { if (error instanceof Error && error.message === 'session not running') { json(res, 409, { error: 'session not running' }); return; } throw error; }
-        json(res, 200, { ok: true }); return;
+        return;
+      }
+      const undoQuestion = path.match(/^\/api\/questions\/([\w:-]+)\/undo$/);
+      if (req.method === 'POST' && undoQuestion) { if (identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; } json(res, 200, { question: await board.undoCardAnswer(undoQuestion[1]) }); return; }
+      const questionOptions = path.match(/^\/api\/questions\/([\w:-]+)\/options$/);
+      if (req.method === 'POST' && questionOptions) { if (identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; } const input = JSON.parse((await body(req)).toString()); json(res, 200, { question: await board.setQuestionOptions(questionOptions[1], input, input.optionsBy === 'backfill' ? 'backfill' : 'owner') }); return; }
+      const attachment = path.match(/^\/api\/cards\/([^/]+)\/attachments\/([^/]+)\/(\d+)$/);
+      if (attachment && req.method === 'GET') {
+        if (identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; }
+        const cardId = decodeURIComponent(attachment[1]), addressed = decodeURIComponent(attachment[2]);
+        if (!board.card(cardId)) { json(res, 404, { error: 'not found' }); return; }
+        if (!addressed.startsWith(`${cardId}~`)) { json(res, 404, { error: 'not found' }); return; }
+        const eventId = addressed.slice(cardId.length + 1);
+        const protocolPath = eventId.startsWith('user:') ? await protocolUserAttachment(board.store, cardId, eventId, Number(attachment[3])) : null;
+        const source: { path?: string; name: string; kind: 'image' | 'file'; data?: string; mediaType?: string } | null = protocolPath ? { path: protocolPath, name: basename(protocolPath), kind: /\.(?:png|jpe?g|gif|webp)$/i.test(protocolPath) ? 'image' : 'file' } : await conversation.attachmentSource(cardId, eventId, Number(attachment[3]));
+        if (!source) { json(res, 404, { error: 'not found' }); return; }
+        let bytes: Buffer, type: string;
+        if (source.path) {
+          const root = await realpath(uploadsRoot()).catch(() => '');
+          const file = await realpath(source.path).catch(() => '');
+          if (!root || !file.startsWith(root + '/') || !(await stat(file).catch(() => null))?.isFile()) { json(res, 404, { error: 'not found' }); return; }
+          bytes = await readFile(file);
+          type = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.pdf': 'application/pdf', '.txt': 'text/plain; charset=utf-8' }[extname(file).toLowerCase()] || 'application/octet-stream';
+        } else if (source.data && source.data.length <= 28_000_000) {
+          bytes = Buffer.from(source.data, 'base64');
+          type = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'application/pdf'].includes(source.mediaType || '') ? source.mediaType! : 'application/octet-stream';
+        } else { json(res, 404, { error: 'not found' }); return; }
+        const name = basename(source.name).replace(/^[0-9a-f-]{36}-/i, '').replace(/[^\w. -]/g, '_').slice(0, 160) || 'attachment';
+        res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff', 'Content-Disposition': `inline; filename="${name.replace(/"/g, '_')}"` });
+        res.end(bytes); return;
       }
       if (req.method === 'POST' && path === '/api/inbox/dismiss') { await board.dismissExternal(JSON.parse((await body(req)).toString()).ids); json(res, 200, { ok: true }); return; }
       const skillsRoute = path.match(/^\/api\/cards\/([^/]+)\/conversation\/skills$/);
@@ -1005,6 +1046,6 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
   const runAudit = () => { void board.audit().catch(() => console.error('audit failed')); };
   const firstAudit = setTimeout(runAudit, 60000);
   const audit = setInterval(runAudit, 5 * 60000);
-  server.on('close', () => { hosts.close(); clearInterval(heartbeat); clearInterval(poll); clearInterval(questions); clearInterval(audit); clearInterval(pluginsTimer); clearTimeout(firstAudit); unsubscribe(); conversation.close(); namer.close(); push?.close(); wss.close(); });
+  server.on('close', () => { board.stopPendingAnswerTimers(); hosts.close(); clearInterval(heartbeat); clearInterval(poll); clearInterval(questions); clearInterval(audit); clearInterval(pluginsTimer); clearTimeout(firstAudit); unsubscribe(); conversation.close(); namer.close(); push?.close(); wss.close(); });
   return server;
 }
