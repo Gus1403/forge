@@ -751,7 +751,9 @@ test('protocol uploads use the composer IDs and reach each agent as an image', a
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lXcAAAAASUVORK5CYII=', 'base64');
   const made = await api('/api/sessions', 'POST', { name: 'upload-claude', agent: 'claude', model: 'fake-claude', account: 'claude-1', task: 'image', transport: 'protocol' });
   assert.equal(made.status, 201); workers.push('upload-claude');
-  for (const id of ['upload-claude', 'proto-codex']) {
+  const codexMade = await api('/api/sessions', 'POST', { name: 'upload-codex', agent: 'codex', model: 'fake-codex', account: 'codex-1', task: 'image', transport: 'protocol' });
+  assert.equal(codexMade.status, 201); workers.push('upload-codex');
+  for (const id of ['upload-claude', 'upload-codex']) {
     const start = await api(`/api/cards/${id}/uploads`, 'POST', { name: 'pixel.png', size: png.length, composeOnly: true });
     assert.equal(start.status, 201, JSON.stringify(start.value));
     const uploadId = start.value.uploadId;
@@ -782,6 +784,23 @@ test('protocol uploads use the composer IDs and reach each agent as an image', a
     const fileInput = JSON.parse(await readFile(join(dir, id === 'upload-claude' ? 'claude-1' : 'codex-1', 'file-received.json'), 'utf8'));
     assert.ok(fileInput.some((part: any) => part.type === 'text' && part.text === `Attached file: ${textFinish.value.path}`));
   }
+});
+
+test('a protocol native base64 image block is available on its sent user event', async () => {
+  const id = 'native-image-claude';
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lXcAAAAASUVORK5CYII=', 'base64');
+  assert.equal((await api('/api/sessions', 'POST', { name: id, agent: 'claude', model: 'fake-claude', account: 'claude-1', task: 'image', transport: 'protocol' })).status, 201);
+  workers.push(id);
+  await until(async () => (await protocolStatus(store, id))?.state === 'idle');
+  assert.ok(store.cards[id].resumeId);
+  const nativePath = join(dir, 'claude-1', 'projects', 'fake', `${store.cards[id].resumeId}.jsonl`);
+  await appendFile(nativePath, JSON.stringify({ uuid: 'protocol-native-image', sessionId: store.cards[id].resumeId, timestamp: '2026-12-03T12:00:00Z', type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'Native image block' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png.toString('base64') } }] } }) + '\n');
+  const page = await api(`/api/cards/${id}/conversation`);
+  const native = page.value.events.find((event: any) => event.k === 'user' && event.text === 'Native image block');
+  assert.equal(native.attachments[0].available, true);
+  const response = await fetch(base + native.attachments[0].url);
+  assert.equal(response.status, 200); assert.equal(response.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), png);
 });
 
 test('protocol worker events populate task list and detail', async () => {
