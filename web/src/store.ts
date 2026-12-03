@@ -445,6 +445,8 @@ export function useMedia(query: string): boolean {
 export interface ToastAction {
   label: string;
   run: () => void;
+  /** How long it stays (an Undo window); 6 s when not said. */
+  ms?: number;
 }
 export function useToast() {
   const [toast, setToast] = useState<{ text: string; n: number; action?: ToastAction } | null>(null);
@@ -452,7 +454,7 @@ export function useToast() {
   const show = useCallback((text: string, action?: ToastAction) => {
     window.clearTimeout(timer.current);
     setToast((t) => ({ text, n: (t?.n ?? 0) + 1, action }));
-    timer.current = window.setTimeout(() => setToast(null), action ? 6000 : 2800);
+    timer.current = window.setTimeout(() => setToast(null), action ? (action.ms ?? 6000) : 2800);
   }, []);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   return { toast, show };

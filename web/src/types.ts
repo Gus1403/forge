@@ -50,6 +50,22 @@ export interface ComputedPriority {
   reason: { code: string; params: Record<string, string | number> };
 }
 
+/** One answer the owner can pick on the card (contract §1): 2–4 per question, ids `o1`…`o4`. */
+export interface QuestionOption {
+  id: string;
+  label: string;
+  consequence?: string;
+  recommended?: boolean;
+}
+
+/** An answer held for its Undo window (contract §2): delivered once at `deliverAt` unless undone before. */
+export interface PendingAnswer {
+  optionIds?: string[];
+  text?: string;
+  at: string;
+  deliverAt: string;
+}
+
 export interface Question {
   id: string;
   /** Iteration 13: the question's own short name (`forge ask --label`), its title in Decisiones. */
@@ -68,6 +84,12 @@ export interface Question {
   answerable: boolean;
   /** Answered; Forge delivers it as soon as the session can take it (docs/ref-api.md, owner answers). */
   answerPending?: boolean;
+  /** Contract §1: the answers the card offers; `multi` lets the owner pick several. */
+  options?: QuestionOption[];
+  multi?: boolean;
+  optionsBy?: 'session' | 'backfill' | 'owner';
+  /** Contract §2: answered from the card and still inside its Undo window. */
+  pendingAnswer?: PendingAnswer | null;
 }
 
 /** An open question of a card that this card asked for, with the asking card's id (docs/ref-api.md, Card.waiting). */
