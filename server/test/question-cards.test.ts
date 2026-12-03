@@ -64,12 +64,12 @@ test('card answer accepts option, text and both; multi selection is explicit; op
   assert.equal(answer.status, 200); assert.deepEqual(answer.data.pendingAnswer.optionIds, ['o2']);
   assert.equal((await api(`/api/questions/${q.id}/undo`, {})).status, 200);
   assert.equal(store.questions[q.id].pendingAnswer, undefined);
-  const set = await api(`/api/questions/${q.id}/options`, { options: [{ label: 'A' }, { label: 'B' }], multi: true });
-  assert.equal(set.status, 200); assert.equal(set.data.question.multi, true);
+  const set = await api(`/api/questions/${q.id}/options`, { options: [{ label: 'A' }, { label: 'B' }], multi: true, optionsBy: 'backfill' });
+  assert.equal(set.status, 200); assert.equal(set.data.question.multi, true); assert.equal(set.data.question.optionsBy, 'backfill');
   assert.equal((await api(`/api/questions/${q.id}/answer`, { optionIds: ['o1', 'o2'] })).status, 200);
   assert.equal((await api(`/api/questions/${q.id}/undo`, {})).status, 200);
   assert.equal((await api(`/api/questions/${q.id}/options`, { options: null })).status, 200);
-  assert.equal(store.questions[q.id].options, undefined);
+  assert.equal(store.questions[q.id].options, undefined); assert.equal(store.questions[q.id].optionsBy, undefined);
   assert.equal((await api(`/api/questions/${q.id}/answer`, { optionIds: ['o1'] })).status, 400);
   assert.equal((await api(`/api/questions/${q.id}/answer`, { text: 'Free text' })).status, 200);
   assert.equal((await api(`/api/questions/${q.id}/undo`, {})).status, 200);
