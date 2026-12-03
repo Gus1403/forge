@@ -44,6 +44,9 @@ test('CLI and socket asks validate numbered options and keep heading-free contex
   const sessionChange = await agent({ cmd: 'ask-options', session: 'example', args: { questionId: first.id, options: [{ label: 'Left' }, { label: 'Right' }] } });
   assert.equal(sessionChange.ok, true); assert.deepEqual(store.questions[first.id].options?.map(option => option.label), ['Left', 'Right']);
   assert.equal((await agent({ cmd: 'ask-options', session: 'other', args: { questionId: first.id, options: null } })).ok, false);
+  const outside = await agent({ cmd: 'ask-options', args: { questionId: first.id, options: [{ label: 'North' }, { label: 'South' }], recommended: 1 } });
+  assert.equal(outside.ok, true); assert.equal(store.questions[first.id].optionsBy, 'backfill');
+  assert.deepEqual(store.questions[first.id].options?.map(option => [option.label, !!option.recommended]), [['North', true], ['South', false]]);
   const second = await agent({ cmd: 'ask', args: { card: 'example', text: 'Which steps?', context: 'A short plain sentence.', options: [{ label: 'A' }, { label: 'B' }], multi: true } });
   assert.equal(second.ok, true); assert.equal(store.questions[second.questionId].multi, true);
   assert.equal(second.hint, undefined);

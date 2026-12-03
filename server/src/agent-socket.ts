@@ -216,8 +216,9 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
   }
   if (request.cmd === 'ask-options') {
     if (typeof args.questionId !== 'string') throw new Error('questionId required');
-    if (!request.session || board.questionCard(args.questionId) !== board.cardForSession(await sessionName(board, request.session, request.pane))) throw new Error('question belongs to another card');
-    return { ok: true, question: await board.setQuestionOptions(args.questionId, args, 'session') };
+    // Like ask-facts: a session sets its own card's options; a caller outside tmux (the host's backfill) is recorded as backfill.
+    if (request.session && board.questionCard(args.questionId) !== board.cardForSession(await sessionName(board, request.session, request.pane))) throw new Error('question belongs to another card');
+    return { ok: true, question: await board.setQuestionOptions(args.questionId, args, request.session ? 'session' : 'backfill') };
   }
   // Iteration 13: one line on another card (the coordination rule's trace); no wake, no note, no move.
   if (request.cmd === 'card-line') {
