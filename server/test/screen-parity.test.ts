@@ -126,6 +126,9 @@ test('P0 real layouts: each screen kind comes from its own shape, the fleet foot
     // round 3, a real 2.1.303 session: "/model" typed with its suggestions drawn above the box, and a 40-line paste
     // shown as "[Pasted text #1 +40 lines]"; the footer shows no mode while either is up
     'composer-slash-suggestions': ['composer', null], 'composer-paste-token': ['composer', null],
+    // a real 2.1.335 session: a long typed message taller than the 80x24 pane, its box shows the last rows under
+    // "─── ↑ 30 more ───" and no `❯` row
+    'composer-scrolled-draft': ['composer', 'bypassPermissions'],
   };
   const files = (await readdir(screens)).filter(name => name.endsWith('.txt')).map(name => name.slice(0, -4)).sort();
   assert.deepEqual(files, Object.keys(expected).sort(), 'every captured layout has an expectation');
@@ -142,6 +145,12 @@ test('P0 real layouts: each screen kind comes from its own shape, the fleet foot
   assert.equal(parseClaudeScreen(await fixture('composer-draft')).draft, 'a draft the owner is still typing');
   assert.equal(parseClaudeScreen(await fixture('composer-slash-suggestions')).draft, '/model');
   assert.equal(parseClaudeScreen(await fixture('composer-paste-token')).draft, '[Pasted text #1 +40 lines]');
+  const scrolled = parseClaudeScreen(await fixture('composer-scrolled-draft'));
+  assert.ok(scrolled.draft?.startsWith('sigue y sigue una frase larga') && scrolled.draft.endsWith('que sigue y sigue'), 'the visible tail is the draft');
+  const { ownTyped } = await import('../src/conversation-parity.js');
+  const long = 'Responde solo OK3. ' + Array.from({ length: 6 }, (_, i) => `Párrafo ${i + 1}: ` + 'una frase larga con acentos, ñ y 🙂 que sigue y sigue '.repeat(8)).join('\n');
+  assert.ok(ownTyped(scrolled.draft!, long), 'the tail of what Forge typed is its own text');
+  assert.ok(!ownTyped(scrolled.draft!, 'otra cosa'));
   const timer = parseClaudeScreen(await fixture('running-timer'));
   assert.deepEqual(timer.working, { verb: 'Percolating', elapsedMs: 10000, tokens: 387 });
   const fleet = parseClaudeScreen(await fixture('live-bypass-idle'));

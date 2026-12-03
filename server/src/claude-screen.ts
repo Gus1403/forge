@@ -23,6 +23,7 @@ const ESCAPES = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()]
 // The empty box's placeholder ('Try "…"', "Press up to edit queued messages") is drawn dim; typed text never is.
 const DIM = /\x1b\[2m[\s\S]*?(?=\x1b\[(?:0|22)?m|$)/g;
 const RULE = /^─{3,}(?: .+ ─+)?$/;
+const SCROLLED = /^─{3,} ↑ \d+ more ─+$/;
 const OPTION = /^(\s*)(?:(❯)\s+)?(?:[↓↑]\s+)?(\d{1,2})\.\s+(\S.*)$/;
 const MODE_LINE = /^\s*(?:⏵⏵|⏸)\s+(accept edits|plan mode|auto mode|bypass permissions|manual mode) on\b/;
 const MODES: Record<string, PermissionMode> = { 'accept edits': 'acceptEdits', 'plan mode': 'plan', 'auto mode': 'auto', 'bypass permissions': 'bypassPermissions', 'manual mode': 'default' };
@@ -34,7 +35,9 @@ const strip = (text: string) => text.replace(ESCAPES, '').replace(/ /g, ' ');
 /** The input box, when the screen ends with one: its rows and what is typed in it (placeholder excluded). */
 function inputBox(lines: string[], raw: string[]) {
   for (let i = lines.length - 1; i > 0; i--) {
-    if (!/^❯(?: |$)/.test(lines[i]) || !RULE.test(lines[i - 1])) continue;
+    // a box taller than the pane keeps its last rows under a top rule "─── ↑ 30 more ───" (2.1.335): no `❯` row shows
+    const scrolled = SCROLLED.test(lines[i - 1]) && /^ {2}\S/.test(lines[i]);
+    if (!scrolled && (!/^❯(?: |$)/.test(lines[i]) || !RULE.test(lines[i - 1]))) continue;
     let bottom = -1;
     for (let j = i + 1; j < lines.length; j++) {
       if (RULE.test(lines[j])) { bottom = j; break; }
@@ -44,7 +47,7 @@ function inputBox(lines: string[], raw: string[]) {
     const footer = lines.slice(bottom + 1);
     // a dialog's own hint line under a box-like shape means it is not the input box
     if (footer.some(line => /^\s*(?:Enter to select|Esc to cancel)\b/.test(line))) continue;
-    const typed = [strip((raw[i] ?? '').replace(DIM, '')).replace(/^❯ ?/, ''), ...lines.slice(i + 1, bottom)].map(line => line.trim()).filter(Boolean).join('\n');
+    const typed = [scrolled ? lines[i] : strip((raw[i] ?? '').replace(DIM, '')).replace(/^❯ ?/, ''), ...lines.slice(i + 1, bottom)].map(line => line.trim()).filter(Boolean).join('\n');
     // tmux can return Claude's empty placeholder without its dim SGR attribute after a redraw.
     const draft = /^(?:Try "[^"\n]+"|Press up to edit queued messages)$/.test(typed) ? '' : typed;
     return { top: i - 1, prompt: i, bottom, footer, draft };

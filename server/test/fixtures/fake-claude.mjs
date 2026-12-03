@@ -58,7 +58,7 @@ function render() {
     const above = state.screen === 'working' && process.env.FAKE_STREAM ? [''] : state.screen === 'working' ? ['', `✻ ${process.env.FAKE_STATUS || 'Working'}… (${Math.floor((Date.now() - state.started) / 1000)}s · ↓ 12 tokens)`, ''] : state.last ? ['', state.last, ''] : [''];
     // FAKE_CLIP_ROWS: a long input wraps and the box keeps only its last rows, as real Claude Code in a short pane
     const wrapped = process.env.FAKE_CLIP_ROWS ? (state.input.match(new RegExp(`.{1,${cols - 3}}`, 'g')) || ['']).slice(-Number(process.env.FAKE_CLIP_ROWS)) : null;
-    const visibleInput = wrapped ? wrapped.join(`\n  `) : state.input.length > cols - 3 ? `[Pasted text #1 +${Math.ceil(state.input.length / (cols - 3))} lines]` : state.input;
+    const visibleInput = wrapped ? wrapped.join(`\n  `) : state.input.length > cols - 3 ? `[Pasted text #1 +${Math.ceil(state.input.length / (cols - 3))} lines]` : state.input.replace(/\n/g, '\n  ');
     const box = !state.input && process.env.FAKE_SUGGEST ? `❯\xa0\x1b[2m${process.env.FAKE_SUGGEST}\x1b[0m` : `❯ ${visibleInput}`;
     bottom = [...above, rule, ...box.split('\n'), rule, `  ${state.model} | ctx: 84k/200k (42%) | e2e-rama | 5h 31% | 7d 12%`, ...(process.env.FAKE_EFFORT_BADGE ? [`  ● ${EFFORTS[state.effort][1].toLowerCase()} · /effort`] : []), footerMode()];
   }
@@ -117,8 +117,10 @@ function key(k) {
   if (k === '\x1b[Z') { const next = cycle[(cycle.indexOf(state.mode) + 1) % cycle.length]; setTimeout(() => { state.mode = next; render(); }, redraw); return; }
   if (k === '\x1b') { if (state.screen === 'working') finish('  ⎿  Interrupted · What should Claude do instead?'); return; }
   // FAKE_SWALLOW_ENTER: the first Enter on a typed text is lost, as when the CLI is busy redrawing
-  if ((k === '\r' || k === '\n') && process.env.FAKE_SWALLOW_ENTER && state.input && !state.swallowed) { state.swallowed = true; log('enter:swallowed'); return render(); }
-  if (k === '\r' || k === '\n') { const text = state.input; state.input = ''; if (text) submit(text); else render(); return; }
+  if (k === '\r' && process.env.FAKE_SWALLOW_ENTER && state.input && !state.swallowed) { state.swallowed = true; log('enter:swallowed'); return render(); }
+  // Ctrl+J is Claude Code's newline key: a new line in the box, never a submit (2.1.335)
+  if (k === '\n') { state.input += '\n'; return render(); }
+  if (k === '\r') { const text = state.input; state.input = ''; if (text) submit(text); else render(); return; }
   if (k === '\x7f') state.input = state.input.slice(0, -1);
   else if (k === '\x15') state.input = '';
   else if (!k.startsWith('\x1b')) state.input += k;

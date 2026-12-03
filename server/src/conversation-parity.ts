@@ -9,7 +9,7 @@ import { conversationFiles, transcriptLaunchedUnits, type Launch } from './links
 import { laneUnitEvidence } from './work-active.js';
 import { openCodexTurn, stopVerifiedOutput } from './work-active.js';
 import { codexRollout } from './rollouts.js';
-import { guardedKey, guardedKeys, guardedEnter, guardedSend, paneScreen, paneStep, tmux, type PaneIo } from './tmux.js';
+import { guardedKey, guardedKeys, guardedEnter, guardedSend, paneScreen, paneStep, tmux, type Delivery, type PaneIo } from './tmux.js';
 import { claudeBypassEnabled, claudeRegistry, claudeRegistryActivity, processes, type Process } from './agents.js';
 import { ClaudeNormalizer, normalizeClaude, normalizeCodex, claudeTaskNotice, clip, redact, queuedText } from '../../shared/transcript.mjs';
 import { parseClaudeScreen, type ClaudeScreen, type PermissionMode } from './claude-screen.js';
@@ -71,8 +71,9 @@ const STILL_MS = 300;
 const PASTE_SHOW_MS = 1500;
 /** How long the input box may take to let go of a submitted text before Enter is pressed again. */
 const SUBMIT_SHOW_MS = 1500;
-// The CLI shows a long paste, an image path or a truncated paste as one of these tokens instead of the text.
-const PASTE_TOKEN = /\[(?:Pasted text #\d+(?: \+\d+ lines)?|Image #\d+|\.\.\.Truncated text #\d+ \+\d+ lines\.\.\.)\]/;
+// The CLI shows a long paste, an image path or a truncated paste as one of these tokens instead of the text; Codex
+// shows a paste over 1,000 characters as "[Pasted Content N chars]" and still sends the whole text.
+const PASTE_TOKEN = /\[(?:Pasted text #\d+(?: \+\d+ lines)?|Image #\d+|\.\.\.Truncated text #\d+ \+\d+ lines\.\.\.|Pasted Content \d+ chars)\]/;
 
 /** The pane's screen. A composer while the session's own registry (validated: pid, process start, pane) says busy is
  * a running turn whose status line Claude hides while text streams (claude-screen.ts). */
@@ -1322,6 +1323,8 @@ export async function waitSendable(config: Config, pane: string, source?: { home
     await new Promise(resolve => setTimeout(resolve, 250));
   }
 }
+/** Claude Code takes the text as typed (tmux `Delivery`); Codex keeps a long paste as plain text, so it gets one paste. */
+export const deliveryFor = (kind: string | undefined): Delivery => kind === 'claude' ? 'typed' : 'paste';
 export function sendGuard(config: Config, pane: string, input: Row, text: string, source?: { home: string; pid?: number } | null, kind: 'claude' | 'codex' = 'claude') {
   if (input.requireComposer !== true && typeof input.expectedScreenNonce !== 'string') return null;
   return {
@@ -1335,6 +1338,7 @@ export function sendGuard(config: Config, pane: string, input: Row, text: string
       if (screen.draft) throw Object.assign(new Error('draft in composer'), { draft: screen.draft.slice(0, 200) });
     },
     beforeEnter: async () => { await closeCodexSkillCompletion(config, pane, text, kind); await confirmTyped(config, pane, source, text, '', SENDABLE, true, kind); },
+    delivery: deliveryFor(kind),
   };
 }
 
@@ -1385,5 +1389,6 @@ export async function automaticSend(config: Config, pane: string, text: string, 
     },
     beforeEnter: async () => { await closeCodexSkillCompletion(config, pane, text, kind); await confirmTyped(config, pane, source, text, '', SENDABLE, true, kind); },
     submitted,
+    delivery: deliveryFor(kind),
   });
 }

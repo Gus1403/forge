@@ -94,7 +94,9 @@ process.stdin.on('data', data => {
     if (buffer.startsWith('\x1b[201~')) { paste = false; buffer = buffer.slice(6); render(); continue; }
     if (paste) { const end = buffer.indexOf('\x1b[201~'); input += (end < 0 ? buffer : buffer.slice(0, end)).replace(/\r?\n/g, ' '); buffer = end < 0 ? '' : buffer.slice(end); continue; }
     const char = buffer[0]; buffer = buffer.slice(1);
-    if (char === '\r' || char === '\n') { if (!trusted) { if (process.env.FAKE_TRUST_DEFAULT_NO !== '1' || trustYes) trusted = true; render(); } else submit(); }
+    // Ctrl+J is Claude Code's newline key (2.1.335), never a submit; this box keeps one line, as for pasted line breaks
+    if (char === '\n' && claude && trusted) { input += ' '; render(); }
+    else if (char === '\r' || char === '\n') { if (!trusted) { if (process.env.FAKE_TRUST_DEFAULT_NO !== '1' || trustYes) trusted = true; render(); } else submit(); }
     else if (char === '\x15') { if (++clearAttempts > clearDelay) input = ''; render(); }
     else if (char === '\x1b' && dialogOpen && process.env.FAKE_DIALOG_DISMISS === '1') { dialogOpen = false; render(); }
     else if (char === '\x1b' && busy && interruptible) {

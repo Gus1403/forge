@@ -436,6 +436,10 @@ test('N09: real Codex layout distinguishes composer draft, dim placeholder and s
   assert.equal(parseCodexScreen(await fixture('placeholder.txt')).draft, '');
   assert.equal(parseCodexScreen(await fixture('startup.txt')).screen.kind, 'unknown');
   assert.equal(parseCodexScreen(await fixture('approval.txt')).screen.kind, 'unknown');
+  // a real Codex session: a paste over 1,000 characters shows as one token in the box, and it is Forge's own text
+  const token = parseCodexScreen(await fixture('paste-token.txt'));
+  assert.deepEqual([token.screen.kind, token.draft], ['composer', '[Pasted Content 1760 chars]']);
+  assert.equal(ownTyped(token.draft!, 'Texto largo de prueba '.repeat(80)), true);
   assert.equal(ownTyped(parseCodexScreen(await fixture('wrapped.txt')).draft || '', 'Run this exact command once: FORJA_AGENT_SOCKET=/tmp/scratch/forge-build/run/state/agent.sock node /repo/cli/forge ask --recommendation Yes --context Test "Proceed with terminal?". Then reply ASKED.'), true);
 });
 

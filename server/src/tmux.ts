@@ -74,18 +74,42 @@ export async function claimFitClient(config: Config, pane: string, pid?: number)
   // typed just before is not disturbed (docs/runbook-fit-tmux.md).
   await tmux(config, ['send-keys', '-K', '-c', client.tty, 'User999']);
 }
-export function send(config: Config, pane: string, value: string) { return enqueuePane(pane, () => sendNow(config, pane, value)); }
+/** How text enters a pane. `paste`: one bracketed paste (a shell, Codex, any other agent). `typed`: the way Claude Code
+ * takes typing. It folds a single paste longer than 800 characters or 3 lines into a "[Pasted text #N]" chip and sends
+ * it as <pasted_content>, which tells the agent the user pasted the text rather than wrote it. So each line goes as
+ * pastes too short to fold, with Ctrl+J (the CLI's newline key) between lines; an upload path still arrives as its own
+ * paste and becomes an image. */
+export type Delivery = 'paste' | 'typed';
+/** At most this many UTF-16 units per typed paste: well under the CLI's 800, whole graphemes only. */
+export const TYPED_CHUNK = 400;
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+/** The pieces of a typed delivery: text without line breaks, `null` for each line break. */
+export function typedPieces(value: string, limit = TYPED_CHUNK): Array<string | null> {
+  const pieces: Array<string | null> = [];
+  value.replace(/\r\n?/g, '\n').split('\n').forEach((line, index) => {
+    if (index) pieces.push(null);
+    let chunk = '';
+    for (const { segment } of graphemes.segment(line)) {
+      if (chunk && chunk.length + segment.length > limit) { pieces.push(chunk); chunk = ''; }
+      chunk += segment;
+    }
+    if (chunk) pieces.push(chunk);
+  });
+  return pieces;
+}
+export function send(config: Config, pane: string, value: string, delivery: Delivery = 'paste') { return enqueuePane(pane, () => sendNow(config, pane, value, undefined, undefined, delivery)); }
 /** A send checked twice inside one step of the pane's queue: `before` ahead of the paste, `beforeEnter` between the
  * paste and the Enter (it throws, and may clear what was pasted, when the screen no longer takes the text). */
-export function guardedSend(config: Config, pane: string, value: string, guard: { before: () => Promise<void>; beforeEnter: () => Promise<void>; submitted?: () => Promise<boolean> }) { return enqueuePane(pane, async () => { await guard.before(); await sendNow(config, pane, value, guard.beforeEnter, guard.submitted); }); }
+export function guardedSend(config: Config, pane: string, value: string, guard: { before: () => Promise<void>; beforeEnter: () => Promise<void>; submitted?: () => Promise<boolean>; delivery?: Delivery }) { return enqueuePane(pane, async () => { await guard.before(); await sendNow(config, pane, value, guard.beforeEnter, guard.submitted, guard.delivery); }); }
 /** Enter on text already in the box (Forge's own text left by an Enter that did not submit). */
 export function guardedEnter(config: Config, pane: string, guard: { before: () => Promise<void>; submitted: () => Promise<boolean> }) { return enqueuePane(pane, async () => { await guard.before(); await leaveMode(config, pane); await enter(config, pane, guard.submitted); }); }
 export function paste(config: Config, pane: string, value: string) { return enqueuePane(pane, async () => { await leaveMode(config, pane); await pasteBuffer(config, pane, value); await claimFitClient(config, pane); }); }
 // A pane left in copy or view mode (a mouse wheel does that) would swallow the Enter that submits the text.
 async function leaveMode(config: Config, pane: string) { if ((await tmux(config, ['display-message', '-p', '-t', pane, '#{pane_in_mode}'])).trim() === '1') await tmux(config, ['send-keys', '-t', pane, '-X', 'cancel']); }
-async function sendNow(config: Config, pane: string, value: string, beforeEnter?: () => Promise<void>, submitted?: () => Promise<boolean>) {
+async function sendNow(config: Config, pane: string, value: string, beforeEnter?: () => Promise<void>, submitted?: () => Promise<boolean>, delivery: Delivery = 'paste') {
   await leaveMode(config, pane);
-  await pasteBuffer(config, pane, value);
+  if (delivery === 'typed') { for (const piece of typedPieces(value)) await (piece === null ? tmux(config, ['send-keys', '-t', pane, 'C-j']) : pasteBuffer(config, pane, piece)); }
+  else await pasteBuffer(config, pane, value);
   await new Promise(resolve => setTimeout(resolve, 400));
   if (beforeEnter) await beforeEnter();
   await enter(config, pane, submitted);

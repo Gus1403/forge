@@ -9,7 +9,7 @@ import { noteBrief } from './cards.js';
 import { accountLabel, pickHome } from './agents.js';
 import { expand, homes, normalizeSessionName } from './config.js';
 import { exactSessionTarget, paneScreen, paneText, panes, send, tmux } from './tmux.js';
-import { parseClaudeScreen } from './conversation-parity.js';
+import { deliveryFor, parseClaudeScreen } from './conversation-parity.js';
 import { conversationRead } from './conversation.js';
 import { socketPath } from './config.js';
 import { startProtocol, protocolRequest, waitProtocolStopped } from './protocol/client.js';
@@ -169,7 +169,7 @@ export async function createSession(board: BoardService, input: Record<string, u
     // tmux session we created, even if that pass has not identified its process yet.
     const deliveryPane = (await panes(board.config)).find(item => item.session === name && item.sessionId === createdId && !item.dead);
     if (!deliveryPane) throw new Error('agent did not start');
-    await send(board.config, deliveryPane.id, first);
+    await send(board.config, deliveryPane.id, first, deliveryFor(kind));
     if (onStarted) { onStarted(board.card(name) || card); acknowledged = true; }
     if (agent.process === kind) await initialDelivery(board, routineCardId || name, first);
     if (!routineCardId && board.store.cards[name]) { board.store.cards[name].createdAt ||= board.now().toISOString(); await board.store.save(); }

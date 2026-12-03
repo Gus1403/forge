@@ -1,0 +1,24 @@
+
+
+[38;5;246m✻[39m [38;5;246mBrewed for 0s · done 7:53 PM[39m
+
+[38;5;246m[48;5;237m❯ [38;5;231mResponde solo OK2.[39m
+  [38;5;231mlínea dos[39m
+  [38;5;231mlínea tres con /ruta y @alguien[39m
+  [38;5;231mlínea cuatro[39m
+
+[38;5;231m[49m●[39m OK2
+
+[38;5;246m✻[39m [38;5;246mSautéed for 0s · done 7:53 PM[39m
+
+[38;5;244m───[39m [2m↑ 30 more[0m [38;5;244m──────────────────────────────────────────────────────────────────
+[39m  sigue y sigue una frase larga con acentos, ñ y 🙂 que sigue y sigue
+  Párrafo 6: una frase larga con acentos, ñ y 🙂 que sigue y sigue una frase
+  larga con acentos, ñ y 🙂 que sigue y sigue una frase larga con acentos, ñ y
+  🙂 que sigue y sigue una frase larga con acentos, ñ y 🙂 que sigue y sigue
+  una frase larga con acentos, ñ y 🙂 que sigue y sigue una frase larga con
+  acentos, ñ y 🙂 que sigue y sigue una frase larga con acentos, ñ y 🙂 que
+  sigue y sigue una frase larga con acentos, ñ y 🙂 que sigue y sigue
+[38;5;244m────────────────────────────────────────────────────────────────────────────────
+[39m  [2m[36mSonnet 5.5[0m[38;5;246m [2m[37m|[0m[38;5;246m [2m[32mctx: 56.7k/1000.0k (6%)[0m[38;5;246m [2m[37m|[0m[38;5;246m [2m[37m7d 29%[0m
+  [38;5;211m⏵⏵ bypass permissions on[38;5;246m (shift+tab to cycle)[39m
