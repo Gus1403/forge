@@ -896,7 +896,7 @@ export class BoardService {
       if (pane) {
         const agent = detected.get(pane.pid);
         const sameIdentity = saved?.sessionId === pane.sessionId && saved?.sessionCreated === pane.sessionCreated;
-        if (!sameIdentity) { for (const q of Object.values(this.store.questions)) if (q.cardId === id && !q.closedAt) q.closedAt = this.clock().toISOString(); this.paneHints.delete(id); }
+        if (!sameIdentity) this.paneHints.delete(id);
         card.session = pane.session;
         card.sessionId = pane.sessionId; card.sessionCreated = pane.sessionCreated;
         card.size = { cols: pane.cols, rows: pane.rows };

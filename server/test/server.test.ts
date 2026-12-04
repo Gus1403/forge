@@ -470,6 +470,42 @@ test('bound routine runs in one persistent card across CLI, HTTP and terminal We
   }
 });
 
+test('routine questions stay open and answers reach a replacement pane', async () => {
+  const original = config.routines;
+  const routineId = 'routine-pane-replaced';
+  const session = 'pane-replaced-agent';
+  const cli = join(process.cwd(), '../cli/forja');
+  config.routines = [...original!, { id: 'pane-replaced', name: 'Pane Replaced', cadence: 'daily', session, agent: 'fake', model: 'test-model' }];
+  try {
+    await tmux(config, ['new-session', '-d', '-s', session, '-c', dir, `exec '${script}' --model test-model`]);
+    await board.refresh();
+    const firstSessionId = board.card(routineId)?.sessionId;
+    assert.ok(firstSessionId);
+    const inside = { ...process.env, FORJA_AGENT_SOCKET: config.agentSocket!, TMUX: `/tmp/private,123,${firstSessionId}` };
+    await exec(cli, ['ask', '--recommendation', 'Continue', 'Continue after replacement?'], { env: inside });
+    const question = board.card(routineId)?.questions.find(item => item.text === 'Continue after replacement?');
+    assert.ok(question);
+
+    await tmux(config, ['kill-session', '-t', `=${session}:`]);
+    await tmux(config, ['new-session', '-d', '-s', session, '-c', dir, `exec '${script}' --model test-model`]);
+    await board.refresh();
+    const card = board.card(routineId)!;
+    assert.notEqual(card.sessionId, firstSessionId);
+    assert.ok(card.questions.some(item => item.id === question.id));
+    assert.equal(board.store.questions[question.id].closedAt, undefined);
+
+    const answer = await api(`/api/cards/${routineId}/answer`, 'POST', { questionId: question.id, text: 'Continue in new pane', sessionId: card.sessionId });
+    assert.equal(answer.status, 200);
+    await until(async () => (await capture(routineId)).includes('ECHO:[OWNER] Sobre «Continue after replacement?»: Continue in new pane'));
+    assert.equal(board.store.questions[question.id].closeReason, 'answered');
+  } finally {
+    await tmux(config, ['kill-session', '-t', `=${session}:`]).catch(() => {});
+    config.routines = original;
+    await board.store.delete(routineId);
+    await board.refresh();
+  }
+});
+
 test('pending-question and answer hooks exchange IDs and text', async () => {
   const pending = join(dir, 'pending-hook'); const answered = join(dir, 'answered-hook'); const receipt = join(dir, 'hook-answer');
   await writeFile(pending, '#!/bin/sh\nprintf "%s\\n" \'{"id":"hook-1","session":"customer-003","text":"Proceed?","recommendation":"Yes","askedAt":"2026-10-13T00:00:00Z"}\'\n');
