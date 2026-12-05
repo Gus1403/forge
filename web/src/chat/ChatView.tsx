@@ -1654,7 +1654,9 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         if (status === 401 || stop.signal.aborted) return;
         if (wakeFailed) return toast(status === 404 ? m.wakeCannot : t.wakeFailed);
         // the terminal's box already holds text: say what it is, and let him send his own in its place
-        if (status === 409 && err instanceof ApiError && err.reason === 'draft in composer' && !dialogRef.current) return setTermDraft(err.draft ?? '');
+        // (only real text: an empty or unknown draft is never shown as one)
+        if (status === 409 && err instanceof ApiError && err.reason === 'draft in composer' && err.draft?.trim() && !dialogRef.current) return setTermDraft(err.draft);
+        if (status === 409 && err instanceof ApiError && err.reason === 'text not confirmed') return toast(t.sendUnconfirmed);
         toast(status === 413 ? m.uploadTooBig : status === 507 ? m.uploadNoSpace : status === 409 ? (dialogRef.current ? t.blockedMenu : protocol ? t.sendRefusedLog : t.sendRefused) : protocol ? t.sendFailedLog : t.sendFailed);
       }
     })();

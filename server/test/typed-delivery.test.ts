@@ -92,3 +92,30 @@ test('a plain send is still one paste (shells, Codex)', async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// Claude Code 2.1.337, measured: an upload path typed as its own line becomes "[Image #N]" where it stands, so with a file
+// path ahead of an image the token sits in the middle of the box. Forge must still know that box as its own text.
+test('a box with an image token between a file path and the text is the text Forge typed', async () => {
+  const { parseClaudeScreen } = await import('../src/claude-screen.js');
+  const { ownTyped } = await import('../src/conversation-parity.js');
+  const rule = '─'.repeat(100);
+  const box = (lines: string[]) => [' ▐▛███▜▌   Claude Code v2.1.337', '', rule, ...lines.map((line, i) => (i ? '  ' : '❯ ') + line), rule, '  ⏵⏵ bypass permissions on (shift+tab to cycle)', ''].join('\n');
+  const pdf = '/tmp/uploads/Cotizacion_Ejemplo.pdf', png = '/tmp/uploads/Captura 2026-01-02 at 10.00.00 AM.png';
+  const words = 'mira lo que me mandaron, checa eso que opinas? analiza todo y dime que piensas de la propuesta, que opinas de todo?';
+  const cases: Array<[string[], string, boolean]> = [
+    [[pdf, '[Image #1]', words.slice(0, 60), words.slice(60)], `${pdf}\n${png}\n${words}`, true],
+    [['[Image #1]', words], `${png}\n${words}`, true],
+    [[pdf, '[Image #1]'], `${pdf}\n${png}`, true],
+    [['[Image #1]'], png, true],
+    [['[Image #1]', '[Image #2]', words], `${png}\n${png}\n${words}`, true],
+    // someone else's words around a token are not Forge's text
+    [[pdf, '[Image #1]', 'otra cosa que alguien dejó'], `${pdf}\n${png}\n${words}`, false],
+    [['otra cosa', '[Image #1]', words], `${png}\n${words}`, false],
+  ];
+  for (const [lines, text, own] of cases) {
+    const screen = parseClaudeScreen(box(lines));
+    assert.equal(screen.screen.kind, 'composer');
+    assert.ok(screen.draft, `draft for ${JSON.stringify(lines)}`);
+    assert.equal(ownTyped(screen.draft!, text), own, JSON.stringify(lines));
+  }
+});

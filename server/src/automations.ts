@@ -30,7 +30,7 @@ export const cadence = (schedule: Schedule) => {
 };
 const dueAt = (item: Automation) => item.nextRunAt ? item.nextRunAt.slice(11, 16) : undefined;
 const WAITING = 'Esperando a que la sesión esté libre';
-const transientStart = (message: string) => /(?:screen blocked|draft in composer|agent working)/i.test(message);
+const transientStart = (message: string) => /(?:screen blocked|draft in composer|text not confirmed|agent working)/i.test(message);
 const RETRY_MS = 10 * 60_000;
 
 export class Automations {

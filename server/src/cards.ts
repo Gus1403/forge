@@ -3001,7 +3001,7 @@ export class BoardService {
       await this.refresh();
     } catch (error) {
       if (q.closedAt || q.pendingAnswer !== pending) return;
-      const reason = error instanceof Error && ['screen blocked', 'draft in composer', 'session not running', 'hook unavailable', 'hook failed'].includes(error.message) ? error.message : 'delivery failed';
+      const reason = error instanceof Error && ['screen blocked', 'draft in composer', 'text not confirmed', 'session not running', 'hook unavailable', 'hook failed'].includes(error.message) ? error.message : 'delivery failed';
       pending.attempts = (pending.attempts || 0) + 1;
       pending.nextAt = new Date(this.clock().getTime() + ([10_000, 30_000, 60_000][pending.attempts - 1] ?? 120_000)).toISOString();
       await this.store.save();

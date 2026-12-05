@@ -104,9 +104,20 @@ function ownText(draft: string, text: string) { const shown = squash(draft), sen
  * the box must be the end of what was typed; a box of tokens only is the whole text folded. */
 export function ownTyped(draft: string, text: string) {
   if (ownText(draft, text)) return true;
-  const tokens = new RegExp(PASTE_TOKEN.source, 'g');
-  if (!tokens.test(draft)) return false;
-  return squash(text).endsWith(squash(draft.replace(tokens, '')));
+  if (!PASTE_TOKEN.test(draft)) return false;
+  // Tokens may sit anywhere (an image path typed between a file path and the text becomes "[Image #1]" mid-box): the
+  // parts of the box between tokens are pieces of what was typed, in the same order, the last one ending it.
+  const parts = draft.split(new RegExp(PASTE_TOKEN.source, 'g')).map(squash);
+  const sent = squash(text);
+  let end = sent.length;
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const part = parts[i];
+    if (!part) continue;
+    const at = i === parts.length - 1 ? (sent.slice(0, end).endsWith(part) ? end - part.length : -1) : end - part.length < 0 ? -1 : sent.lastIndexOf(part, end - part.length);
+    if (at < 0) return false;
+    end = at;
+  }
+  return true;
 }
 async function confirmTyped(config: Config, pane: string, source: { home: string; pid?: number } | null | undefined, text: string, prior: string, kinds = SENDABLE, exact = false, kind: 'claude' | 'codex' = 'claude') {
   const landed = (screen: Awaited<ReturnType<typeof readScreen>>) => !!screen.draft && (exact ? ownTyped(screen.draft, text) : PASTE_TOKEN.test(screen.draft) || squash(screen.draft).endsWith(squash(text)));
@@ -116,8 +127,9 @@ async function confirmTyped(config: Config, pane: string, source: { home: string
   if (!kinds.includes(screen.screen.kind)) throw new Error('screen blocked');
   if (landed(screen)) return;
   // A redraw may alter the pasted text; never submit a message that differs from the owner's words.
-  if (exact && screen.draft) { await clearBox(config, pane, source, screen, kinds, kind); throw new Error('draft in composer'); }
-  if (exact) throw new Error('draft in composer');
+  // Forge's own text that the box does not show as typed: not a draft someone left, so never reported as one.
+  if (exact && screen.draft) { await clearBox(config, pane, source, screen, kinds, kind); throw new Error('text not confirmed'); }
+  if (exact) throw new Error('text not confirmed');
   if (prior === '') await clearBox(config, pane, source, screen, kinds, kind);
   throw new Error('screen blocked');
 }
