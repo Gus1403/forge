@@ -526,6 +526,24 @@ test('compose-only uploads preserve UI order in one send and cannot be reused', 
   assert.equal((await api('/api/cards/convo/send', 'POST', { text: 'again', uploadIds: [first.uploadId] })).status, 409);
 });
 
+test('images go ahead of other uploads in one send, each kind in UI order', async () => {
+  // Claude Code 2.1.282 drops an image chip typed after another line (a file path): images are composed first
+  const upload = async (name: string) => (await chunkedUpload(base, 'convo', name, Buffer.from('synthetic'), { composeOnly: true })).data as { uploadId: string };
+  const doc = await upload('presupuesto.pdf');
+  const shot = await upload('captura.png');
+  const notes = await upload('notas.txt');
+  const photo = await upload('foto.JPG');
+  const sent = await api('/api/cards/convo/send', 'POST', { text: 'Revisa todo', uploadIds: [doc.uploadId, shot.uploadId, notes.uploadId, photo.uploadId] });
+  assert.equal(sent.status, 200);
+  const delivered = await readFile(join(dir, 'convo.keys'), 'utf8');
+  const tail = delivered.slice(delivered.lastIndexOf('captura.png') - 200);
+  const at = (name: string) => tail.indexOf(name);
+  assert.ok(at('captura.png') >= 0 && at('captura.png') < at('foto.JPG'), 'images in UI order');
+  assert.ok(at('foto.JPG') < at('presupuesto.pdf'), 'images before files');
+  assert.ok(at('presupuesto.pdf') < at('notas.txt'), 'files in UI order');
+  assert.ok(at('notas.txt') < at('Revisa todo'), 'the text last');
+});
+
 test('public conversation page keeps clipped command and output detail and lifecycle events', async () => {
   const stamp = new Date().toISOString();
   const transcript = join(home, 'projects', 'sample', 'session-tail-edge.jsonl');

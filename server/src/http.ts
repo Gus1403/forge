@@ -70,6 +70,7 @@ function requestHost(req: IncomingMessage): string | null {
   const host = raw.replace(/:[0-9]{1,5}$/, '').replace(/\.$/, '').toLowerCase();
   return host && !host.includes('..') ? host : null;
 }
+const isImagePath = (path: string) => /\.(?:png|jpe?g|gif|webp)$/i.test(path);
 function sessionMatches(board: BoardService, id: string, given: unknown) { const current = board.card(id); const pane = board.pane(id); if (current?.session && typeof given === 'string' && (given !== current.sessionId || (pane && given !== pane.sessionId))) throw new Error('stale session'); }
 function destructiveMatches(board: BoardService, id: string, input: Record<string, unknown>) {
   const card = board.card(id);
@@ -922,7 +923,9 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
                 if (!item || item.composed || item.cardId !== id || item.sessionId !== pane.sessionId || Date.now() - item.at > 3600000) throw new Error('stale upload');
                 return item.path;
               });
-              composed = `${paths.join('\n')}${paths.length && input.text ? '\n' : ''}${input.text}`;
+              // images first: Claude Code 2.1.282 drops an image chip typed after another line (a file path); 2.1.337 keeps it
+              const ordered: string[] = [...paths.filter(isImagePath), ...paths.filter((path: string) => !isImagePath(path))];
+              composed = `${ordered.join('\n')}${ordered.length && input.text ? '\n' : ''}${input.text}`;
             }
             // a conversation client asks for a guard: nothing is typed while the pane shows a dialog (Enter would pick)
             const kind = board.card(id)?.agent;
