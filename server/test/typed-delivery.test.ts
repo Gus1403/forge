@@ -119,3 +119,22 @@ test('a box with an image token between a file path and the text is the text For
     assert.equal(ownTyped(screen.draft!, text), own, JSON.stringify(lines));
   }
 });
+
+// Codex keeps a blank line of a pasted message inside its input box; the footer after the box starts styled.
+test('a Codex box with a blank line inside the message is the whole message, never the footer', async () => {
+  const { parseCodexScreen } = await import('../src/codex-screen.js');
+  const { ownTyped } = await import('../src/conversation-parity.js');
+  const text = 'Línea uno de prueba\nLínea dos con más texto\n\nLínea cuatro tras una vacía\nResponde solo OK.';
+  const screen = [
+    '╭────────────────────────╮', '│ permissions: YOLO mode │', '╰────────────────────────╯', '',
+    '\x1b[1m›\x1b[0m Línea uno de prueba', '  Línea dos con más texto', '', '  Línea cuatro tras una vacía', '  Responde solo OK.', '',
+    '  \x1b[38;5;147m00000000-0000-4000-8000-000000000000\x1b[39m                    ⚠ 2 warnings · f2 to view', '',
+  ].join('\n');
+  const parsed = parseCodexScreen(screen);
+  assert.equal(parsed.screen.kind, 'composer');
+  assert.equal(parsed.draft, text);
+  assert.equal(ownTyped(parsed.draft!, text), true);
+  // an empty box still reads as empty with the same footer
+  const empty = parseCodexScreen(screen.replace(/\x1b\[1m›\x1b\[0m Línea uno de prueba\n  Línea dos con más texto\n\n  Línea cuatro tras una vacía\n  Responde solo OK\./, '\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m'));
+  assert.equal(empty.draft, '');
+});

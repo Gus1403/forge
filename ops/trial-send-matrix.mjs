@@ -192,25 +192,17 @@ for (const t of targets) {
     row.pass = row.pass && !row.leftoverSent;
     return row;
   });
-  // after a model switch: the conversation's control when this caller may use it, else /model typed in the pane (what
-  // the owner does in the terminal)
+  // after a model switch through the conversation's control (session only). Never `/model <name>` typed into the
+  // pane: Claude Code saves that as the default of the whole account home.
   await runCell('after-model', async () => {
     const c = await cardOf(id);
     const model = t.agent === 'claude' ? 'claude-sonnet-5-5' : 'gpt-6-astra';
     const ctl = await api(`/api/cards/${encodeURIComponent(id)}/conversation/control`, 'POST', { op: 'model', value: model, expectedSessionId: c?.sessionId ?? null, expectedScreenNonce: null });
-    let how = `control ${ctl.status}`;
-    if (ctl.status !== 200) {
-      if (t.agent !== 'claude' || t.transport !== 'terminal' || t.host !== 'local') return { target: t.target, cell: 'after-model', pass: null, note: `not run: control ${ctl.status} ${ctl.json?.error || ''}, and /model can only be typed into a local Claude pane` };
-      const pane = (await run('tmux', [...tmuxArgs, 'display-message', '-p', '-t', `=${id}:`, '#{pane_id}'])).stdout.trim();
-      await run('tmux', [...tmuxArgs, 'send-keys', '-t', pane, '-l', '/model sonnet']);
-      await pause(300);
-      await run('tmux', [...tmuxArgs, 'send-keys', '-t', pane, 'Enter']);
-      how = 'typed /model sonnet';
-    }
+    if (ctl.status !== 200) return { target: t.target, cell: 'after-model', pass: null, note: `not run: control ${ctl.status} ${ctl.json?.error || ''} (run with FORJA_URL=isolated)` };
     await pause(3000);
     await idle(id, 60000);
     const row = await cell(card, 'after-model', 'Después de cambiar el modelo, con imagen y PDF. Responde solo OK.', [pdf, png]);
-    row.switch = how;
+    row.switch = `control ${ctl.status}`;
     return row;
   });
   if (process.env.FORJA_TRIAL_KEEP !== '1' && !isolated) await run(forgeCli, ['thread', 'archive', id]).catch(() => {});
