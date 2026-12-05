@@ -15,9 +15,10 @@ export function parseCodexScreen(screen: string): ClaudeScreen {
   const option = prompt >= 0 && /^(?:Yes\b|No\b|Allow\b|Deny\b|Continue\b|Trust\b|Cancel\b|\d+\.\s)/i.test(lines[prompt].slice(1).trim());
   const kind: ScreenKind = prompt >= 0 && footer && !option ? /\besc to interrupt\b/i.test(lines.slice(Math.max(0, prompt - 8), prompt).join('\n')) ? 'running' : 'composer' : 'unknown';
   // The box's own lines are indented and plain (typed text has no style). A blank line inside a multi-line message
-  // stays part of it when a plain indented line follows; the footer after the box starts styled (its session id), so
-  // the box ends there. A capture without styles keeps the box to its first blank line.
+  // stays part of it when a plain indented line follows that is not the footer (model, f2, context, a styled session
+  // id). A capture without styles keeps the box to its first blank line.
   const styled = /\x1b\[/.test(screen);
+  const footerLine = (line: string) => /(?:\bf2\b|\b(?:gpt|o\d|codex)[-\s\d]|\b(?:tokens|context)\b|handoff)/i.test(line);
   const plainBoxLine = (i: number) => /^ {2,}\S/.test(lines[i]) && !(styled && /^\s*\x1b/.test(raw[i]));
   const continuation: string[] = [];
   if (prompt >= 0) for (let i = prompt + 1; i < lines.length; i++) {
@@ -25,7 +26,7 @@ export function parseCodexScreen(screen: string): ClaudeScreen {
     if (lines[i].trim() || !styled) break;
     let next = i + 1;
     while (next < lines.length && !lines[next].trim()) next++;
-    if (next >= lines.length || !plainBoxLine(next)) break;
+    if (next >= lines.length || !plainBoxLine(next) || footerLine(lines[next])) break;
     for (; i < next; i++) continuation.push('');
     i = next - 1;
   }
