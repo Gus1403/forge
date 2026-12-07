@@ -76,7 +76,8 @@ test('host bearer auth, remembered creation, forwarded conversation and native-i
   const reader = stream.body!.getReader(); const firstFrame = await reader.read(); assert.match(Buffer.from(firstFrame.value || []).toString(), /event: conversation/);
   await reader.cancel().catch(() => {});
   const terminal = new WebSocket('ws://127.0.0.1:4795/ws/term?card=host-first', { origin: 'http://127.0.0.1:4795' });
-  const terminalText = await new Promise<string>((resolve, reject) => { terminal.once('message', data => resolve(data.toString())); terminal.once('error', reject); });
+  // a protocol thread's terminal sends its size first (a text frame), then the readable log (binary)
+  const terminalText = await new Promise<string>((resolve, reject) => { terminal.on('message', (data, binary) => { if (binary) resolve(data.toString()); }); terminal.once('error', reject); });
   assert.match(terminalText, /seen:first/); terminal.close();
   await until(async () => { await remoteBoard.refresh(); return remoteBoard.card('host-first')?.activity.state === 'none'; });
   const moved = await api('/api/cards/host-first/move', 'POST', { host: 'local' });
