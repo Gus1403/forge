@@ -49,6 +49,8 @@ export interface ConversationPage {
   before: string | null;
   /** The in-progress assistant text read from the pane, or null. */
   live: string | null;
+  /** The thread is still starting: its conversation is not bound yet (ask again). */
+  pending?: boolean;
 }
 
 /** `event: conversation` on GET /api/events?conversation=<card> */

@@ -208,6 +208,24 @@ test('D03: protocol Registro sends initial and live log bytes for xterm', async 
   } finally { log.close(); }
 });
 
+test('a starting thread answers its newest conversation page with 200 pending, never 409', async () => {
+  const source = 'pending-source'; workers.push(source);
+  assert.equal((await api('/api/sessions', 'POST', { name: source, agent: 'claude', model: 'fake-claude', account: 'claude-1', task: 'context', transport: 'protocol' })).status, 201);
+  const card = 'pending-start';
+  // the same thread before its agent reported a native session: nothing bound to read yet
+  await store.set({ ...store.cards[source], id: card, session: card, resumeId: undefined, sessionId: undefined, segments: undefined } as typeof store.cards[string]);
+  await board.refresh();
+  assert.equal(board.card(card)?.conversation, false);
+  const page = await api(`/api/cards/${card}/conversation?limit=20`);
+  assert.equal(page.status, 200);
+  assert.deepEqual(page.value, { events: [], before: null, after: null, live: null, pending: true });
+  // a thread whose agent has no conversation view still says so plainly
+  await store.set({ ...store.cards[card], agent: 'other' } as typeof store.cards[string]);
+  await board.refresh();
+  assert.equal((await api(`/api/cards/${card}/conversation?limit=20`)).status, 409);
+  await store.delete(card);
+});
+
 test('D03b: a protocol thread terminal answers with a size first and after every resize, like a tmux one', async () => {
   const card = 'readable-log-size'; workers.push(card);
   assert.equal((await api('/api/sessions', 'POST', { name: card, agent: 'codex', model: 'fake-codex', account: 'codex-1', task: 'context', transport: 'protocol' })).status, 201);

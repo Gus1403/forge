@@ -827,6 +827,10 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         if (req.method === 'GET' && match[2] === 'conversation') {
           const query = new URL(req.url || '/', 'http://localhost').searchParams;
           const limit = query.has('limit') ? Number(query.get('limit')) : 60;
+          // A Claude or Codex thread that is still starting (no native session or transcript bound yet) has a
+          // conversation on its way, not a conflict: an empty newest page that says so, and the screen asks again.
+          const starting = board.card(id)!;
+          if (!query.get('before') && !starting.conversation && board.hasConversation(starting)) { json(res, 200, { events: [], before: null, after: null, live: null, pending: true }); return; }
           const page = await conversation.page(id, query.get('before'), limit);
           if (board.card(id)?.transport === 'protocol' && !query.get('before')) page.events = [...page.events, ...await protocolAgentEvents(board.store, id)].sort((a, b) => Date.parse(a.at || '') - Date.parse(b.at || ''));
           json(res, 200, page); return;

@@ -242,6 +242,12 @@ export function useConversationFeed(cardId: string, readable = true): Feed {
           void api.conversation(cardId, null, FIRST_TURNS, mine.signal).then(
             (page: ConversationPage) => {
               if (closed || stream !== mine || fresher !== asked) return;
+              // still starting: said, and asked again (the same as a conversation that is not ready yet)
+              if (page.pending) {
+                if (!opened.current) setPhase('unavailable');
+                mine.abort();
+                return;
+              }
               const merged = mergeNewest(list.current, page.events, asked);
               fresher = null;
               commit(merged.events);
