@@ -19,6 +19,10 @@
 set -euo pipefail
 # the system tools first: Xcode's export breaks on Homebrew's rsync ("Copy failed")
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin
+# Xcode itself, not the command line tools: DEVELOPER_DIR, else the selected one, else the newest in /Applications
+if [ -z "${DEVELOPER_DIR:-}" ] && [ ! -d "$(xcode-select -p 2>/dev/null)/Platforms" ]; then
+  DEVELOPER_DIR=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1)/Contents/Developer; export DEVELOPER_DIR
+fi
 cd "$(dirname "$0")/.."
 CONF="$HOME/.config/forge-apple"
 FORCE=0; DRY=0; PUBLISH=0; MAC=1; IOS=1; WANT_VERSION=; OUT=
