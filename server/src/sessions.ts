@@ -64,7 +64,7 @@ export async function waitForSessionReady(board: BoardService, cardId: string, k
       const parsed = parseClaudeScreen(output);
       if (parsed.screen.kind === 'composer') { readySince ||= Date.now(); if (Date.now() - readySince >= 1500) return card; continue; }
       readySince = 0;
-      blocked = parsed.screen.kind;
+      blocked = firstRunHint(kind, output) || parsed.screen.kind;
     } else if (kind === 'codex') {
       const screen = await paneScreen(board.config, pane.id);
       // Codex can show its folder-trust choice below enough explanation that the title is outside `tail`.
@@ -79,10 +79,18 @@ export async function waitForSessionReady(board: BoardService, cardId: string, k
       }
       if (codexPrompt(screen) !== null) { readySince ||= Date.now(); if (Date.now() - readySince >= 1500) return card; continue; }
       readySince = 0;
-      blocked = tail.split('\n').at(-1)?.slice(0, 100) || 'composer unavailable';
+      blocked = firstRunHint(kind, screen) || tail.split('\n').at(-1)?.slice(0, 100) || 'composer unavailable';
     } else if (readyPattern ? readyPattern.test(output) : quietSince && Date.now() - quietSince >= 1500) return card;
   }
   throw new Error(`agent startup blocked: ${blocked || 'composer unavailable'}`);
+}
+
+/** A CLI that was never set up on this machine shows its first-run or sign-in screen instead of a composer: say so. */
+export function firstRunHint(kind: string, screen: string): string | null {
+  const text = screen.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '');
+  if (kind === 'claude' && /Choose the text style|Select login method|Let's get started|Paste code here|Please run \/login|Missing API key/i.test(text)) return 'not logged in';
+  if (kind === 'codex' && /Sign in with ChatGPT|Sign in with Device Code|Sign in another way/i.test(text)) return 'not logged in';
+  return null;
 }
 
 /** The visible Codex composer line, with SGR styling removed. A dim placeholder is empty input. */

@@ -18,7 +18,8 @@ async function questionDescription() {
   return 'The context is shortened to one paragraph; put details on the page.';
 }
 
-function fail(message, code = 1) { console.error(String(message).replace(/\s+/g, ' ').trim()); process.exitCode = code; }
+const hints = { 'no account home': 'No logged-in account home for this agent. Log in once in a terminal (claude, or codex login), then try again.', 'agent startup blocked: not logged in': 'The agent is not logged in on this machine. Log in once in a terminal (claude, or codex login), then try again.' };
+function fail(message, code = 1) { const text = String(message).replace(/\s+/g, ' ').trim(); console.error(hints[text] ? `${text}: ${hints[text]}` : text); process.exitCode = code; }
 const commands = {
   thread: ['list', 'find', 'show', 'read', 'send', 'new', 'rename', 'pin', 'move', 'archive', 'reopen', 'delete', 'switch', 'wake', 'note', 'done'],
   folder: ['list', 'mode'],
@@ -26,7 +27,7 @@ const commands = {
   ask: ['<question> [--option "label::consequence" (repeat 2–4)] [--recommended N] [--multi] [--due ISO|YYYY-MM-DD[THH:MM]] [--amount "N [CUR]"] [--impact customer|money|production|internal]', '<question> --to <who gets it> --channel whatsapp|email|… --message "<exact text>" (repeat per bubble, or --message-file <path>) [--send-at "<when it goes out>"] [--theirs "<their last message>" --theirs-at YYYY-MM-DD[THH:MM]] [--ours "<our last message>" --ours-at …] [--attach "<file name>" (repeat)] [--recommended 1|2]', '--facts <id> [--due ...] [--amount ...] [--impact ...] (empty value clears)', '--mine', '--close <id>'], questions: ['(list)', '--close-stale <id>'], answer: ['<text>', '--relay <words>'],
   page: ['publish', 'answers', 'close'], account: ['list'],
 };
-const notes = { ask: '--due: a date alone lasts until that day ends, and a time without an offset is local, both in the owner\'s time zone (config ownerTimeZone, default America/Mexico_City). An offset or Z is kept.' };
+const notes = { ask: '--due: a date alone lasts until that day ends, and a time without an offset is local, both in the owner\'s time zone (config ownerTimeZone, default UTC). An offset or Z is kept.' };
 function help(noun) {
   if (noun && commands[noun]) console.log(`forge ${noun} ${['ask', 'questions', 'answer'].includes(noun) ? '[options]' : '<verb>'}\n${['ask', 'questions', 'answer'].includes(noun) ? 'Forms' : 'Verbs'}: ${commands[noun].join(', ')}\nRead verbs accept --json.${notes[noun] ? `\n${notes[noun]}` : ''}`);
   else console.log(`forge <noun> <verb>\nNouns: ${Object.keys(commands).join(', ')}\nAlso: whoami, board\nUse forge <noun> --help for verbs.`);

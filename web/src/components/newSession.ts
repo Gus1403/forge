@@ -203,7 +203,8 @@ export async function startSession(s: Start): Promise<void> {
     firstBubbles.delete(id);
     // his message, what he queued while it opened and every file go back to the empty conversation
     const status = err instanceof ApiError ? err.status : 0;
-    const error = stop.signal.aborted || status === 401 ? null : uploading ? uploadError(status) : m.forge.start.failed;
+    const reason = err instanceof ApiError ? err.reason : '';
+    const error = stop.signal.aborted || status === 401 ? null : uploading ? uploadError(status) : reason === 'no account home' || reason === 'agent startup blocked: not logged in' ? m.forge.start.notLoggedIn : m.forge.start.failed;
     const text = [s.text, ...entry.queued.map((q) => q.text)].filter(Boolean).join('\n');
     refused = { text, files: [...s.files, ...entry.queued.flatMap((q) => q.files)], error, board: s.board.id, seq: Date.now() };
     bump();
