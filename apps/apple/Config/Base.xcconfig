@@ -1,5 +1,15 @@
-// Put the Apple Team ID in Config/Local.xcconfig (git-ignored): FORGE_TEAM_ID = XXXXXXXXXX
+// Defaults for anyone building Forge. Your own values go in Config/Local.xcconfig (git-ignored); start from
+// Config/Local.xcconfig.example.
 FORGE_TEAM_ID =
-FORGE_BUNDLE_ID = ai.example.forge
-FORGE_APP_GROUP = group.ai.example.forge
+FORGE_BUNDLE_ID = com.example.forge
+FORGE_APP_GROUP = group.$(FORGE_BUNDLE_ID)
+// The LaunchAgent the Mac app starts and stops for a Forge host on this Mac.
+FORGE_HOST_LABEL = $(FORGE_BUNDLE_ID)-host
+// Sparkle: the appcast address and the EdDSA public key. Empty = the Mac app never updates itself.
+FORGE_SPARKLE_FEED =
+FORGE_SPARKLE_KEY =
+// Release signing: the provisioning profile names in your Apple account (scripts/release.sh).
+FORGE_PROFILE_MAC =
+FORGE_PROFILE_IOS =
+FORGE_PROFILE_IOS_SHARE =
 #include? "Local.xcconfig"

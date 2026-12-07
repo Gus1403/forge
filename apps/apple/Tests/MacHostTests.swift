@@ -8,7 +8,7 @@ final class MacHostTests: XCTestCase {
         MacHost(uid: 501, plist: URL(fileURLWithPath: plist)) { calls.list.append($0); return out }
     }
 
-    let printed = "gui/501/ai.example.forge-host = {\n\tactive count = 1\n\tstate = running\n\n\tprogram = /opt/homebrew/bin/node\n\tspawn = {\n\t\tstate = waiting\n\t\tpid = 9\n\t}\n\tpid = 4242\n}\n"
+    let printed = "gui/501/\(MacHost.label) = {\n\tactive count = 1\n\tstate = running\n\n\tprogram = /opt/homebrew/bin/node\n\tspawn = {\n\t\tstate = waiting\n\t\tpid = 9\n\t}\n\tpid = 4242\n}\n"
 
     func testReadsTheServicesOwnState() async throws {
         let running = try await host(.init(status: 0, text: printed)).state()
@@ -26,7 +26,7 @@ final class MacHostTests: XCTestCase {
         let mac = host(.init(status: 0, text: ""), plist: "/p.plist", calls: calls)
         try await mac.start()
         try await mac.stop()
-        XCTAssertEqual(calls.list, [["bootstrap", "gui/501", "/p.plist"], ["bootout", "gui/501/ai.example.forge-host"]])
+        XCTAssertEqual(calls.list, [["bootstrap", "gui/501", "/p.plist"], ["bootout", "gui/501/\(MacHost.label)"]])
     }
 
     func testAFailureCarriesLaunchctlsMessage() async {

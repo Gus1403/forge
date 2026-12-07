@@ -41,7 +41,7 @@ private struct SettingsSheet: ViewModifier {
 }
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
-    static let settingsAction = "ai.example.forge.settings"
+    static let settingsAction = ForgeIdentity.base + ".settings"
     private(set) static weak var current: AppDelegate?
     let model = AppModel()
     private var receiver: NotificationReceiver?

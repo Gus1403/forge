@@ -1,5 +1,5 @@
 #!/usr/bin/env ruby
-# App Store Connect API, for the release script: `scripts/asc.rb GET /v1/apps?filter[bundleId]=ai.example.forge`,
+# App Store Connect API, for the release script: `scripts/asc.rb GET /v1/apps?filter[bundleId]=<your bundle id>`,
 # `scripts/asc.rb PATCH /v1/betaGroups/<id> '<json>'`. Reads the key id and issuer from ~/.config/forge-apple/asc.json and
 # the key from ~/.appstoreconnect/private_keys/AuthKey_<id>.p8; prints the JSON answer. Never prints the key or token.
 require 'json'

@@ -16,8 +16,8 @@ enum ForgeEnvironment {
 
     static let defaults: UserDefaults = {
         if isDemo {
-            UserDefaults().removePersistentDomain(forName: "ai.example.forge.demo")
-            return UserDefaults(suiteName: "ai.example.forge.demo") ?? .standard
+            UserDefaults().removePersistentDomain(forName: ForgeIdentity.base + ".demo")
+            return UserDefaults(suiteName: ForgeIdentity.base + ".demo") ?? .standard
         }
         #if os(iOS)
         if let group = Bundle.main.object(forInfoDictionaryKey: "ForgeAppGroup") as? String,

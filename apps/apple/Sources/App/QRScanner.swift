@@ -1,5 +1,6 @@
 import AVFoundation
 import SwiftUI
+import ForgeCore
 
 /// The camera until it reads one QR code.
 struct QRScanner: View {
@@ -48,7 +49,7 @@ private struct CameraView: PlatformViewRepresentable {
 
 final class Camera: NSObject, AVCaptureMetadataOutputObjectsDelegate {
     let session = AVCaptureSession()
-    private let queue = DispatchQueue(label: "ai.example.forge.camera")
+    private let queue = DispatchQueue(label: ForgeIdentity.base + ".camera")
     private let found: (String) -> Void
     private var done = false
 

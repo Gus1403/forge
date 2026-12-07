@@ -35,7 +35,7 @@ public struct KeychainError: Error, Equatable { public let status: Int32 }
 /// Extension reads the same device. It stays on this device and is readable after the first unlock.
 public struct KeychainStore: CredentialStore {
     private let service: String
-    public init(service: String = "ai.example.forge.device") { self.service = service }
+    public init(service: String = ForgeIdentity.base + ".device") { self.service = service }
 
     private var query: [CFString: Any] {
         [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: "device",

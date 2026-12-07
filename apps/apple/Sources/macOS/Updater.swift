@@ -3,14 +3,14 @@ import OSLog
 import Sparkle
 import ForgeCore
 
-private let updateLog = Logger(subsystem: "ai.example.forge", category: "updater")
+private let updateLog = Logger(subsystem: ForgeIdentity.base, category: "updater")
 
-/// Forge for Mac updates itself (Sparkle 2): it asks the Forge it is paired with for a newer build every 15 minutes,
+/// Forge for Mac updates itself (Sparkle 2): it asks the release feed for a newer build every 15 minutes,
 /// downloads it in the background and installs it when the app quits, or sooner when nobody has touched the Mac for
 /// five minutes and the page holds nothing a restart would lose (thirty minutes when the page does not answer, as a
 /// hidden window can keep it asleep); then it opens again on the same page. It never asks anything.
-/// The appcast and the archive come from `/api/app-updates/mac/` on the paired host, with the device's cookie, and the
-/// archive must carry the EdDSA signature of the key in `SUPublicEDKey`.
+/// The appcast is `SUFeedURL` (the project's releases) and the archive must carry the EdDSA signature of the key in
+/// `SUPublicEDKey`; both come from `Config/Local.xcconfig`, and a build without them never updates itself.
 @MainActor
 final class AppUpdater: NSObject, SPUUpdaterDelegate {
     static let checkEvery: TimeInterval = 15 * 60
@@ -29,9 +29,12 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate {
         super.init()
     }
 
-    /// A build without the public key (a debug build, the demo) never updates itself.
+    /// A build without the feed or the public key (a build from source, the demo) never updates itself.
     static var configured: Bool {
-        !ForgeEnvironment.isDemo && !((Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") as? String) ?? "").isEmpty
+        !ForgeEnvironment.isDemo && ["SUFeedURL", "SUPublicEDKey"].allSatisfy { key in
+            let value = (Bundle.main.object(forInfoDictionaryKey: key) as? String) ?? ""
+            return !value.isEmpty && !value.hasPrefix("$(")
+        }
     }
 
     func start() {
@@ -42,36 +45,29 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate {
 
     var canCheck: Bool { controller?.updater.canCheckForUpdates ?? false }
 
-    /// "Check for Updates…": the same check with Sparkle's own window, for when he wants it now.
+    /// "Check for Updates…": the same check with Sparkle's own window, for when someone wants it now.
     func checkNow() {
         tick()
         controller?.checkForUpdates(nil)
     }
 
     private func tick() {
-        guard let device = model?.device else { return }
+        guard model != nil else { return }
         if controller == nil {
-            // Sparkle needs the feed address when it starts, so it starts once the app is paired
             let made = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: self, userDriverDelegate: nil)
             made.updater.automaticallyChecksForUpdates = true
             made.updater.automaticallyDownloadsUpdates = true
-            made.updater.httpHeaders = headers(device)
             do { try made.updater.start() } catch { updateLog.error("did not start: \(error.localizedDescription, privacy: .public)"); return }
             controller = made
             updateLog.notice("started")
         }
         guard let updater = controller?.updater else { return }
-        updater.httpHeaders = headers(device)
         if pendingInstall != nil { installIfQuiet(); return }
         if Date().timeIntervalSince(lastCheck) >= Self.checkEvery, updater.canCheckForUpdates, !updater.sessionInProgress {
             lastCheck = Date()
             updateLog.notice("checking")
             updater.checkForUpdatesInBackground()
         }
-    }
-
-    private func headers(_ device: DeviceCredentials) -> [String: String] {
-        ["Cookie": "\(DeviceCredentials.cookieName)=\(device.token)"]
     }
 
     /// Seconds since the last key, click or mouse move anywhere on the Mac.
@@ -100,10 +96,6 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate {
 
     nonisolated func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
         updateLog.notice("update cycle stopped: \(error.localizedDescription, privacy: .public)")
-    }
-
-    nonisolated func feedURLString(for updater: SPUUpdater) -> String? {
-        MainActor.assumeIsolated { model?.device.map { $0.host.url.appendingPathComponent("api/app-updates/mac/appcast.xml").absoluteString } }
     }
 
     /// The update is downloaded and will install when the app quits; Forge also installs it once the Mac is quiet.

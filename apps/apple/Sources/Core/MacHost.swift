@@ -9,7 +9,7 @@ public enum MacHostState: Equatable, Sendable {
     case notInstalled
 }
 
-/// The LaunchAgent `ai.example.forge-host`, only through launchctl: bootstrap to start, bootout to stop, print to read.
+/// The Mac host's LaunchAgent (`ForgeIdentity.hostLabel`), only through launchctl: bootstrap to start, bootout to stop, print to read.
 public struct MacHost: Sendable {
     public struct Output: Sendable {
         public let status: Int32
@@ -19,7 +19,7 @@ public struct MacHost: Sendable {
     public typealias Run = @Sendable ([String]) async throws -> Output
     public struct Failure: Error, Equatable { public let message: String }
 
-    public static let label = "ai.example.forge-host"
+    public static var label: String { ForgeIdentity.hostLabel }
     private let uid: uid_t
     private let plist: URL
     private let run: Run

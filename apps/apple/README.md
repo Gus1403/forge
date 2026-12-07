@@ -19,8 +19,8 @@ cookie on the device host, APNs). Bridge with the page: `docs/bridge.md`.
     xcodebuild -project Forge.xcodeproj -scheme Forge-iOS -destination 'generic/platform=iOS Simulator' build CODE_SIGNING_ALLOWED=NO
     xcodebuild -project Forge.xcodeproj -scheme ForgeTests-macOS -destination 'platform=macOS' test CODE_SIGNING_ALLOWED=NO
 
-The project, the Info.plists and the entitlements are generated from `project.yml`. The Team ID goes in
-`Config/Local.xcconfig` (not in git): `FORGE_TEAM_ID = XXXXXXXXXX`.
+The project, the Info.plists and the entitlements are generated from `project.yml`. Your own Team ID,
+bundle ID and signing go in `Config/Local.xcconfig` (not in git); start from `Config/Local.xcconfig.example`.
 
 Texts: English in the sources, Spanish in `scripts/es.json`; `python3 scripts/strings.py` writes the catalog and fails
 on a text without Spanish.
@@ -33,25 +33,8 @@ Debug builds with `FORGE_DEMO=1` in the environment keep everything in memory: n
 global shortcut, and the Mac host's state is made up. `FORGE_DEMO_HOST` and `FORGE_DEMO_TOKEN` (the mock's `MOCK_TOKEN`)
 start it already paired.
 
-## Distribution of the Mac app
+## Distribution and updates
 
-It is not sandboxed: starting and stopping the host with `launchctl` is part of it. TestFlight for Mac only takes
-sandboxed apps, so this build is for Developer ID (signed and notarized).
-
-## Releases and updates
-
-    scripts/release.sh            # next build from the committed code; --mac-only, --ios-only, --dry-run, --force
-
-- **Mac:** Developer ID archive, notarized and stapled, zipped and EdDSA-signed for Sparkle, then published with its
-  appcast to the Forge server (`appUpdates.dir`/mac, served at `/api/app-updates/mac/`). The installed app checks every
-  15 minutes with its device cookie, downloads in the background and installs on quit, or when the Mac has been quiet
-  for five minutes and the page has nothing unsent (`window.forgeUnsent()`), reopening the same page
-  (`Sources/macOS/Updater.swift`).
-- **iPhone:** archived and uploaded to TestFlight; the internal group "Owner" has access to every build, so TestFlight
-  with automatic updates installs it.
-- A build number is released once (tag `release/<build>`); the script commits the next build and patch version when the
-  current one was already released. Forge's publish runs it whenever this repo has commits after the last release tag.
-- Local files it needs (never in git): `~/.config/forge-apple/` (`asc.json`, `keychain-pass`, `sparkle-ed25519.key`,
-  `release.json` with `feedHost` and `publish`) and the App Store Connect key in `~/.appstoreconnect/private_keys/`.
-  The Sparkle private key has a backup on the Forge server in `~/.config/forge-apple/`; without it no installed app can
-  update itself until it is reinstalled by hand.
+Installing from the releases, building with your own Apple account, pairing and how the apps update themselves:
+[docs/apps.md](../../docs/apps.md). The Mac app is not sandboxed (it starts and stops a local Forge host with
+`launchctl`), so it ships signed with Developer ID and notarized, outside the Mac App Store.

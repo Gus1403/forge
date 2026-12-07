@@ -2,13 +2,12 @@ name: Forge
 configs:
   Debug: debug
   Release: release
-  AppStore: release
 options:
-  bundleIdPrefix: ai.example
+  bundleIdPrefix: com.example
   deploymentTarget: { iOS: "17.0", macOS: "14.0" }
   developmentLanguage: en
   createIntermediateGroups: true
-configFiles: { Debug: Config/Base.xcconfig, Release: Config/Base.xcconfig, AppStore: Config/Base.xcconfig }
+configFiles: { Debug: Config/Base.xcconfig, Release: Config/Base.xcconfig }
 packages:
   # the Mac app updates itself (Sources/macOS/Updater.swift)
   Sparkle: { url: https://github.com/sparkle-project/Sparkle, from: "2.6.0" }
@@ -26,7 +25,6 @@ settings:
   configs:
     Debug: { APS_ENVIRONMENT: development }
     Release: { APS_ENVIRONMENT: production }
-    AppStore: { APS_ENVIRONMENT: production }
 
 targets:
   ForgeCore-iOS: &core
@@ -62,7 +60,7 @@ targets:
         Release:
           CODE_SIGN_STYLE: Manual
           CODE_SIGN_IDENTITY: Apple Distribution
-          PROVISIONING_PROFILE_SPECIFIER: Forge iOS App Store
+          PROVISIONING_PROFILE_SPECIFIER: $(FORGE_PROFILE_IOS)
     info:
       path: Config/Forge-iOS-Info.plist
       properties: &appInfo
@@ -73,6 +71,7 @@ targets:
         CFBundleLocalizations: [en, es]
         ITSAppUsesNonExemptEncryption: false
         ForgeAppGroup: $(FORGE_APP_GROUP)
+        ForgeBundleBase: $(FORGE_BUNDLE_ID)
         NSFaceIDUsageDescription: Forge uses Face ID to open the app.
         NSCameraUsageDescription: Forge uses the camera to scan the pairing QR code.
         NSMicrophoneUsageDescription: Forge uses the microphone to dictate messages.
@@ -88,7 +87,7 @@ targets:
       properties:
         aps-environment: $(APS_ENVIRONMENT)
         com.apple.security.application-groups: [$(FORGE_APP_GROUP)]
-        keychain-access-groups: ["$(AppIdentifierPrefix)ai.example.forge.shared"]
+        keychain-access-groups: ["$(AppIdentifierPrefix)$(FORGE_BUNDLE_ID).shared"]
 
   ForgeShare:
     type: app-extension
@@ -104,7 +103,7 @@ targets:
         Release:
           CODE_SIGN_STYLE: Manual
           CODE_SIGN_IDENTITY: Apple Distribution
-          PROVISIONING_PROFILE_SPECIFIER: Forge Share App Store
+          PROVISIONING_PROFILE_SPECIFIER: $(FORGE_PROFILE_IOS_SHARE)
     info:
       path: Config/ForgeShare-Info.plist
       properties:
@@ -114,6 +113,7 @@ targets:
         CFBundleLocalizations: [en, es]
         ITSAppUsesNonExemptEncryption: false
         ForgeAppGroup: $(FORGE_APP_GROUP)
+        ForgeBundleBase: $(FORGE_BUNDLE_ID)
         NSFaceIDUsageDescription: Forge uses Face ID to open the app.
         NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
         NSExtension:
@@ -130,7 +130,7 @@ targets:
       path: Config/ForgeShare.entitlements
       properties:
         com.apple.security.application-groups: [$(FORGE_APP_GROUP)]
-        keychain-access-groups: ["$(AppIdentifierPrefix)ai.example.forge.shared"]
+        keychain-access-groups: ["$(AppIdentifierPrefix)$(FORGE_BUNDLE_ID).shared"]
 
   Forge-macOS:
     type: application
@@ -149,22 +149,19 @@ targets:
         Release:
           CODE_SIGN_STYLE: Manual
           CODE_SIGN_IDENTITY: Developer ID Application
-          PROVISIONING_PROFILE_SPECIFIER: Forge macOS Developer ID
+          PROVISIONING_PROFILE_SPECIFIER: $(FORGE_PROFILE_MAC)
           CODE_SIGN_ENTITLEMENTS: Signing/Forge-macOS-DeveloperID.entitlements
-        AppStore:
-          CODE_SIGN_STYLE: Manual
-          CODE_SIGN_IDENTITY: Apple Distribution
-          PROVISIONING_PROFILE_SPECIFIER: Forge macOS App Store Package
-          CODE_SIGN_ENTITLEMENTS: Signing/Forge-macOS-AppStore.entitlements
     info:
       path: Config/Forge-macOS-Info.plist
       properties:
         <<: *appInfo
         LSApplicationCategoryType: public.app-category.developer-tools
         NSPrincipalClass: NSApplication
-        # Sparkle: checks, downloads and installs on its own, never asks (Sources/macOS/Updater.swift); the feed
-        # address comes from the paired host
-        SUPublicEDKey: 
+        ForgeHostLabel: $(FORGE_HOST_LABEL)
+        # Sparkle: checks, downloads and installs on its own, never asks (Sources/macOS/Updater.swift); empty feed or
+        # key (Config/Base.xcconfig) = no self-update
+        SUFeedURL: $(FORGE_SPARKLE_FEED)
+        SUPublicEDKey: $(FORGE_SPARKLE_KEY)
         SUEnableAutomaticChecks: true
         SUAutomaticallyUpdate: true
         SUAllowsAutomaticUpdates: true
@@ -212,10 +209,6 @@ schemes:
     build: { targets: { Forge-macOS: all } }
     run: { config: Debug }
     archive: { config: Release }
-  Forge-macOS-TestFlight:
-    build: { targets: { Forge-macOS: all } }
-    run: { config: Debug }
-    archive: { config: AppStore }
   ForgeTests-iOS:
     build: { targets: { ForgeTests-iOS: all } }
     test: { targets: [ForgeTests-iOS] }
