@@ -189,7 +189,7 @@ export function statusOf(c: Card, hidden?: (id: string) => boolean): ThreadStatu
   if (c.closedAt) return c.dot ? 'done' : c.asleep ? 'sleep' : 'rest';
   // a stuck mark (amber warning) outranks the clock and the ring, never "Te necesita"; a held one (Forge told the
   // session and it may still move) is the clock, saying so
-  if (stuckMark(c)) return 'lost';
+  if (stuckMark(c) || (sideJob(c)?.alive === false && !jobMark(c))) return 'lost';
   if (isWorking(c)) return 'work';
   if (c.activity?.state === 'background' || jobMark(c)) return 'wait';
   if (c.dot) return 'done';

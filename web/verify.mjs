@@ -993,7 +993,9 @@ async function forgeActions(view, scheme) {
     await page.waitForFunction(() => document.querySelector('.thead')?.dataset.id === 'prog-sync');
     await page.locator(rowSel('prog-reporte')).hover();
     await page.waitForTimeout(800);
-    check(!(await page.locator('.hc').count()) && (await page.locator(`${rowSel('prog-reporte')} a.t`).getAttribute('title')) === 'Reporte', `${tag} no hover preview; the row's title names it`);
+    // owner 2026-12-07: the title names it and says why its mark is there (the same words as the mark's own title)
+    const named = await page.evaluate((sel) => ({ title: document.querySelector(`${sel} a.t`)?.getAttribute('title'), why: document.querySelector(`${sel} > .g, ${sel} > .ago`)?.getAttribute('title') }), rowSel('prog-reporte'));
+    check(!(await page.locator('.hc').count()) && named.title === ['Reporte', named.why].filter(Boolean).join(' · '), `${tag} no hover preview; the row's title names it and says why: ${JSON.stringify(named)}`);
     await page.mouse.move(900, 450);
   }
 
