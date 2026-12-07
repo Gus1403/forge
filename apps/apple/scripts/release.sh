@@ -3,7 +3,8 @@
 #   Mac:    Developer ID archive, notarized and stapled, zipped and EdDSA-signed for Sparkle, plus the appcast. With
 #           --publish both go to a GitHub release `apps-v<version>` of the repository named by FORGE_SPARKLE_FEED
 #           (https://github.com/<owner>/<repo>/releases/latest/download/appcast.xml), where every installed Mac app finds
-#           the update within 15 minutes. Without --publish they stay in the output folder.
+#           the update within 15 minutes. Without --publish they stay in the output folder, with release.env (tag,
+#           version, build, commit, repository) for whoever publishes them.
 #   iPhone: archived and uploaded to TestFlight.
 # Version and build follow the published appcast: the next build number and the next patch version. Nothing under
 # apps/apple changed since the commit the last release was built from: exits 0 unless --force.
@@ -151,5 +152,7 @@ if [ $PUBLISH = 1 ] && [ $MAC = 1 ]; then
     --notes "Forge for Mac $VERSION (build $BUILD). Download $ZIP, unzip and move Forge to Applications; it updates itself. Built from $HEAD_SHA." \
     "$OUT/$ZIP" "$OUT/appcast.xml"
 fi
+# what a caller needs to publish the folder itself (for example from another machine)
+printf 'TAG=%s\nVERSION=%s\nBUILD=%s\nCOMMIT=%s\nREPO=%s\n' "$TAG" "$VERSION" "$BUILD" "$HEAD_SHA" "$REPO_SLUG" > "$OUT/release.env"
 say "released Forge $VERSION ($BUILD)"
 rm -rf "$WORK"
