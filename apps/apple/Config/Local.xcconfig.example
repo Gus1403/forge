@@ -3,7 +3,7 @@
 // for the Mac app to update itself, a Sparkle feed and public key (docs/apps.md).
 FORGE_TEAM_ID = ABCDE12345
 // FORGE_BUNDLE_ID = com.example.forge
-// FORGE_SPARKLE_FEED = https://github.com/<owner>/<repo>/releases/latest/download/appcast.xml
+// FORGE_SPARKLE_FEED = https:/$()/github.com/<owner>/<repo>/releases/latest/download/appcast.xml  (/$()/ keeps // from starting a comment)
 // FORGE_SPARKLE_KEY = <the public key printed by Sparkle's generate_keys>
 // FORGE_PROFILE_MAC = Forge macOS Developer ID
 // FORGE_PROFILE_IOS = Forge iOS App Store

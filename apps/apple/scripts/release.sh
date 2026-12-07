@@ -39,6 +39,7 @@ setting() {
   for f in Config/Local.xcconfig Config/Base.xcconfig; do
     [ -f "$f" ] || continue
     v=$(sed -nE "s#^[[:space:]]*$1[[:space:]]*=[[:space:]]*(.*[^[:space:]])[[:space:]]*\$#\1#p" "$f" | tail -1)
+    v=${v//\$()/}   # xcconfig writes // in a URL as /$()/ (// starts a comment there)
     [ -n "$v" ] && { printf '%s' "${v//\$(FORGE_BUNDLE_ID)/$BUNDLE}"; return; }
   done
 }
