@@ -203,8 +203,30 @@ test('D03: protocol Registro sends initial and live log bytes for xterm', async 
     assert.equal((await api(`/api/cards/${card}/send`, 'POST', { text: 'Log live turn' })).status, 200);
     await until(() => frames.some(frame => frame.data.includes('> Log live turn')));
     await until(() => frames.filter(frame => frame.data.includes('[state]')).length > priorStates);
-    assert.ok(frames.every(frame => frame.binary));
+    // the log bytes are binary; the only text frames are the size frames a terminal screen sizes itself by
+    assert.ok(frames.every(frame => frame.binary || JSON.parse(frame.data).type === 'size'));
   } finally { log.close(); }
+});
+
+test('D03b: a protocol thread terminal answers with a size first and after every resize, like a tmux one', async () => {
+  const card = 'readable-log-size'; workers.push(card);
+  assert.equal((await api('/api/sessions', 'POST', { name: card, agent: 'codex', model: 'fake-codex', account: 'codex-1', task: 'context', transport: 'protocol' })).status, 201);
+  const open = (query: string) => { const ws = new WebSocket(`${base.replace('http', 'ws')}/ws/term?card=${card}${query}`, { headers: { Origin: base } }); const frames: { data: string; binary: boolean }[] = []; ws.on('message', (data, binary) => frames.push({ data: data.toString(), binary })); return { ws, frames }; };
+  const sizes = (frames: { data: string; binary: boolean }[]) => frames.filter(frame => !frame.binary).map(frame => JSON.parse(frame.data)).filter(frame => frame.type === 'size').map(frame => `${frame.cols}x${frame.rows}`);
+  const plain = open('');
+  const fit = open('&fit=1&cols=132&rows=41');
+  try {
+    await Promise.all([plain, fit].map(item => new Promise<void>(resolve => item.ws.once('open', resolve))));
+    await until(() => sizes(plain.frames).length > 0 && sizes(fit.frames).length > 0);
+    assert.equal(plain.frames[0].binary, false, 'the size comes before the log');
+    assert.deepEqual(sizes(plain.frames), ['80x24']);
+    assert.deepEqual(sizes(fit.frames), ['132x41']);
+    fit.ws.send(JSON.stringify({ type: 'resize', cols: 101, rows: 33 }));
+    await until(() => sizes(fit.frames).includes('101x33'));
+    fit.ws.send(JSON.stringify({ type: 'resize', cols: 9999, rows: 1 }));
+    await until(() => sizes(fit.frames).includes('300x5'));
+    await until(() => fit.frames.some(frame => frame.binary && frame.data.includes('> context')));
+  } finally { plain.ws.close(); fit.ws.close(); }
 });
 
 for (const kind of ['claude', 'codex'] as const) test(`D04: ${kind} protocol status and SSE expose the worker queue through a reload`, async () => {

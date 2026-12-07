@@ -1008,6 +1008,16 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       ws.on('error', () => ws.terminate());
       try {
         if (board.card(id)?.transport === 'protocol') {
+          // A protocol thread has no tmux window: its Terminal tab is the readable log, as wide as the screen asks.
+          // The size frame comes first, like a terminal's, and every resize is answered with the size it now has,
+          // so the screen never reads the log as a window another screen holds.
+          const fitted = (cols: number, rows: number) => ({ type: 'size', cols: Math.max(20, Math.min(300, Math.trunc(cols))), rows: Math.max(5, Math.min(120, Math.trunc(rows))) });
+          const askedCols = Number(url.searchParams.get('cols')), askedRows = Number(url.searchParams.get('rows'));
+          ws.send(JSON.stringify(url.searchParams.get('fit') === '1' && Number.isFinite(askedCols) && Number.isFinite(askedRows) ? fitted(askedCols, askedRows) : fitted(80, 24)));
+          ws.on('message', raw => {
+            try { const frame = JSON.parse(raw.toString()); if (frame.type === 'resize' && Number.isFinite(frame.cols) && Number.isFinite(frame.rows) && ws.readyState === ws.OPEN) ws.send(JSON.stringify(fitted(frame.cols, frame.rows))); }
+            catch { /* The log takes no input. */ }
+          });
           void (async () => {
             const status = await protocolStatus(board.store, id);
             const log = await protocolLog(board.store, id);
