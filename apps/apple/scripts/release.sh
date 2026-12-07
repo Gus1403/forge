@@ -13,7 +13,8 @@
 # Logs to ~/Library/Logs/forge-release/. Secrets are never printed.
 set -euo pipefail
 export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode-26.3.app/Contents/Developer}
-export PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
+# the system tools first: Xcode's export breaks on Homebrew's rsync ("Copy failed")
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin
 cd "$(dirname "$0")/.."
 REPO=$(pwd)
 CONF="$HOME/.config/forge-apple"
@@ -29,6 +30,9 @@ done
 say() { printf '%s %s\n' "$(date -u +%H:%M:%SZ)" "$*"; }
 json() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$1" "$2"; }
 
+LOCK=/tmp/forge-release.lock
+mkdir "$LOCK" 2>/dev/null || { echo "another release is running ($LOCK)" >&2; exit 8; }
+trap 'rmdir "$LOCK"' EXIT
 [ -z "$(git status --porcelain)" ] || { echo "forge-apple has uncommitted changes: commit them first" >&2; exit 3; }
 LAST=$(git tag -l 'release/*' --sort=-v:refname | head -1)
 if [ -n "$LAST" ] && [ "$(git rev-parse HEAD)" = "$(git rev-parse "$LAST^{commit}")" ] && [ $FORCE = 0 ]; then
