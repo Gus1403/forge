@@ -41,6 +41,18 @@ enum Preferences {
         set { defaults.set(newValue, forKey: "lockEnabled") }
     }
 
+    /// The page to open once, on the next start (set just before an update restarts the app).
+    static var resumePage: URL? {
+        get { defaults.url(forKey: "resumePage") }
+        set { defaults.set(newValue, forKey: "resumePage") }
+    }
+
+    static func takeResumePage() -> URL? {
+        let url = resumePage
+        defaults.removeObject(forKey: "resumePage")
+        return url
+    }
+
     /// The threads this device last opened or wrote to, newest first.
     static var recentThreads: [String] { defaults.stringArray(forKey: "recentThreads") ?? [] }
 

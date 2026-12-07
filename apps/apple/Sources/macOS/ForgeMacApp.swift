@@ -11,6 +11,9 @@ struct ForgeMacApp: App {
         }
         .defaultSize(width: 1240, height: 840)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") { delegate.updater.checkNow() }.disabled(!AppUpdater.configured)
+            }
             CommandGroup(after: .toolbar) {
                 Button("Reload") { delegate.model.web.reload() }.keyboardShortcut("r")
             }
@@ -48,6 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
     let hotKeys = HotKeyCenter()
     let host = MacHostModel()
+    lazy var updater = AppUpdater(model: model)
     private var receiver: NotificationReceiver?
     private var poll: Timer?
 
@@ -62,6 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // the page lets go of its stream while its window is hidden: the menu bar keeps its own count
         poll = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in MainActor.assumeIsolated { model.refresh() } }
         Task { await model.unlock() }
+        updater.start()
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {

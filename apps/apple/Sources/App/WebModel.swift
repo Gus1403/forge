@@ -44,7 +44,9 @@ final class WebModel: NSObject, ObservableObject {
         Task {
             if let cookie = device.cookie() { await Self.dataStore.httpCookieStore.setCookie(cookie) }
             guard host == device.host else { return }
-            view.load(URLRequest(url: device.host.url))
+            // after the app restarted itself for an update, the page it was on
+            let resume = Preferences.takeResumePage().flatMap { device.host.owns($0) ? $0 : nil }
+            view.load(URLRequest(url: resume ?? device.host.url))
         }
     }
 
@@ -58,6 +60,21 @@ final class WebModel: NSObject, ObservableObject {
     func load(_ url: URL) {
         guard let host, host.owns(url) else { return }
         view.load(URLRequest(url: url))
+    }
+
+    /// Whether the page has something not sent yet (typed text, an attached file, an upload): the board answers
+    /// `forgeUnsent()`; a page that is not loaded has nothing.
+    func unsent(_ done: @escaping (Bool) -> Void) {
+        guard loaded else { done(false); return }
+        view.evaluateJavaScript("typeof window.forgeUnsent === function ? window.forgeUnsent() === true : false") { result, error in
+            MainActor.assumeIsolated { done(error == nil ? (result as? Bool ?? false) : true) }
+        }
+    }
+
+    /// The page to open again when the app starts next (an update restarts it).
+    func rememberPage() {
+        guard let url = view.url, let host, host.owns(url) else { return }
+        Preferences.resumePage = url
     }
 
     /// Runs once the board is loaded: a notification may open the app.

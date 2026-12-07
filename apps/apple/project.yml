@@ -9,11 +9,14 @@ options:
   developmentLanguage: en
   createIntermediateGroups: true
 configFiles: { Debug: Config/Base.xcconfig, Release: Config/Base.xcconfig, AppStore: Config/Base.xcconfig }
+packages:
+  # the Mac app updates itself (Sources/macOS/Updater.swift)
+  Sparkle: { url: https://github.com/sparkle-project/Sparkle, from: "2.6.0" }
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.0.1"
-    CURRENT_PROJECT_VERSION: "3"
+    MARKETING_VERSION: "1.0.2"
+    CURRENT_PROJECT_VERSION: "4"
     CODE_SIGN_STYLE: Automatic
     DEVELOPMENT_TEAM: $(FORGE_TEAM_ID)
     GENERATE_INFOPLIST_FILE: NO
@@ -133,7 +136,7 @@ targets:
     type: application
     platform: macOS
     sources: [Sources/App, Sources/Shared, Sources/macOS, Resources]
-    dependencies: [{ target: ForgeCore-macOS, embed: false }]
+    dependencies: [{ target: ForgeCore-macOS, embed: false }, { package: Sparkle }]
     settings:
       base:
         PRODUCT_NAME: Forge
@@ -159,6 +162,13 @@ targets:
         <<: *appInfo
         LSApplicationCategoryType: public.app-category.developer-tools
         NSPrincipalClass: NSApplication
+        # Sparkle: checks, downloads and installs on its own, never asks (Sources/macOS/Updater.swift); the feed
+        # address comes from the paired host
+        SUPublicEDKey: 
+        SUEnableAutomaticChecks: true
+        SUAutomaticallyUpdate: true
+        SUAllowsAutomaticUpdates: true
+        SUScheduledCheckInterval: 3600
         # rank None: the Dock icon takes dropped files, and Forge is never offered to open them
         CFBundleDocumentTypes:
           - { CFBundleTypeName: File, CFBundleTypeRole: Viewer, LSHandlerRank: None, LSItemContentTypes: [public.data, public.content] }
