@@ -43,7 +43,7 @@ before(async () => {
   await chmod(fake, 0o755);
   config = validate({
     listen: { host: '127.0.0.1', port: 0 }, auth: { mode: 'none' },
-    boards: [{ id: 'work', name: 'Work', columns: ['You', 'Working', 'Rest', 'Todo', 'Archived'], groups: ['you', 'working', 'rest', 'todo', 'archived'], default: true }],
+    boards: [{ id: 'work', name: 'Work', columns: ['You', 'Working', 'Rest', 'Todo', 'Archived'], groups: ['you', 'working', 'rest', 'todo', 'archived'], default: true, namePrefix: 'prog-' }],
     agents: { fake: { label: 'Fake', process: 'fakeagent', models: ['test'], homesGlob: home, homeEnv: 'FAKE_HOME', launch: `${fake} --model {model}`, resume: `${fake} --model {model} --resume {id}`, readyPattern: 'READY' } },
     agentSocket: join(dir, 'agent.sock'), sessionCwd: dir,
   });
