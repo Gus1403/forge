@@ -360,7 +360,7 @@ function StuckBlock({ data }: { data: NonNullable<HealthView['stuck']> }) {
         <p className="muted" data-empty>{c.stuckNone}</p>
       ) : (
         <div className="sth3">
-          {(['entered', 'cleared', 'nudges'] as const).map((k) => (
+          {(['entered', 'cleared', 'nudges', 'autoNudges'] as const).filter((k) => t0[k] !== undefined).map((k) => (
             <div key={k} data-metric={`stuck-${k}`}>
               <b>{t0[k]}</b>
               <small>{c.stuckToday[k]}</small>

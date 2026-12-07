@@ -21,7 +21,7 @@ const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 let dir: string, home: string, fake: string, config: Config, board: BoardService, http: ReturnType<typeof createHttp>, base: string;
 async function until(check: () => boolean | Promise<boolean>, label: string) { const deadline = Date.now() + 10000; while (Date.now() < deadline) { if (await check()) return; await wait(100); } throw new Error(`${label} timed out`); }
 async function api(path: string, method = 'GET', body?: unknown) { const response = await fetch(base + path, { method, headers: method === 'GET' ? {} : { 'content-type': 'application/json' }, body: method === 'GET' ? undefined : JSON.stringify(body ?? {}) }); return { status: response.status, value: await response.json() }; }
-async function launch(name: string, taskId?: string) {
+async function launch(name: string, taskId?: string, record = false) {
   const id = `conv-${name}`;
   const transcript = join(home, 'projects', 'p', `${id}.jsonl`);
   const output = taskId ? join('/tmp', `claude-${process.getuid?.() ?? 0}`, 'p', id, 'tasks', `${taskId}.output`) : '';
@@ -35,7 +35,7 @@ async function launch(name: string, taskId?: string) {
     ];
     await writeFile(transcript, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
   } else await writeFile(transcript, JSON.stringify({ type: 'user', uuid: `${name}-initial`, timestamp: new Date().toISOString(), message: { content: 'Start this work' } }) + '\n');
-  const env = taskId ? ` FAKE_BACKGROUND_OUTPUT=${quote(output)} FAKE_BACKGROUND_CMD=${quote('sleep 120')}` : '';
+  const env = (taskId ? ` FAKE_BACKGROUND_OUTPUT=${quote(output)} FAKE_BACKGROUND_CMD=${quote('sleep 120')}` : '') + (record ? ` FAKE_CLAUDE_TRANSCRIPT=${quote(transcript)}` : '');
   await tmux(config, ['new-session', '-d', '-s', name, '-c', dir, `exec env CLAUDE_CONFIG_DIR=${quote(home)} FAKE_SESSION_ID=${quote(id)}${env} ${quote(fake)} --work 2200`]);
   await until(async () => { await board.refresh(); return !!board.card(name)?.sessionId; }, `${name} seen`);
   return { id, output, transcript };
@@ -86,6 +86,33 @@ test('terminal turn, live background shell, stopped shell and dead shell have di
   await until(async () => { await board.refresh(); return board.card('dead-case')?.stuck?.code === 'job-died'; }, 'dead job reported');
   const persisted = new Store(board.store.path); await persisted.load(); const restarted = new BoardService(config, persisted); await restarted.refresh();
   assert.deepEqual([restarted.card('dead-case')?.activity.state, restarted.card('dead-case')?.stuck?.code], ['none', 'job-died']);
+});
+
+test('a died job is told to its session once by Forge after the grace, and the warning waits for the hold', async () => {
+  config.stuck = { graceMs: 0, holdMs: 600000 };
+  try {
+    const { transcript } = await launch('nudge-case', 'job-n', true);
+    await until(async () => { await board.refresh(); return board.card('nudge-case')?.activity.state === 'command'; }, 'nudge job visible');
+    const panePid = Number((await tmux(config, ['display-message', '-p', '-t', '=nudge-case:', '#{pane_pid}'])).trim());
+    const shell = (await processes([panePid])).find(proc => proc.ppid === panePid && proc.comm === 'sh');
+    assert.ok(shell); process.kill(shell.pid, 'SIGKILL');
+    await until(async () => { await board.refresh(); return board.card('nudge-case')?.stuck?.code === 'job-died'; }, 'dead job marked');
+    const told = () => board.card('nudge-case')?.stuck?.nudgedBy === 'auto' || board.card('nudge-case')?.activity.state === 'turn';
+    await until(async () => { await board.refresh(); return told(); }, 'session told');
+    await until(async () => (await readFile(transcript, 'utf8')).includes('[FORGE] Your job'), 'nudge reached the session');
+    const said = (await readFile(transcript, 'utf8')).trim().split('\n').map(line => JSON.parse(line)).filter(row => row.type === 'user' && typeof row.message?.content === 'string').map(row => row.message.content);
+    assert.match(said.at(-1), /\[FORGE\] Your job “Review campaign results” died before finishing\. Check what happened and continue\./);
+    const mark = board.card('nudge-case')?.stuck;
+    if (mark) {
+      assert.ok(mark.showAt && Date.parse(mark.showAt) - Date.parse(mark.nudgedAt!) === 600000, 'the warning shows only if nothing moved for the hold');
+      assert.equal(board.state.cards.filter(card => card.id === 'nudge-case' && card.stuck && Date.parse(card.stuck.showAt || '0') <= Date.now()).length, 0);
+    }
+    const rows = async () => (await readFile(join(dir, 'stuck.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line)).filter(row => row.card === 'nudge-case');
+    await until(async () => (await rows()).some(row => row.nudge && row.auto), 'auto nudge counted');
+    assert.match(await readFile(join(dir, 'audit.log'), 'utf8'), /stuck auto-nudge nudge-case job-died/);
+    for (let i = 0; i < 5; i++) { await board.refresh(); await wait(100); }
+    assert.equal((await rows()).filter(row => row.nudge).length, 1, 'one nudge per mark');
+  } finally { delete config.stuck; }
 });
 
 test('owner interrupts write one persistent stopped notice and owner naming wins', async () => {

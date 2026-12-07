@@ -5126,10 +5126,12 @@ async function anytimeSettings(view) {
 }
 
 
-// ---- (owner 2026-11-13) "Atorados" in Para ti, completed: each stuck mark says why in one sentence (a job died,
-// finished with the session idle, or went silent), with "Avisarle" (the catalogue's message through the normal send,
-// `nudge: <code>`; "Avisada" at once; the row leaves when the server clears the mark), "Terminarlo" for a silent one,
-// and "Abrir"; the same sentence warns in the thread's header and row (never above "Te necesita"); Salud → Atorados
+// ---- (owner 2026-11-13) "Atorados" in Para ti: each stuck mark says why in one sentence (a job died, or finished
+// with the session idle), with "Avisarle" (the catalogue's message through the normal send, `nudge: <code>`; "Avisada"
+// at once; the row leaves when the server clears the mark) and "Abrir"; the same sentence warns in the thread's header
+// and row (never above "Te necesita"); Salud → Atorados. 2026-12-07: a job that is only quiet is never a mark; Forge
+// tells the session itself and a held mark (its `showAt` ahead) is the clock saying so, not a warning nor a count; every
+// glyph says why on hover (its title) and on a tap (a toast).
 // Reading above while the agent streams (owner 2026-11-18): at the end and untouched, the view follows the stream; the
 // moment he scrolls up (wheel, trackpad, a touch drag) it stops following and what he reads does not move a pixel while
 // text keeps streaming below, the streamed block included; following resumes only when he brings the view back to the
@@ -5302,23 +5304,30 @@ async function stuckMarks(view) {
   const { page } = s;
   const ago = (min) => new Date(Date.now() - min * 60000).toISOString();
   const marks = {
-    'prog-reporte': { code: 'job-died', label: 'npm test', since: ago(20) },
+    // told by Forge 8 min ago and nothing moved: it warns, saying so
+    'prog-reporte': { code: 'job-died', label: 'npm test', since: ago(20), nudgedAt: ago(8), nudgedBy: 'auto', showAt: ago(3) },
     'prog-queue': { code: 'job-finished-idle', label: 'vite build', since: ago(12) },
-    'prog-export': { code: 'silent', label: 'npm run e2e', since: ago(45) },
-    'prog-theme': { code: 'silent', label: 'npm run lint', since: ago(40) },
+    // told a minute ago: held, the clock says so; not counted
+    'prog-export': { code: 'job-died', label: 'npm run e2e', since: ago(3), nudgedAt: ago(1), nudgedBy: 'auto', showAt: ago(-4) },
+    'prog-theme': { code: 'job-died', label: 'npm run lint', since: ago(40) },
   };
   for (const [id, stuck] of Object.entries(marks)) await mock('/__mock/scenario', { patch: { id, stuck } });
   await mock('/__mock/scenario', { nudgeClearMs: 1500 });
   const said = {
-    'prog-reporte': L.stuckSays['job-died']('npm test', tr('hace 20 min')), // (the label has a space: tr cannot tell where it ends)
-    'prog-queue': tr('vite build terminó hace 12 min y la sesión no siguió'),
-    'prog-export': tr('npm run e2e lleva 45 min sin señales'),
+    'prog-reporte': `${L.stuckSays['job-died']('npm test', L.ago.min(20))} · ${L.nudgedAuto(L.ago.min(8))}`,
+    'prog-queue': L.stuckSays['job-finished-idle']('vite build', L.ago.min(12)),
+    'prog-theme': L.stuckSays['job-died']('npm run lint', L.ago.min(40)),
   };
+  const held = `${L.stuckSays['job-died']('npm run e2e', L.ago.min(3))} · ${L.nudgedAuto(L.ago.min(1))}`;
+  const counted = await apiState();
+  check(counted.stuck === counted.cards.filter((c) => c.stuck).length - 1, `${tag} a held mark is not counted: ${counted.stuck}`);
   await page.goto(`${WEB}/#/inbox`);
+  check((await page.locator('.g-stuck .tg').getAttribute('title')) === L.stuckExplain, `${tag} Atorados says what it counts`);
   await page.locator('.g-stuck .tg').click();
   await page.waitForSelector('.g-stuck li.stm');
   const rows = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('.g-stuck li.stm')].map((li) => [li.dataset.id, { code: li.dataset.code, s: li.querySelector('.s')?.textContent, acts: [...li.querySelectorAll('[data-act]')].map((b) => b.dataset.act).join() }])));
-  for (const [id, text] of Object.entries(said)) check(rows[id]?.s === text && rows[id].acts === (marks[id].code === 'silent' ? 'nudge,end-job,open' : 'nudge,open'), `${tag} ${marks[id].code}: its sentence and its actions: ${JSON.stringify(rows[id])}`);
+  for (const [id, text] of Object.entries(said)) check(rows[id]?.s === text && rows[id].acts === 'nudge,open', `${tag} ${marks[id].code}: its sentence and its actions: ${JSON.stringify(rows[id])}`);
+  check(!rows['prog-export'], `${tag} the held mark is not listed`);
   await s.shot('07-atorados');
   // Avisarle: "Avisada" at once, the message of its code through the normal send, and the row leaves when cleared
   const row = page.locator('.g-stuck li.stm[data-id="prog-queue"]');
@@ -5328,22 +5337,38 @@ async function stuckMarks(view) {
   await row.waitFor({ state: 'detached', timeout: 8000 });
   check(true, `${tag} the row leaves when the server clears the mark`);
   await s.shot('07-atorados-avisada');
-  // Terminarlo on a silent one goes through the task stop route (the mock has no such task: it had already ended)
   // the thread: the same sentence warns in its header and its row; a question still wins
   await page.goto(`${WEB}/#/card/prog-reporte`);
   await page.waitForSelector('.thead .hst');
-  const head = await page.evaluate(() => ({ text: document.querySelector('.thead .hst')?.textContent, warn: !!document.querySelector('.thead .hg .fwarn') }));
-  check(head.text === said['prog-reporte'] && head.warn, `${tag} the header warns with the same sentence: ${JSON.stringify(head)}`);
-  if (view === 'desk') {
-    const glyphs = await page.evaluate(() => ({ stuck: !!document.querySelector('.side .row[data-id="prog-export"] .g .fwarn'), ask: !!document.querySelector('.side .row[data-id="prog-theme"] .g .fwarn') }));
-    check(glyphs.stuck && !glyphs.ask && (await page.locator('.side .row[data-id="prog-theme"][data-status="ask"]').count()) === 1, `${tag} the row warns; "Te necesita" still wins: ${JSON.stringify(glyphs)}`);
+  const head = await page.evaluate(() => ({ text: document.querySelector('.thead .hst')?.textContent, warn: !!document.querySelector('.thead .hg .fwarn'), reason: document.querySelector('.thead .hg')?.getAttribute('title') }));
+  check(head.text === said['prog-reporte'] && head.warn && head.reason === said['prog-reporte'], `${tag} the header warns with the same sentence: ${JSON.stringify(head)}`);
+  if (view === 'phone') await page.goto(`${WEB}/#/`);
+  await page.waitForSelector('.side .row[data-id="prog-export"]');
+  const glyphs = await page.evaluate(() => {
+    const g = (id) => document.querySelector(`.side .row[data-id="${id}"]`);
+    return {
+      warn: !!g('prog-reporte')?.querySelector('.g .fwarn'), warnWhy: g('prog-reporte')?.querySelector('.g')?.dataset.reason,
+      held: g('prog-export')?.dataset.status, clock: !!g('prog-export')?.querySelector('.g .fclock'), heldWhy: g('prog-export')?.querySelector('.g')?.dataset.reason,
+      ask: g('prog-theme')?.dataset.status, askWarn: !!g('prog-theme')?.querySelector('.g .fwarn'),
+      every: [...document.querySelectorAll('.side .row[data-id] > .g, .side .row[data-id] > .ago')].filter((el) => el.textContent?.trim() !== '' || el.querySelector('svg, span')).every((el) => !!el.getAttribute('title')),
+    };
+  });
+  check(glyphs.warn && glyphs.warnWhy === said['prog-reporte'], `${tag} the row warns with the same sentence: ${JSON.stringify(glyphs)}`);
+  check(glyphs.held === 'wait' && glyphs.clock && glyphs.heldWhy === held, `${tag} a held mark is the clock saying Forge told it: ${JSON.stringify(glyphs)}`);
+  check(glyphs.ask === 'ask' && !glyphs.askWarn, `${tag} "Te necesita" still wins over a warning`);
+  check(glyphs.every, `${tag} every row's mark says why on hover`);
+  if (view === 'phone') {
+    await page.locator('.side .row[data-id="prog-export"] .g').tap();
+    await until(async () => (await page.locator('.toast.show').textContent().catch(() => '')) === held, `${tag} a tap on the clock says why`);
+    check(page.url().endsWith('#/'), `${tag} the tap did not open the thread: ${page.url()}`);
   }
   await s.shot('07-hilo-atorado');
-  // Salud → Atorados: today's three numbers, the last 7 days; and the empty day
+  // Salud → Atorados: today's numbers (Forge's own nudges apart), the last 7 days; and the empty day
+  await mock('/__mock/scenario', { healthStuck: { today: { entered: 3, cleared: 2, nudges: 1, autoNudges: 2, autoCleared: 1, medianDetectMs: 95000 }, last7: Array.from({ length: 7 }, (_, i) => ({ day: new Date(Date.now() - (6 - i) * 86400000).toISOString().slice(0, 10), entered: [1, 0, 2, 4, 1, 0, 3][i], nudges: [1, 0, 1, 3, 0, 0, 2][i] })) } });
   await page.goto(`${WEB}/#/config/salud`);
   await page.waitForSelector('[data-stuck] .stb');
-  const h = await page.evaluate(() => ({ nums: ['entered', 'cleared', 'nudges'].map((k) => document.querySelector(`[data-metric="stuck-${k}"] b`)?.textContent).join(), bars: document.querySelectorAll('[data-stuck] .stb').length, title: document.querySelector('[data-stuck] h3')?.textContent }));
-  check(h.nums === '3,2,2' && h.bars === 7 && h.title === tr('Atorados'), `${tag} Salud → Atorados: ${JSON.stringify(h)}`);
+  const h = await page.evaluate(() => ({ nums: ['entered', 'cleared', 'nudges', 'autoNudges'].map((k) => document.querySelector(`[data-metric="stuck-${k}"] b`)?.textContent).join(), label: document.querySelector('[data-metric="stuck-autoNudges"] small')?.textContent, bars: document.querySelectorAll('[data-stuck] .stb').length, title: document.querySelector('[data-stuck] h3')?.textContent }));
+  check(h.nums === '3,2,1,2' && h.label === tr('Avisos de Forge') && h.bars === 7 && h.title === tr('Atorados'), `${tag} Salud → Atorados: ${JSON.stringify(h)}`);
   await s.shot('08-salud-atorados');
   await mock('/__mock/scenario', { healthStuck: { today: { entered: 0, cleared: 0, nudges: 0, medianDetectMs: null }, last7: Array.from({ length: 7 }, (_, i) => ({ day: new Date(Date.now() - (6 - i) * 86400000).toISOString().slice(0, 10), entered: 0, nudges: 0 })) } });
   await page.reload();

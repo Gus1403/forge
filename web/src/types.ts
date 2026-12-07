@@ -238,7 +238,7 @@ export interface Activity {
 export interface AccountWindow { kind: string; usedPercent: number | null; resetsAt: string | null }
 export interface AccountView { id: string; label: string; email: string | null; active: boolean; usable: boolean; error: string | null; limitObserved: boolean; limitResetsAt: string | null; windows: AccountWindow[]; loginExpiresAt: string | null }
 export interface AccountsView { observedAt: string | null; providers: { id: 'claude' | 'codex'; activeAccountId: string | null; accounts: AccountView[] }[]; autoResumes: number }
-export interface HealthView { state: { checkedAt: string | null; mismatches24h: number }; terminal: { opens7d: number }; /** Owner 2026-11-13: what got stuck today and the last 7 days. */ stuck?: { today: { entered: number; cleared: number; nudges: number; medianDetectMs: number | null }; last7: { day: string; entered: number; nudges: number }[] }; /** Dictation (docs/ref-api.md): the microphone shows only while it is configured. */ dictation?: { configured: boolean; requests7d: number; seconds7d: number } }
+export interface HealthView { state: { checkedAt: string | null; mismatches24h: number }; terminal: { opens7d: number }; /** Owner 2026-11-13: what got stuck today and the last 7 days. */ stuck?: { today: { entered: number; cleared: number; nudges: number; autoNudges?: number; autoCleared?: number; medianDetectMs: number | null }; last7: { day: string; entered: number; nudges: number }[] }; /** Dictation (docs/ref-api.md): the microphone shows only while it is configured. */ dictation?: { configured: boolean; requests7d: number; seconds7d: number } }
 
 /** Iteration 11: approved work a card still owes (a note given to it): who gave it (`by`) and when. */
 export interface PendingWork {
@@ -418,4 +418,9 @@ export interface StuckMark {
   code: string;
   label: string | null;
   since: string | null;
+  /** When the session was last told about it (by Forge itself or by the owner's "Avisarle"). */
+  nudgedAt?: string;
+  nudgedBy?: 'auto' | 'owner';
+  /** The warning shows from this moment if the session has not moved; absent = shows now. */
+  showAt?: string;
 }

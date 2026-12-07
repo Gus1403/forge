@@ -348,11 +348,12 @@ export function createEngine(opts) {
 
   function state(extra = {}) {
     const cards = ordered();
-    // owner 2026-11-13: a card can carry the server's new stuck mark ({code, label, since}); else the old rule's string
+    // owner 2026-11-13: a card can carry the server's new stuck mark ({code, label, since}); else the old rule's string.
+    // 2026-12-07: a job mark held until its `showAt` (Forge told the session) does not count, like the server
     const marked = cards.map((c) => ({ ...c, stuck: c.stuck && typeof c.stuck === 'object' ? c.stuck : stuck(c) ? 'mock' : null }));
     // the 10 points, 9: how many cards are in a turn and how many only wait on their background work
     const count = (k) => marked.filter((c) => c.activity?.state === k).length;
-    return { boards, cards: marked, inbox: inbox(marked), inboxQuestionOrder: questionOrder, stuck: marked.filter((c) => c.stuck).length, now: iso(), lists: lists(marked), activityCounts: { turn: count('turn'), agents: count('agents'), command: count('command'), background: count('background') }, ...extra };
+    return { boards, cards: marked, inbox: inbox(marked), inboxQuestionOrder: questionOrder, stuck: marked.filter((c) => c.stuck && (typeof c.stuck !== 'object' || !c.stuck.showAt || Date.parse(c.stuck.showAt) <= Date.now())).length, now: iso(), lists: lists(marked), activityCounts: { turn: count('turn'), agents: count('agents'), command: count('command'), background: count('background') }, ...extra };
   }
 
   // ---------- iteración 16: the owner's order of the thread list (like the server's BoardService.listsOf) ----------

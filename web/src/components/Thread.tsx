@@ -6,7 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, CircleHelp, ExternalLink, FileText, Gauge, X } from 'lucide-react';
 import { api, ApiError, linkHref } from '../api';
 import { linkAttrs, linkLabel } from '../links';
-import { agentLabel, backAt, cardName, cx, openQuestions, sideJob, statusOf, waitLine } from '../format';
+import { agentLabel, backAt, cardName, cx, openQuestions, sideJob, statusOf, statusReason, waitLine, type ThreadStatus } from '../format';
 import { m } from '../messages';
 import { docs, href, isHiddenQuestion, openedFromInbox, rename, stored, useHiddenVersion, useNow, useRenaming } from '../store';
 import type { AgentOption, Board, Card, KeyName, Question } from '../types';
@@ -184,9 +184,7 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
             <ChevronLeft size={20} />
           </a>
         )}
-        <span className="hg">
-          <Glyph status={status} />
-        </span>
+        <HeadMark card={c} status={status} touch={touch} toast={toast} />
         <div className="tt">
           {renaming ? (
             <RenameBox card={c} toast={toast} upsert={upsert} className="h1" />
@@ -295,6 +293,17 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
         />
       )}
     </div>
+  );
+}
+
+/** The thread's glyph, saying why in words: the title on hover, a toast on a tap (owner 2026-12-07). */
+function HeadMark({ card: c, status, touch, toast }: { card: Card; status: ThreadStatus; touch: boolean; toast: Toast }) {
+  const now = useNow();
+  const reason = statusReason(c, status, now, isHiddenQuestion);
+  return (
+    <span className="hg" title={reason || undefined} data-reason={reason || undefined} onClick={touch && reason ? () => toast(reason) : undefined}>
+      <Glyph status={status} label={reason} />
+    </span>
   );
 }
 

@@ -6,7 +6,7 @@
 // the pointer is over the list; rows are memoized, so a state frame re-renders only the rows whose card changed.
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Archive, Bot, CalendarClock, Check, ChevronRight, CircleAlert, Cpu, Folder, FolderOpen, Inbox, MoreHorizontal, Pin, PinOff, Radio, Search, Settings, SquarePen, SquareTerminal } from 'lucide-react';
-import { cardName, compareThreads, cx, isArchived, shortAgo, sideJob, statusOf, STATUS_RANK, waitLine, type ThreadStatus } from '../format';
+import { cardName, compareThreads, cx, isArchived, shortAgo, statusOf, statusReason, STATUS_RANK, type ThreadStatus } from '../format';
 import { m } from '../messages';
 import { docs, folderAskDone, go, href, IS_MAC, isHiddenQuestion, rename, stored, useFolderAsk, useHiddenVersion, useNow, useRenaming, useSidebarClosed, type ToastAction } from '../store';
 import type { AgentOption, Board, Card, ListMode, Lists, State } from '../types';
@@ -486,13 +486,13 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
                   <span className="sl">{f.label}</span>
                   <span className="n">
                     {working > 0 && (
-                      <span className="nw" title={m.forge.folderWorking(working)} aria-label={m.forge.folderWorking(working)}>
+                      <span className="nw" title={m.forge.folderWorking(working)} aria-label={m.forge.folderWorking(working)} onClick={touch ? (e) => { e.stopPropagation(); toast(m.forge.folderWorking(working)); } : undefined}>
                         <Spinner size={11} />
                         {working}
                       </span>
                     )}
                     {f.yours > 0 && (
-                      <span className="ny" title={m.forge.folderYours(f.yours)} aria-label={m.forge.folderYours(f.yours)}>
+                      <span className="ny" title={m.forge.folderYours(f.yours)} aria-label={m.forge.folderYours(f.yours)} onClick={touch ? (e) => { e.stopPropagation(); toast(m.forge.folderYours(f.yours)); } : undefined}>
                         <i />
                         {f.yours}
                       </span>
@@ -711,8 +711,8 @@ const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, ki
             aria-current={selected ? 'page' : undefined}
             draggable={false}
             title={name}
-            // a session that waits on its own background job says on what, and for how long, when pointed at
-            onPointerEnter={status === 'wait' || status === 'lost' || (status === 'work' && sideJob(c)) ? (e) => (e.currentTarget.title = [name, waitLine(c, Date.now())].filter(Boolean).join(' · ')) : undefined}
+            // owner 2026-12-07: every mark says why; pointing anywhere on the row shows it beside the name
+            onPointerEnter={(e) => (e.currentTarget.title = [name, statusReason(c, status, Date.now(), isHiddenQuestion)].filter(Boolean).join(' · '))}
           >
             {/* the name truncates in its own box: the link's ::after (the whole row's hit area) stays out of it */}
             <CrossFade className="tn" text={name} fade={c.nameSource === 'auto'} />
@@ -734,16 +734,35 @@ const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, ki
             <CardMenu card={c} board={board} toast={toast} upsert={upsert} where="row" facts={facts} openAt={menuAt} onDone={() => window.location.hash === href.card(c.id) && go(href.home)} />
           </span>
         )}
-        {!renaming && (status === 'rest' ? <RowAgo card={c} /> : <span className="g">{<Glyph status={status} />}</span>)}
+        {!renaming && <RowMark card={c} status={status} touch={touch} toast={toast} />}
       </div>
       {kids.length > 0 && kidsOpen && <KidRows cardId={c.id} kids={kids} />}
     </>
   );
 });
 
-function RowAgo({ card: c }: { card: Card }) {
+/** The row's glyph (or its time at rest), saying why in words: the title on hover, a toast on a tap (owner 2026-12-07). */
+function RowMark({ card: c, status, touch, toast }: { card: Card; status: ThreadStatus; touch: boolean; toast: (text: string) => void }) {
   const now = useNow();
-  return <span className="ago">{shortAgo(c.closedAt ?? c.since ?? c.customer?.lastAt ?? c.activityAt, now)}</span>;
+  const reason = statusReason(c, status, now, isHiddenQuestion);
+  const tell = touch && reason
+    ? (e: { preventDefault: () => void; stopPropagation: () => void }) => {
+        e.preventDefault();
+        e.stopPropagation();
+        toast(reason);
+      }
+    : undefined;
+  if (status === 'rest')
+    return (
+      <span className={cx('ago', tell && 'tap')} title={reason || undefined} data-reason={reason || undefined} onClick={tell}>
+        {shortAgo(c.closedAt ?? c.since ?? c.customer?.lastAt ?? c.activityAt, now)}
+      </span>
+    );
+  return (
+    <span className={cx('g', tell && 'tap')} title={reason} data-reason={reason} onClick={tell}>
+      <Glyph status={status} label={reason} />
+    </span>
+  );
 }
 
 const KIND_ICON = { agent: Bot, lane: Cpu, shell: SquareTerminal, monitor: Radio } as const;

@@ -849,7 +849,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           // An action without fields (seen, wake, close, reopen) may come with an empty body.
           const raw = (await body(req)).toString();
           const input = raw.trim() ? JSON.parse(raw) : {};
-          if ((match[2] === 'send' || match[2] === 'message') && input.nudge !== undefined && (typeof input.nudge !== 'string' || !['closed', 'asleep', 'gone', 'idle', 'job-died', 'job-finished-idle', 'silent'].includes(input.nudge))) throw new Error('invalid nudge');
+          if ((match[2] === 'send' || match[2] === 'message') && input.nudge !== undefined && (typeof input.nudge !== 'string' || !['closed', 'asleep', 'gone', 'idle', 'job-died', 'job-finished-idle'].includes(input.nudge))) throw new Error('invalid nudge');
           sessionMatches(board, id, input.sessionId);
           if (board.card(id)?.transport === 'protocol') {
             if (match[2] === 'send' || match[2] === 'message') {

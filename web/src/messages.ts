@@ -169,12 +169,22 @@ const es = {
   stuckSays: {
     'job-died': (label: string, ago: string) => `Se cayó ${label} ${ago}`,
     'job-finished-idle': (label: string, ago: string) => `${label} terminó ${ago} y la sesión no siguió`,
-    silent: (label: string, d: string) => `${label} lleva ${d} sin señales`,
   } as Record<string, (label: string, when: string) => string>,
+  // owner 2026-12-07: Forge tells the session itself; the warning waits to see whether it moves
+  nudgedAuto: (ago: string) => `Forge le avisó ${ago}`,
+  nudgedOwner: (ago: string) => `le avisaste ${ago}`,
+  nudgeSoon: 'Forge le avisa en un momento',
+  stuckExplain: 'Trabajo aprobado que no avanza, o un trabajo de fondo que se cayó o terminó y la sesión no siguió aunque Forge le avisó.',
+  // why a card with approved work counts in "Atorados" (the server's reason)
+  pendingSays: {
+    closed: 'Cerrada con trabajo aprobado pendiente',
+    asleep: 'Dormida con trabajo aprobado pendiente',
+    gone: 'Su sesión ya no corre; tiene trabajo aprobado pendiente',
+    idle: 'Dos días sin actividad con trabajo aprobado pendiente',
+  } as Record<string, string>,
   nudgeText: {
     'job-died': (label: string) => `Tu trabajo «${label}» se cayó sin terminar. Revisa qué pasó y continúa.`,
     'job-finished-idle': (label: string) => `Tu trabajo «${label}» terminó. Revisa su resultado y continúa.`,
-    silent: (label: string, n: number) => `Tu trabajo «${label}» lleva ${n} min sin señales. Revisa si está atorado y continúa.`,
   } as Record<string, (label: string, n: number) => string>,
   nudge: 'Avisarle',
   nudged: 'Avisada',
@@ -562,7 +572,15 @@ const es = {
       rest: (ago: string) => `En reposo · ${ago}`,
       restNow: 'En reposo',
     },
-    glyph: { ask: 'Te necesita', work: 'Trabajando', done: 'Terminó, sin leer', sleep: 'Dormida', wait: 'Esperando su trabajo de fondo', lost: 'Su trabajo de fondo se cayó' },
+    glyph: { ask: 'Te necesita', work: 'Trabajando', done: 'Terminó, sin leer', sleep: 'Dormida', wait: 'Esperando su trabajo de fondo', lost: 'Su trabajo de fondo no siguió' },
+    // owner 2026-12-07: each mark says why on hover and on tap
+    reason: {
+      workingFor: (d: string) => `Trabajando · desde hace ${d}`,
+      asks: (n: number) => `Te necesita: ${n} preguntas`,
+      doneAgo: (ago: string) => `Terminó ${ago}, sin leer`,
+      sleepWakes: 'Dormida · despierta al escribirle',
+      restAgo: (ago: string) => `Sin actividad · última ${ago}`,
+    },
     /** The 10 points, 9: what a session that only waits on its own background job says (row title, thread header). */
     wait: {
       on: (label: string) => `Esperando a ${label}`,
@@ -852,7 +870,7 @@ const es = {
       stuckNow: 'Atoradas ahora',
       // owner 2026-11-13: the Atorados block
       stuckBlock: 'Atorados',
-      stuckToday: { entered: 'Se atoraron hoy', cleared: 'Se destrabaron', nudges: 'Avisos que mandaste' } as Record<string, string>,
+      stuckToday: { entered: 'Se atoraron hoy', cleared: 'Se destrabaron', nudges: 'Avisos que mandaste', autoNudges: 'Avisos de Forge' } as Record<string, string>,
       stuckDetect: (d: string) => `Se detectan en ${d} (mediana)`,
       stuckWeek: 'Últimos 7 días',
       stuckNone: 'Nada se atoró hoy',
@@ -1165,12 +1183,20 @@ const en: Messages = {
   stuckSays: {
     'job-died': (label: string, ago: string) => `${label} died ${ago}`,
     'job-finished-idle': (label: string, ago: string) => `${label} finished ${ago} and the session didn’t continue`,
-    silent: (label: string, d: string) => `${label} has had no signal for ${d}`,
   } as Record<string, (label: string, when: string) => string>,
+  nudgedAuto: (ago: string) => `Forge told it ${ago}`,
+  nudgedOwner: (ago: string) => `you told it ${ago}`,
+  nudgeSoon: 'Forge tells it in a moment',
+  stuckExplain: 'Approved work that isn’t moving, or a background job that died or finished and the session didn’t continue even after Forge told it.',
+  pendingSays: {
+    closed: 'Closed with approved work pending',
+    asleep: 'Asleep with approved work pending',
+    gone: 'Its session no longer runs; it has approved work pending',
+    idle: 'Two days without activity, with approved work pending',
+  } as Record<string, string>,
   nudgeText: {
     'job-died': (label: string) => `Your job “${label}” died before finishing. Check what happened and continue.`,
     'job-finished-idle': (label: string) => `Your job “${label}” finished. Check its result and continue.`,
-    silent: (label: string, n: number) => `Your job “${label}” has had no signal for ${n} min. Check whether it is stuck and continue.`,
   } as Record<string, (label: string, n: number) => string>,
   nudge: 'Nudge it',
   nudged: 'Nudged',
@@ -1538,7 +1564,14 @@ const en: Messages = {
       rest: (ago: string) => `Idle · ${ago}`,
       restNow: 'Idle',
     },
-    glyph: { ask: 'Needs you', work: 'Working', done: 'Done, unread', sleep: 'Asleep', wait: 'Waiting on its background job', lost: 'Its background job died' },
+    glyph: { ask: 'Needs you', work: 'Working', done: 'Done, unread', sleep: 'Asleep', wait: 'Waiting on its background job', lost: 'Its background job didn’t go on' },
+    reason: {
+      workingFor: (d: string) => `Working · for ${d}`,
+      asks: (n: number) => `Needs you: ${n} questions`,
+      doneAgo: (ago: string) => `Finished ${ago}, unread`,
+      sleepWakes: 'Asleep · wakes when you write',
+      restAgo: (ago: string) => `No activity · last ${ago}`,
+    },
     wait: {
       on: (label: string) => `Waiting on ${label}`,
       agents: (label: string, more: number) => `Its agents are working · ${label}${more ? ` and ${more} more` : ''}`,
@@ -1818,7 +1851,7 @@ const en: Messages = {
       terminalOpensHint: 'Once this reaches zero and stays there, the Terminal can go.',
       stuckNow: 'Stuck now',
       stuckBlock: 'Stuck',
-      stuckToday: { entered: 'Got stuck today', cleared: 'Got unstuck', nudges: 'Nudges you sent' } as Record<string, string>,
+      stuckToday: { entered: 'Got stuck today', cleared: 'Got unstuck', nudges: 'Nudges you sent', autoNudges: 'Nudges from Forge' } as Record<string, string>,
       stuckDetect: (d: string) => `Detected in ${d} (median)`,
       stuckWeek: 'Last 7 days',
       stuckNone: 'Nothing got stuck today',

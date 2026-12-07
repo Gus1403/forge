@@ -26,6 +26,9 @@ export interface Config {
   harness?: { handoffBytes?: number };
   accounts?: { stateFile?: string };
   waker?: { mode?: 'log' | 'on' };
+  /** A job that died or finished with its session idle: Forge tells the session itself after `graceMs` (default 60 s);
+   * the warning shows only if nothing moved `holdMs` (default 5 min) after that. `autoNudge: false` shows it at once. */
+  stuck?: { autoNudge?: boolean; graceMs?: number; holdMs?: number };
   sleeper?: { mode?: 'log' | 'on'; idleHours?: number; sessionIdleHours?: Record<string, number>; maxPerPass?: number };
   cleanup?: { empty?: 'off' | 'log' | 'on'; finished?: 'off' | 'log' | 'on' };
   /** Iteration 13, NEW MACHINERY (log-only first): `forge ask` records which parts of the decision format a question has;
@@ -113,6 +116,7 @@ export function validate(config: Config): Config {
     if (typeof config.ownerTimeZone !== 'string' || !config.ownerTimeZone) throw new Error('Invalid ownerTimeZone config');
     try { new Intl.DateTimeFormat('en-US', { timeZone: config.ownerTimeZone }); } catch { throw new Error('Invalid ownerTimeZone config'); }
   }
+  if (config.stuck !== undefined && (typeof config.stuck !== 'object' || config.stuck === null || (config.stuck.autoNudge !== undefined && typeof config.stuck.autoNudge !== 'boolean') || [config.stuck.graceMs, config.stuck.holdMs].some(value => value !== undefined && (!Number.isInteger(value) || value < 0 || value > 86400000)))) throw new Error('Invalid stuck config');
   if (config.waker !== undefined && (typeof config.waker !== 'object' || config.waker === null || (config.waker.mode !== undefined && !['log', 'on'].includes(config.waker.mode)))) throw new Error('Invalid waker config');
   for (const key of ['askFormat', 'staleCheck'] as const) {
     const value = config[key] as Record<string, unknown> | null | undefined;

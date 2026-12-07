@@ -20,20 +20,21 @@ export function Spinner({ size = 14, label, className }: { size?: number; label?
   );
 }
 
-/** The one glyph of a thread; `rest` draws nothing (the row shows its time instead). */
-export function Glyph({ status }: { status: ThreadStatus }) {
+/** The one glyph of a thread; `rest` draws nothing (the row shows its time instead). `label`: what it means here, in
+ * words (owner 2026-12-07), else the status's own name. */
+export function Glyph({ status, label }: { status: ThreadStatus; label?: string }) {
   const g = m.forge.glyph;
-  if (status === 'work') return <Spinner label={g.work} />;
-  if (status === 'wait') return <Clock className="fclock" size={13} role="img" aria-label={g.wait} />;
-  if (status === 'lost') return <TriangleAlert className="fwarn" size={13} role="img" aria-label={g.lost} />;
+  if (status === 'work') return <Spinner label={label || g.work} />;
+  if (status === 'wait') return <Clock className="fclock" size={13} role="img" aria-label={label || g.wait} />;
+  if (status === 'lost') return <TriangleAlert className="fwarn" size={13} role="img" aria-label={label || g.lost} />;
   if (status === 'ask')
     return (
-      <span className="fq" role="img" aria-label={g.ask} title={g.ask}>
+      <span className="fq" role="img" aria-label={label || g.ask} title={label || g.ask}>
         ?
       </span>
     );
-  if (status === 'done') return <span className="fdot" role="img" aria-label={g.done} title={g.done} />;
-  if (status === 'sleep') return <Moon className="fmoon" size={13} role="img" aria-label={g.sleep} />;
+  if (status === 'done') return <span className="fdot" role="img" aria-label={label || g.done} title={label || g.done} />;
+  if (status === 'sleep') return <Moon className="fmoon" size={13} role="img" aria-label={label || g.sleep} />;
   return null;
 }
 

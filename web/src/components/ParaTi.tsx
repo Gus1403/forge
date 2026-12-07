@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, ArrowUpToLine, Check, ChevronDown, ChevronRight, ExternalLink, FileText, Pin, RotateCcw, TriangleAlert } from 'lucide-react';
 import { api, ApiError, linkHref } from '../api';
 import { linkAttrs, linkLabel } from '../links';
-import { cardName, cx, since, stuckLine, stuckMark, whyText } from '../format';
+import { cardName, cx, since, stuckLine, stuckMark, stuckShown, whyText } from '../format';
 import { m } from '../messages';
 import { automationOf, useAutomations } from '../automations';
 import { docs, hide, href, inboxKey, openedFromInbox, useNow } from '../store';
@@ -569,7 +569,7 @@ function OldItems({ items, byId, acts, toast }: { items: InboxItem[]; byId: Map<
   return (
     <section className="ps g-old" aria-label={m.oldGroup(items.length)}>
       <div className="oldh">
-        <button className="tg" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        <button className="tg" aria-expanded={open} title={m.stuckExplain} onClick={() => setOpen((o) => !o)}>
           {open ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
           {m.oldGroup(items.length)}
         </button>
@@ -628,8 +628,7 @@ function Stuck({ count, cards, toast }: { count: number; cards: Card[]; toast: (
   const now = useNow();
   // owner 2026-11-13: "Avisada" the moment he clicks; the row leaves when the server clears the mark
   const [nudged, setNudged] = useState<Set<string>>(() => new Set());
-  const [ending, setEnding] = useState<Set<string>>(() => new Set());
-  const list = open ? cards.filter((c) => c.stuck) : [];
+  const list = open ? cards.filter((c) => stuckShown(c, now)) : [];
   const nudge = async (c: Card) => {
     const s = stuckMark(c);
     if (!s) return;
@@ -646,28 +645,9 @@ function Stuck({ count, cards, toast }: { count: number; cards: Card[]; toast: (
       if (!(err instanceof ApiError && err.status === 401)) toast(m.messageFailed);
     }
   };
-  const end = async (c: Card) => {
-    const s = stuckMark(c);
-    if (!s) return;
-    setEnding((x) => new Set(x).add(c.id));
-    try {
-      const tasks = await api.conversationTasks(c.id);
-      const task = (tasks?.tasks ?? []).find((t) => t.status === 'running' && t.label === s.label);
-      if (task) await api.stopTask(c.id, task.id);
-      toast(task ? m.chat.ended : m.chat.alreadyEnded);
-    } catch (err) {
-      if (!(err instanceof ApiError && err.status === 401)) toast(err instanceof ApiError && err.status === 409 ? m.chat.alreadyEnded : m.actionFailed);
-    } finally {
-      setEnding((x) => {
-        const y = new Set(x);
-        y.delete(c.id);
-        return y;
-      });
-    }
-  };
   return (
     <section className="ps g-stuck" aria-label={m.stuck(count)}>
-      <button className="tg" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+      <button className="tg" aria-expanded={open} title={m.stuckExplain} onClick={() => setOpen((o) => !o)}>
         {open ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
         {m.stuck(count)}
       </button>
@@ -675,15 +655,18 @@ function Stuck({ count, cards, toast }: { count: number; cards: Card[]; toast: (
         <ul className="stl">
           {list.map((c) => {
             const s = stuckMark(c);
-            if (!s)
+            if (!s) {
+              // approved work that does not move: the server's reason first, then what it still owes
+              const code = c.stuck && typeof c.stuck === 'object' ? c.stuck.code : '';
               return (
-                <li key={c.id} data-id={c.id}>
+                <li key={c.id} data-id={c.id} data-code={code || undefined}>
                   <a href={href.card(c.id)}>
                     <span className="t">{cardName(c)}</span>
-                    <span className="s">{(c.pending ?? []).map((p) => p.title).join(' · ')}</span>
+                    <span className="s">{[m.pendingSays[code], ...(c.pending ?? []).map((p) => p.title)].filter(Boolean).join(' · ')}</span>
                   </a>
                 </li>
               );
+            }
             const done = nudged.has(c.id);
             return (
               <li key={c.id} data-id={c.id} data-code={s.code} className="stm">
@@ -703,11 +686,6 @@ function Stuck({ count, cards, toast }: { count: number; cards: Card[]; toast: (
                   ) : (
                     <button className="b p sm" data-act="nudge" onClick={() => void nudge(c)}>
                       {m.nudge}
-                    </button>
-                  )}
-                  {s.code === 'silent' && (
-                    <button className="b sm" data-act="end-job" disabled={ending.has(c.id)} onClick={() => void end(c)}>
-                      {ending.has(c.id) ? m.chat.ending : m.chat.endIt}
                     </button>
                   )}
                   <a className="b sm" href={href.card(c.id)} data-act="open">

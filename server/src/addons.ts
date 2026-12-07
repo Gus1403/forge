@@ -13,7 +13,7 @@ export interface ForgeAddon {
   notifier?: { notifyQuestion?: string };
   sessionPolicy?: { ownerTag?: string; pickAccount?: string; messageSession?: string };
   /** Version 2: installation-specific priority defaults and stale-question wording. */
-  priority?: { timeZone?: string; defaultCurrency?: string; currencyWeights?: Record<string, number>; formatStale?: (facts: { id: string; daysOpen: number; due?: string; label: string }) => string };
+  priority?: { timeZone?: string; defaultCurrency?: string; currencyWeights?: Record<string, number>; formatStale?: (facts: { id: string; daysOpen: number; due?: string; label: string }) => string; formatNudge?: (facts: { code: 'job-died' | 'job-finished-idle'; label: string }) => string };
 }
 
 let activeAddon: ForgeAddon | null = null;
@@ -78,6 +78,7 @@ export async function loadAddon(path: string): Promise<ForgeAddon> {
     if (addon.priority.defaultCurrency !== undefined && !/^[A-Z]{3}$/.test(addon.priority.defaultCurrency)) throw new Error('Invalid add-on priority.defaultCurrency');
     if (addon.priority.currencyWeights !== undefined && (!record(addon.priority.currencyWeights) || Object.entries(addon.priority.currencyWeights).some(([currency, weight]) => !/^[A-Z]{3}$/.test(currency) || typeof weight !== 'number' || !Number.isFinite(weight) || weight <= 0))) throw new Error('Invalid add-on priority.currencyWeights');
     if (addon.priority.formatStale !== undefined && typeof addon.priority.formatStale !== 'function') throw new Error('Invalid add-on priority.formatStale');
+    if (addon.priority.formatNudge !== undefined && typeof addon.priority.formatNudge !== 'function') throw new Error('Invalid add-on priority.formatNudge');
   }
   configureLifecycle(addon.lifecycle ?? {});
   activeAddon = addon;

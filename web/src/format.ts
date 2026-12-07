@@ -154,17 +154,25 @@ export type ThreadStatus = 'work' | 'wait' | 'lost' | 'ask' | 'done' | 'sleep' |
 export const openQuestions = (c: Pick<Card, 'questions'>, hidden: (id: string) => boolean = () => false) => (c.questions ?? []).filter((q) => !hidden(q.id) && !q.answerPending);
 /** The agent is in a turn now (the ring): `activity` says so; an older server without it, its `turn`. */
 export const inTurn = (c: Pick<Card, 'activity' | 'turn'>) => (c.activity ? c.activity.state === 'turn' : c.turn === 'working');
-/** Owner 2026-11-13: the server's new stuck marks (a job died, finished with the session idle, or went silent). */
-const STUCK_CODES = new Set(['job-died', 'job-finished-idle', 'silent']);
-export const stuckMark = (c: Pick<Card, 'stuck'>): StuckMark | null => (c.stuck && typeof c.stuck === 'object' && STUCK_CODES.has(c.stuck.code) ? c.stuck : null);
-/** "Se cayó npm test hace 20 min", "npm test terminó hace 12 min y la sesión no siguió", "npm test lleva 45 min sin señales". */
+/** Owner 2026-11-13: the server's job marks (a job died, or finished with the session idle). 2026-12-07: a job that is
+ * only quiet is waiting, never stuck; Forge tells the session itself and the warning waits for the mark's `showAt`. */
+const STUCK_CODES = new Set(['job-died', 'job-finished-idle']);
+/** The job mark whether or not its warning shows yet (the clock explains a held one). */
+export const jobMark = (c: Pick<Card, 'stuck'>): StuckMark | null => (c.stuck && typeof c.stuck === 'object' && STUCK_CODES.has(c.stuck.code) ? c.stuck : null);
+/** The job mark only once its warning shows: no `showAt`, or its moment passed without the session moving. */
+export const stuckMark = (c: Pick<Card, 'stuck'>, now = Date.now()): StuckMark | null => {
+  const s = jobMark(c);
+  return s && (!s.showAt || Date.parse(s.showAt) <= now) ? s : null;
+};
+/** Whether a card counts in "Atorados" now: any server mark, a job mark only once it shows (the server counts the same). */
+export const stuckShown = (c: Pick<Card, 'stuck'>, now = Date.now()) => !!c.stuck && (typeof c.stuck !== 'object' || !c.stuck.showAt || Date.parse(c.stuck.showAt) <= now);
+/** "Se cayó npm test hace 20 min · Forge le avisó hace 3 min", "npm test terminó hace 12 min y la sesión no siguió". */
 export function stuckLine(c: Pick<Card, 'stuck'>, now: number): string {
-  const s = stuckMark(c);
+  const s = jobMark(c);
   if (!s) return '';
-  const label = s.label ?? '';
-  const say = m.stuckSays[s.code];
-  if (s.code === 'silent') return say(label, shortAgo(s.since, now) || m.ago.now);
-  return say(label, relative(s.since, now) || m.ago.now);
+  const what = m.stuckSays[s.code](s.label ?? '', relative(s.since, now) || m.ago.now);
+  const told = s.nudgedAt ? (s.nudgedBy === 'auto' ? m.nudgedAuto : m.nudgedOwner)(relative(s.nudgedAt, now) || m.ago.now) : s.showAt ? m.nudgeSoon : '';
+  return [what, told].filter(Boolean).join(' · ');
 }
 /** WORKING (the ring in its row, its header and its folder's count): its turn, its own agents, or its command. */
 export const isWorking = (c: Pick<Card, 'activity' | 'turn'>) => inTurn(c) || c.activity?.state === 'agents' || c.activity?.state === 'command';
@@ -179,10 +187,11 @@ export function statusOf(c: Card, hidden?: (id: string) => boolean): ThreadStatu
   const waiting = (c.waiting ?? []).some((q) => !q.answerPending && !hidden?.(q.id));
   if (!c.closedAt && (openQuestions(c, hidden).length || waiting)) return 'ask';
   if (c.closedAt) return c.dot ? 'done' : c.asleep ? 'sleep' : 'rest';
-  // a stuck mark (amber warning) outranks the clock and the ring, never "Te necesita"
-  if (stuckMark(c) || sideJob(c)?.alive === false) return 'lost';
+  // a stuck mark (amber warning) outranks the clock and the ring, never "Te necesita"; a held one (Forge told the
+  // session and it may still move) is the clock, saying so
+  if (stuckMark(c)) return 'lost';
   if (isWorking(c)) return 'work';
-  if (c.activity?.state === 'background') return 'wait';
+  if (c.activity?.state === 'background' || jobMark(c)) return 'wait';
   if (c.dot) return 'done';
   if (c.asleep) return 'sleep';
   return 'rest';
@@ -374,4 +383,27 @@ export function framable(url: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** What a thread's glyph means, in words, for its hover and its tap (owner 2026-12-07: every mark explains itself). */
+export function statusReason(c: Card, status: ThreadStatus, now: number, hidden?: (id: string) => boolean): string {
+  const g = m.forge.glyph;
+  if (status === 'lost' || status === 'wait') return waitLine(c, now) || (status === 'lost' ? g.lost : g.wait);
+  if (status === 'work') {
+    const side = waitLine(c, now);
+    if (side && !inTurn(c)) return side;
+    const for_ = shortAgo(c.workingSince ?? c.since, now);
+    return for_ ? m.forge.reason.workingFor(for_) : g.work;
+  }
+  if (status === 'ask') {
+    const n = openQuestions(c, hidden).length + (c.waiting ?? []).filter((q) => !q.answerPending && !hidden?.(q.id)).length;
+    return n > 1 ? m.forge.reason.asks(n) : g.ask;
+  }
+  if (status === 'done') {
+    const when = relative(c.closedAt ?? c.since ?? c.activityAt, now);
+    return when ? m.forge.reason.doneAgo(when) : g.done;
+  }
+  if (status === 'sleep') return c.canWake ? m.forge.reason.sleepWakes : g.sleep;
+  const last = relative(c.closedAt ?? c.since ?? c.customer?.lastAt ?? c.activityAt, now);
+  return last ? m.forge.reason.restAgo(last) : '';
 }

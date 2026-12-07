@@ -10,7 +10,7 @@ import { parseCodexScreen } from './codex-screen.js';
 import { protocolLastTurnAt, protocolTasks } from './protocol/tasks.js';
 import { classifyActivity } from './activity.js';
 import { ActivitySampler, taskOutputOwners } from './activity-sampler.js';
-import { legacyStuck, stuckFromTasks, type StuckCode } from './stuck.js';
+import { JOB_STUCK, legacyStuck, nudgeLine, STUCK_CODES, stuckFromTasks, stuckShown, type StuckCode } from './stuck.js';
 import { StuckCounter } from './stuck-counter.js';
 import { Automations } from './automations.js';
 import { KeptFiles, isLocalFile, secretRefusal, type FileProblem } from './kept-files.js';
@@ -161,7 +161,7 @@ export class BoardService {
       activityCounts[state]++;
       if (activityCountsByBoard[card.board]) activityCountsByBoard[card.board][state]++;
     }
-    return { ...this.state, cards, inbox, inboxQuestionOrder, activityCounts, activityCountsByBoard, stuck: cards.filter(card => !!card.stuck).length, sleepy: this.state.sleepy + [...this.remoteStates.values()].reduce((sum, state) => sum + state.sleepy, 0) };
+    return { ...this.state, cards, inbox, inboxQuestionOrder, activityCounts, activityCountsByBoard, stuck: cards.filter(card => stuckShown(card, this.clock().getTime())).length, sleepy: this.state.sleepy + [...this.remoteStates.values()].reduce((sum, state) => sum + state.sleepy, 0) };
   }
   setRemoteState(host: string, state: State) { this.remoteStates.set(host, state); this.setRemoteCards(host, state.cards); }
   setRemoteCards(host: string, cards: Card[]) { this.remoteCards.set(host, cards.map(card => ({ ...card, host }))); this.publish(); }
@@ -1277,8 +1277,54 @@ export class BoardService {
     this.countActivity();
     for (const card of this.state.cards) if (card.activity.state !== 'turn' && this.store.cards[card.id]?.stoppedLatched) { this.store.cards[card.id].stoppedLatched = false; changed = true; }
     if (changed) await this.store.save();
-    this.state.stuck = this.state.cards.filter(card => !!card.stuck).length;
     await this.stuckCounter.sync(this.state.cards.map(card => ({ id: card.id, mark: card.stuck || null, state: card.activity.state })), this.clock().toISOString());
+    this.decorateStuck();
+    this.state.stuck = this.state.cards.filter(card => stuckShown(card, this.clock().getTime())).length;
+    void this.autoNudgePass();
+  }
+  /** A job mark carries when the session was told and when the warning shows if nothing moved by then. */
+  private decorateStuck() {
+    const auto = this.config.stuck?.autoNudge !== false, grace = this.config.stuck?.graceMs ?? 60_000, hold = this.config.stuck?.holdMs ?? 300_000;
+    for (const card of this.state.cards) {
+      const mark = card.stuck;
+      if (!mark || !JOB_STUCK.has(mark.code)) continue;
+      const entry = this.stuckCounter.entry(card.id);
+      const own = entry?.mark.code === mark.code ? entry : null;
+      const nudged = own?.nudgedAt !== undefined ? { nudgedAt: new Date(own.nudgedAt).toISOString(), nudgedBy: own.nudgedBy || 'owner' as const } : {};
+      const showAt = !auto ? undefined : own?.nudgedAt !== undefined ? own.nudgedAt + hold : (own?.enteredAt ?? this.clock().getTime()) + grace + hold;
+      card.stuck = { code: mark.code, label: mark.label, since: mark.since, ...(mark.text ? { text: mark.text } : {}), ...nudged, ...(showAt !== undefined ? { showAt: new Date(showAt).toISOString() } : {}) };
+    }
+  }
+  private autoNudging = false;
+  private autoNudgeTried = new Map<string, number>();
+  /**
+   * Owner 2026-12-07: a job that died, or finished with its session idle, is told to that session by Forge itself (the
+   * same words as the owner's "Avisarle"), once per mark, after `graceMs` so a session about to continue is not
+   * interrupted. Never during a turn, never over text in its box (the send refuses), never waking or starting one.
+   */
+  private async autoNudgePass() {
+    if (this.autoNudging || this.config.stuck?.autoNudge === false) return;
+    this.autoNudging = true;
+    try {
+      const grace = this.config.stuck?.graceMs ?? 60_000;
+      for (const card of [...this.state.cards]) {
+        const mark = card.stuck, now = this.clock().getTime();
+        if (!mark || (mark.code !== 'job-died' && mark.code !== 'job-finished-idle')) continue;
+        const entry = this.stuckCounter.entry(card.id);
+        if (!entry || entry.mark.code !== mark.code || entry.nudgedAt !== undefined || now - entry.enteredAt < grace) continue;
+        if (card.activity.state === 'turn' || card.closedAt || card.asleep || this.messageRoute(card) !== 'pane') continue;
+        const tried = this.autoNudgeTried.get(card.id);
+        if (tried !== undefined && now - tried < 120_000) continue;
+        this.autoNudgeTried.set(card.id, now);
+        const text = this.config.addon?.priority?.formatNudge?.({ code: mark.code, label: mark.label }) ?? nudgeLine(mark.code, mark.label);
+        // text in its box, a dialog or a closed pane: the next pass tries again; the warning shows after the hold anyway
+        try { await this.messageToSession(card.id, text); } catch { continue; }
+        const at = this.clock().toISOString();
+        await this.stuckCounter.nudge(card.id, mark.code, at, 'auto');
+        this.decorateStuck();
+        try { await appendFile(join(dirname(this.store.path), 'audit.log'), `${at} stuck auto-nudge ${card.id} ${mark.code}\n`, { mode: 0o600 }); } catch { console.error('auto nudge audit log failed'); }
+      }
+    } finally { this.autoNudging = false; }
   }
   private async activityStamp(files: string[]) {
     return (await Promise.all(files.map(path => stat(path).then(info => `${info.ino}:${info.size}:${info.mtimeMs}`, () => '-')))).join('|');
@@ -1296,8 +1342,9 @@ export class BoardService {
     this.state.activityCountsByBoard = byBoard;
   }
   async nudgeStuck(id: string, code: unknown) {
-    if (typeof code !== 'string' || !['closed', 'asleep', 'gone', 'idle', 'job-died', 'job-finished-idle', 'silent'].includes(code)) throw new Error('invalid nudge');
-    await this.stuckCounter.nudge(id, code as StuckCode, this.clock().toISOString());
+    if (typeof code !== 'string' || !STUCK_CODES.includes(code as StuckCode)) throw new Error('invalid nudge');
+    await this.stuckCounter.nudge(id, code as StuckCode, this.clock().toISOString(), 'owner');
+    this.decorateStuck();
   }
   stuckHealth() { return this.stuckCounter.health(this.clock()); }
   /** A Forge owner interrupt, once until that turn has been observed to end. */
