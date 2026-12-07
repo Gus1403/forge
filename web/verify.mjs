@@ -7137,35 +7137,50 @@ async function sentFiles(view, scheme) {
 // ---- a linked file that cannot be opened (deleted before Forge kept a copy, a folder…): the button stays where it was,
 // says why and does nothing; a file that opens keeps going through the card's file endpoint (owner 2026-12-03:
 // "View result" opened a window with {"error":"not found"}) ----
-// A deploy reloads an open page into the new build (src/fresh.ts) only when that loses nothing: typed text (a thread's
-// draft, a question's own answer) comes back after the reload, and while a file is attached the page says it has
-// something unsent (the Mac app asks this before it restarts itself for an update) and is never reloaded.
+// A deploy reloads an open page into the new build (src/fresh.ts), and an update restarts the Mac app, only when that
+// loses nothing: typed text (a thread's draft, a question's own answer) comes back after a reload and after a restart
+// (a new tab of the same browser stands for it: no sessionStorage, the same localStorage), and while a file is attached
+// the page says it holds something unsent (the Mac app asks before it restarts itself) and is never reloaded.
 async function reloadKeepsDrafts(view) {
   await mock('/__mock/reset');
   const tag = `[${view} reload keeps drafts]`;
   const s = await session(view);
   const { page } = s;
-  const unsent = () => page.evaluate(() => window.forgeUnsent?.());
+  const unsent = (p = page) => p.evaluate(() => window.forgeUnsent?.());
+  const own = (p = page) => p.getByLabel(tr('Tu respuesta a la pregunta')).first();
   // a question's own answer, half written
   await page.goto(`${WEB}/#/inbox`);
-  const own = page.getByLabel(tr('Tu respuesta a la pregunta')).first();
-  await own.waitFor();
-  await own.fill(tr('respuesta a medias'));
-  check((await unsent()) === true, `${tag} a half-written answer counts as unsent`);
+  await own().waitFor();
+  await own().fill(tr('respuesta a medias'));
+  check((await unsent()) === false, `${tag} typed text is not unsent: it survives a restart`);
   await page.reload();
-  await page.getByLabel(tr('Tu respuesta a la pregunta')).first().waitFor();
-  check((await page.getByLabel(tr('Tu respuesta a la pregunta')).first().inputValue()) === tr('respuesta a medias'), `${tag} the answer is there after a reload: «${await page.getByLabel(tr('Tu respuesta a la pregunta')).first().inputValue()}»`);
-  await page.getByLabel(tr('Tu respuesta a la pregunta')).first().fill('');
+  await own().waitFor();
+  check((await own().inputValue()) === tr('respuesta a medias'), `${tag} the answer is there after a reload: «${await own().inputValue()}»`);
   // a thread's draft
   await page.goto(`${WEB}/#/card/prog-tablero`);
-  const box = page.locator('.chatv .ccb textarea');
-  await box.waitFor();
-  await box.fill(tr('borrador antes de recargar'));
+  const box = (p = page) => p.locator('.chatv .ccb textarea');
+  await box().waitFor();
+  await box().fill(tr('borrador antes de recargar'));
   await page.reload();
-  await page.locator('.chatv .ccb textarea').waitFor();
-  check((await page.locator('.chatv .ccb textarea').inputValue()) === tr('borrador antes de recargar'), `${tag} the thread draft is there after a reload`);
-  await page.locator('.chatv .ccb textarea').fill('');
-  check((await unsent()) === false, `${tag} nothing typed and nothing attached: nothing unsent`);
+  await box().waitFor();
+  check((await box().inputValue()) === tr('borrador antes de recargar'), `${tag} the thread draft is there after a reload`);
+  // a restart: a new tab has no sessionStorage, and finds both again
+  const again = await page.context().newPage();
+  await again.goto(`${WEB}/#/card/prog-tablero`);
+  await box(again).waitFor();
+  check((await box(again).inputValue()) === tr('borrador antes de recargar'), `${tag} the thread draft is there after a restart: «${await box(again).inputValue()}»`);
+  await again.goto(`${WEB}/#/inbox`);
+  await own(again).waitFor();
+  check((await own(again).inputValue()) === tr('respuesta a medias'), `${tag} the answer is there after a restart: «${await own(again).inputValue()}»`);
+  await again.close();
+  await page.goto(`${WEB}/#/inbox`);
+  await own().waitFor();
+  await own().fill('');
+  await page.goto(`${WEB}/#/card/prog-tablero`);
+  await box().waitFor();
+  await box().fill('');
+  check((await box().inputValue()) === '' && (await page.evaluate(() => [localStorage.getItem('forja.draft.prog-tablero'), sessionStorage.getItem('forja.draft.prog-tablero'), Object.keys(localStorage).filter((k) => k.startsWith('forja.answer.')).length])).join() === ',,0', `${tag} an emptied draft and answer are forgotten everywhere`);
+  check((await unsent()) === false, `${tag} nothing attached: nothing unsent`);
   // a file attached and not sent: unsent until it is removed
   const b64 = samplePng().toString('base64');
   await page.evaluate((b64) => {
@@ -7174,7 +7189,7 @@ async function reloadKeepsDrafts(view) {
     document.querySelector('.chatv .ccb textarea').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
   }, b64);
   await page.locator('.chatv .ccth .th').first().waitFor();
-  check((await unsent()) === true, `${tag} an attached file counts as unsent (a new build waits)`);
+  check((await unsent()) === true, `${tag} an attached file counts as unsent (a new build and an app update wait)`);
   await page.locator('.chatv .ccth .th button').first().click();
   await page.waitForFunction(() => window.forgeUnsent?.() === false, null, { timeout: 5000 }).catch(() => {});
   check((await unsent()) === false, `${tag} once the file is removed, nothing is unsent`);

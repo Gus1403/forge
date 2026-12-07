@@ -11,6 +11,7 @@ import { cx, cardName } from '../format';
 import { m } from '../messages';
 import { pastedName } from '../paste';
 import { holdReload } from '../fresh';
+import { kept as keptText } from '../kept';
 import { UploadBar, type UploadProgress } from '../components/UploadBar';
 import { Glyph } from '../components/Glyph';
 import { statusOf } from '../format';
@@ -54,30 +55,18 @@ interface Paste {
   lines: number;
 }
 
-/** What is written and not sent, per card, for this browser session: in memory, and in sessionStorage so a reload keeps
- * it too (a private window or blocked site data keeps it in memory only). A send clears it. */
+/** What is written and not sent, per card: in memory, and kept (src/kept.ts) so a reload or a restart of the browser or
+ * the app keeps it. A send clears it. */
 const drafts = new Map<string, string>();
 const draftKey = (cardId: string) => `forja.draft.${cardId}`;
 export const draft = {
-  get: (cardId: string): string => {
-    const now = drafts.get(cardId);
-    if (now !== undefined) return now;
-    try {
-      return sessionStorage.getItem(draftKey(cardId)) ?? '';
-    } catch {
-      return '';
-    }
-  },
+  get: (cardId: string): string => drafts.get(cardId) ?? keptText.get(draftKey(cardId)) ?? '',
   set: (cardId: string, text: string) => {
     drafts.set(cardId, text);
-    try {
-      if (text) sessionStorage.setItem(draftKey(cardId), text);
-      else sessionStorage.removeItem(draftKey(cardId));
-    } catch {
-      /* kept in memory only */
-    }
+    keptText.set(draftKey(cardId), text);
   },
 };
+
 /** The threads chosen with "@" in each card's draft (their names stay plain text in the box). */
 const mentionsOf = new Map<string, Mention[]>();
 

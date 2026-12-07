@@ -6,6 +6,7 @@
 // An answer from the card is held by the server for a few seconds (contract §2): the card says "Enviado" in place with
 // Deshacer, a toast says the same, and Undo gives the card back exactly as it was (the same picks, the same words).
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { kept as keptText } from '../kept';
 import { Check, ChevronDown, CircleHelp, ExternalLink, FileText, Mic, Pencil, RotateCcw, Square, Star } from 'lucide-react';
 import { api, ApiError } from '../api';
 import { cx, saidOn } from '../format';
@@ -151,8 +152,8 @@ export async function undoFromCard(q: Question, toast: Toast): Promise<boolean> 
 }
 /** What an Undo gives back to a card that did not keep it itself (another card, a reload in the window). */
 const restored = new Map<string, { picked: string[]; text: string }>();
-/** What he chose on a card and has not sent, by question: in memory, and in sessionStorage so a reload into a new build
- * keeps it (the same as a thread's draft). */
+/** What he chose on a card and has not sent, by question: in memory, and kept (src/kept.ts) so a reload or a restart of
+ * the browser or the app keeps it, the same as a thread's draft. */
 type AnswerDraft = { picked: string[]; text: string };
 const answerKey = (id: string) => `forja.answer.${id}`;
 const kept = new Map<string, AnswerDraft>();
@@ -161,22 +162,21 @@ const drafts = {
     const now = kept.get(id);
     if (now) return now;
     try {
-      const raw = sessionStorage.getItem(answerKey(id));
-      const value = raw ? (JSON.parse(raw) as AnswerDraft) : undefined;
+      const value = JSON.parse(keptText.get(answerKey(id)) || 'null') as AnswerDraft | null;
       return value && Array.isArray(value.picked) && typeof value.text === 'string' ? value : undefined;
     } catch { return undefined; }
   },
   set(id: string, value: AnswerDraft) {
     kept.set(id, value);
-    try { sessionStorage.setItem(answerKey(id), JSON.stringify(value)); } catch { /* full or blocked: memory keeps it */ }
+    keptText.set(answerKey(id), JSON.stringify(value));
   },
   delete(id: string) {
     kept.delete(id);
-    try { sessionStorage.removeItem(answerKey(id)); } catch { /* blocked */ }
+    keptText.set(answerKey(id), '');
   },
 };
-/** His edits of a message question's text, by question, while he looks elsewhere: in memory, and in sessionStorage so a
- * reload into a new build keeps them (like an answer's draft). */
+/** His edits of a message question's text, by question, while he looks elsewhere: in memory, and kept (src/kept.ts) so a
+ * reload or a restart keeps them (like an answer's draft). */
 const versionKey = (id: string) => `forja.version.${id}`;
 const keptVersions = new Map<string, string[]>();
 const versions = {
@@ -184,18 +184,17 @@ const versions = {
     const now = keptVersions.get(id);
     if (now) return now;
     try {
-      const raw = sessionStorage.getItem(versionKey(id));
-      const value = raw ? (JSON.parse(raw) as unknown) : undefined;
+      const value = JSON.parse(keptText.get(versionKey(id)) || 'null') as unknown;
       return Array.isArray(value) && value.every((b) => typeof b === 'string') ? (value as string[]) : undefined;
     } catch { return undefined; }
   },
   set(id: string, value: string[]) {
     keptVersions.set(id, value);
-    try { sessionStorage.setItem(versionKey(id), JSON.stringify(value)); } catch { /* full or blocked: memory keeps it */ }
+    keptText.set(versionKey(id), JSON.stringify(value));
   },
   delete(id: string) {
     keptVersions.delete(id);
-    try { sessionStorage.removeItem(versionKey(id)); } catch { /* blocked */ }
+    keptText.set(versionKey(id), '');
   },
 };
 
