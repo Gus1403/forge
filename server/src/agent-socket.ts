@@ -4,7 +4,7 @@ import { chmod, mkdir, unlink, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
 import type { BoardService } from './cards.js';
-import { normalizeSessionName, socketPath } from './config.js';
+import { boardNamePrefix, homeBoard, normalizeSessionName, socketPath } from './config.js';
 import { send, tmux } from './tmux.js';
 import { automaticSend, routineDraftWait } from './conversation-parity.js';
 import { createSession } from './sessions.js';
@@ -75,7 +75,7 @@ async function startNote(board: BoardService, request: { session?: string; pane?
     if (typeof args.name !== 'string') throw new Error('invalid name');
     name = normalizeSessionName(args.name);
   } else {
-    const base = `prog-${normalizeSessionName(note.title).slice(0, 36) || 'note'}`;
+    const base = `${boardNamePrefix(homeBoard(board.config))}${normalizeSessionName(note.title).slice(0, 36) || 'note'}`;
     const taken = (candidate: string) => board.state.cards.some(card => card.id === candidate) || board.state.others.some(other => other.session === candidate) || board.config.routines?.some(routine => routine.session === candidate);
     name = base;
     for (let suffix = 2; taken(name); suffix++) name = `${base}-${suffix}`;

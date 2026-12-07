@@ -28,7 +28,7 @@ Optional `apns:{keyFile,keyId,teamId,bundleId}` enables native push independentl
 | `GET` | `/api/accounts` | Account status. |
 | `GET` | `/api/health`, `/api/audit` | Health and placement diagnostics. |
 
-A state snapshot contains `boards`, `cards`, `inbox`, `others`, `tool`, `features`, `stuck`, `sleepy`, `now`, and optional lists and activity counts. `boards` entries have `id`, `name`, `columns`, `groups`, and optional `customers` and `routines`. The `addon` display object is defined in [ref-addons.md](ref-addons.md). It never includes executable paths or credentials.
+A state snapshot contains `boards`, `cards`, `inbox`, `others`, `tool`, `features`, `stuck`, `sleepy`, `now`, and optional lists and activity counts. `boards` entries have `id`, `name`, `columns`, `groups`, `namePrefix`, and optional `customers` and `routines`. `namePrefix` is what new session names started on that board begin with: the board config's `namePrefix` (lowercase words joined by dashes, ending in a dash, or empty), else the board's first literal `^word-` match pattern, else none. `forge thread new` and starting a note use the default board's prefix. A protocol thread's `/ws/term` sends the readable log; like a tmux terminal it sends a `size` frame first (the requested `fit` size, else 80×24) and answers each `resize` frame with the size it now has. The `addon` display object is defined in [ref-addons.md](ref-addons.md). It never includes executable paths or credentials.
 
 ## Cards and sessions
 

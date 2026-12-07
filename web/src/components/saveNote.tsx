@@ -2,7 +2,7 @@
 // to a session, start a new session with it, or cancel, which deletes it). One flow for a new session and for a thread.
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../api';
-import { proposeName } from '../format';
+import { normalizeName, proposeName } from '../format';
 import { m } from '../messages';
 import { go, href } from '../store';
 import { GiveControl } from './TeToca';
@@ -16,7 +16,7 @@ export interface NoteStart {
   model: string;
   account: string;
   /** The folder the note and a session started from it go to. */
-  board: { id: string; customers?: boolean } | null;
+  board: { id: string; namePrefix?: string; customers?: boolean } | null;
 }
 
 /** `save(text)` writes the note and opens the dialog; `dialog` is drawn by the caller. `onTaken` runs once the note
@@ -61,9 +61,9 @@ export function useSaveNote({ start, cards, toast, upsert, onTaken }: { start: (
   const startFromNote = async (note: Card) => {
     const s = start();
     if (!s?.board) return;
-    const prefix = s.board.customers ? 'customer-' : 'prog-';
+    const prefix = s.board.namePrefix ?? '';
     const ids = new Set(cards.map((c) => c.id));
-    const base = proposeName(note.title, prefix) || `${prefix}nota`;
+    const base = proposeName(note.title, prefix) || `${prefix}${normalizeName(m.forge.start.noteFallbackName)}`;
     let name = base;
     for (let n = 2; ids.has(name); n++) name = `${base}-${n}`;
     try {

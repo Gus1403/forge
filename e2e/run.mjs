@@ -303,7 +303,7 @@ async function setUp() {
   config.auth = { mode: 'none' };
   // This scenario owns its invented board fixture; the example config stays minimal.
   config.boards = [
-    { id: 'programas', name: 'Programas', columns: ['Para ti', 'Trabajando', 'En reposo', 'Archivadas'], groups: ['you', 'working', 'rest', 'archived'], default: true },
+    { id: 'programas', name: 'Programas', columns: ['Para ti', 'Trabajando', 'En reposo', 'Archivadas'], groups: ['you', 'working', 'rest', 'archived'], default: true, namePrefix: 'prog-' },
     { id: 'clientes', name: 'Clientes', columns: ['Para ti', 'Trabajando', 'En reposo', 'Archivadas'], groups: ['you', 'working', 'rest', 'archived'], customers: true, match: ['^customer-'] },
     { id: 'rutinas', name: 'Rutinas', columns: ['Para ti', 'Trabajando', 'En reposo'], groups: ['you', 'working', 'rest'], routines: true },
   ];

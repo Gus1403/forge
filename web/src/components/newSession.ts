@@ -159,7 +159,7 @@ function shellCard(id: string, s: Start, name: string): Card {
 }
 
 export async function startSession(s: Start): Promise<void> {
-  const prefix = s.board.customers ? 'customer-' : 'prog-';
+  const prefix = s.board.namePrefix ?? '';
   const base = proposeName(s.text, prefix) || `${prefix}${normalizeName(m.forge.start.fallbackName)}`;
   let id = base;
   for (let n = 2; s.taken.has(id) || starting.has(id); n++) id = `${base}-${n}`;

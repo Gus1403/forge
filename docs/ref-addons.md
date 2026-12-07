@@ -20,7 +20,7 @@ The server applies add-on board definitions, question hooks, notifier and page p
 
 ## Web facing state
 
-`GET /api/state` and state stream snapshots expose `boards` with `{ id, name, columns, groups, customers?, routines? }`, plus an `addon` object with stable fields:
+`GET /api/state` and state stream snapshots expose `boards` with `{ id, name, columns, groups, namePrefix, customers?, routines? }`, plus an `addon` object with stable fields:
 
 ```json
 {

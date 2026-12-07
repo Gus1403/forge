@@ -13,6 +13,8 @@ export interface Board {
   columns: string[];
   /** Parallel to `columns`. */
   groups?: Group[];
+  /** What new session names on this board start with ("" for none). */
+  namePrefix?: string;
   /** The customer board (replaces iteration 6's `derived: "chat"`). */
   customers?: boolean;
   routines?: boolean;

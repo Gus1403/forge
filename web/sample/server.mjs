@@ -26,8 +26,8 @@ const holds = new Map();
 // Iteration 7: every column is derived; `groups` says what each column holds.
 const BOARDS = [
   // Iteration 11: no Por hacer (the server drops a `todo` column; an approved note is started when it is written)
-  { id: 'programas', name: 'Programas', columns: ['Para ti', 'Trabajando', 'En reposo', 'Archivadas'], groups: ['you', 'working', 'rest', 'archived'] },
-  { id: 'clientes', name: 'Clientes', columns: ['Para ti', 'Trabajando', 'En reposo', 'Archivadas'], groups: ['you', 'working', 'rest', 'archived'], customers: true },
+  { id: 'programas', name: 'Programas', columns: ['Para ti', 'Trabajando', 'En reposo', 'Archivadas'], groups: ['you', 'working', 'rest', 'archived'], namePrefix: 'prog-' },
+  { id: 'clientes', name: 'Clientes', columns: ['Para ti', 'Trabajando', 'En reposo', 'Archivadas'], groups: ['you', 'working', 'rest', 'archived'], customers: true, namePrefix: 'customer-' },
   { id: 'rutinas', name: 'Rutinas', columns: ['Para ti', 'Trabajando', 'En reposo'], groups: ['you', 'working', 'rest'], routines: true },
 ];
 

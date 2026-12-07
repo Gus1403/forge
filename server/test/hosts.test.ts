@@ -28,7 +28,7 @@ await writeFile(tokenFile, token, { mode: 0o600 }); await chmod(fixture, 0o755);
 process.env.FORJA_ALLOW_NO_AUTH = '1'; process.env.FORJA_PROTOCOL_NO_SYSTEMD = '1';
 const boardConfig = (root: string): Omit<Config, 'listen' | 'auth'> => ({
   conversation: { enabled: true }, naming: { enabled: false }, sessionCwd: join(root, 'work'),
-  boards: [{ id: 'work', name: 'Work', columns: ['You', 'Working', 'Rest', 'Archived'], groups: ['you', 'working', 'rest', 'archived'], default: true }, { id: 'customers', name: 'Customers', columns: ['You', 'Working', 'Rest', 'Archived'], groups: ['you', 'working', 'rest', 'archived'], customers: true }],
+  boards: [{ id: 'work', name: 'Work', columns: ['You', 'Working', 'Rest', 'Archived'], groups: ['you', 'working', 'rest', 'archived'], default: true, namePrefix: 'prog-' }, { id: 'customers', name: 'Customers', columns: ['You', 'Working', 'Rest', 'Archived'], groups: ['you', 'working', 'rest', 'archived'], customers: true }],
   agents: { claude: { label: 'Claude', process: fixture, models: ['fake'], homesGlob: join(root, '.claude'), homeEnv: 'CLAUDE_CONFIG_DIR', launch: fixture, resume: `${fixture} --resume {id}` } },
 });
 const remoteRoot = join(dir, 'remote'), primaryRoot = join(dir, 'primary');

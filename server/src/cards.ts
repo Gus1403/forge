@@ -29,7 +29,7 @@ import { protocolStatus, protocolRequest, wakeProtocol, protocolDir, waitProtoco
 import { handoffContinuation, handoffPrompt, switchProtocolToProtocol, switchProtocolToTerminal, switchTerminalToProtocol, verifyTerminalHandoff } from './protocol/switch.js';
 import { codexPrompt, createSession, waitForSessionReady } from './sessions.js';
 import { codexRollout } from './rollouts.js';
-import { normalizeSessionName } from './config.js';
+import { boardNamePrefix, normalizeSessionName } from './config.js';
 import { appendFile, mkdir, open, readFile, readdir, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
@@ -245,7 +245,7 @@ export class BoardService {
     this.kept = new KeptFiles(() => join(dirname(store.path), 'files'));
     this.config.boards = config.boards.map(board => ({ ...board, columns: board.columns.filter((_, index) => board.groups[index] !== 'todo'), groups: board.groups.filter(group => group !== 'todo') }));
     this.legacyQuestions = new Set(Object.values(store.questions).filter(q => q.via === 'board' && !q.notifyId && !q.notifyAfter && !q.notifyError && !q.notifyAttempts).map(q => q.id));
-    this.state = { boards: config.boards.map(({ id, name, columns, groups, routines, customers }) => ({ id, name, columns, groups, ...(routines ? { routines } : {}), ...(customers ? { customers } : {}) })), addon: addonDisplay(config), cards: [], inbox: [], inboxQuestionOrder: [], others: [], tool: { name: config.toolName || 'Forge' }, features: { conversation: !!config.conversation?.enabled }, stuck: 0, sleepy: 0, now: this.clock().toISOString() };
+    this.state = { boards: config.boards.map(board => { const { id, name, columns, groups, routines, customers } = board; return { id, name, columns, groups, namePrefix: boardNamePrefix(board), ...(routines ? { routines } : {}), ...(customers ? { customers } : {}) }; }), addon: addonDisplay(config), cards: [], inbox: [], inboxQuestionOrder: [], others: [], tool: { name: config.toolName || 'Forge' }, features: { conversation: !!config.conversation?.enabled }, stuck: 0, sleepy: 0, now: this.clock().toISOString() };
 
     this.automations = new Automations(this);
   }

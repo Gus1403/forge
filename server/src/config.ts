@@ -6,7 +6,13 @@ import { clearAddon, loadAddon, type ForgeAddon } from './addons.js';
 
 export type Group = 'you' | 'working' | 'rest' | 'todo' | 'archived';
 export const GROUPS: Group[] = ['you', 'working', 'rest', 'todo', 'archived'];
-export interface BoardConfig { id: string; name: string; columns: string[]; groups: Group[]; default?: boolean; customers?: boolean; match?: string[]; routines?: boolean }
+export interface BoardConfig { id: string; name: string; columns: string[]; groups: Group[]; default?: boolean; customers?: boolean; match?: string[]; routines?: boolean; /** What new session names on this board start with ("project-"); default: the board's first literal `^word-` match, else none. */ namePrefix?: string }
+/** The literal prefix a `match` pattern such as `^project-` stands for; null for any other pattern. */
+export const literalPrefix = (pattern: string) => /^\^([a-z0-9]+(?:-[a-z0-9]+)*-)$/.exec(pattern)?.[1] ?? null;
+/** What a new session started on this board is named with. */
+export const boardNamePrefix = (board: Pick<BoardConfig, 'namePrefix' | 'match'>) => board.namePrefix ?? board.match?.map(literalPrefix).find(Boolean) ?? '';
+/** The board a new session lands on when nothing else decides: the default one, else the first. */
+export const homeBoard = (config: Pick<Config, 'boards'>) => config.boards.find(board => board.default) || config.boards[0];
 export interface AgentConfig { label: string; process: string; models: string[]; homesGlob: string; homeEnv: string; defaultHome?: string; launch: string; readyPattern?: string; workingPattern?: string; resume?: string; protocolCommand?: string }
 export interface HostConfig { id: string; label: string; url: string; tokenFile: string; homeMap?: { local: string; remote: string } }
 export interface Config {
@@ -138,6 +144,7 @@ export function validate(config: Config): Config {
     // Every column is derived: groups name what each column holds, one column per group.
     if (!Array.isArray(board.groups) || board.groups.length !== board.columns.length || new Set(board.groups).size !== board.groups.length || !board.groups.every(group => GROUPS.includes(group)) || !(['you', 'working', 'rest'] as const).every(group => board.groups.includes(group))) throw new Error(`Invalid groups for ${board.id}`);
     if (board.routines && board.customers) throw new Error(`Invalid board kind for ${board.id}`);
+    if (board.namePrefix !== undefined && (typeof board.namePrefix !== 'string' || board.namePrefix !== '' && !/^[a-z0-9]+(?:-[a-z0-9]+)*-$/.test(board.namePrefix))) throw new Error(`Invalid namePrefix for ${board.id}`);
   }
   for (const key of ['autoCloseIdleDays', 'externalMaxAgeDays'] as const) if (config[key] !== undefined && (!Number.isFinite(config[key]) || config[key]! < 0)) throw new Error(`Invalid ${key}`);
   if (config.pageCheck !== undefined) {

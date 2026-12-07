@@ -2,7 +2,7 @@ import type { BoardService } from './cards.js';
 import type { Card } from './types.js';
 import { conversationRead } from './conversation.js';
 import { createSession } from './sessions.js';
-import { normalizeSessionName } from './config.js';
+import { boardNamePrefix, homeBoard, normalizeSessionName } from './config.js';
 import { AccountsReader } from './accounts.js';
 
 const fold = (value: unknown) => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -81,7 +81,7 @@ export async function forgeThreadRequest(board: BoardService, action: string, ar
     const message = args.text;
     if (typeof message !== 'string' || !message.trim()) throw new Error('first message required');
     const preferred = typeof args.name === 'string' && args.name.trim() ? args.name : message.slice(0, 40);
-    const base = `prog-${normalizeSessionName(preferred).slice(0, 38) || 'thread'}`;
+    const base = `${boardNamePrefix(homeBoard(board.config))}${normalizeSessionName(preferred).slice(0, 38) || 'thread'}`;
     let id = base; for (let n = 2; board.card(id) || board.state.others.some(item => item.session === id); n++) id = `${base}-${n}`;
     const agent = typeof args.agent === 'string' ? args.agent : board.config.agents.claude ? 'claude' : Object.keys(board.config.agents)[0];
     const model = typeof args.model === 'string' ? args.model : board.config.agents[agent]?.models[0];

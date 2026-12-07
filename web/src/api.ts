@@ -2,6 +2,7 @@ import type { AccountsView, Card, ClosedQuestion, GiveOption, HealthView, HostsV
 import type { ControlOp, ControlResult, ConversationFrame, ConversationPage, ConversationStatus, Expanded, SkillsPayload, TaskChunk, TasksPayload } from './chat/types';
 import { boardRoute, setPublicUrl, type Link } from './links';
 import { m } from './messages';
+import { setNamePrefixes } from './format';
 
 export class ApiError extends Error {
   /** The server's short machine reason (`{ error }`), e.g. "has open questions"; `draft`: what the terminal's box
@@ -23,6 +24,7 @@ const sessionIds = new Map<string, string>();
 function rememberSessions(state: State) {
   for (const card of state.cards) { if (card.sessionId) sessionIds.set(card.id, card.sessionId); else sessionIds.delete(card.id); }
   setPublicUrl(state.tool?.publicUrl);
+  setNamePrefixes(state.boards, state.addon?.folders.flatMap((f) => f.prefixes) ?? []);
 }
 export function sessionIdFor(cardId: string) { return sessionIds.get(cardId); }
 export function setUnauthorizedHandler(fn: () => void) {

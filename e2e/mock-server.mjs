@@ -13,8 +13,8 @@ const ESC = '\x1b';
 const FILES = '/srv/forja/files';
 
 const BOARDS = [
-  { id: 'programas', name: 'Programas', columns: ['Por hacer', 'Trabajando', 'Lista para revisar', 'Cerrada'], defaultColumn: 1, reviewColumn: 2, closedColumn: 3 },
-  { id: 'clientes', name: 'Clientes', columns: ['Te necesita', 'Por contestar', 'Esperando al cliente', 'Dormida'], derived: 'chat' },
+  { id: 'programas', name: 'Programas', columns: ['Por hacer', 'Trabajando', 'Lista para revisar', 'Cerrada'], defaultColumn: 1, reviewColumn: 2, closedColumn: 3, namePrefix: 'prog-' },
+  { id: 'clientes', name: 'Clientes', columns: ['Te necesita', 'Por contestar', 'Esperando al cliente', 'Dormida'], derived: 'chat', namePrefix: 'customer-' },
   { id: 'rutinas', name: 'Rutinas', columns: ['Por hacer hoy', 'Corriendo', 'Hecha hoy'], routines: true },
 ];
 const AGENTS = [{ id: 'claude', label: 'Claude Code', models: ['claude-opus-5-5'], accounts: [{ id: 'claude-1', label: 'cuenta 1' }] }];

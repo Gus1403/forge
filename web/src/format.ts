@@ -124,15 +124,24 @@ export const isArchived = (c: Card, board: Board | undefined) => groupOf(board, 
  */
 export const humanTitle = (c: Card) => (c.kind === 'session' ? c.work || c.summary || '' : '');
 
-/** A technical name made readable: no `prog-`/`customer-`/`routine-` prefix, dashes as spaces, first letter capital. */
+// The prefixes session names start with on this board set (each board's own, its literal `^word-` folder patterns, and
+// routines'), longest first so "project-" goes before "pro-". Set from the state by api.ts.
+let namePrefixes: string[] = ['routine-'];
+export function setNamePrefixes(boards: { namePrefix?: string }[], folderPatterns: string[] = []): void {
+  const literal = folderPatterns.map((p) => /^\^([a-z0-9]+(?:-[a-z0-9]+)*-)$/.exec(p)?.[1]);
+  namePrefixes = [...new Set([...boards.map((b) => b.namePrefix), ...literal, 'routine-'].filter((p): p is string => !!p))].sort((a, b) => b.length - a.length);
+}
+
+/** A technical name made readable: no board prefix ("project-", "routine-"), dashes as spaces, first letter capital. */
 export function readableId(id: string): string {
-  const t = id.replace(/^(prog|cust|routine)-/, '').replace(/-s-whatsapp-net$/, '').replace(/[-_]+/g, ' ').trim();
+  const prefix = namePrefixes.find((p) => id.startsWith(p) && id.length > p.length);
+  const t = (prefix ? id.slice(prefix.length) : id).replace(/-s-whatsapp-net$/, '').replace(/[-_]+/g, ' ').trim();
   return t ? t.charAt(0).toUpperCase() + t.slice(1) : id;
 }
 
 /**
  * Forge: the name a thread shows. The owner's own name for it (`card.name`), else the customer, else a title a person
- * wrote (a routine's "Tratos al día"), else the technical name made readable ("prog-tablero" -> "Tablero").
+ * wrote (a routine's "Daily report"), else the technical name made readable ("project-board" -> "Board").
  */
 export function cardName(c: Pick<Card, 'name' | 'customer' | 'title' | 'id' | 'host'>): string {
   if (c.name) return c.name;
@@ -146,7 +155,7 @@ export function cardName(c: Pick<Card, 'name' | 'customer' | 'title' | 'id' | 'h
 
 /**
  * The card's readable address: its name label (the customer, else the title shown on the tile, e.g.
- * `prog-tablero` for session `customer-043`) as a URL-safe slug. Not what a session works on: that line
+ * `project-board` for session `client-043`) as a URL-safe slug. Not what a session works on: that line
  * changes every turn and would break a copied link. "" when nothing readable is left (store.ts then uses the id).
  */
 export const cardSlug = (c: Card) =>
@@ -315,12 +324,12 @@ export function matchCard(c: Card, query: string): boolean {
 }
 
 // ---------- session names ----------
-/** What the server does to a name, applied while typing (a trailing dash stays so "prog-" can be typed). */
+/** What the server does to a name, applied while typing (a trailing dash stays so "project-" can be typed). */
 export function normalizeName(text: string): string {
   return fold(text).replace(/[^a-z0-9]+/g, '-').replace(/^-+/, '').slice(0, 48);
 }
 
-/** "Exportar la lista de contactos a Excel" -> "prog-exportar-lista-contactos". Max 32 characters. */
+/** "Export the contact list to Excel" with prefix "project-" -> "project-export-the-contact-list". Max 32 characters. */
 export function proposeName(task: string, prefix: string): string {
   const words = normalizeName(task).split('-').filter((w) => w.length > 2);
   let out = '';
