@@ -91,6 +91,19 @@ export interface Question {
   optionsBy?: 'session' | 'backfill' | 'owner';
   /** Contract §2: answered from the card and still inside its Undo window. */
   pendingAnswer?: PendingAnswer | null;
+  /** A question about sending a message (docs/ref-api.md, "Message questions"): who gets it, the channel, when, the exact
+   * text (one bubble or several), the last message each way and its files. Its two answers are `o1` Enviar, `o2` No enviar. */
+  message?: QuestionMessage;
+}
+
+export interface QuestionMessage {
+  to: string;
+  channel: string;
+  sendAt?: string;
+  bubbles: string[];
+  theirs?: { text: string; at?: string };
+  ours?: { text: string; at?: string };
+  attachments?: string[];
 }
 
 /** An open question of a card that this card asked for, with the asking card's id (docs/ref-api.md, Card.waiting). */

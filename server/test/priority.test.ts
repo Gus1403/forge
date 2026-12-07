@@ -1,6 +1,6 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BoardService } from '../src/cards.js';
@@ -15,9 +15,19 @@ process.env.FORJA_ALLOW_NO_AUTH = '1';
 let dir: string;
 const clock = { at: new Date('2026-12-01T12:00:00Z') };
 const config = (extra: Partial<Config> = {}) => validate({ listen: { host: '127.0.0.1', port: 0 }, auth: { mode: 'none' }, boards: [{ id: 'programas', name: 'Programas', columns: ['Para ti', 'Trabajo', 'Reposo', 'Archivo'], groups: ['you', 'working', 'rest', 'archived'], default: true }, { id: 'clientes', name: 'Clientes', columns: ['Para ti', 'Trabajo', 'Reposo', 'Archivo'], groups: ['you', 'working', 'rest', 'archived'], customers: true, match: ['^customer$'] }], agents: {}, staleRecheck: { mode: 'off' }, ...extra } as Config);
-async function setup(name: string, extra: Partial<Config> = {}) {
+// The customer's chat as the customer-status hook reports it (a customer waits only while her last message is
+// unanswered): a time is since when she waits; `null` reports our message as the last one; undefined, no chat at all.
+async function setup(name: string, extra: Partial<Config> = {}, waitingSince?: string | null) {
   const store = new Store(join(dir, `${name}.json`)); await store.load();
-  const board = new BoardService(config(extra), store, () => clock.at);
+  let hooks = {};
+  if (waitingSince !== undefined) {
+    const status = join(dir, `${name}.customer.json`), hook = join(dir, `${name}.customer-status`);
+    const last = waitingSince ?? new Date(clock.at.getTime() - 3600000).toISOString();
+    await writeFile(status, JSON.stringify({ sessions: { customer: { name: 'customer', lastFrom: waitingSince ? 'customer' : 'us', lastAt: last, lastText: 'Hola', ...(waitingSince ? { waitingSince } : {}) } } }));
+    await writeFile(hook, `#!/bin/sh\ncat '${status}'\n`); await chmod(hook, 0o755);
+    hooks = { hooks: { customerStatus: hook } };
+  }
+  const board = new BoardService(config({ ...hooks, ...extra }), store, () => clock.at);
   for (const id of ['a', 'b', 'c', 'd']) await store.set({ id, kind: 'session', board: 'programas', title: id, updatedAt: clock.at.toISOString() });
   await store.set({ id: 'customer', kind: 'session', board: 'clientes', title: 'customer', updatedAt: clock.at.toISOString() });
   await board.refresh(); return { board, store };
@@ -42,7 +52,7 @@ for (const [name, card, facts, expected, code] of [
   ['internal without date', 'a', { impact: 'internal' }, 'later', 'no_deadline'],
 ] as const) test(`priority criterion: ${name}`, async () => {
   clock.at = new Date('2026-12-01T12:00:00Z');
-  const { board } = await setup(`criterion-${name.replaceAll(' ', '-')}`);
+  const { board } = await setup(`criterion-${name.replaceAll(' ', '-')}`, {}, card === 'customer' ? new Date(clock.at.getTime() - 3600000).toISOString() : undefined);
   const q = await board.ask(card, `Question ${name}?`, undefined, undefined, undefined, undefined, facts);
   const priority = board.card(card)!.questions.find(item => item.id === q.id)?.priority;
   assert.equal(priority?.level, expected);
@@ -70,10 +80,22 @@ test('configured USD conversion changes the amount tie break', async () => {
 
 test('a customer waiting over 24 hours is important', async () => {
   clock.at = new Date('2026-12-01T12:00:00Z');
-  const { board } = await setup('customer-long');
-  const old = await board.ask('customer', 'Customer?', undefined, undefined, undefined, undefined, { askedAt: new Date(clock.at.getTime() - 25 * 3600000).toISOString() });
+  // her message has been unanswered for 25 h (the hook's waitingSince), whenever the session asked
+  const { board } = await setup('customer-long', {}, new Date(clock.at.getTime() - 25 * 3600000).toISOString());
+  const old = await board.ask('customer', 'Customer?', undefined, undefined, undefined, undefined);
   assert.equal(board.card('customer')!.questions.find(q => q.id === old.id)?.priority.level, 'important');
   assert.equal(board.card('customer')!.questions.find(q => q.id === old.id)?.priority.reason.code, 'customer_waiting_long');
+});
+
+test('a customer card whose last message is ours has no customer waiting: the session waits on the owner', async () => {
+  clock.at = new Date('2026-12-01T12:00:00Z');
+  const { board } = await setup('customer-answered', {}, null);
+  const q = await board.ask('customer', 'Follow up?', undefined, undefined, undefined, undefined, { askedAt: new Date(clock.at.getTime() - 25 * 3600000).toISOString() });
+  const shown = board.card('customer')!.questions.find(item => item.id === q.id)!;
+  assert.equal(shown.waits?.who, 'session');
+  assert.deepEqual([shown.priority.level, shown.priority.reason.code], ['later', 'no_deadline']);
+  const facts = await board.ask('customer', 'Follow up with impact?', undefined, undefined, undefined, undefined, { impact: 'customer' });
+  assert.equal(board.card('customer')!.questions.find(item => item.id === facts.id)?.priority.reason.code, 'customer_impact', 'the session states the impact');
 });
 
 test('a work-giver card waiting is important', async () => {

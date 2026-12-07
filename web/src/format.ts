@@ -58,6 +58,19 @@ function shortDate(d: Date, now: number): string {
   return d.toLocaleDateString(m.locale, { day: 'numeric', month: 'short', ...(sameYear ? {} : { year: 'numeric' }) }).replace('.', '');
 }
 
+/** When a message a session quotes was said: "27 nov" for a date alone (that calendar day, never shifted by the time
+ * zone), with its time when it has one ("27 nov, 18:02"); an offset is read in this device's time. */
+export function saidOn(at: string | undefined, now: number): string {
+  if (!at) return '';
+  const p = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?(.*)$/.exec(at);
+  if (!p) return '';
+  const zoned = !!p[6] && /(?:Z|[+-]\d{2}:\d{2})$/.test(p[6]);
+  const d = zoned ? new Date(Date.parse(at)) : new Date(Number(p[1]), Number(p[2]) - 1, Number(p[3]), Number(p[4] ?? 0), Number(p[5] ?? 0));
+  if (Number.isNaN(d.getTime())) return '';
+  const day = shortDate(d, now);
+  return p[4] ? `${day}, ${d.toLocaleTimeString(m.locale, { hour: '2-digit', minute: '2-digit' })}` : day;
+}
+
 /** When a chat message arrived: "10:42" today, "ayer 18:20", then the date. */
 export function chatTime(iso: string, now: number): string {
   const d = new Date(iso);

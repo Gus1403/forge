@@ -7230,6 +7230,93 @@ async function fileProblems(view) {
   await s.close();
 }
 
+// ---- a question about sending a message (owner 2026-12-07: "porque no se ve mas claro que es lo que quieres"): who gets
+// it, the channel and when, their last message and ours as the chat shows them, the exact text he can edit, "Por qué",
+// Enviar / No enviar; editing turns Enviar into "Enviar mi versión", which goes back byte for byte. Who waits is the truth:
+// the customer's last message was answered, so the line says since when they are quiet and that the session waits.
+async function messageQuestion(view, scheme) {
+  await mock('/__mock/reset');
+  await mock('/__mock/scenario', { cards: true });
+  const s = await session(view, { context: { colorScheme: scheme } });
+  const { page, noOverflow } = s;
+  const tag = `[${view}-${scheme} ${LANG} pregunta de mensaje]`;
+  const X = L.forge.msg;
+  const shot = (n, o) => cardShot(s, view, `msg-${n}-${scheme}-${LANG}`, o);
+  const answers = async () => (await log()).filter((e) => e.method === 'POST' && e.path === '/api/questions/qmsg1/answer');
+  const delivered = async () => (await log()).filter((e) => e.method === 'DELIVER' && e.body.questionId === 'qmsg1');
+  await page.goto(`${WEB}/#/inbox/${encodeURIComponent('c:customer-011')}`);
+  const D = '.dec[data-q="qmsg1"]';
+  await page.waitForSelector(`${D} .qmsg`);
+  const face = await page.evaluate((r) => {
+    const d = document.querySelector(r);
+    const bub = (side) => d.querySelector(`.qbub[data-said="${side}"]`);
+    return {
+      q: d.querySelector('.qrow .qt')?.textContent,
+      head: d.querySelector('.qmh')?.innerText.replace(/\s+/g, ' '),
+      them: [bub('them')?.querySelector('small')?.textContent, bub('them')?.querySelector('p')?.textContent],
+      us: [bub('us')?.querySelector('small')?.textContent, bub('us')?.querySelector('p')?.textContent],
+      order: [...d.querySelectorAll('.qbub')].map((b) => b.dataset.said ?? 'new'),
+      text: [...d.querySelectorAll('.qbub.new textarea')].map((t) => t.value),
+      files: [...d.querySelectorAll('.qatt .chip')].map((c) => c.textContent),
+      why: d.querySelector('.qwhy')?.textContent,
+      opts: d.querySelectorAll('.qopts').length,
+      waits: d.querySelector('.qsub .qw')?.textContent ?? '',
+      reason: d.querySelector('.qsub .rsn')?.textContent ?? '',
+      send: d.querySelector('.qmb [data-send]')?.textContent,
+      ph: d.querySelector('.qbox textarea')?.getAttribute('placeholder'),
+      more: !!d.querySelector('.qmore'),
+    };
+  }, D);
+  check(face.q === '¿Le mando a Delta este seguimiento?', `${tag} the question: ${face.q}`);
+  check(face.head.includes(X.to('Daniel de Módulo Delta')) && face.head.includes('WhatsApp') && face.head.includes(X.goes('hoy 13:40')), `${tag} who gets it, the channel and when: ${face.head}`);
+  check(face.them[1] === 'Lo reviso con mi socio y te digo' && face.them[0].startsWith(X.theirs('Daniel de Módulo Delta')) && face.us[1] === 'Te mando la propuesta con los dos planes.' && face.us[0].startsWith(X.ours), `${tag} their last message and ours: ${JSON.stringify([face.them, face.us])}`);
+  check(face.order.join() === 'us,them,new', `${tag} the last two in the order they were said, then the proposal: ${face.order}`);
+  check(face.text.length === 1 && face.text[0].startsWith('Daniel, buenas tardes. Pudieron revisarlo con su socio?') && face.text[0].endsWith('se las enseño funcionando'), `${tag} the exact text, whole and editable: ${face.text}`);
+  check(face.files.join() === 'Propuesta Módulo Delta.pdf', `${tag} the file that goes with it: ${face.files}`);
+  check(face.why === `${X.why}: Mandarlo: es corto, trae algo nuevo y abre la llamada.`, `${tag} "Por qué" in one line, not folded: ${face.why}`);
+  check(face.opts === 0 && face.send === X.send && face.ph === X.writeOther && face.more, `${tag} Enviar / No enviar instead of numbered rows; words to the session apart; the context folds: ${JSON.stringify(face)}`);
+  const lastSaid = new Date(Date.now() - 9 * 86400000).toISOString().slice(0, 10);
+  const quietLine = L.waits.quiet('Daniel de Módulo Delta', '');
+  const sessionLine = L.waits.session('');
+  check(face.waits.startsWith(quietLine) && face.waits.toLowerCase().includes(sessionLine.toLowerCase()) && !face.waits.includes(L.waits.customer('')), `${tag} who waits: they are quiet since ${lastSaid} and the session waits on him, no customer waiting: ${face.waits}`);
+  check(face.reason === L.forge.prio.customerImpact, `${tag} the reason is the stated impact, not a customer waiting: ${face.reason}`);
+  await noOverflow('pregunta de mensaje');
+  await shot('01-propuesta');
+  // editing turns Enviar into "Enviar mi versión"; "Volver al texto propuesto" gives the proposal back
+  const area = page.locator(`${D} .qbub.new textarea`).first();
+  await area.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' Gracias!');
+  check((await page.locator(`${D} .qmb .b.p`).textContent()) === X.sendMine, `${tag} an edit says it sends his version`);
+  await noOverflow('mensaje editado');
+  await shot('02-editada');
+  await page.locator(`${D} .qrestore`).click();
+  check((await area.inputValue()) === face.text[0] && (await page.locator(`${D} .qmb .b.p`).textContent()) === X.send, `${tag} back to the proposed text`);
+  if (scheme === 'light') {
+    // his version, with a new line and spaces, goes back exactly as he left it
+    await area.click();
+    await page.keyboard.press('End');
+    await page.keyboard.press('Shift+Enter');
+    await page.keyboard.type('  Saludos  ');
+    const mine = await area.inputValue();
+    await page.locator(`${D} .qmb [data-send="mine"]`).click();
+    await until(async () => (await answers()).length === 1, `${tag} Enviar mi versión posts the answer`);
+    check(JSON.stringify((await answers())[0].body) === JSON.stringify({ optionIds: ['o1'], message: [mine] }), `${tag} with his text byte for byte: ${JSON.stringify((await answers())[0].body)}`);
+    await until(async () => (await delivered()).length === 1, `${tag} delivered`, 3000);
+    const line = (await delivered())[0].body.line;
+    check(line.includes('Enviar mi versión') && line.includes(`<<<\n${mine}\n>>>`), `${tag} the session reads his version: ${JSON.stringify(line)}`);
+  } else {
+    await page.locator(`${D} .qmb [data-send="no"]`).click();
+    await until(async () => (await answers()).length === 1, `${tag} No enviar posts the answer`);
+    check(JSON.stringify((await answers())[0].body) === JSON.stringify({ optionIds: ['o2'] }), `${tag} No enviar sends only its answer: ${JSON.stringify((await answers())[0].body)}`);
+    await until(async () => (await delivered()).length === 1, `${tag} delivered`, 3000);
+    check((await delivered())[0].body.line.endsWith('No enviar.'), `${tag} the session reads No enviar: ${(await delivered())[0].body.line}`);
+  }
+  await page.waitForSelector(D, { state: 'detached', timeout: 3000 });
+  await shot('03-enviada', { withToast: true });
+  await s.close();
+}
+
 let failed = false;
 try {
   // VERIFY_ONLY=desk-dark,… runs only those combinations
@@ -7289,6 +7376,7 @@ try {
   // the question card and what he sent (contract §5, 2026-12-02)
   for (const view of ['desk', 'phone']) for (const scheme of ['light', 'dark']) if (want('cards')) await questionCards(view, scheme);
   for (const view of ['desk', 'phone']) for (const scheme of ['light', 'dark']) if (want('sent')) await sentFiles(view, scheme);
+  for (const view of ['desk', 'phone']) for (const scheme of ['light', 'dark']) if (want('cards') || want('msgq')) await messageQuestion(view, scheme);
   // reading above while it streams (owner 2026-11-18)
   for (const view of ['desk', 'phone']) if (want('scroll')) await readAbove(view);
 } catch (err) {

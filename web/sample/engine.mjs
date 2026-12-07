@@ -206,7 +206,8 @@ export function createEngine(opts) {
 
   function waitsOf(c, q, cards) {
     const board = boards.find((b) => b.id === c.board) ?? boards[0];
-    if (board.customers) return { who: 'customer', name: c.customer?.name || c.title, since: q.askedAt, blocked: true, rank: 0 };
+    // like the server: a customer waits only while their last message is unanswered, since then
+    if (board.customers && c.customer?.lastFrom === 'customer') return { who: 'customer', name: c.customer.name || c.title, since: c.customer.waitingSince || c.customer.lastAt, blocked: true, rank: 0 };
     const giver = q.for && q.for !== c.id ? cards.find((x) => x.id === q.for) : null;
     if (giver) return { who: 'card', name: giver.customer?.name || giver.title, since: q.askedAt, blocked: true, rank: 1 };
     const blocked = c.turn !== 'working';

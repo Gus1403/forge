@@ -3,7 +3,7 @@ import { Spinner } from './Glyph';
 import { ArrowLeft, ArrowUp, Check, ChevronDown, ExternalLink, FileText, FileX2 } from 'lucide-react';
 import { api, ApiError, UPLOAD_MAX, type PageRouted, type PageUpload } from '../api';
 import { writeClipboard } from '../clipboard';
-import { cx, framable, pageName, since } from '../format';
+import { cx, framable, pageName, saidOn, since } from '../format';
 import { m } from '../messages';
 import { hide, href, isHiddenQuestion, useNow } from '../store';
 import type { Card, GiveOption, InboxItem, Question, QuestionPage, ThreadEntry, Turn, Why } from '../types';
@@ -256,12 +256,17 @@ export function WaitsLine({ q, who }: { q: Question; who?: string }) {
   const now = useNow();
   const w = q.waits;
   if (!w) return null;
+  // a customer waiting is already the reason beside the level ("Cliente esperando 2 días"): not said twice
+  const said = w.who === 'customer' && /^customer_waiting/.test(q.priority?.reason.code ?? '');
+  // a message question says since when the other side is quiet ("Carlos no escribe desde el 27 nov")
+  const quiet = q.message?.theirs?.at && w.who !== 'customer' ? m.waits.quiet(q.message.to, saidOn(q.message.theirs.at, now)) : '';
   const when = since(w.since, now);
-  const text = w.who === 'customer' ? m.waits.customer(when) : w.who === 'card' ? m.waits.card(w.name, when) : w.blocked ? m.waits.session(when) : m.waits.working(when);
+  const text = said ? '' : w.who === 'customer' ? m.waits.customer(when) : w.who === 'card' ? m.waits.card(w.name, when) : w.blocked ? m.waits.session(when) : m.waits.working(when);
+  if (!text && !quiet) return null;
   return (
     <p className={cx('qw', w.blocked && 'blocked')}>
       {who && <span className="by">{who} · </span>}
-      {text}
+      {quiet && text ? `${quiet} · ${text.charAt(0).toLocaleLowerCase(m.locale)}${text.slice(1)}` : quiet || text}
     </p>
   );
 }

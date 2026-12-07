@@ -1,7 +1,7 @@
 // A deploy replaces the build, but an open tab keeps running the one it loaded until it reloads. Check which script the
 // server serves now and reload into it when the person is not using the page: on coming back to the tab, or after 30 s
 // without a key, click, drag or paste, and never while a file is attached or uploading. The hash route and typed text
-// (thread drafts and question answers, in sessionStorage) survive the reload.
+// (thread drafts, question answers and his versions of a message, in sessionStorage) survive the reload.
 const own = (document.querySelector('script[type="module"][src]') as HTMLScriptElement | null)?.src || '';
 let lastUse = Date.now();
 let stale = false;
@@ -11,7 +11,7 @@ export function holdReload(key: string, on: boolean) { if (on) holds.add(key); e
 /** True while something on the page is not sent yet: the Mac app asks before it restarts itself for an update. */
 export function unsent() {
   if (holds.size) return true;
-  for (let i = 0; i < sessionStorage.length; i++) { const k = sessionStorage.key(i) || ''; if (/^forja\.(?:draft|answer)\./.test(k) && sessionStorage.getItem(k)) return true; }
+  for (let i = 0; i < sessionStorage.length; i++) { const k = sessionStorage.key(i) || ''; if (/^forja\.(?:draft|answer|version)\./.test(k) && sessionStorage.getItem(k)) return true; }
   return false;
 }
 (window as unknown as { forgeUnsent?: () => boolean }).forgeUnsent = unsent;

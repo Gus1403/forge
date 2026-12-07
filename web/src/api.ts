@@ -289,7 +289,7 @@ export const api = {
   answerQuestion: (questionId: string, text: string) => request<unknown>('POST', `/api/questions/${encodeURIComponent(questionId).replace(/%3A/gi, ':')}/answer`, { text }),
   /** Contract §2: an answer from the question card (options, words or both), held for its Undo window; the reply
    * carries `pendingAnswer` (on the question, or alone). */
-  answerCard: (questionId: string, body: { optionIds?: string[]; text?: string }) => request<unknown>('POST', `/api/questions/${encodeURIComponent(questionId).replace(/%3A/gi, ':')}/answer`, body),
+  answerCard: (questionId: string, body: { optionIds?: string[]; text?: string; message?: string[] }) => request<unknown>('POST', `/api/questions/${encodeURIComponent(questionId).replace(/%3A/gi, ':')}/answer`, body),
   /** Contract §2: takes a held answer back inside its window; the question is open again. */
   undoAnswer: (questionId: string) => request<unknown>('POST', `/api/questions/${encodeURIComponent(questionId).replace(/%3A/gi, ':')}/undo`, {}),
   /** A stored page's answer, relayed by the board from the page's postMessage (the page itself runs sandboxed). */

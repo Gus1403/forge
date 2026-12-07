@@ -12,6 +12,7 @@ import { createEngine } from './engine.mjs';
 import { createConversations } from './conversation.mjs';
 import { createAutomations } from './automations.mjs';
 import { withCopyShim } from '../../server/src/page-copy.mjs';
+import { messageAnswerText } from '../../server/src/question-message.ts';
 
 const PORT = Number(process.env.MOCK_PORT || 8787);
 const QUIET = process.env.MOCK_QUIET === '1';
@@ -187,8 +188,10 @@ function seed() {
       card({ id: 'prog-release-notes', board: 'programas', ...codex, work: 'Avisos de publicación', session: null, ...archived(8 * D) }),
       card({ id: 'prog-search', board: 'programas', work: 'Búsqueda que abre al instante', session: null, ...archived(9 * D) }),
       // ---- Clientes
+      // her last message is unanswered: a customer waiting (the server's rule: only then does a customer wait)
       cust('customer-001', 'Módulo Alfa', {
         turn: 'you', why: 'question', since: iso(31), agentState: 'waiting',
+        customer: { name: 'Módulo Alfa', lastFrom: 'customer', lastAt: iso(33), lastText: '¿Lo pueden ajustar hoy?', waitingSince: iso(33) },
         questions: [q('q3', 31, '¿Cambio el analizador de Módulo Alfa para que abra una incidencia solo si falla una prueba?', { recommendation: 'Recomiendo que sí: hoy se llena su tablero con preguntas sueltas.', via: 'whatsapp' })],
         thread: [
           { from: 'owner', text: '¿Esto cambia las incidencias que ya están abiertas?', at: iso(20) },
@@ -196,7 +199,7 @@ function seed() {
         ],
       }),
       cust('customer-026', 'Módulo Norte', { turn: 'you', why: 'customer', since: iso(25), line: '¿Está listo el parche del parser para revisar el viernes?', customer: { name: 'Módulo Norte', lastFrom: 'customer', lastAt: iso(25), lastText: '¿Está listo el parche del parser para revisar el viernes?' } }),
-      cust('customer-015', 'Módulo Gamma', { questions: [q('q5', 3 * H, 'gama temas: https://docs.example.test/pages/gama-temas', { page: { url: 'https://docs.example.test/pages/gama-temas', state: 'expired' } })], customer: { name: 'Módulo Gamma', lastFrom: 'us', lastAt: iso(5 * H), lastText: 'Comparto el cambio hoy.' } }),
+      cust('customer-015', 'Módulo Gamma', { questions: [q('q5', 3 * H, 'gama temas: https://docs.example.test/pages/gama-temas', { page: { url: 'https://docs.example.test/pages/gama-temas', state: 'expired' } })], customer: { name: 'Módulo Gamma', lastFrom: 'customer', lastAt: iso(5 * H), lastText: '¿Ya está el cambio?', waitingSince: iso(5 * H) } }),
       cust('customer-023', 'Módulo Lumen', { turn: 'working', since: iso(2), workingSince: iso(2), customer: { name: 'Módulo Lumen', lastFrom: 'customer', lastAt: iso(3), lastText: 'Ok, ¿y el tema para listas grandes?' } }),
       cust('customer-011', 'Módulo Delta', { turn: 'rest', since: iso(4 * H), customer: { name: 'Módulo Delta', lastFrom: 'us', lastAt: iso(4 * H), lastText: 'Listo, comparto el cambio mañana temprano.' } }),
       cust('customer-027', 'Módulo Órbita', { turn: 'rest', session: null, asleep: true, canWake: true, since: iso(30 * H), customer: { name: 'Módulo Órbita', lastFrom: 'us', lastAt: iso(30 * H), lastText: 'Quedo atento a la revisión de la documentación.' } }),
@@ -627,7 +630,8 @@ function seedPriority() {
     c.questions = [...c.questions, { recommendation: 'Sí', ...q }];
   };
   // These questions have a customer waiting, so the sample puts their sessions on the customer board.
-  const acme = { customer: { ...find('customer-001').customer, name: 'Acme' }, board: 'clientes' };
+  // Acme's last message is unanswered since 14 h ago (a customer waits only then)
+  const acme = { customer: { name: 'Acme', lastFrom: 'customer', lastAt: ago(14), lastText: '¿Me mandan la factura?', waitingSince: ago(14) }, board: 'clientes' };
   ask('prog-sync', { id: 'pp1', label: 'Contenido del 30 nov al 6 dic', text: '¿Publico el contenido de la semana?', askedAt: ago(5) });
   ask('prog-login', { id: 'pu1', label: 'Nadie puede entrar desde el celular', text: '¿Regreso la versión anterior del acceso?', askedAt: ago(2), impact: 'production' });
   ask('customer-001', { id: 'pu2', label: 'Factura urgente sin atender', text: '¿Le mando la factura corregida?', askedAt: ago(14) }, acme);
@@ -685,6 +689,30 @@ function seedCards() {
       { id: 'o3', label: 'Atajos de teclado' },
       { id: 'o4', label: 'Varias máquinas', consequence: 'Necesita una segunda máquina de prueba.' },
     ],
+  });
+  // a question about sending a message: the chat, the exact text he can edit, Enviar / No enviar; the customer's last
+  // message was answered (ours is the last one), so nobody but the session waits
+  ask('customer-011', {
+    id: 'qmsg1',
+    text: '¿Le mando a Delta este seguimiento?',
+    askedAt: ago(26 * 60),
+    recommendation: 'Mandarlo: es corto, trae algo nuevo y abre la llamada.',
+    context: 'Delta dijo que lo revisaría con su socio. La parte de cobranza ya está lista.',
+    impact: 'customer',
+    options: [
+      { id: 'o1', label: 'Enviar', recommended: true },
+      { id: 'o2', label: 'No enviar' },
+    ],
+    optionsBy: 'session',
+    message: {
+      to: 'Daniel de Módulo Delta',
+      channel: 'whatsapp',
+      sendAt: 'hoy 13:40',
+      bubbles: ['Daniel, buenas tardes. Pudieron revisarlo con su socio? La parte de cobranza ya la tenemos lista, si quieres agendamos una llamada breve y se las enseño funcionando'],
+      theirs: { text: 'Lo reviso con mi socio y te digo', at: new Date(Date.now() - 9 * 86400000).toISOString().slice(0, 10) },
+      ours: { text: 'Te mando la propuesta con los dos planes.', at: new Date(Date.now() - 10 * 86400000).toISOString().slice(0, 16) },
+      attachments: ['Propuesta Módulo Delta.pdf'],
+    },
   });
   ask('prog-agenda', { id: 'qn1', text: '¿Comparto la agenda con todo el equipo?', askedAt: ago(45), recommendation: 'Sí: ya la revisaron dos personas.', context: 'Hoy solo la ve quien la creó.' });
   ask('prog-sync', {
@@ -1125,6 +1153,9 @@ const server = http.createServer(async (req, res) => {
       const text = typeof body.text === 'string' ? body.text.trim() : '';
       if (!optionIds.length && !text) return send(res, 400, { error: 'optionIds or text required' });
       if (optionIds.some((id) => !(q.options ?? []).some((o) => o.id === id)) || (optionIds.length > 1 && !q.multi)) return send(res, 400, { error: 'unknown option' });
+      // like the server: his own version of a message question's text, only with Enviar, kept byte for byte
+      const version = body.message;
+      if (version !== undefined && (!q.message || !optionIds.includes('o1') || !Array.isArray(version) || !version.length || version.some((b) => typeof b !== 'string' || !b.trim()))) return send(res, 400, { error: 'invalid message version' });
       if (q.pendingAnswer) return send(res, 409, { error: 'already delivered' });
       const at = Date.now();
       q.pendingAnswer = { optionIds, text, at: new Date(at).toISOString(), deliverAt: new Date(at + HOLD_MS).toISOString() };
@@ -1134,7 +1165,8 @@ const server = http.createServer(async (req, res) => {
           holds.delete(q.id);
           if (!(heldCard.questions ?? []).includes(q)) return;
           const labels = optionIds.map((id) => q.options.find((o) => o.id === id).label).join('; ');
-          const words = [labels, text].filter(Boolean).join(' — ');
+          const mine = version && !(version.length === q.message.bubbles.length && version.every((b, i) => b === q.message.bubbles[i])) ? version : undefined;
+          const words = q.message ? messageAnswerText(q.message, { optionIds, text, message: mine }) : [labels, text].filter(Boolean).join(' — ');
           delete q.pendingAnswer;
           db.engine.answer(heldCard.id, q.id, words);
           deliver(heldCard, words, q.label || q.text);

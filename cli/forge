@@ -23,7 +23,7 @@ const commands = {
   thread: ['list', 'find', 'show', 'read', 'send', 'new', 'rename', 'pin', 'move', 'archive', 'reopen', 'delete', 'switch', 'wake', 'note', 'done'],
   folder: ['list', 'mode'],
   automation: ['list', 'show', 'create', 'edit', 'pause', 'resume', 'run', 'runs', 'delete', 'start', 'done', 'dir'],
-  ask: ['<question> [--option "label::consequence" (repeat 2–4)] [--recommended N] [--multi] [--due ISO|YYYY-MM-DD[THH:MM]] [--amount "N [CUR]"] [--impact customer|money|production|internal]', '--facts <id> [--due ...] [--amount ...] [--impact ...] (empty value clears)', '--mine', '--close <id>'], questions: ['(list)', '--close-stale <id>'], answer: ['<text>', '--relay <words>'],
+  ask: ['<question> [--option "label::consequence" (repeat 2–4)] [--recommended N] [--multi] [--due ISO|YYYY-MM-DD[THH:MM]] [--amount "N [CUR]"] [--impact customer|money|production|internal]', '<question> --to <who gets it> --channel whatsapp|email|… --message "<exact text>" (repeat per bubble, or --message-file <path>) [--send-at "<when it goes out>"] [--theirs "<their last message>" --theirs-at YYYY-MM-DD[THH:MM]] [--ours "<our last message>" --ours-at …] [--attach "<file name>" (repeat)] [--recommended 1|2]', '--facts <id> [--due ...] [--amount ...] [--impact ...] (empty value clears)', '--mine', '--close <id>'], questions: ['(list)', '--close-stale <id>'], answer: ['<text>', '--relay <words>'],
   page: ['publish', 'answers', 'close'], account: ['list'],
 };
 const notes = { ask: '--due: a date alone lasts until that day ends, and a time without an offset is local, both in the owner\'s time zone (config ownerTimeZone, default America/Mexico_City). An offset or Z is kept.' };
@@ -41,6 +41,7 @@ for (let i = 0; i < argv.length; i++) {
     if (name === 'mine' || name === 'json' || name === 'start' || name === 'keep' || name === 'off' || name === 'yes' || name === 'full' || name === 'wake' || name === 'top' || name === 'bottom' || name === 'multi') { flags[name] = true; continue; }
     if (!name || i + 1 >= argv.length || argv[i + 1].startsWith('--')) { fail(`missing value for --${name}`); process.exit(); }
     if (name === 'option') { (flags.option ||= []).push(argv[++i]); continue; }
+    if (name === 'message' || name === 'attach') { (flags[name] ||= []).push(argv[++i]); continue; }
     flags[name] = argv[++i];
     if (name === 'amount' && /^\d+(?:\.\d{1,2})?$/.test(flags[name]) && /^[A-Z]{3}$/.test(argv[i + 1] || '')) flags[name] += ` ${argv[++i]}`;
   } else positionals.push(argv[i]);
@@ -129,6 +130,16 @@ else if (head === 'card' && action === 'line') {
       delete args.option;
     }
     if (flags.recommended !== undefined) args.recommended = Number(flags.recommended);
+    // a question about sending a message: who gets it, the channel, when, the exact text and the last message each way
+    const messageFlags = ['to', 'channel', 'send-at', 'message', 'message-file', 'theirs', 'theirs-at', 'ours', 'ours-at', 'attach'];
+    if (messageFlags.some(key => Object.hasOwn(flags, key))) {
+      const bubbles = [...(flags.message || [])];
+      if (flags['message-file'] !== undefined) { try { bubbles.push(readFileSync(flags['message-file'], 'utf8').replace(/\r?\n$/, '')); } catch (error) { fail(error.message); process.exit(); } }
+      if (!flags.to || !flags.channel || !bubbles.length) { fail('a message question needs --to <who gets it>, --channel <whatsapp|email|…> and --message "<the exact text>" (repeat --message for several bubbles, or --message-file <path>)'); process.exit(); }
+      if ((flags['theirs-at'] && !flags.theirs) || (flags['ours-at'] && !flags.ours)) { fail('--theirs-at and --ours-at go with --theirs and --ours'); process.exit(); }
+      for (const key of messageFlags) delete args[key];
+      args.message = { to: flags.to, channel: flags.channel, bubbles, ...(flags['send-at'] ? { sendAt: flags['send-at'] } : {}), ...(flags.theirs ? { theirs: { text: flags.theirs, ...(flags['theirs-at'] ? { at: flags['theirs-at'] } : {}) } } : {}), ...(flags.ours ? { ours: { text: flags.ours, ...(flags['ours-at'] ? { at: flags['ours-at'] } : {}) } } : {}), ...(flags.attach ? { attachments: flags.attach } : {}) };
+    }
     if (typeof flags.context === 'string' && (flags.context.length > 420 || /\n\s*\n/.test(flags.context)))
       console.error(await questionDescription());
   }

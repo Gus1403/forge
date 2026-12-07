@@ -15,7 +15,7 @@ import { answerable, makeActs, resultOf, subjectFromItem, WaitsLine, type Acts }
 import { Glyph } from './Glyph';
 import { decisionRows, isNotice, oneByOne, placeInbox, rowKey, unitsOf, useUnitDrag, type DecisionRowItem, type Drop, type Unit } from './paraTiOrder';
 import { LevelBadge, PriorityLine, Reason } from './Priority';
-import { QuestionCard, sendFromCard, type Toast } from './QuestionCard';
+import { optionLabel, QuestionCard, sendFromCard, type Toast } from './QuestionCard';
 
 interface Props {
   inbox: InboxItem[];
@@ -401,7 +401,7 @@ function RowAnswer({ r: { item, q }, card, acts, toast }: { r: DecisionRowItem; 
       {options?.map((o, i) => (
         <button key={o.id} className={cx('b sm qor', o.recommended && 'p')} data-opt={o.id} onClick={() => void sendFromCard(q, [o.id], '', toast)}>
           <span className="qn" aria-hidden="true">{i + 1}</span>
-          {o.label}
+          {optionLabel(q, o)}
         </button>
       ))}
       {!q.page && !q.options?.length && answerable(s, q) && (

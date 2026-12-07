@@ -237,7 +237,7 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
   if (request.cmd === 'link') return { ok: true, card: await board.addCardLink(id, args.title, args.url) };
   if (request.cmd === 'clear') return { ok: true, card: await board.patch(id, { need: null, needReason: '' }) };
   if (request.cmd === 'ask') {
-    const question = await board.ask(id, String(args.text || ''), args.recommendation as string | undefined, args.context as string | undefined, args.page as string | undefined, args.label as string | undefined, { askedAt: args.askedAt as string | undefined, silent: args.silent === true, notifyId: args.notifyId, legacyId: args.legacyId, for: args.for, due: args.due, amount: args.amount, impact: args.impact, options: args.options, recommended: args.recommended, multi: args.multi, factsBy: request.session ? await sessionName(board, request.session, request.pane) : 'outside' });
+    const question = await board.ask(id, String(args.text || ''), args.recommendation as string | undefined, args.context as string | undefined, args.page as string | undefined, args.label as string | undefined, { askedAt: args.askedAt as string | undefined, silent: args.silent === true, notifyId: args.notifyId, legacyId: args.legacyId, for: args.for, due: args.due, amount: args.amount, impact: args.impact, options: args.options, recommended: args.recommended, multi: args.multi, message: args.message, factsBy: request.session ? await sessionName(board, request.session, request.pane) : 'outside' });
     // Iteration 13, NEW MACHINERY (log-only first): what the question carries of the decision format; never refuses.
     if (args.silent === true) return { ok: true, questionId: question.id };
     const format = askFormat(args);

@@ -1,6 +1,6 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
@@ -39,7 +39,11 @@ before(async () => { dir = await mkdtemp(join(tmpdir(), 'forja-decisiones-')); }
 after(async () => { await tmux(configFor(), ['kill-server']).catch(() => {}); if (dir) await rm(dir, { recursive: true, force: true }); });
 
 test('A: each question carries its own label and who waits; customer, card and older undated questions keep this order', async () => {
-  const { store, board } = await fresh('order');
+  // customer-001's last message is unanswered since an hour ago: she waits (a customer waits only then)
+  const status = join(dir, 'order-customers.json'), hook = join(dir, 'order-customer-status');
+  await writeFile(status, JSON.stringify({ sessions: { 'customer-001': { name: 'customer-001', lastFrom: 'customer', lastAt: ago(1), lastText: 'Hola', waitingSince: ago(1) } } }));
+  await writeFile(hook, `#!/bin/sh\ncat '${status}'\n`); await chmod(hook, 0o755);
+  const { store, board } = await fresh('order', { hooks: { customerStatus: hook } });
   for (const id of ['prog-nuevo', 'prog-viejo', 'prog-encargo', 'prog-dueno']) await store.set({ id, kind: 'session', board: 'programas', title: id, work: `Trabajo de ${id} EN PRODUCCIÓN`, updatedAt: ago(200) });
   await store.set({ id: 'customer-001', kind: 'session', board: 'clientes', title: 'customer-001', updatedAt: ago(200) });
   await board.refresh();
