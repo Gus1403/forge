@@ -62,13 +62,21 @@ final class WebModel: NSObject, ObservableObject {
         view.load(URLRequest(url: url))
     }
 
-    /// Whether the page has something not sent yet (typed text, an attached file, an upload): the board answers
-    /// `forgeUnsent()`; a page that is not loaded has nothing.
-    func unsent(_ done: @escaping (Bool) -> Void) {
+    /// Whether the page holds something a restart would lose (an attached file, a held paste, an upload; typed text is
+    /// kept by the page itself): the board answers `forgeUnsent()`. nil when the page does not answer within 10 s (a
+    /// hidden window can keep its page asleep); a page that is not loaded holds nothing.
+    func unsent(_ done: @escaping (Bool?) -> Void) {
         guard loaded else { done(false); return }
-        view.evaluateJavaScript("typeof window.forgeUnsent === function ? window.forgeUnsent() === true : false") { result, error in
-            MainActor.assumeIsolated { done(error == nil ? (result as? Bool ?? false) : true) }
+        var answered = false
+        let finish: (Bool?) -> Void = { value in
+            guard !answered else { return }
+            answered = true
+            done(value)
         }
+        view.evaluateJavaScript("typeof window.forgeUnsent === 'function' ? window.forgeUnsent() === true : false") { result, error in
+            MainActor.assumeIsolated { finish(error == nil ? (result as? Bool ?? false) : nil) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { MainActor.assumeIsolated { finish(nil) } }
     }
 
     /// The page to open again when the app starts next (an update restarts it).
