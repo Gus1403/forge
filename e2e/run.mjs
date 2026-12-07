@@ -1408,8 +1408,8 @@ async function run() {
   });
   await step('outside questions: answered in the thread through the hook, dismissed for good', d, async () => {
     await todas(d);
-    // a fresh outside ask of a session with a card is that card's question: its own decision, titled by its label,
-    // with the customer who waits
+    // a fresh outside ask of a session with a card is that card's question: its own decision, titled by its label;
+    // the customer's last message was answered (ours, 4 min ago), so the session waits on the owner, not the customer
     const qOf = async text => (await until(async () => (await state()).inbox.find(item => item.id === 'c:customer-008')?.questions.find(q => q.text === text))).id;
     const r = d.locator(`.ptl .it[data-id="c:customer-008"][data-q="${await qOf('¿Comparto el parche hoy?')}"]`);
     await r.waitFor();
@@ -1419,7 +1419,7 @@ async function run() {
     await d.locator('.dec .ql', { hasText: tr('Incidencia del proyecto') }).waitFor();
     assert.equal(await d.locator('.dec h2').innerText(), tr('¿Comparto el parche hoy?'));
     assert.match(await d.locator('.dec .from').innerText(), /Beta · Editor/);
-    assert.match(await d.locator('.dec .qw').innerText(), byLang(/^Cliente esperando desde /, /^Customer waiting since /));
+    assert.match(await d.locator('.dec .qw').innerText(), byLang(/^Espera tu respuesta desde /, /^Waiting for your reply since /));
     // a typed answer is given in the thread: the pinned card's own box answers it (owner GO 2026-12-02), delivered at once (2026-12-03)
     await d.locator('.dec a.b', { hasText: tr('Responder en el hilo') }).click();
     await d.waitForURL(/#\/card\//);
