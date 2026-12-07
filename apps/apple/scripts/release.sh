@@ -45,8 +45,9 @@ setting() {
     [ -f "$f" ] || continue
     v=$(sed -nE "s#^[[:space:]]*$1[[:space:]]*=[[:space:]]*(.*[^[:space:]])[[:space:]]*\$#\1#p" "$f" | tail -1)
     v=${v//\$()/}   # xcconfig writes // in a URL as /$()/ (// starts a comment there)
-    [ -n "$v" ] && { printf '%s' "${v//\$(FORGE_BUNDLE_ID)/$BUNDLE}"; return; }
+    [ -n "$v" ] && { printf '%s' "${v//\$(FORGE_BUNDLE_ID)/$BUNDLE}"; return 0; }
   done
+  return 0
 }
 BUNDLE=; BUNDLE=$(setting FORGE_BUNDLE_ID)
 FEED=$(setting FORGE_SPARKLE_FEED)
@@ -58,19 +59,37 @@ REPO_SLUG=$(sed -E 's#^https://github.com/([^/]+/[^/]+)/.*#\1#' <<<"$FEED")
 [ -z "$(git status --porcelain -- .)" ] || { echo "apps/apple has uncommitted changes: commit them first" >&2; exit 3; }
 HEAD_SHA=$(git rev-parse HEAD)
 
-# the last published release: its build, version and source commit come from the live appcast
+# the last published release: its build, version and source commit come from the live appcast. No appcast yet (404)
+# is a first release; any other failure stops here, so a release never reuses a number.
 LAST_BUILD=; LAST_VERSION=; LAST_SHA=
-if [ -n "$FEED" ] && CAST=$(curl -fsSL --max-time 30 "$FEED" 2>/dev/null); then
-  LAST_BUILD=$(sed -nE 's#.*<sparkle:version>([0-9]+)</sparkle:version>.*#\1#p' <<<"$CAST" | head -1)
-  LAST_VERSION=$(sed -nE 's#.*<sparkle:shortVersionString>([0-9.]+)</sparkle:shortVersionString>.*#\1#p' <<<"$CAST" | head -1)
-  LAST_SHA=$(sed -nE 's#.*Source commit ([0-9a-f]{40}).*#\1#p' <<<"$CAST" | head -1)
+if [ -n "$FEED" ]; then
+  CAST=$(mktemp); CODE=$(curl -sSL --max-time 30 -o "$CAST" -w '%{http_code}' "$FEED" || echo 000)
+  case "$CODE" in
+    200)
+      LAST_BUILD=$(sed -nE 's#.*<sparkle:version>([0-9]+)</sparkle:version>.*#\1#p' "$CAST" | head -1)
+      LAST_VERSION=$(sed -nE 's#.*<sparkle:shortVersionString>([0-9.]+)</sparkle:shortVersionString>.*#\1#p' "$CAST" | head -1)
+      LAST_SHA=$(sed -nE 's#.*Source commit ([0-9a-f]{40}).*#\1#p' "$CAST" | head -1)
+      [ -n "$LAST_BUILD" ] && [ -n "$LAST_VERSION" ] || { echo "the published appcast has no version or build: $FEED" >&2; exit 9; } ;;
+    404) ;;
+    *) echo "could not read the published appcast ($CODE): $FEED" >&2; exit 9 ;;
+  esac
+  rm -f "$CAST"
 fi
 if [ -n "$LAST_SHA" ] && [ $FORCE = 0 ] && git cat-file -e "$LAST_SHA^{commit}" 2>/dev/null && git diff --quiet "$LAST_SHA" HEAD -- .; then
   say "nothing to release: apps/apple is unchanged since Forge $LAST_VERSION ($LAST_BUILD)"; exit 0
 fi
 BASE_VERSION=$(sed -nE 's/^ *MARKETING_VERSION: "([0-9.]+)"/\1/p' project.yml)
 BASE_BUILD=$(sed -nE 's/^ *CURRENT_PROJECT_VERSION: "([0-9]+)"/\1/p' project.yml)
-BUILD=$(( ${LAST_BUILD:-$BASE_BUILD} + 1 ))
+# the newest build already uploaded to App Store Connect counts too, so an iPhone-only run or a retry after an upload
+# never repeats a build number
+ASC_BUILD=0
+if [ -f "$CONF/asc.json" ] && [ -n "$BUNDLE" ]; then
+  APP_ID=$(ruby scripts/asc.rb GET "/v1/apps?filter[bundleId]=$BUNDLE" | python3 -c 'import json,sys; d=json.load(sys.stdin).get("data") or []; print(d[0]["id"] if d else "")')
+  [ -z "$APP_ID" ] || ASC_BUILD=$(ruby scripts/asc.rb GET "/v1/builds?filter[app]=$APP_ID&sort=-uploadedDate&limit=20" |
+    python3 -c 'import json,sys; print(max([int(b["attributes"]["version"]) for b in json.load(sys.stdin).get("data", []) if b["attributes"]["version"].isdigit()] or [0]))')
+fi
+LAST=${LAST_BUILD:-$BASE_BUILD}; [ "$ASC_BUILD" -gt "$LAST" ] && LAST=$ASC_BUILD
+BUILD=$(( LAST + 1 ))
 VERSION=${WANT_VERSION:-$(echo "${LAST_VERSION:-$BASE_VERSION}" | awk -F. '{ printf "%d.%d.%d", $1, $2, $3 + 1 }')}
 TAG="apps-v$VERSION"
 say "release Forge $VERSION ($BUILD) from $(git rev-parse --short HEAD)$([ $PUBLISH = 1 ] && echo " to $REPO_SLUG $TAG")"
@@ -137,6 +156,14 @@ XML
   say "mac: $OUT/$ZIP and $OUT/appcast.xml"
 fi
 
+if [ $PUBLISH = 1 ] && [ $MAC = 1 ]; then
+  gh api "repos/$REPO_SLUG/commits/$HEAD_SHA" --silent || { echo "commit $HEAD_SHA is not on $REPO_SLUG: push it first" >&2; exit 10; }
+  say "mac: publish $TAG to $REPO_SLUG"
+  gh release create "$TAG" --repo "$REPO_SLUG" --target "$HEAD_SHA" --title "Forge for Mac $VERSION" \
+    --notes "Forge for Mac $VERSION (build $BUILD). Download $ZIP, unzip it and move Forge to Applications; it updates itself. Built from $HEAD_SHA." \
+    "$OUT/$ZIP" "$OUT/appcast.xml"
+fi
+
 if [ $IOS = 1 ]; then
   say "ios: archive"
   xcb ios-archive -project Forge.xcodeproj -scheme Forge-iOS -configuration Release -destination 'generic/platform=iOS' -archivePath "$WORK/ios.xcarchive" archive "${VERSIONS[@]}"
@@ -146,12 +173,6 @@ if [ $IOS = 1 ]; then
   say "ios: uploaded build $BUILD (TestFlight processes it in a few minutes)"
 fi
 
-if [ $PUBLISH = 1 ] && [ $MAC = 1 ]; then
-  say "mac: publish $TAG to $REPO_SLUG"
-  gh release create "$TAG" --repo "$REPO_SLUG" --target "$HEAD_SHA" --title "Forge for Mac $VERSION" \
-    --notes "Forge for Mac $VERSION (build $BUILD). Download $ZIP, unzip and move Forge to Applications; it updates itself. Built from $HEAD_SHA." \
-    "$OUT/$ZIP" "$OUT/appcast.xml"
-fi
 # what a caller needs to publish the folder itself (for example from another machine)
 printf 'TAG=%s\nVERSION=%s\nBUILD=%s\nCOMMIT=%s\nREPO=%s\n' "$TAG" "$VERSION" "$BUILD" "$HEAD_SHA" "$REPO_SLUG" > "$OUT/release.env"
 say "released Forge $VERSION ($BUILD)"

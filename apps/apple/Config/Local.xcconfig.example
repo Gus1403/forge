@@ -1,9 +1,11 @@
 // Copy to Config/Local.xcconfig (git-ignored) and fill in your own values.
-// A local Debug build needs only the Team ID; a release also needs the bundle ID you registered, its profiles and,
-// for the Mac app to update itself, a Sparkle feed and public key (docs/apps.md).
+// A build needs your Team ID and a bundle ID of your own (the app group group.<bundle ID> and the keychain group
+// follow it); a release also needs its profiles and, for the Mac app to update itself, a Sparkle feed and public key
+// (docs/apps.md).
 FORGE_TEAM_ID = ABCDE12345
-// FORGE_BUNDLE_ID = com.example.forge
-// FORGE_SPARKLE_FEED = https:/$()/github.com/<owner>/<repo>/releases/latest/download/appcast.xml  (/$()/ keeps // from starting a comment)
+FORGE_BUNDLE_ID = com.yourname.forge
+// In an xcconfig // starts a comment, so a URL is written https:/$()/…
+// FORGE_SPARKLE_FEED = https:/$()/github.com/<owner>/<repo>/releases/latest/download/appcast.xml
 // FORGE_SPARKLE_KEY = <the public key printed by Sparkle's generate_keys>
 // FORGE_PROFILE_MAC = Forge macOS Developer ID
 // FORGE_PROFILE_IOS = Forge iOS App Store

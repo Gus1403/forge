@@ -13,8 +13,8 @@ The apps need a Forge server you run yourself, reachable from the device over HT
 - **Mac (macOS 14 or later):** download `Forge-<version>.zip` from the latest
   [`apps-v…` release](https://github.com/Gus1403/forge/releases), unzip it and move `Forge.app` to Applications. It is
   signed with Developer ID and notarized. From then on it updates itself (below).
-- **iPhone (iOS 17 or later):** join the public TestFlight beta (the link is in the release notes once Apple approves
-  the beta), and turn on automatic updates in TestFlight.
+- **iPhone (iOS 17 or later):** the public TestFlight beta, [testflight.apple.com/join/aSxPJnmd](https://testflight.apple.com/join/aSxPJnmd),
+  opens to everyone once Apple's beta review approves a build; then turn on automatic updates in TestFlight.
 
 ## Pair
 
@@ -42,13 +42,15 @@ released apps.
 Needs Xcode 26 or later and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
 
     cd apps/apple
-    cp Config/Local.xcconfig.example Config/Local.xcconfig   # set FORGE_TEAM_ID to your Apple team
+    cp Config/Local.xcconfig.example Config/Local.xcconfig   # your Team ID and a bundle ID of your own
     xcodegen generate
     open Forge.xcodeproj
 
-A Debug build with your Team ID runs on your Mac or iPhone with automatic signing. `Config/Local.xcconfig` (never in
-git) also takes your own bundle ID (`FORGE_BUNDLE_ID`; the app group, keychain group, LaunchAgent label and logs
-follow it), and for releases your provisioning profile names and Sparkle feed and public key. A build without a
+`Config/Local.xcconfig` (never in git) takes your Apple Team ID and a bundle ID you own (`FORGE_BUNDLE_ID`); the app
+group (`group.<bundle ID>`), the keychain group, the LaunchAgent label and the log subsystem follow it. Register the
+bundle IDs (`<bundle ID>`, `.share`) and the app group in your Apple developer account, or let Xcode's automatic
+signing do it for a Debug build. For releases it also takes your provisioning profile names and Sparkle feed and
+public key. A build without a
 Sparkle feed and key never updates itself. Tests and a mock server: [`apps/apple/README.md`](../apps/apple/README.md).
 
 The Mac app starts and stops a Forge host on that Mac through the LaunchAgent `FORGE_HOST_LABEL` (by default your
@@ -56,9 +58,12 @@ bundle ID plus `-host`); without that LaunchAgent the host controls say it is no
 
 ## Release your own build
 
+The GitHub releases of this repository are the apps' releases: the Mac app reads the appcast of the latest one.
+
 `apps/apple/scripts/release.sh` archives the Mac app with Developer ID, notarizes and staples it, signs the zip for
 Sparkle and writes the appcast; with `--publish` it creates the GitHub release `apps-v<version>` with both files, which
-is where every installed Mac app looks. It also uploads the iPhone build to TestFlight. The next build number and
-version follow the last published appcast, and it does nothing when `apps/apple` has not changed since that release.
+is where every installed Mac app looks. It also uploads the iPhone build to TestFlight. The next build number follows
+the last published appcast and the newest build in App Store Connect, the version follows the appcast, and it does
+nothing when `apps/apple` has not changed since that release.
 The header of the script lists the local files it needs (an App Store Connect API key and the Sparkle private key);
 none of them is ever in git.
