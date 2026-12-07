@@ -17,7 +17,7 @@
     "subject": "mailto:admin@localhost"
   },
   "conversation": {
-    "enabled": false,
+    "enabled": true,
     "shadow": false
   },
   "dictation": {
