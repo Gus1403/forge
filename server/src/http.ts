@@ -10,6 +10,7 @@ import { bridge } from './term.js';
 import { createSessionPromptly, options } from './sessions.js';
 import { key, send, paste, guardedSend } from './tmux.js';
 import { fileUnavailable } from './file-page.js';
+import { appUpdatePath, serveAppUpdate } from './app-updates.js';
 import type { PushService } from './push.js';
 import { ConversationService } from './conversation.js';
 import { ConversationParity, automaticSend, sendGuard, waitSendable } from './conversation-parity.js';
@@ -292,6 +293,8 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         const pageHost = remotePage ? hosts.pageHost(decodeURIComponent(remotePage)) : undefined;
         if (pageHost) { await hosts.proxy(pageHost, req, res); return; }
       }
+      const appUpdate = req.method === 'GET' || req.method === 'HEAD' ? appUpdatePath(board.config.appUpdates?.dir, path) : null;
+      if (appUpdate) { if (!await serveAppUpdate(board.config.appUpdates!.dir, appUpdate, res, req.method === 'HEAD')) json(res, 404, { error: 'not found' }); return; }
       if (req.method === 'GET' && path === '/api/me') { json(res, 200, { email: identity.email }); return; }
       if (req.method === 'GET' && path === '/api/state') { void board.freshenOutside(); json(res, 200, board.publicState()); return; }
       if (req.method === 'GET' && path === '/api/hosts') { json(res, 200, { hosts: hosts.list(), default: board.store.lastHost === 'local' || board.config.hosts?.some(host => host.id === board.store.lastHost) ? board.store.lastHost : 'local' }); return; }

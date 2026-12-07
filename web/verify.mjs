@@ -7137,6 +7137,50 @@ async function sentFiles(view, scheme) {
 // ---- a linked file that cannot be opened (deleted before Forge kept a copy, a folder…): the button stays where it was,
 // says why and does nothing; a file that opens keeps going through the card's file endpoint (owner 2026-12-03:
 // "View result" opened a window with {"error":"not found"}) ----
+// A deploy reloads an open page into the new build (src/fresh.ts) only when that loses nothing: typed text (a thread's
+// draft, a question's own answer) comes back after the reload, and while a file is attached the page says it has
+// something unsent (the Mac app asks this before it restarts itself for an update) and is never reloaded.
+async function reloadKeepsDrafts(view) {
+  await mock('/__mock/reset');
+  const tag = `[${view} reload keeps drafts]`;
+  const s = await session(view);
+  const { page } = s;
+  const unsent = () => page.evaluate(() => window.forgeUnsent?.());
+  // a question's own answer, half written
+  await page.goto(`${WEB}/#/inbox`);
+  const own = page.getByLabel(tr('Tu respuesta a la pregunta')).first();
+  await own.waitFor();
+  await own.fill(tr('respuesta a medias'));
+  check((await unsent()) === true, `${tag} a half-written answer counts as unsent`);
+  await page.reload();
+  await page.getByLabel(tr('Tu respuesta a la pregunta')).first().waitFor();
+  check((await page.getByLabel(tr('Tu respuesta a la pregunta')).first().inputValue()) === tr('respuesta a medias'), `${tag} the answer is there after a reload: «${await page.getByLabel(tr('Tu respuesta a la pregunta')).first().inputValue()}»`);
+  await page.getByLabel(tr('Tu respuesta a la pregunta')).first().fill('');
+  // a thread's draft
+  await page.goto(`${WEB}/#/card/prog-tablero`);
+  const box = page.locator('.chatv .ccb textarea');
+  await box.waitFor();
+  await box.fill(tr('borrador antes de recargar'));
+  await page.reload();
+  await page.locator('.chatv .ccb textarea').waitFor();
+  check((await page.locator('.chatv .ccb textarea').inputValue()) === tr('borrador antes de recargar'), `${tag} the thread draft is there after a reload`);
+  await page.locator('.chatv .ccb textarea').fill('');
+  check((await unsent()) === false, `${tag} nothing typed and nothing attached: nothing unsent`);
+  // a file attached and not sent: unsent until it is removed
+  const b64 = samplePng().toString('base64');
+  await page.evaluate((b64) => {
+    const dt = new DataTransfer();
+    dt.items.add(new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], 'capture.png', { type: 'image/png' }));
+    document.querySelector('.chatv .ccb textarea').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+  }, b64);
+  await page.locator('.chatv .ccth .th').first().waitFor();
+  check((await unsent()) === true, `${tag} an attached file counts as unsent (a new build waits)`);
+  await page.locator('.chatv .ccth .th button').first().click();
+  await page.waitForFunction(() => window.forgeUnsent?.() === false, null, { timeout: 5000 }).catch(() => {});
+  check((await unsent()) === false, `${tag} once the file is removed, nothing is unsent`);
+  await s.close?.();
+}
+
 async function fileProblems(view) {
   await mock('/__mock/reset');
   const tag = `[${view} file problems]`;
@@ -7199,6 +7243,7 @@ try {
   for (const view of ['desk', 'phone']) if (want('pages')) await boardPages(view);
   for (const view of ['desk', 'phone']) if (want('results')) await resultsWithQuestions(view);
   for (const view of ['desk', 'phone']) if (want('results') || want('files')) await fileProblems(view);
+  for (const view of ['desk', 'phone']) if (want('results') || want('files') || want('reload')) await reloadKeepsDrafts(view);
   for (const view of ['desk', 'phone']) if (want('copy')) await pageCopy(view);
   for (const view of ['desk', 'phone']) if (want('attach')) await pageAttach(view);
   for (const view of ['desk', 'phone']) if (want('menu')) await menuNearBottom(view);

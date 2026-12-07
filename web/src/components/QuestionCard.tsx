@@ -143,8 +143,30 @@ export async function undoFromCard(q: Question, toast: Toast): Promise<boolean> 
 }
 /** What an Undo gives back to a card that did not keep it itself (another card, a reload in the window). */
 const restored = new Map<string, { picked: string[]; text: string }>();
-/** What he chose on a card and has not sent, by question. */
-const drafts = new Map<string, { picked: string[]; text: string }>();
+/** What he chose on a card and has not sent, by question: in memory, and in sessionStorage so a reload into a new build
+ * keeps it (the same as a thread's draft). */
+type AnswerDraft = { picked: string[]; text: string };
+const answerKey = (id: string) => `forja.answer.${id}`;
+const kept = new Map<string, AnswerDraft>();
+const drafts = {
+  get(id: string): AnswerDraft | undefined {
+    const now = kept.get(id);
+    if (now) return now;
+    try {
+      const raw = sessionStorage.getItem(answerKey(id));
+      const value = raw ? (JSON.parse(raw) as AnswerDraft) : undefined;
+      return value && Array.isArray(value.picked) && typeof value.text === 'string' ? value : undefined;
+    } catch { return undefined; }
+  },
+  set(id: string, value: AnswerDraft) {
+    kept.set(id, value);
+    try { sessionStorage.setItem(answerKey(id), JSON.stringify(value)); } catch { /* full or blocked: memory keeps it */ }
+  },
+  delete(id: string) {
+    kept.delete(id);
+    try { sessionStorage.removeItem(answerKey(id)); } catch { /* blocked */ }
+  },
+};
 
 // ---------- keys ----------
 /** A key the card may take: no menu, dialog or panel open, and the focus on no text field. */

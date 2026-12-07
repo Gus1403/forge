@@ -10,6 +10,7 @@ import { ArrowUp, Check, FileText, Mic, Paperclip, Plus, SquareTerminal, X } fro
 import { cx, cardName } from '../format';
 import { m } from '../messages';
 import { pastedName } from '../paste';
+import { holdReload } from '../fresh';
 import { UploadBar, type UploadProgress } from '../components/UploadBar';
 import { Glyph } from '../components/Glyph';
 import { statusOf } from '../format';
@@ -131,6 +132,10 @@ export function Composer(p: ComposerProps) {
   const [text, setText] = useState(() => draft.get(cardId));
   useEffect(() => draft.set(cardId, text), [cardId, text]);
   const [pastes, setPastes] = useState<Paste[]>([]);
+  // attachments, long pastes and an upload live only in this page: a reload into a new build waits until they are sent
+  const holdKey = `composer:${useId()}`;
+  useEffect(() => holdReload(holdKey, files.length > 0 || pastes.length > 0 || !!uploading), [holdKey, files.length, pastes.length, uploading]);
+  useEffect(() => () => holdReload(holdKey, false), [holdKey]);
   const [mentions, setMentionsState] = useState<Mention[]>(() => mentionsOf.get(cardId) ?? []);
   const setMentions = (fn: (x: Mention[]) => Mention[]) =>
     setMentionsState((x) => {

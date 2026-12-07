@@ -48,6 +48,8 @@ export interface Config {
   agents: Record<string, AgentConfig>;
   autoCloseIdleDays?: number; externalMaxAgeDays?: number;
   linkHosts?: string[]; fileRoots?: string[];
+  /** Updates of the native apps (an appcast and its archives), one subfolder per platform; read by signed-in people and paired devices at /api/app-updates/<platform>/<file>. */
+  appUpdates?: { dir: string };
   pageCheck?: { pattern: string };
   publicUrl?: string;
   pageProvider?: { pattern: string; pathIdPattern?: string; apiPath?: string; actor?: string; keyFile?: string; keyName?: string; apiUrl?: string; apiUrlEnv?: string; registryFile?: string; syncObject?: string };
@@ -149,6 +151,7 @@ export function validate(config: Config): Config {
     try { url = new URL(config.publicUrl); } catch { throw new Error('Invalid publicUrl'); }
     if (url.protocol !== 'https:' || !url.hostname || url.username || url.password || url.pathname !== '/' || url.search || url.hash || config.publicUrl.endsWith('/')) throw new Error('Invalid publicUrl');
   }
+  if (config.appUpdates !== undefined && (typeof config.appUpdates !== 'object' || config.appUpdates === null || typeof config.appUpdates.dir !== 'string' || !config.appUpdates.dir)) throw new Error('Invalid appUpdates config');
   if (config.devices && (typeof config.devices.host !== 'string' || !/^[a-z0-9.-]+(?::[0-9]{1,5})?$/.test(config.devices.host) || config.devices.host.includes('..'))) throw new Error('Invalid device host');
   if (config.devices && config.auth.mode === 'cloudflare-access') {
     const origin = config.auth.publicOrigin || config.publicUrl;
