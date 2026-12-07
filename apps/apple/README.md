@@ -37,3 +37,21 @@ start it already paired.
 
 It is not sandboxed: starting and stopping the host with `launchctl` is part of it. TestFlight for Mac only takes
 sandboxed apps, so this build is for Developer ID (signed and notarized).
+
+## Releases and updates
+
+    scripts/release.sh            # next build from the committed code; --mac-only, --ios-only, --dry-run, --force
+
+- **Mac:** Developer ID archive, notarized and stapled, zipped and EdDSA-signed for Sparkle, then published with its
+  appcast to the Forge server (`appUpdates.dir`/mac, served at `/api/app-updates/mac/`). The installed app checks every
+  15 minutes with its device cookie, downloads in the background and installs on quit, or when the Mac has been quiet
+  for five minutes and the page has nothing unsent (`window.forgeUnsent()`), reopening the same page
+  (`Sources/macOS/Updater.swift`).
+- **iPhone:** archived and uploaded to TestFlight; the internal group "Owner" has access to every build, so TestFlight
+  with automatic updates installs it.
+- A build number is released once (tag `release/<build>`); the script commits the next build and patch version when the
+  current one was already released. Forge's publish runs it whenever this repo has commits after the last release tag.
+- Local files it needs (never in git): `~/.config/forge-apple/` (`asc.json`, `keychain-pass`, `sparkle-ed25519.key`,
+  `release.json` with `feedHost` and `publish`) and the App Store Connect key in `~/.appstoreconnect/private_keys/`.
+  The Sparkle private key has a backup on the Forge server in `~/.config/forge-apple/`; without it no installed app can
+  update itself until it is reinstalled by hand.
