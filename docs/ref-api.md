@@ -37,7 +37,7 @@ A state snapshot contains `boards`, `cards`, `inbox`, `others`, `tool`, `feature
 | `POST` | `/api/cards` | Create a note card. |
 | `POST` | `/api/sessions` | Create a session. |
 | `PATCH`, `DELETE` | `/api/cards/:id` | Update or remove a card. |
-| `GET` | `/api/cards/:id/conversation` | A page of normalized conversation events. A Claude or Codex thread still starting (no native session or transcript bound yet) answers its newest page with `200 {events:[],before:null,after:null,live:null,pending:true}`; ask again. `409` means the thread has no conversation view. |
+| `GET` | `/api/cards/:id/conversation` | A page of normalized conversation events. A live protocol (Texto en vivo) Claude or Codex thread whose agent has not reported its native session yet answers its newest page with `200 {events:[],before:null,after:null,live:null,pending:true}`; ask again. `409` means the thread has no conversation view. |
 | `GET` | `/api/cards/:id/attachments/:eventId/:index` | Read a sent image or file (`?thumb=1` currently serves the same image). Owner or paired device only. |
 | `GET` | `/api/cards/:id/history`, `/screen`, `/file`, `/give-options` | Card history, terminal screen, linked file, or handoff choices. |
 | `POST` | `/api/cards/:id/send`, `/key`, `/message`, `/wake`, `/sleep` | Interact with a session. |

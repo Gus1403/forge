@@ -11,7 +11,7 @@ import { Store } from '../src/store.js';
 import { BoardService } from '../src/cards.js';
 import { startAgentSocket } from '../src/agent-socket.js';
 import { createHttp } from '../src/http.js';
-import { protocolRequest, protocolStatus, waitProtocolStopped } from '../src/protocol/client.js';
+import { protocolDir, protocolRequest, protocolStatus, waitProtocolStopped } from '../src/protocol/client.js';
 import { subscribeProtocol } from '../src/protocol/client.js';
 import { createSession } from '../src/sessions.js';
 import { tmux } from '../src/tmux.js';
@@ -212,17 +212,20 @@ test('a starting thread answers its newest conversation page with 200 pending, n
   const source = 'pending-source'; workers.push(source);
   assert.equal((await api('/api/sessions', 'POST', { name: source, agent: 'claude', model: 'fake-claude', account: 'claude-1', task: 'context', transport: 'protocol' })).status, 201);
   const card = 'pending-start';
-  // the same thread before its agent reported a native session: nothing bound to read yet
+  // the same thread while its worker runs but before its agent reported a native session: nothing bound to read yet
   await store.set({ ...store.cards[source], id: card, session: card, resumeId: undefined, sessionId: undefined, segments: undefined } as typeof store.cards[string]);
+  await mkdir(protocolDir(store, card), { recursive: true, mode: 0o700 });
+  await writeFile(join(protocolDir(store, card), 'state.json'), JSON.stringify({ seq: 0, state: 'busy', model: 'fake-claude', lastSaid: '', partials: {} }));
   await board.refresh();
   assert.equal(board.card(card)?.conversation, false);
   const page = await api(`/api/cards/${card}/conversation?limit=20`);
   assert.equal(page.status, 200);
   assert.deepEqual(page.value, { events: [], before: null, after: null, live: null, pending: true });
-  // a thread whose agent has no conversation view still says so plainly
-  await store.set({ ...store.cards[card], agent: 'other' } as typeof store.cards[string]);
+  // a protocol thread that ended before its agent reported one has nothing on its way: still 409
+  await writeFile(join(protocolDir(store, card), 'state.json'), JSON.stringify({ seq: 0, state: 'gone', model: 'fake-claude', lastSaid: '', partials: {} }));
   await board.refresh();
   assert.equal((await api(`/api/cards/${card}/conversation?limit=20`)).status, 409);
+  await rm(protocolDir(store, card), { recursive: true, force: true });
   await store.delete(card);
 });
 
