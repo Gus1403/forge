@@ -405,12 +405,13 @@ const lanePassCursor = new Map<string, number>();
 const lanePassAt = new Map<string, number>();
 let laneChecking = 0;
 const laneWaiters: (() => void)[] = [];
-async function checkedLane(launch: Launch): Promise<LaneInfo | null> {
+// `fresh`: the lane someone has open is read on every pass, so its end shows at once; the rest are reread every 5 s.
+async function checkedLane(launch: Launch, fresh = false): Promise<LaneInfo | null> {
   const key = `${launch.unit}:${launch.calledAt}`;
   const prior = laneChecks.get(key);
   if (prior?.pending) return prior.pending;
   const old = Date.now() - launch.calledAt > 86400000;
-  if (prior && (prior.final || Date.now() - prior.at < (old ? 600000 : 5000))) return prior.value;
+  if (prior && (prior.final || !fresh && Date.now() - prior.at < (old ? 600000 : 5000))) return prior.value;
   const pending = (async () => {
     if (laneChecking >= 4) await new Promise<void>(resolve => laneWaiters.push(resolve));
     laneChecking++;
@@ -773,7 +774,7 @@ async function sidechainInterrupted(path: string, root: string): Promise<boolean
 }
 
 /** Every task of the session, the transcript's first; finished ones newest first. */
-async function inventory(file: Bound, config: Config, snapshot?: Process[]) {
+async function inventory(file: Bound, config: Config, snapshot?: Process[], watched?: string) {
   const index = await indexed(file.path);
   const activity = file.pid && file.paneId ? await claudeRegistryActivity(file.home, file.pid, file.paneId) : null;
   const activeShells = await liveShellFiles(activity ? file.pid : undefined, snapshot);
@@ -813,8 +814,10 @@ async function inventory(file: Bound, config: Config, snapshot?: Process[]) {
       const cursor = lanePassCursor.get(file.path) || 0;
       const selected = candidates.slice(cursor, cursor + 16);
       lanePassCursor.set(file.path, cursor + 16 >= candidates.length ? 0 : cursor + 16);
-      await Promise.all(selected.map(checkedLane));
+      await Promise.all(selected.map(launch => checkedLane(launch)));
     }
+    const open = watched ? launches.find(launch => launch.unit === watched) : undefined;
+    if (open) await checkedLane(open, true);
     const lanes = launches.map(launch => ({ launch, info: laneChecks.get(`${launch.unit}:${launch.calledAt}`)?.value || null }));
     for (const { launch, info } of lanes) if (info && !all.some(item => item.id === launch.unit)) all.push({
       id: launch.unit, kind: 'lane', toolEventId: null, label: clean(`${launch.unit}${launch.name ? ` · ${launch.name}` : ''}`, 140),
@@ -1011,7 +1014,7 @@ export class ConversationParity {
     if (!Number.isInteger(requested) || requested < 1 || requested > MAX_DETAIL) throw new Error('invalid limitBytes');
     if (!Number.isInteger(limitEvents) || limitEvents < 1 || limitEvents > 200) throw new Error('invalid limitEvents');
     const file = await bound(this.board, id);
-    const task = (await inventory(file, this.config)).all.find(item => item.id === taskId);
+    const task = (await inventory(file, this.config, undefined, taskId)).all.find(item => item.id === taskId);
     if (!task) throw new Error('task not found');
     if (task.kind === 'lane') return laneDetail(task, after, before, limitEvents);
     const opened = await taskFile(file, task);

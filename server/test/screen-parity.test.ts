@@ -612,7 +612,8 @@ test('a transcript owned cx lane is listed, detailed and completed; a foreign or
   await writeFile(coldLog, `cx: attempt=1 home=${codexHome}\nsession id: ${rolloutId}\ntestlane EXIT:0\n`);
   await writeFile(coldAnswer, 'Respuesta recuperada');
   await writeFile(state, 'active');
-  await writeFile(ctl, `#!/bin/sh\ncase "$*" in *cx-owned-lane.service*) printf 'ActiveState=%s\\nMainPID=${holder.pid}\\nExecMainStartTimestamp=@${started}\\nResult=success\\n' "$(cat '${state}')";; *cx-cold-lane.service*|*cx-escape-lane.service*) printf 'ActiveState=inactive\\nMainPID=0\\nExecMainStartTimestamp=@${started}\\nResult=success\\n';; *cx-failed-lane.service*) printf 'ActiveState=failed\\nMainPID=0\\nExecMainStartTimestamp=@${started}\\nResult=exit-code\\n';; *cx-reused.service*) printf 'ActiveState=active\\nMainPID=${holder.pid}\\nExecMainStartTimestamp=@${started}\\nResult=success\\n';; esac\n`);
+  const ctlCalls = join(dir, 'lane-systemctl.calls');
+  await writeFile(ctl, `#!/bin/sh\necho "$*" >> '${ctlCalls}'\ncase "$*" in *cx-owned-lane.service*) printf 'ActiveState=%s\\nMainPID=${holder.pid}\\nExecMainStartTimestamp=@${started}\\nResult=success\\n' "$(cat '${state}')";; *cx-cold-lane.service*|*cx-escape-lane.service*) printf 'ActiveState=inactive\\nMainPID=0\\nExecMainStartTimestamp=@${started}\\nResult=success\\n';; *cx-failed-lane.service*) printf 'ActiveState=failed\\nMainPID=0\\nExecMainStartTimestamp=@${started}\\nResult=exit-code\\n';; *cx-reused.service*) printf 'ActiveState=active\\nMainPID=${holder.pid}\\nExecMainStartTimestamp=@${started}\\nResult=success\\n';; esac\n`);
   await chmod(ctl, 0o755);
   const previous = process.env.FORJA_SYSTEMCTL_BIN;
   process.env.FORJA_SYSTEMCTL_BIN = ctl;
@@ -640,6 +641,11 @@ test('a transcript owned cx lane is listed, detailed and completed; a foreign or
     const escaped = await api(route + '/cx-escape-lane');
     assert.equal(escaped.status, 200);
     assert.equal(escaped.data.result, null);
+    // the lane someone has open is read again on every request, not from the five-second list cache, so its end shows at once
+    const unitReads = async () => (await readFile(ctlCalls, 'utf8').catch(() => '')).split('\n').filter(row => row.includes('cx-owned-lane.service')).length;
+    const readsBefore = await unitReads();
+    await api(route + '/cx-owned-lane'); await api(route + '/cx-owned-lane');
+    assert.ok(await unitReads() - readsBefore >= 2, 'an open lane is read on each request');
     const live = await api(route + '/cx-owned-lane');
     assert.equal(live.status, 200);
     assert.equal(live.data.header, 'Revisa el servidor');
