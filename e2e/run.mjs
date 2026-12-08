@@ -2783,7 +2783,8 @@ async function run() {
       await page.locator('.cbk.k-text .md.streaming').waitFor({ timeout: 20000 });
       await page.waitForTimeout(800);
       const gap = () => page.evaluate(() => { const el = document.querySelector('.cscroll'); return el.scrollHeight - el.scrollTop - el.clientHeight; });
-      // every frame for `ms`: the end's distance, and how far the first block in view moved
+      // every frame for `ms`, and on until the answer has grown at least once (a loaded host can stall the stream for a
+      // moment; what is judged is the view while it grows): the end's distance, and how far the first block in view moved
       const watch = (ms) => page.evaluate(async (ms) => {
         const sc = document.querySelector('.cscroll');
         const v = () => sc.getBoundingClientRect().top;
@@ -2792,14 +2793,15 @@ async function run() {
         const top0 = first ? first.getBoundingClientRect().top - v() : 0;
         const h0 = sc.scrollHeight;
         const r = { id, streamed: !!first?.querySelector('.md.streaming'), moved: 0, gapMax: 0, frames: 0, gone: false, grew: 0 };
-        const end = performance.now() + ms;
+        const end = performance.now() + ms, cap = performance.now() + 30000;
         await new Promise((done) => {
           const frame = () => {
             const n = id ? sc.querySelector(`.cbk[data-id="${CSS.escape(id)}"]`) : null;
             if (!n) r.gone = true; else r.moved = Math.max(r.moved, Math.abs(n.getBoundingClientRect().top - v() - top0));
             r.gapMax = Math.max(r.gapMax, sc.scrollHeight - sc.scrollTop - sc.clientHeight);
             r.frames++;
-            if (performance.now() < end) requestAnimationFrame(frame); else done();
+            const now = performance.now();
+            if (now < end || sc.scrollHeight === h0 && now < cap) requestAnimationFrame(frame); else done();
           };
           requestAnimationFrame(frame);
         });
@@ -2818,10 +2820,18 @@ async function run() {
         if (!fling) await page.waitForTimeout(100);
         await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
       };
+      // the scroll has landed: the view moved and holds still for a few frames (a loaded host applies input late)
+      const landed = (from) => page.evaluate(async (from) => {
+        const sc = document.querySelector('.cscroll');
+        let last = sc.scrollTop, still = 0;
+        const cap = performance.now() + 10000;
+        await new Promise((done) => { const frame = () => { const top = sc.scrollTop; still = top === last && top !== from ? still + 1 : 0; last = top; if (still >= 5 || performance.now() > cap) done(); else requestAnimationFrame(frame); }; requestAnimationFrame(frame); });
+      }, from);
       const up = async (px) => {
+        const from = await page.evaluate(() => document.querySelector('.cscroll').scrollTop);
         if (cdp) await drag(cy - 120, px);
         else { await page.mouse.move(cx, cy); await page.mouse.wheel(0, -px); }
-        await page.waitForTimeout(150);
+        await landed(from);
       };
       const down = async () => {
         for (let i = 0; i < 60 && (await gap()) > 1; i++) {
