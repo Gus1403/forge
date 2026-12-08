@@ -223,6 +223,27 @@ test('every Claude session card has the conversation, the general switch gates i
   } finally { await tmux(config, ['kill-session', '-t', 'cdx']).catch(() => {}); await board.refresh(); }
 });
 
+test('a running session whose transcript is not written yet answers an empty pending page, then its turns', async () => {
+  const fake = join(dir, 'fakeclaude');
+  await tmux(config, ['new-session', '-d', '-s', 'convo-new', '-c', dir, `exec env CLAUDE_CONFIG_DIR='${home}' '${fake}'`]);
+  try {
+    let pid: number | undefined;
+    for (let i = 0; i < 100 && !pid; i++) { await board.refresh(); pid = board.conversationSource('convo-new')?.pid; if (!pid) await wait(50); }
+    assert.ok(pid);
+    const session = `session-new-${randomUUID()}`;
+    await writeFile(join(home, 'sessions', `${pid}.json`), JSON.stringify({ sessionId: session }));
+    await board.refresh();
+    const empty = await api('/api/cards/convo-new/conversation?limit=20');
+    assert.equal(empty.status, 200, JSON.stringify(empty.data));
+    assert.deepEqual(empty.data, { events: [], before: null, after: null, live: null, pending: true });
+    await writeFile(join(home, 'projects', 'sample', `${session}.jsonl`), line(user(1)) + line(assistant(1)));
+    const page = await api('/api/cards/convo-new/conversation?limit=20');
+    assert.equal(page.status, 200);
+    assert.deepEqual(page.data.events.filter((event: any) => event.k === 'user').map((event: any) => event.text), ['Turno 1']);
+    assert.equal(page.data.pending, undefined);
+  } finally { await tmux(config, ['kill-session', '-t', '=convo-new:']).catch(() => {}); await board.refresh(); }
+});
+
 test('a watcher opened on an existing partial line completes that same event', async () => {
   await appendFile(file, line(assistant(12, 'Ya estaba incompleta')).slice(0, -1));
   const stream = await fetch(base + '/api/events?conversation=convo');

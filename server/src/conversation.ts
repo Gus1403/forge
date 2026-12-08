@@ -388,6 +388,9 @@ export class ConversationService {
     let segmentIndex = cursor?.segment ?? sources.length - 1;
     if (segmentIndex >= sources.length) throw new Error('stale cursor');
     const firstFiles = await this.files(sources[segmentIndex]);
+    // The agent is running but has not written its transcript yet (it is starting, or came back from a failed switch):
+    // its conversation is on its way, not a stale cursor. An empty newest page says so, and the screen asks again.
+    if (!cursor && !firstFiles.length) return { events: [], before: null, after: null, live: null, pending: true as const };
     if (!firstFiles.length || cursor && (cursor.session !== firstFiles[0].id || cursor.file >= firstFiles.length || cursor.file < 0)) throw new Error('stale cursor');
     const firstIndex = cursor?.file ?? firstFiles.length - 1;
     const newest = await stat(firstFiles[firstIndex].path);
