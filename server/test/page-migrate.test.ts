@@ -294,6 +294,8 @@ test('migrated walk autosave persists a draft without answering, then sends the 
   store.questions['q-draft-contract'] = question('q-draft-contract', `${base}/w/${id}`);
   await store.save(); await board.refresh(); await wait(() => walks.get(id)!.deletes === 1);
   const q = store.questions['q-draft-contract'];
+  // the external copy is deleted first; the board shows the kept page once the migration has saved and refreshed
+  await wait(() => board.state.inbox.flatMap(item => item.questions).find(item => item.id === q.id)?.page?.drafts === true);
   assert.equal(board.state.inbox.flatMap(item => item.questions).find(item => item.id === q.id)?.page?.drafts, true);
   const served = (await board.servedPage(q.pageId!)).content.toString();
   const bridge = served.match(/(<script>(?:let __forjaSaves=0;)?window\.pageSync=\{load:async[\s\S]*?<\/script>)/)?.[1];

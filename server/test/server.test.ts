@@ -497,6 +497,8 @@ test('routine questions stay open and answers reach a replacement pane', async (
     const answer = await api(`/api/cards/${routineId}/answer`, 'POST', { questionId: question.id, text: 'Continue in new pane', sessionId: card.sessionId });
     assert.equal(answer.status, 200);
     await until(async () => (await capture(routineId)).includes('ECHO:[OWNER] Sobre «Continue after replacement?»: Continue in new pane'));
+    // the pane shows the line as soon as it is typed; the question closes after Forge has saved that it was sent
+    await until(async () => board.store.questions[question.id].closeReason === 'answered');
     assert.equal(board.store.questions[question.id].closeReason, 'answered');
   } finally {
     await tmux(config, ['kill-session', '-t', `=${session}:`]).catch(() => {});
