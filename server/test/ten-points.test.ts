@@ -38,6 +38,8 @@ async function launch(name: string, taskId?: string, record = false) {
   const env = (taskId ? ` FAKE_BACKGROUND_OUTPUT=${quote(output)} FAKE_BACKGROUND_CMD=${quote('sleep 120')}` : '') + (record ? ` FAKE_CLAUDE_TRANSCRIPT=${quote(transcript)}` : '');
   await tmux(config, ['new-session', '-d', '-s', name, '-c', dir, `exec env CLAUDE_CONFIG_DIR=${quote(home)} FAKE_SESSION_ID=${quote(id)}${env} ${quote(fake)} --work 2200`]);
   await until(async () => { await board.refresh(); return !!board.card(name)?.sessionId; }, `${name} seen`);
+  // a loaded host starts the agent late: type only once its input box is drawn, or the keys reach a terminal not yet reading them
+  await until(async () => (await tmux(config, ['capture-pane', '-p', '-t', `=${name}:`])).includes('❯'), `${name} ready`);
   return { id, output, transcript };
 }
 before(async () => {

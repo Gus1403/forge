@@ -127,34 +127,39 @@ function key(k) {
   render();
 }
 
-const resumed = arg('resume', '') || process.env.FAKE_SESSION_ID;
-if (resumed && process.env.CLAUDE_CONFIG_DIR) {
-  const stat = readFileSync(`/proc/${process.pid}/stat`, 'utf8');
-  const procStart = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
-  writeFileSync(`${process.env.CLAUDE_CONFIG_DIR}/sessions/${process.pid}.json`, JSON.stringify({ pid: process.pid, procStart, sessionId: resumed, tmux: `fake.${process.env.TMUX_PANE || ''}`, status: process.env.FAKE_REGISTRY_STATUS || 'idle' }));
-}
 for (const argv of JSON.parse(process.env.FAKE_CHILDREN || '[]')) spawn(argv[0], argv.slice(1), { stdio: 'ignore' });
 if (process.env.FAKE_BACKGROUND_OUTPUT) {
   const fd = openSync(process.env.FAKE_BACKGROUND_OUTPUT, 'a');
   spawn('/bin/sh', ['-c', process.env.FAKE_BACKGROUND_CMD || 'sleep 2'], { stdio: ['ignore', fd, fd], detached: !!process.env.FAKE_BACKGROUND_CMD });
   closeSync(fd);
 }
-process.stdin.setRawMode?.(true);
-process.stdin.resume();
-process.stdout.write('\x1b[?2004h');
-const decoder = new StringDecoder('utf8');
-let pending = '';
-let pasting = false;
-process.stdin.on('data', (chunk) => {
-  pending += decoder.write(chunk);
-  while (pending) {
-    if (pending.startsWith('\x1b[200~')) { if (process.env.FAKE_DIALOG_ON_PASTE && state.screen !== 'question') { state.screen = 'question'; log('dialog:shown'); render(); } pasting = true; pending = pending.slice(6); continue; }
-    if (pending.startsWith('\x1b[201~')) { pasting = false; pending = pending.slice(6); render(); continue; }
-    if (pasting) { const end = pending.indexOf('\x1b[201~'); const text = end < 0 ? pending : pending.slice(0, end); if (state.screen !== 'question') state.input += process.env.FAKE_PASTE_MANGLE ? 'otra cosa ' : text.replace(/\r?\n/g, ' '); pending = end < 0 ? '' : pending.slice(end); continue; }
-    const seq = /^\x1b\[[0-9;]*[A-Za-z~]/.exec(pending)?.[0] ?? (pending === '\x1b' ? '\x1b' : pending.startsWith('\x1b') && pending.length === 1 ? '\x1b' : pending[0] === '\x1b' ? '\x1b' : [...pending][0]);
-    pending = pending.slice(seq.length);
-    key(seq);
+// The registry is written only once the box takes keys and is drawn, so a test that waits for the session id can type at once.
+// FAKE_READY_DELAY (ms) delays that moment, as a loaded host delays a starting agent.
+function ready() {
+  process.stdin.setRawMode?.(true);
+  process.stdin.resume();
+  process.stdout.write('\x1b[?2004h');
+  const decoder = new StringDecoder('utf8');
+  let pending = '';
+  let pasting = false;
+  process.stdin.on('data', (chunk) => {
+    pending += decoder.write(chunk);
+    while (pending) {
+      if (pending.startsWith('\x1b[200~')) { if (process.env.FAKE_DIALOG_ON_PASTE && state.screen !== 'question') { state.screen = 'question'; log('dialog:shown'); render(); } pasting = true; pending = pending.slice(6); continue; }
+      if (pending.startsWith('\x1b[201~')) { pasting = false; pending = pending.slice(6); render(); continue; }
+      if (pasting) { const end = pending.indexOf('\x1b[201~'); const text = end < 0 ? pending : pending.slice(0, end); if (state.screen !== 'question') state.input += process.env.FAKE_PASTE_MANGLE ? 'otra cosa ' : text.replace(/\r?\n/g, ' '); pending = end < 0 ? '' : pending.slice(end); continue; }
+      const seq = /^\x1b\[[0-9;]*[A-Za-z~]/.exec(pending)?.[0] ?? (pending === '\x1b' ? '\x1b' : pending.startsWith('\x1b') && pending.length === 1 ? '\x1b' : pending[0] === '\x1b' ? '\x1b' : [...pending][0]);
+      pending = pending.slice(seq.length);
+      key(seq);
+    }
+  });
+  process.stdout.on('resize', render);
+  render();
+  const resumed = arg('resume', '') || process.env.FAKE_SESSION_ID;
+  if (resumed && process.env.CLAUDE_CONFIG_DIR) {
+    const stat = readFileSync(`/proc/${process.pid}/stat`, 'utf8');
+    const procStart = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+    writeFileSync(`${process.env.CLAUDE_CONFIG_DIR}/sessions/${process.pid}.json`, JSON.stringify({ pid: process.pid, procStart, sessionId: resumed, tmux: `fake.${process.env.TMUX_PANE || ''}`, status: process.env.FAKE_REGISTRY_STATUS || 'idle' }));
   }
-});
-process.stdout.on('resize', render);
-render();
+}
+if (process.env.FAKE_READY_DELAY) setTimeout(ready, Number(process.env.FAKE_READY_DELAY)); else ready();
