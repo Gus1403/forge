@@ -1,0 +1,15 @@
+[38;5;231m●[39m The report is ready in reports/weekly.md.
+
+[38;5;246m✻[39m [38;5;246mBrewed for 19s · done 2:56 AM[39m
+
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  [1mThis session is 20h 35m old and 600k tokens.[0m
+
+  Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.
+
+  [38;5;153m❯[39m [38;5;246m1. [38;5;153mResume from summary (instant, recommended)[39m
+    [38;5;246m2. [39mResume full session as-is
+    [38;5;246m3. [39mDon't ask again
+
+  [38;5;246mEnter to confirm · Esc to cancel[39m

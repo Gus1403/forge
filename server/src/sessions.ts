@@ -61,6 +61,16 @@ export async function waitForSessionReady(board: BoardService, cardId: string, k
     }
     if (agent.process !== kind && readyPattern?.test(output)) return card;
     if (kind === 'claude') {
+      // Resuming an old, large conversation asks how to resume it. Accept only its recommended first choice,
+      // already selected: a summary. Any other selection is left for the owner.
+      if (/Resume from summary/.test(tail) && /Enter to confirm/.test(tail)) {
+        blocked = 'resume choice'; readySince = 0;
+        if (/❯\s*1\.\s*Resume from summary/.test(tail) && trustAttempts < 3 && Date.now() - lastTrustAt >= 1500) {
+          trustAttempts++; lastTrustAt = Date.now();
+          await tmux(board.config, ['send-keys', '-t', pane.id, 'Enter']);
+        }
+        continue;
+      }
       const parsed = parseClaudeScreen(output);
       if (parsed.screen.kind === 'composer') { readySince ||= Date.now(); if (Date.now() - readySince >= 1500) return card; continue; }
       readySince = 0;
