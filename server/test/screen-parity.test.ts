@@ -129,6 +129,8 @@ test('P0 real layouts: each screen kind comes from its own shape, the fleet foot
     // a real 2.1.335 session: a long typed message taller than the 80x24 pane, its box shows the last rows under
     // "─── ↑ 30 more ───" and no `❯` row
     'composer-scrolled-draft': ['composer', 'bypassPermissions'],
+    // a real 2.1.337 resume of an old, large conversation: its summary-or-full choice takes the box's place
+    'resume-from-summary': ['menu', null],
   };
   const files = (await readdir(screens)).filter(name => name.endsWith('.txt')).map(name => name.slice(0, -4)).sort();
   assert.deepEqual(files, Object.keys(expected).sort(), 'every captured layout has an expectation');
