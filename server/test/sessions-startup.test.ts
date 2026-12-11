@@ -78,6 +78,35 @@ process.stdin.on('data', data => { appendFileSync('${keys}', data); if (data.inc
   }
 });
 
+test('the stale-resume choice is answered with the lower-case hint of newer Claude versions', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'forja-claude-resume-lc-'));
+  const prior = process.env.FORJA_TMUX_SOCKET;
+  process.env.FORJA_TMUX_SOCKET = `forja-claude-resume-lc-${process.pid}`;
+  const config = { agents: { claude: { process: 'claude' } } } as unknown as Config;
+  try {
+    const dialog = Buffer.from((await readFile(new URL('./fixtures/claude-screens/resume-from-summary.txt', import.meta.url), 'utf8')).replace('Enter to confirm \u00b7 Esc to cancel', 'enter to confirm \u00b7 esc to cancel'));
+    assert.ok(dialog.toString().includes('enter to confirm'));
+    const composer = await readFile(new URL('./fixtures/claude-screens/composer-default.txt', import.meta.url));
+    const keys = join(dir, 'keys');
+    const fake = join(dir, 'fake.mjs');
+    await writeFile(fake, `import { appendFileSync } from 'node:fs';
+process.stdout.write(Buffer.from('${dialog.toString('base64')}', 'base64'));
+process.stdin.setRawMode(true); process.stdin.resume();
+process.stdin.on('data', data => { appendFileSync('${keys}', data); if (data.includes(13)) process.stdout.write('\\x1b[2J\\x1b[H' + Buffer.from('${composer.toString('base64')}', 'base64')); });`);
+    await tmux(config, ['new-session', '-d', '-s', 'resume-lc', '-x', '170', '-y', '46', '-c', dir, `exec node '${fake}'`]);
+    const pane = (await panes(config)).find(item => item.session === 'resume-lc');
+    assert.ok(pane);
+    const card = { agent: 'claude', agentState: 'idle' };
+    const board = { config, pane: () => pane, card: () => card, refresh: async () => {} } as unknown as BoardService;
+    assert.equal(await waitForSessionReady(board, 'resume-lc', 'claude'), card);
+    assert.equal(await readFile(keys, 'utf8'), '\r');
+  } finally {
+    await tmux(config, ['kill-server']).catch(() => {});
+    if (prior === undefined) delete process.env.FORJA_TMUX_SOCKET; else process.env.FORJA_TMUX_SOCKET = prior;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('a ready terminal start delivers through its created pane when a board pass drops the binding', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'forja-start-delivery-'));
   const prior = process.env.FORJA_TMUX_SOCKET;

@@ -63,9 +63,10 @@ export async function waitForSessionReady(board: BoardService, cardId: string, k
     if (kind === 'claude') {
       // Resuming an old, large conversation asks how to resume it. Accept only its recommended first choice,
       // already selected: a summary. Any other selection is left for the owner.
-      if (/Resume from summary/.test(tail) && /Enter to confirm/.test(tail)) {
+      // Claude 2.1.337 writes "Enter to confirm"; later versions write it in lower case.
+      if (/Resume from summary/i.test(tail) && /enter to confirm/i.test(tail)) {
         blocked = 'resume choice'; readySince = 0;
-        if (/❯\s*1\.\s*Resume from summary/.test(tail) && trustAttempts < 3 && Date.now() - lastTrustAt >= 1500) {
+        if (/❯\s*1\.\s*Resume from summary/i.test(tail) && trustAttempts < 3 && Date.now() - lastTrustAt >= 1500) {
           trustAttempts++; lastTrustAt = Date.now();
           await tmux(board.config, ['send-keys', '-t', pane.id, 'Enter']);
         }
