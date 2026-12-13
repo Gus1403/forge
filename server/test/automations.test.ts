@@ -101,6 +101,29 @@ test('a blocked Claude retry returns from tick and lets the next due automation 
   }
 });
 
+test('a retried run types the same prompt as its first attempt, so the text a lost Enter left in the box is its own', async () => {
+  const f = await blockedScheduled('stable-prompt', 60);
+  const routine = () => f.board.config.routines!.find(item => item.id === f.item.id)!;
+  const attempt = async (at: string) => {
+    f.board.card(`routine-${f.item.id}`)!.agent = 'claude'; routine().agent = 'claude';
+    f.set(at); await f.board.automations.tick();
+    assert.equal(f.board.store.automations[f.item.id].lastRun?.status, 'waiting');
+    return routine().prompt;
+  };
+  await attempt('2026-11-12T12:01:00.000Z');
+  f.board.store.automations[f.item.id].threadMode = 'same';
+  const previous = process.env.FORJA_DRAFT_WAIT_MS;
+  process.env.FORJA_DRAFT_WAIT_MS = '0';
+  try {
+    const first = await attempt('2026-11-12T12:11:00.000Z');
+    assert.match(first ?? '', /Ejecución 2 · 2026-11-12T12:01:00\.000Z/);
+    assert.equal(await attempt('2026-11-12T12:21:00.000Z'), first);
+  } finally {
+    if (previous === undefined) delete process.env.FORJA_DRAFT_WAIT_MS;
+    else process.env.FORJA_DRAFT_WAIT_MS = previous;
+  }
+});
+
 test('blocked scheduled start fails only after its original max-run window and never auto-pauses', async () => {
   const f = await blockedScheduled('retry-expiry', 20);
   for (let day = 12; day <= 14; day++) {

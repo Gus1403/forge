@@ -124,7 +124,9 @@ export class Automations {
       if (item.consecutiveFailures >= 3) { item.enabled = false; item.pausedReason = 'Tres ejecuciones fallidas seguidas'; item.nextRunAt = null; }
     }
   }
-  private prompt(item: Automation, n: number) { return `Automatización: ${item.name}\nEjecución ${n} · ${this.board.now().toISOString()}\nLee ${join(item.dir, 'instructions.md')} y ${join(item.dir, 'notes.md')}. Haz esta ejecución. Al terminar, usa forge automation done ${item.id} --status ok|needs|failed --summary "<una frase>" [--result <ruta o URL>].`; }
+  // The run's own time, not the attempt's: a retry types the same text, so a first attempt whose Enter was lost is recognized
+  // in the box as this run's own text and submitted, never taken for someone's draft.
+  private prompt(item: Automation, n: number, at: string) { return `Automatización: ${item.name}\nEjecución ${n} · ${at}\nLee ${join(item.dir, 'instructions.md')} y ${join(item.dir, 'notes.md')}. Haz esta ejecución. Al terminar, usa forge automation done ${item.id} --status ok|needs|failed --summary "<una frase>" [--result <ruta o URL>].`; }
   private async rotate(item: Automation, n: number) {
     if (item.threadMode !== 'new') return;
     const previous = item.session;
@@ -162,7 +164,7 @@ export class Automations {
     try {
       await this.rotate(item, n);
       const routine = this.board.config.routines!.find(r => r.id === id)!;
-      routine.prompt = this.prompt(item, n);
+      routine.prompt = this.prompt(item, n, run.scheduledAt || run.startedAt);
       const card = await runRoutine(this.board, id, context, draftWaitMs);
       run.status = 'running'; run.summary = ''; run.startedAt = this.board.now().toISOString();
       delete run.retryContext; delete run.lastAttemptAt;
