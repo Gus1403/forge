@@ -1,0 +1,11 @@
+
+[38;5;246m✻[39m [38;5;246mBrewed for 19s · done 2:56 AM[39m
+
+[38;5;244m─── [38;5;246m↑ 1 more[38;5;244m ──────────────────────────────────────────── weekly-report-writer ─
+  report is ready in reports/weekly.md; the numbers come from the three
+  dashboards and the notes file. Check the totals once more, fix any row
+  that does not add up, and close the run with the usual done command when
+  everything matches.
+[38;5;244m────────────────────────────────────────────────────────────────────────────────
+[39m  [2m[36mOpus 5.5[0m[38;5;246m [2m[37m|[0m[38;5;246m [2m[31mctx: 563.4k/1000.0k (89%)[0m[38;5;246m [2m[37m|[0m[38;5;246m [2m[37mmaster[0m[38;5;246m [2m[37m|[0m[38;5;246m [2m[37m7d 1%[0m
+  [38;5;211m⏵⏵ bypass permissions on[38;5;246m (shift+tab to cycle)[39m

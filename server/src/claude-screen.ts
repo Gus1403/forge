@@ -23,7 +23,8 @@ const ESCAPES = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()]
 // The empty box's placeholder ('Try "…"', "Press up to edit queued messages") is drawn dim; typed text never is.
 const DIM = /\x1b\[2m[\s\S]*?(?=\x1b\[(?:0|22)?m|$)/g;
 const RULE = /^─{3,}(?: .+ ─+)?$/;
-const SCROLLED = /^─{3,} ↑ \d+ more ─+$/;
+// a named session's top rule also carries its name at the right: "─── ↑ 1 more ──── name ─"
+const SCROLLED = /^─{3,} ↑ \d+ more ─+(?: .+ ─+)?$/;
 const OPTION = /^(\s*)(?:(❯)\s+)?(?:[↓↑]\s+)?(\d{1,2})\.\s+(\S.*)$/;
 const MODE_LINE = /^\s*(?:⏵⏵|⏸)\s+(accept edits|plan mode|auto mode|bypass permissions|manual mode) on\b/;
 const MODES: Record<string, PermissionMode> = { 'accept edits': 'acceptEdits', 'plan mode': 'plan', 'auto mode': 'auto', 'bypass permissions': 'bypassPermissions', 'manual mode': 'default' };
