@@ -1,0 +1,8 @@
+
+[38;5;246m✻[39m [38;5;246mChurned for 20s · done Friday 9:35 PM[39m
+
+[38;5;244m [from the planner (weekly-planner)] planner: good catch, thanks. The weekly … ─
+[39m❯ 
+[38;5;244m────────────────────────────────────────────────────────────────────────────────
+[39m  [2m[36mOpus 5.5[0m[38;5;246m [2m[37m|[0m[38;5;246m [2m[33mctx: 479.9k/1000.0k (76%)[0m[38;5;246m [2m[37m|[0m[38;5;246m [2m[37mmaster[0m[38;5;246m [2m[37m|[0m[38;5;246m [2m[37m7d 56%[0m
+  [38;5;211m⏵⏵ bypass permissions on[38;5;246m (shift+tab to cycle)[39m

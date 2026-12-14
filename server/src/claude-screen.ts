@@ -24,6 +24,9 @@ const ESCAPES = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()]
 const DIM = /\x1b\[2m[\s\S]*?(?=\x1b\[(?:0|22)?m|$)/g;
 const RULE = /^─{3,}(?: .+ ─+)?$/;
 // a named session's top rule also carries its name at the right: "─── ↑ 1 more ──── name ─"
+// The box's top rule with the session's title: dashes, the title, a dash; a title longer than the box drops the leading
+// dashes (" <title…> ─"). Only the line right above the `❯` row is read this way.
+const TITLED_TOP = /^─* \S.* ─+$/;
 const SCROLLED = /^─{3,} ↑ \d+ more ─+(?: .+ ─+)?$/;
 const OPTION = /^(\s*)(?:(❯)\s+)?(?:[↓↑]\s+)?(\d{1,2})\.\s+(\S.*)$/;
 const MODE_LINE = /^\s*(?:⏵⏵|⏸)\s+(accept edits|plan mode|auto mode|bypass permissions|manual mode) on\b/;
@@ -38,7 +41,7 @@ function inputBox(lines: string[], raw: string[]) {
   for (let i = lines.length - 1; i > 0; i--) {
     // a box taller than the pane keeps its last rows under a top rule "─── ↑ 30 more ───" (2.1.335): no `❯` row shows
     const scrolled = SCROLLED.test(lines[i - 1]) && /^ {2}\S/.test(lines[i]);
-    if (!scrolled && (!/^❯(?: |$)/.test(lines[i]) || !RULE.test(lines[i - 1]))) continue;
+    if (!scrolled && (!/^❯(?: |$)/.test(lines[i]) || !(RULE.test(lines[i - 1]) || TITLED_TOP.test(lines[i - 1])))) continue;
     let bottom = -1;
     for (let j = i + 1; j < lines.length; j++) {
       if (RULE.test(lines[j])) { bottom = j; break; }

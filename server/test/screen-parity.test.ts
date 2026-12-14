@@ -129,6 +129,8 @@ test('P0 real layouts: each screen kind comes from its own shape, the fleet foot
     // a real 2.1.335 session: a long typed message taller than the 80x24 pane, its box shows the last rows under
     // "─── ↑ 30 more ───" and no `❯` row
     'composer-scrolled-draft': ['composer', 'bypassPermissions'],
+    // a session title longer than the box fills its top rule: " <title…> ─", with no leading dashes
+    'composer-long-title': ['composer', 'bypassPermissions'],
     // a named session shows its name in the top rule, after "↑ N more"
     'composer-scrolled-named': ['composer', 'bypassPermissions'],
     // a real 2.1.337 resume of an old, large conversation: its summary-or-full choice takes the box's place
@@ -158,6 +160,7 @@ test('P0 real layouts: each screen kind comes from its own shape, the fleet foot
   const named = parseClaudeScreen(await fixture('composer-scrolled-named'));
   assert.ok(named.draft?.startsWith('report is ready') && named.draft.endsWith('everything matches.'), 'a named session\'s scrolled box is still the input box');
   assert.ok(ownTyped(named.draft!, 'Automation: weekly report\nThe report is ready in reports/weekly.md; the numbers come from the three dashboards and the notes file. Check the totals once more, fix any row that does not add up, and close the run with the usual done command when everything matches.'));
+  assert.equal(parseClaudeScreen(await fixture('composer-long-title')).draft, '', 'a long title above the box is no draft');
   const timer = parseClaudeScreen(await fixture('running-timer'));
   assert.deepEqual(timer.working, { verb: 'Percolating', elapsedMs: 10000, tokens: 387 });
   const fleet = parseClaudeScreen(await fixture('live-bypass-idle'));
