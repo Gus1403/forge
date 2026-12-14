@@ -10,6 +10,7 @@ import { accountLabel, pickHome } from './agents.js';
 import { expand, homes, normalizeSessionName } from './config.js';
 import { exactSessionTarget, paneScreen, paneText, panes, send, tmux } from './tmux.js';
 import { deliveryFor, parseClaudeScreen } from './conversation-parity.js';
+import { ownerMoveKey } from './claude-screen.js';
 import { conversationRead } from './conversation.js';
 import { socketPath } from './config.js';
 import { startProtocol, protocolRequest, waitProtocolStopped } from './protocol/client.js';
@@ -23,7 +24,7 @@ export async function options(board: BoardService) {
 export async function waitForSessionReady(board: BoardService, cardId: string, kind: string, sessionName = cardId, createdPaneId?: string) {
   const agent = board.config.agents[kind];
   const deadline = Date.now() + 30000;
-  let card; let lastOutput = ''; let quietSince = 0; let trustAttempts = 0; let lastTrustAt = 0; let readySince = 0; let blocked = '';
+  let card; let lastOutput = ''; let quietSince = 0; let trustAttempts = 0; let lastTrustAt = 0; let moves = 0; let lastMoveAt = 0; let readySince = 0; let blocked = '';
   let lastRefresh = 0;
   const readyPattern = agent.readyPattern ? new RegExp(agent.readyPattern) : null;
   while (Date.now() < deadline) {
@@ -70,6 +71,14 @@ export async function waitForSessionReady(board: BoardService, cardId: string, k
           trustAttempts++; lastTrustAt = Date.now();
           await tmux(board.config, ['send-keys', '-t', pane.id, 'Enter']);
         }
+        continue;
+      }
+      // A thread resumed under another account's sign-in asks whether to copy it to the signed-in account: copy and
+      // continue, one key per look so each move is read back before the next.
+      const move = ownerMoveKey(output);
+      if (move) {
+        blocked = 'account choice'; readySince = 0;
+        if (moves < 8 && Date.now() - lastMoveAt >= 700) { moves++; lastMoveAt = Date.now(); await tmux(board.config, ['send-keys', '-t', pane.id, move]); }
         continue;
       }
       const parsed = parseClaudeScreen(output);

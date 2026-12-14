@@ -170,3 +170,26 @@ export function parseClaudeScreen(screen: string, opts: { busy?: boolean } = {})
   };
 }
 export type ClaudeScreen = ReturnType<typeof parseClaudeScreen>;
+
+/** The key that walks Claude's "This session belongs to another account" choice toward copying the session to the
+ * signed-in account, then confirms it: Enter only when the cursor already sits on that choice, Down/Up to move one
+ * row, null on any other screen. Its confirm step ("Copy this session to …?") is walked to "Continue" the same way. */
+export function ownerMoveKey(screen: string): 'Down' | 'Up' | 'Enter' | null {
+  const lines = strip(screen).split('\n').map(line => line.trim());
+  const walk = (target: string | undefined, menu: string[]) => {
+    const row = (line: string) => line.replace(/^❯\s*/, '');
+    const rows = lines.map(row).filter(line => menu.includes(line));
+    const current = lines.find(line => line.startsWith('❯') && menu.includes(row(line)));
+    if (!target || !current || !rows.includes(target)) return null;
+    const at = row(current);
+    if (at === target) return 'Enter';
+    return rows.indexOf(at) < rows.indexOf(target) ? 'Down' : 'Up';
+  };
+  if (lines.includes('This session belongs to another account')) {
+    const menu = lines.filter(line => /^(?:❯\s*)?(?:Exit Claude Code|Change login|Copy to \S+ and continue)$/.test(line)).map(line => line.replace(/^❯\s*/, ''));
+    return walk(menu.find(item => item.startsWith('Copy to ')), menu);
+  }
+  if (lines.some(line => /^Copy this session to \S+\?$/.test(line))) return walk('Continue', ['Continue', 'Go Back']);
+  return null;
+}
+

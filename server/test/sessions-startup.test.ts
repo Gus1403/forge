@@ -78,6 +78,70 @@ process.stdin.on('data', data => { appendFileSync('${keys}', data); if (data.inc
   }
 });
 
+test('a resumed thread that belongs to another account is copied to the signed-in account and reaches the composer', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'forja-claude-owner-'));
+  const prior = process.env.FORJA_TMUX_SOCKET;
+  process.env.FORJA_TMUX_SOCKET = `forja-claude-owner-${process.pid}`;
+  const config = { agents: { claude: { process: 'claude' } } } as unknown as Config;
+  try {
+    const composer = await readFile(new URL('./fixtures/claude-screens/composer-default.txt', import.meta.url));
+    const keys = join(dir, 'keys');
+    const fake = join(dir, 'fake.mjs');
+    // The layout Claude draws (2.1.341): a title, the two accounts, three choices with "Exit" selected; then a confirm
+    // screen with "Go Back" selected.
+    await writeFile(fake, `import { appendFileSync } from 'node:fs';
+const rule = '▔'.repeat(60);
+const owner = ['Exit Claude Code', 'Change login', 'Copy to ops@example.com and continue'];
+const confirm = ['Continue', 'Go Back'];
+let screen = 'owner', at = 0;
+const rows = (list, sel) => list.map((row, i) => (i === sel ? '  ❯ ' : '    ') + row).join('\\n');
+function draw() {
+  if (screen === 'composer') { process.stdout.write('\\x1b[2J\\x1b[H' + Buffer.from('${composer.toString('base64')}', 'base64')); return; }
+  const body = screen === 'owner'
+    ? ['', rule, '  This session belongs to another account', '', '  Started as    another account', '  Logged in as  ops@example.com', '', rows(owner, at), '', '  enter to confirm · esc to exit']
+    : ['', rule, '  Copy this session to ops@example.com?', '  Continuing this conversation in a new account shares its history with that account.', '', rows(confirm, at), '', '  enter to confirm · esc to cancel'];
+  process.stdout.write('\\x1b[2J\\x1b[H' + body.join('\\n'));
+}
+draw();
+process.stdin.setRawMode(true); process.stdin.resume();
+process.stdin.on('data', data => {
+  appendFileSync('${keys}', data);
+  const s = data.toString();
+  const list = screen === 'owner' ? owner : confirm;
+  if (/\\x1b[\\[O]B/.test(s)) at = Math.min(at + 1, list.length - 1);
+  else if (/\\x1b[\\[O]A/.test(s)) at = Math.max(at - 1, 0);
+  else if (s.includes('\\r')) {
+    if (screen === 'owner' && at === 2) { screen = 'confirm'; at = 1; }
+    else if (screen === 'confirm' && at === 0) screen = 'composer';
+    else process.exit(3);
+  }
+  draw();
+});`);
+    await tmux(config, ['new-session', '-d', '-s', 'owner', '-x', '170', '-y', '46', '-c', dir, `exec node '${fake}'`]);
+    const pane = (await panes(config)).find(item => item.session === 'owner');
+    assert.ok(pane);
+    const card = { agent: 'claude', agentState: 'idle' };
+    const board = { config, pane: () => pane, card: () => card, refresh: async () => {} } as unknown as BoardService;
+    assert.equal(await waitForSessionReady(board, 'owner', 'claude'), card);
+    const pressed = (await readFile(keys, 'utf8')).replace(/\x1b[[O]B/g, 'D').replace(/\x1b[[O]A/g, 'U').replace(/\r/g, 'E');
+    assert.equal(pressed, 'DDEUE', 'down to "Copy … and continue", confirm, up to "Continue", confirm: never Exit or Go Back');
+  } finally {
+    await tmux(config, ['kill-server']).catch(() => {});
+    if (prior === undefined) delete process.env.FORJA_TMUX_SOCKET; else process.env.FORJA_TMUX_SOCKET = prior;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('the account choice is only walked on its own screen, toward copying, never to exit', async () => {
+  const { ownerMoveKey } = await import('../src/claude-screen.js');
+  const owner = (sel: number, copy = 'Copy to ops@example.com and continue') => ['  This session belongs to another account', '  Logged in as  ops@example.com',
+    ...['Exit Claude Code', 'Change login', copy].map((row, i) => (i === sel ? '  ❯ ' : '    ') + row), '  enter to confirm · esc to exit'].join('\n');
+  assert.deepEqual([0, 1, 2].map(sel => ownerMoveKey(owner(sel))), ['Down', 'Down', 'Enter']);
+  assert.equal(ownerMoveKey(owner(0, 'Use another login')), null, 'no copy choice: nothing to walk toward');
+  assert.equal(ownerMoveKey('❯ the customer wrote: This session belongs to another account\n● Noted.'), null, 'quoted text is no dialog');
+  assert.equal(ownerMoveKey('  Copy this session to ops@example.com?\n    Continue\n  ❯ Go Back'), 'Up');
+});
+
 test('the stale-resume choice is answered with the lower-case hint of newer Claude versions', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'forja-claude-resume-lc-'));
   const prior = process.env.FORJA_TMUX_SOCKET;
