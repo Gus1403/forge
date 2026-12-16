@@ -27,7 +27,8 @@ const RULE = /^─{3,}(?: .+ ─+)?$/;
 // The box's top rule with the session's title: dashes, the title, a dash; a title longer than the box drops the leading
 // dashes (" <title…> ─"). Only the line right above the `❯` row is read this way.
 const TITLED_TOP = /^─* \S.* ─+$/;
-const SCROLLED = /^─{3,} ↑ \d+ more ─+(?: .+ ─+)?$/;
+// a title too long for the rule leaves no dashes after "more": "─── ↑ 3 more  <title…> ─"
+const SCROLLED = /^─{3,} ↑ \d+ more(?: +─+)?(?: +\S.* ─+)?$/;
 const OPTION = /^(\s*)(?:(❯)\s+)?(?:[↓↑]\s+)?(\d{1,2})\.\s+(\S.*)$/;
 const MODE_LINE = /^\s*(?:⏵⏵|⏸)\s+(accept edits|plan mode|auto mode|bypass permissions|manual mode) on\b/;
 const MODES: Record<string, PermissionMode> = { 'accept edits': 'acceptEdits', 'plan mode': 'plan', 'auto mode': 'auto', 'bypass permissions': 'bypassPermissions', 'manual mode': 'default' };

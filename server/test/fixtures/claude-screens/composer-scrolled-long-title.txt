@@ -1,0 +1,14 @@
+
+[38;5;246m✻[39m [38;5;246mBrewed for 19s · done 2:56 AM[39m
+
+[38;5;244m─── [38;5;248m↑ 3 more[38;5;244m  [COORD] the weekly report is red since Monday by the clock, not… ─
+[39m  [from planner] Please review the weekly report for the three dashboards: the
+  totals in the first table do not add up, the second table is missing two
+  rows, and the notes file has an old date. Fix what you can, list what needs
+  a person, and close the run with the usual done command once everything
+  matches. Then tell me in one line what changed and what is still open. Also
+  check the second dashboard against last week, the totals there moved and
+  nobody wrote down why. Keep the old file until the new one is confirmed.
+[38;5;244m────────────────────────────────────────────────────────────────────────────────
+[39m  [2m[36mSonnet 5.5[0m[38;5;248m [2m[37m|[0m[38;5;248m [2m[37mctx: 0.0k/1000.0k[0m[38;5;248m [2m[37m|[0m[38;5;248m [2m[37m7d 29%[0m
+  [38;5;211m⏵⏵ bypass permissions on[38;5;248m (shift+tab to cycle)[39m
