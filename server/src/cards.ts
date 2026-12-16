@@ -2794,7 +2794,8 @@ export class BoardService {
       if (!origin) throw new Error('public board URL required for question notices');
       const route = q.storedPage ? `pagina/${q.id}` : `card/${q.cardId || q.session}`;
       const payload = { ...q, label: q.label || '', question: this.publicQuestion(q), boardUrl: `${origin}/#/${route}` };
-      const receipt = JSON.parse(await runHook(this.config.hooks!.notifyQuestion!, [JSON.stringify(payload)], 15000, controller.signal));
+      // The sender itself allows 45 s for typing and 45 s for the send; a shorter limit gave up on notices that then arrived.
+      const receipt = JSON.parse(await runHook(this.config.hooks!.notifyQuestion!, [JSON.stringify(payload)], 120000, controller.signal));
       if (q.closedAt) return;
       if (q.notifyId) { delete q.notifyError; await this.store.save(); return; }
       if (typeof receipt?.notifyId !== 'string' || !receipt.notifyId) throw new Error('missing notifyId');
