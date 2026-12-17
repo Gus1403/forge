@@ -124,7 +124,7 @@ test('a retried run types the same prompt as its first attempt, so the text a lo
   }
 });
 
-test('blocked scheduled start fails only after its original max-run window and never auto-pauses', async () => {
+test('blocked scheduled start fails only after its original max-run window and counts once per expired slot', async () => {
   const f = await blockedScheduled('retry-expiry', 20);
   for (let day = 12; day <= 14; day++) {
     f.board.card(`routine-${f.item.id}`)!.agent = 'claude';
@@ -132,10 +132,36 @@ test('blocked scheduled start fails only after its original max-run window and n
     assert.equal(f.board.store.automations[f.item.id].lastRun?.status, 'waiting');
     f.set(`2026-11-${day}T12:21:01.000Z`); await f.board.automations.tick();
     assert.equal(f.board.store.automations[f.item.id].lastRun?.status, 'failed');
-    assert.equal(f.board.store.automations[f.item.id].consecutiveFailures, 0);
-    assert.equal(f.board.store.automations[f.item.id].enabled, true);
+    assert.equal(f.board.store.automations[f.item.id].consecutiveFailures, day - 11);
+    assert.equal(f.board.store.automations[f.item.id].enabled, day < 14);
+    assert.equal(f.board.card(`routine-${f.item.id}`)?.need, 'stuck');
   }
-  assert.equal(f.board.store.automations[f.item.id].nextRunAt, '2026-11-15T12:01:00.000Z');
+  assert.equal(f.board.store.automations[f.item.id].nextRunAt, null);
+});
+
+test('account and folder prompts report an actionable failure immediately without confirming anything', async () => {
+  for (const [name, line, reason] of [
+    ['owner-choice', 'This session belongs to another account | Change login', 'otra cuenta'],
+    ['folder-choice', 'No, exit | Yes, I trust this folder', 'autorizar la carpeta'],
+  ]) {
+    const f = await blockedScheduled(name);
+    const pane = f.board.pane(`routine-${f.item.id}`)!.id;
+    await tmux(f.config, ['send-keys', '-t', pane, line, 'Enter']);
+    const capture = () => tmux(f.config, ['capture-pane', '-p', '-t', pane]);
+    await wait(async () => (await capture()).includes('ECHO:' + line));
+    for (const text of [name === 'owner-choice' ? '❯ Exit Claude Code' : '❯ No, exit', 'Enter to confirm']) {
+      await tmux(f.config, ['send-keys', '-t', pane, text, 'Enter']);
+    }
+    await wait(async () => (await capture()).includes('ECHO:Enter to confirm'));
+    const before = await capture();
+    f.set('2026-11-12T12:01:00.000Z'); await f.board.automations.tick();
+    const item = f.board.automations.get(f.item.id);
+    assert.equal(item.lastRun?.status, 'failed');
+    assert.ok(item.lastRun?.summary.includes(reason));
+    assert.equal(item.consecutiveFailures, 1);
+    assert.equal(f.board.card(`routine-${item.id}`)?.need, 'stuck');
+    assert.equal(await capture(), before);
+  }
 });
 
 test('a pending run keeps the next regular slot and records overlap without losing its retry', async () => {
@@ -175,7 +201,7 @@ test('the daily wrapper retries a blocked agent run in log mode after restart wi
   assert.ok((await tmux(f.config, ['capture-pane', '-p', '-t', `=${f.item.session}:`])).includes('wrapper evidence context'));
 });
 
-test('a blocked wrapper start expires without counting toward auto-pause', async () => {
+test('a blocked wrapper start counts once at expiry toward auto-pause', async () => {
   const f = await blockedScheduled('wrapper-expiry', 20, 'log');
   for (let day = 12; day <= 14; day++) {
     f.board.card(`routine-${f.item.id}`)!.agent = 'claude';
@@ -184,8 +210,9 @@ test('a blocked wrapper start expires without counting toward auto-pause', async
     assert.equal(f.board.store.automations[f.item.id].lastRun?.status, 'waiting');
     f.set(`2026-11-${day}T12:21:00.000Z`); await f.board.automations.tick();
     assert.equal(f.board.store.automations[f.item.id].lastRun?.status, 'failed');
-    assert.equal(f.board.store.automations[f.item.id].consecutiveFailures, 0);
-    assert.equal(f.board.store.automations[f.item.id].enabled, true);
+    assert.equal(f.board.store.automations[f.item.id].consecutiveFailures, day - 11);
+    assert.equal(f.board.store.automations[f.item.id].enabled, day < 14);
+    assert.equal(f.board.card(`routine-${f.item.id}`)?.need, 'stuck');
   }
 });
 

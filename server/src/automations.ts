@@ -31,6 +31,13 @@ export const cadence = (schedule: Schedule) => {
 const dueAt = (item: Automation) => item.nextRunAt ? item.nextRunAt.slice(11, 16) : undefined;
 const WAITING = 'Esperando a que la sesión esté libre';
 const transientStart = (message: string) => /(?:screen blocked|draft in composer|text not confirmed|agent working)/i.test(message);
+const blockedReason = (screen: string) => {
+  const tail = screen.split('\n').filter(line => line.trim()).slice(-14).join('\n');
+  if (!/enter to confirm/i.test(tail) || !/^\s*❯\s*(?:No, exit|Yes, I trust this folder|Exit Claude Code|Change login|Copy to \S+ and continue)\s*$/m.test(tail)) return '';
+  if (tail.includes('This session belongs to another account') && tail.includes('Change login')) return 'la sesión pertenece a otra cuenta';
+  if (tail.includes('Yes, I trust this folder') && tail.includes('No, exit')) return 'falta autorizar la carpeta';
+  return '';
+};
 const RETRY_MS = 10 * 60_000;
 
 export class Automations {
@@ -173,14 +180,16 @@ export class Automations {
       return this.detail(id);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if ((trigger === 'schedule' || trigger === 'agent') && transientStart(message) && this.board.now().getTime() <= Date.parse(scheduledAt || run.startedAt) + item.maxRunMinutes * 60000) {
+      const pane = /screen blocked/i.test(message) && this.board.pane(`routine-${id}`);
+      const reason = pane ? blockedReason(await paneText(this.board.config, pane.id).catch(() => '')) : '';
+      if (!reason && (trigger === 'schedule' || trigger === 'agent') && transientStart(message) && this.board.now().getTime() <= Date.parse(scheduledAt || run.startedAt) + item.maxRunMinutes * 60000) {
         run.status = 'waiting'; run.summary = WAITING; run.retryContext = context;
         const card = this.board.card(`routine-${id}`);
         if (card) await this.board.store.set({ ...card, need: null, needReason: '', runningSince: null, waitingSince: scheduledAt || run.startedAt, lastStatus: null, lastSummary: WAITING, updatedAt: this.board.now().toISOString() });
         await this.store.save(); await this.board.refresh();
         throw error;
       }
-      this.finished(item, run, 'failed', `No inició: ${message}`.slice(0, 240), '', !transientStart(message));
+      this.finished(item, run, 'failed', `No inició: ${reason || message}`.slice(0, 240), '', !!reason || trigger !== 'manual' || !transientStart(message));
       await this.store.save();
       await this.board.routine('done', id, 'failed', run.summary, '').catch(() => {});
       throw error;
@@ -221,7 +230,7 @@ export class Automations {
         const pending = this.waiting(item);
         if (item.enabled && pending && (mode === 'on' || pending.trigger === 'agent')) {
           if (now.getTime() > Date.parse(pending.scheduledAt || pending.startedAt) + item.maxRunMinutes * 60000) {
-            this.finished(item, pending, 'failed', 'No inició: la sesión siguió ocupada', '', false);
+            this.finished(item, pending, 'failed', 'No inició: la sesión siguió ocupada', '');
             await this.store.save();
             await this.board.routine('done', item.id, 'failed', pending.summary, '');
           } else if (now.getTime() >= Date.parse(pending.lastAttemptAt || pending.startedAt) + RETRY_MS) {
