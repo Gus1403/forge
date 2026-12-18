@@ -47,7 +47,9 @@ async function body(req: IncomingMessage, max = 64 * 1024): Promise<Buffer> {
   for await (const chunk of req) { length += chunk.length; if (length > max) throw new Error('body too large'); chunks.push(chunk); }
   return Buffer.concat(chunks);
 }
-function badRequest(error: unknown) { if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /task gone/.test(message) ? 410 : /task not running|task group not isolated/.test(message) ? 409 : /upload quota/.test(message) ? 507 : /body too large|file too large/.test(message) ? 413 : /not found|not running|not a note|cannot wake/.test(message) ? 404 : /^(?:idle|dismiss|interrupt|draft):|exists|already on host|already answered|already delivered|stale session|stale upload|incomplete upload|stale screen|screen blocked|draft in composer|text not confirmed|stale cursor|session running|automation running|automation already running|session not created by Forge|conversation unavailable|working|has open questions|different column|different folder|cannot place|invalid column|invalid move|only the session decides it is working|cannot archive|cannot delete|cannot reopen|same agent|no pane|not a session|dialog open|switch in progress|agent working|cannot resume previous agent|agent did not stop|no account home/.test(message) ? 409 : /^handoff:|hook unavailable|did not start|agent startup blocked|first message not delivered|hook failed/.test(message) ? 502 : 400; }
+/** A failure of the machine (a missing socket or file, a refused connection) is not the caller's mistake. */
+const systemError = (error: unknown) => typeof (error as { code?: unknown })?.code === 'string' && /^E[A-Z]+$/.test((error as { code: string }).code);
+function badRequest(error: unknown) { if (systemError(error)) return 503; if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /task gone/.test(message) ? 410 : /task not running|task group not isolated/.test(message) ? 409 : /upload quota/.test(message) ? 507 : /body too large|file too large/.test(message) ? 413 : /not found|not running|not a note|cannot wake/.test(message) ? 404 : /^(?:idle|dismiss|interrupt|draft):|exists|already on host|already answered|already delivered|stale session|stale upload|incomplete upload|stale screen|screen blocked|draft in composer|text not confirmed|stale cursor|session running|automation running|automation already running|session not created by Forge|conversation unavailable|working|has open questions|different column|different folder|cannot place|invalid column|invalid move|only the session decides it is working|cannot archive|cannot delete|cannot reopen|same agent|no pane|not a session|dialog open|switch in progress|agent working|cannot resume previous agent|agent did not stop|no account home/.test(message) ? 409 : /^handoff:|hook unavailable|did not start|agent startup blocked|first message not delivered|hook failed/.test(message) ? 502 : 400; }
 function originAllowed(req: IncomingMessage, websocket = false, publicOrigin?: string) {
   try {
     if (!req.headers.origin) return !websocket && (!req.headers['sec-fetch-site'] || ['same-origin', 'none'].includes(String(req.headers['sec-fetch-site'])));
@@ -382,7 +384,11 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
             pending.clear();
           };
           for (const [eventId, append] of Object.entries(status?.partials || {})) write(`event: conversation-delta\ndata: ${JSON.stringify({ eventId, seq: status?.seq || 0, k: status?.partialKinds?.[eventId] || 'text', append })}\n\n`);
-          unwatchProtocol = await subscribeProtocol(board.store, cardId, status?.seq || 0, event => {
+          // An asleep or stopped thread has no worker socket yet: the page above is already sent, and the stream
+          // keeps trying to subscribe so a wake (the owner's next message) streams live into the same view.
+          let lastSeq = status?.seq || 0, retry: NodeJS.Timeout | undefined, stopSubscription: (() => void) | null = null;
+          const onProtocolEvent = (event: ProtocolEvent) => {
+            if (typeof event.seq === 'number' && event.seq > lastSeq) lastSeq = event.seq;
             if (event.type === 'delta') {
               const eventId = String(event.eventId), prior = pending.get(eventId);
               if (prior) { prior.append += String(event.append || ''); prior.seq = event.seq; }
@@ -417,10 +423,20 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
             else if (event.type === 'resolved' && event.requestType === 'permission') write(`event: conversation\ndata: ${JSON.stringify({ cardId, events: [{ id: String(event.requestId), k: 'tool', kind: 'other', name: 'Permission', label: 'Permission', status: event.decision === 'deny' ? 'failed' : 'done', at: event.at }] })}\n\n`);
             if (['status', 'queued', 'permission', 'question', 'resolved', 'agent-exit', 'ready'].includes(event.type)) void protocolStatus(board.store, cardId).then(current => write(`event: conversation-status\ndata: ${JSON.stringify(protocolConversationStatus(board, cardId, current))}\n\n`));
             if (['item', 'task-result', 'task-notification', 'task-child', 'final', 'turn-end', 'status', 'agent-exit'].includes(event.type)) void refreshTasks().catch(() => {});
-          });
+          };
+          const resubscribe = () => { if (!closed && !retry) retry = setTimeout(() => { retry = undefined; void subscribe(); }, 1000); };
+          const subscribe = async () => {
+            if (closed) return;
+            try {
+              const stop = await subscribeProtocol(board.store, cardId, lastSeq, onProtocolEvent, () => { stopSubscription = null; resubscribe(); });
+              if (closed) stop(); else stopSubscription = stop;
+            } catch { resubscribe(); }
+          };
+          await subscribe();
+          unwatchProtocol = () => { if (retry) clearTimeout(retry); retry = undefined; const stop = stopSubscription; stopSubscription = null; stop?.(); };
           res.on('close', () => { if (deltaTimer) clearTimeout(deltaTimer); if (taskTimer) clearInterval(taskTimer); pending.clear(); });
         }
-        if (closed || res.destroyed) { unwatch?.(); return; }
+        if (closed || res.destroyed) { unwatch?.(); unwatchProtocol?.(); return; }
         let parityTimer: NodeJS.Timeout | undefined;
         if (device && !board.store.devices.some(item => item.id === device.id)) { json(res, 401, { error: 'unauthorized' }); return; }
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
@@ -962,7 +978,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       catch { file = resolve(dist, 'index.html'); }
       try { const content = await readFile(file); res.writeHead(200, { 'Content-Type': mime[extname(file)] || 'application/octet-stream', 'Cache-Control': /[\\/]assets[\\/]/.test(file) ? 'public, max-age=31536000, immutable' : 'no-cache', 'X-Content-Type-Options': 'nosniff' }); res.end(req.method === 'HEAD' ? undefined : content); }
       catch { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(req.method === 'HEAD' ? undefined : 'Forge server running'); }
-    } catch (error) { if (!res.headersSent) { const reason = error instanceof Error ? error.message : ''; json(res, badRequest(error), { error: path.endsWith('/harness') || path.endsWith('/wake') && ['cannot wake', 'agent did not start', 'worker did not start', 'session running', 'no account home'].includes(reason) || reason === 'page not found' || reason.startsWith('invalid uploads:') || reason.startsWith('agent startup blocked:') || reason.startsWith('first message not delivered:') || ['derived board', 'working', 'agent working', 'no account home', 'target path exists with different content', 'already on host', 'invalid host', 'has open questions', 'different column', 'invalid column', 'invalid move', 'only the session decides it is working', 'cannot archive', 'cannot delete', 'stale session', 'draft in composer', 'text not confirmed', 'screen blocked', 'different folder'].includes(reason) ? reason : 'request failed', ...(reason === 'draft in composer' && typeof (error as { draft?: unknown }).draft === 'string' ? { draft: (error as { draft: string }).draft } : {}) }); } else res.end(); }
+    } catch (error) { if (!res.headersSent) { const reason = error instanceof Error ? error.message : ''; if (systemError(error) || path === '/api/events') console.error(`${req.method} ${path} failed: ${reason}`); json(res, badRequest(error), { error: path.endsWith('/harness') || path.endsWith('/wake') && ['cannot wake', 'agent did not start', 'worker did not start', 'session running', 'no account home'].includes(reason) || reason === 'page not found' || reason.startsWith('invalid uploads:') || reason.startsWith('agent startup blocked:') || reason.startsWith('first message not delivered:') || ['derived board', 'working', 'agent working', 'no account home', 'target path exists with different content', 'already on host', 'invalid host', 'has open questions', 'different column', 'invalid column', 'invalid move', 'only the session decides it is working', 'cannot archive', 'cannot delete', 'stale session', 'draft in composer', 'text not confirmed', 'screen blocked', 'different folder'].includes(reason) ? reason : 'request failed', ...(reason === 'draft in composer' && typeof (error as { draft?: unknown }).draft === 'string' ? { draft: (error as { draft: string }).draft } : {}) }); } else res.end(); }
   });
   server.on('upgrade', async (req, socket, head) => {
     try {

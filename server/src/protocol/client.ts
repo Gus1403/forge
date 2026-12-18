@@ -86,8 +86,8 @@ export async function wakeProtocol(store: Store, card: string, home?: string) {
   return startProtocol(store, card, home ? { ...launch, home } : launch);
 }
 
-export async function subscribeProtocol(store: Store, card: string, from: number, onEvent: (event: ProtocolEvent) => void): Promise<() => void> {
-  const socket = createConnection(socketOf(store, card)); let input = '';
+export async function subscribeProtocol(store: Store, card: string, from: number, onEvent: (event: ProtocolEvent) => void, onEnd?: () => void): Promise<() => void> {
+  const socket = createConnection(socketOf(store, card)); let input = '', subscribed = false;
   await new Promise<void>((resolve, reject) => {
     socket.on('error', reject);
     socket.on('data', chunk => {
@@ -96,14 +96,18 @@ export async function subscribeProtocol(store: Store, card: string, from: number
         const at = input.indexOf('\n'); const line = input.slice(0, at); input = input.slice(at + 1);
         try {
           const value = JSON.parse(line);
-          if (value.id === 1) { if (value.error) reject(new Error(value.error)); else resolve(); }
+          if (value.id === 1) { if (value.error) reject(new Error(value.error)); else { subscribed = true; resolve(); } }
           else if (typeof value.seq === 'number') onEvent(value);
         } catch { /* ignored malformed journal line */ }
       }
     });
     socket.on('connect', () => socket.write(JSON.stringify({ id: 1, cmd: 'subscribe', from }) + '\n'));
+    socket.on('close', () => { if (!subscribed) reject(new Error('worker closed')); });
   });
-  return () => socket.destroy();
+  // The worker going away (sleep, exit) ends the subscription; the caller decides whether to subscribe again.
+  let ended = false;
+  socket.on('close', () => { if (!ended) { ended = true; onEnd?.(); } });
+  return () => { ended = true; socket.destroy(); };
 }
 
 export function protocolLogLine(event: Record<string, any>): string {

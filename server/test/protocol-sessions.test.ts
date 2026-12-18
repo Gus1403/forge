@@ -625,6 +625,21 @@ for (const from of ['claude', 'codex'] as const) for (const transport of ['proto
   assert.equal(board.card(id)?.segments?.[0].interrupted, false);
 });
 
+test('an asleep protocol thread opens with its conversation and streams live after the owner message wakes it', async () => {
+  const id = 'sleep-open-stream'; workers.push(id);
+  assert.equal((await api('/api/sessions', 'POST', { name: id, agent: 'claude', model: 'fake-claude', account: 'claude-1', task: 'First request before sleeping', transport: 'protocol' })).status, 201);
+  await until(async () => (await protocolStatus(store, id))?.state === 'idle');
+  assert.equal((await api(`/api/cards/${id}/sleep`, 'POST', {})).status, 200);
+  assert.equal((await protocolStatus(store, id))?.stopped, true);
+  const stream = await events(id);
+  try {
+    await until(() => stream.frames.some(frame => frame.kind === 'conversation' && frame.value.resync && frame.value.events?.some((event: any) => event.k === 'user' && /First request before sleeping/.test(event.text))), 3000);
+    assert.equal((await api(`/api/cards/${id}/send`, 'POST', { text: 'Wake and answer' })).status, 200);
+    await until(() => stream.frames.some(frame => frame.kind === 'conversation' && frame.value.events?.some((event: any) => event.k === 'user' && event.text === 'Wake and answer')), 8000);
+    await until(() => stream.frames.some(frame => frame.kind === 'conversation' && !frame.value.resync && frame.value.events?.some((event: any) => event.k === 'text')), 8000);
+  } finally { await stream.close(); }
+});
+
 test('asleep protocol model and effort change is stored until the next owner message wakes it', async () => {
   const id = 'sleep-model-effort'; workers.push(id);
   config.agents.claude.models.push('fake-claude-next');
