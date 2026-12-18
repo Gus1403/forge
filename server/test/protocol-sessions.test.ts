@@ -954,9 +954,12 @@ test('a Claude protocol session whose account lost its sign-in resumes on the se
     assert.equal((await api('/api/sessions', 'POST', { name: id, agent: 'claude', model: 'fake-claude', account: 'claude-7', task: 'context', transport: 'protocol' })).status, 201);
     await until(async () => { await board.refresh(); return (await protocolStatus(store, id))?.state === 'idle' && board.card(id)?.lastSaid === 'Context kept.'; });
     const nativeId = (await protocolStatus(store, id))?.nativeId;
+    assert.equal((await api(`/api/cards/${id}/send`, 'POST', { text: 'auth prose' })).status, 200);
+    await until(async () => { await board.refresh(); return /^Failed to authenticate with the example CRM/.test(board.card(id)?.lastSaid || '') && (await protocolStatus(store, id))?.state === 'idle'; });
+    assert.equal(await board.protocolSignInLost(id), false, 'an answer that only starts with the same words is the agent speaking');
     await writeFile(join(expired, 'signed-out'), '');
     assert.equal((await api(`/api/cards/${id}/send`, 'POST', { text: 'context again' })).status, 200);
-    await until(async () => { await board.refresh(); return board.protocolSignInLost(id); });
+    await until(async () => { await board.refresh(); return await board.protocolSignInLost(id); });
     assert.equal(board.card(id)?.agentState, 'idle', 'a worker whose login is gone still looks alive');
     config.hooks = { ...originalHooks, pickAccount: chooser };
     assert.equal((await api(`/api/cards/${id}/send`, 'POST', { text: 'context after the move' })).status, 200);
@@ -965,6 +968,7 @@ test('a Claude protocol session whose account lost its sign-in resumes on the se
     assert.equal(JSON.parse(await readFile(join(dir, 'protocol', id, 'launch.json'), 'utf8')).home, current);
     assert.equal((await protocolStatus(store, id))?.nativeId, nativeId, 'the same conversation continues');
     assert.ok((await readFile(join(dir, 'protocol', id, 'events.jsonl'), 'utf8')).includes('context after the move'));
+    assert.equal(await board.protocolSignInLost(id), false, 'the resumed worker does not carry the old error');
   } finally {
     config.agents.claude.homesGlob = originalHome;
     config.hooks = originalHooks;

@@ -7,6 +7,7 @@ import { runRoutine } from './agent-socket.js';
 import { exactSessionTarget, tmux } from './tmux.js';
 import { paneText } from './tmux.js';
 import { parseClaudeScreen } from './conversation-parity.js';
+import { ownerMoveKey } from './claude-screen.js';
 import { waitForSessionReady } from './sessions.js';
 
 export interface AutomationRun { n: number; trigger: 'schedule' | 'manual' | 'agent'; scheduledAt: string | null; startedAt: string; finishedAt: string | null; status: 'waiting' | 'running' | 'ok' | 'needs' | 'failed' | 'timeout' | 'skipped'; summary: string; result: string; threadId: string | null; retryContext?: string; lastAttemptAt?: string; lastAttemptError?: string }
@@ -40,7 +41,7 @@ const blockedReason = (screen: string) => {
   return '';
 };
 // A run that never started says, when its window ends, what its last attempt met, in the owner's words.
-const expiredReason = (message = '') => /screen blocked/i.test(message) ? 'la sesión quedó en una pantalla que no es el chat' : /draft in composer/i.test(message) ? 'había texto sin enviar en la caja' : 'la sesión siguió ocupada';
+const expiredReason = (message = '') => /screen blocked/i.test(message) ? 'la sesión quedó en una pantalla que no es el chat' : /draft in composer|text not confirmed/i.test(message) ? 'había texto sin enviar en la caja' : 'la sesión siguió ocupada';
 const RETRY_MS = 10 * 60_000;
 
 export class Automations {
@@ -167,7 +168,9 @@ export class Automations {
   // its folders are its own, and the thread is copied to the signed-in account. Any other screen is left alone.
   private async unblock(item: Automation) {
     const id = `routine-${item.id}`, pane = this.board.pane(id);
-    if (!pane || this.board.card(id)?.agent !== 'claude' || !blockedReason(await paneText(this.board.config, pane.id).catch(() => ''))) return;
+    if (!pane || this.board.card(id)?.agent !== 'claude') return;
+    const screen = await paneText(this.board.config, pane.id).catch(() => '');
+    if (parseClaudeScreen(screen).screen.kind === 'composer' || !blockedReason(screen) && !ownerMoveKey(screen)) return;
     await waitForSessionReady(this.board, id, 'claude', item.session, pane.id).catch(() => {});
   }
   async run(id: string, trigger: AutomationRun['trigger'] = 'manual', scheduledAt: string | null = null, context?: string, retry?: AutomationRun, draftWaitMs?: number) {

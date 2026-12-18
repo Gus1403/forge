@@ -7,7 +7,7 @@ import { backgroundShells, liveChildren, openCodexTurn, ownedLaneActive, ownedUn
 import { panes, paneScreen, paneText, send, tmux } from './tmux.js';
 import { automaticSend, ConversationParity, parseClaudeScreen, routineDraftWait } from './conversation-parity.js';
 import { parseCodexScreen } from './codex-screen.js';
-import { protocolLastTurnAt, protocolTasks } from './protocol/tasks.js';
+import { protocolLastTurnAt, protocolLastTurnStatus, protocolTasks } from './protocol/tasks.js';
 import { classifyActivity } from './activity.js';
 import { ActivitySampler, taskOutputOwners } from './activity-sampler.js';
 import { JOB_STUCK, legacyStuck, nudgeLine, STUCK_CODES, stuckFromTasks, stuckShown, type StuckCode } from './stuck.js';
@@ -1964,8 +1964,15 @@ export class BoardService {
     const cards = this.state.cards.map(item => item.id === id ? next : item);
     this.state = { ...this.state, cards, ...this.makeInbox(cards.filter(item => this.config.boards.some(board => board.id === item.board))) }; this.publish();
   }
-  /** An idle protocol Claude worker whose last answer is Claude's own sign-in error: a message or a wake resumes it. */
-  protocolSignInLost(id: string) { const card = this.card(id); return card?.transport === 'protocol' && card.agent === 'claude' && card.agentState === 'idle' && signInLost(card.lastSaid); }
+  /** A live protocol Claude worker, idle with nothing pending or queued, whose last turn failed with Claude's own
+   * sign-in error: a message or a wake resumes it. Read from the worker itself, never from the board's last pass. */
+  async protocolSignInLost(id: string) {
+    const card = this.card(id);
+    if (card?.transport !== 'protocol' || card.agent !== 'claude' || card.agentState === 'gone') return false;
+    const status = await protocolStatus(this.store, id);
+    if (!status || status.state !== 'idle' || status.stopped || status.pending || status.queued?.length || !signInLost(status.lastSaid)) return false;
+    return await protocolLastTurnStatus(this.store, id) === 'failed';
+  }
   async sleepProtocol(id: string) {
     const card = this.card(id), saved = this.store.cards[id];
     if (!card || card.transport !== 'protocol' || !saved) throw new Error('protocol session required');
@@ -2017,8 +2024,13 @@ export class BoardService {
     if (card.transport === 'protocol') {
       // A worker whose account lost its sign-in answers every turn with that error: it is stopped and resumed like a
       // sleeping one, under the account Forge picks now.
-      if (card.agentState !== 'gone' && !this.protocolSignInLost(id)) throw new Error('session running');
-      if (card.agentState !== 'gone') { await protocolRequest(this.store, id, { cmd: 'stop' }); await waitProtocolStopped(this.store, id); }
+      if (card.agentState !== 'gone') {
+        if (!(await this.protocolSignInLost(id))) throw new Error('session running');
+        await protocolRequest(this.store, id, { cmd: 'stop' }); await waitProtocolStopped(this.store, id);
+        // The resumed worker starts from state.json: it must not carry the old error as its own last answer.
+        const statePath = join(protocolDir(this.store, id), 'state.json');
+        await writeFile(statePath, JSON.stringify({ ...JSON.parse(await readFile(statePath, 'utf8')), lastSaid: '' }), { mode: 0o600 });
+      }
       const saved = this.store.cards[id];
       const home = card.agent === 'claude' && saved?.resumeHome ? await pickHome(this.config, 'claude', saved.resumeHome) : saved?.resumeHome;
       await wakeProtocol(this.store, id, home);
@@ -2982,7 +2994,7 @@ export class BoardService {
     if (this.store.cards[id]?.pendingWakeSwitch) await this.wakeReady(id, `mensaje: ${line.slice(0, 80)}`);
     const card = this.card(id); if (!card) throw new Error('card not found');
     if (card.transport === 'protocol') {
-      if (card.agentState === 'gone' || this.protocolSignInLost(id)) await this.wakeReady(id, `mensaje: ${line.slice(0, 80)}`);
+      if (card.agentState === 'gone' || await this.protocolSignInLost(id)) await this.wakeReady(id, `mensaje: ${line.slice(0, 80)}`);
       await protocolRequest(this.store, id, { cmd: 'send', text: line }); return;
     }
     if (card.agent === 'claude' || card.agent === 'codex') await this.ensureLiveTerminal(id, `mensaje: ${line.slice(0, 80)}`);

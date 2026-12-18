@@ -37,6 +37,11 @@ export async function protocolUserAttachment(store: Store, card: string, eventId
 export async function protocolLastTurnAt(store: Store, card: string): Promise<string | null> {
   return (await journal(store, card)).filter(event => event.type === 'turn-end' && event.at).at(-1)?.at || null;
 }
+/** How the worker's last turn ended ('completed', 'failed', …), or null before any. */
+export async function protocolLastTurnStatus(store: Store, card: string): Promise<string | null> {
+  const last = (await journal(store, card)).filter(event => event.type === 'turn-end').at(-1);
+  return typeof last?.status === 'string' ? last.status : null;
+}
 /** Conversation blocks share the task inventory's native item ids, including completion notifications with new ids. */
 export async function protocolAgentEvents(store: Store, card: string) {
   const agents = new Map<string, { id: string; k: 'agent'; at: string; description: string; subagent: 'agent'; status: 'running' | 'done'; ms?: number }>();
