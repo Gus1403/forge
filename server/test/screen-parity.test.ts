@@ -137,6 +137,8 @@ test('P0 real layouts: each screen kind comes from its own shape, the fleet foot
     'composer-scrolled-named': ['composer', 'bypassPermissions'],
     // a real 2.1.337 resume of an old, large conversation: its summary-or-full choice takes the box's place
     'resume-from-summary': ['menu', null],
+    // a real 2.1.352 start in a folder this account home never trusted: no box, nothing a guarded send may type into
+    'folder-trust': ['unknown', null],
   };
   const files = (await readdir(screens)).filter(name => name.endsWith('.txt')).map(name => name.slice(0, -4)).sort();
   assert.deepEqual(files, Object.keys(expected).sort(), 'every captured layout has an expectation');
