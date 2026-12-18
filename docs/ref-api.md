@@ -65,6 +65,10 @@ Uploads use `POST /api/cards/:id/uploads` to announce a file, `PUT /api/cards/:i
 | `POST` | `/api/automations/:id/run`, `/pause`, `/resume` | Operate one automation. |
 | `GET` | `/api/automations/:id/runs` | Run history. |
 
+A run types its prompt into the automation's session. A Claude session that was resumed in its pane under another account home stops on Claude's folder-trust or account choice; the run answers them as a wake does (trust the folder, copy the thread to the signed-in account and continue) and then sends. Any other screen, a draft in the box or a working session makes a scheduled or agent run wait and retry every ten minutes until `maxRunMinutes` after its slot; it then fails with what the last attempt met: `No inició: la sesión quedó en una pantalla que no es el chat`, `… había texto sin enviar en la caja` or `… la sesión siguió ocupada`.
+
+A Claude protocol session whose last answer is Claude's own sign-in error (`Failed to authenticate…`, `OAuth token has expired…`, `Please run /login`) is treated as asleep: the next message, `/wake` or `forge thread wake` stops its worker and resumes the same conversation under the account `hooks.pickAccount` selects.
+
 The server stores question, page and notification identifiers unchanged when an installation gains or removes an add-on. An external page provider is optional; stored pages remain readable without it. See [ref-addons.md](ref-addons.md) for provider fields.
 
 `Question.via` is `board` for local questions or the configured external channel for imported questions. Existing stored channel strings remain valid. A generic installation uses `external` for imported questions.

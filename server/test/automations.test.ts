@@ -132,6 +132,7 @@ test('blocked scheduled start fails only after its original max-run window and c
     assert.equal(f.board.store.automations[f.item.id].lastRun?.status, 'waiting');
     f.set(`2026-11-${day}T12:21:01.000Z`); await f.board.automations.tick();
     assert.equal(f.board.store.automations[f.item.id].lastRun?.status, 'failed');
+    assert.equal(f.board.store.automations[f.item.id].lastRun?.summary, 'No inició: la sesión quedó en una pantalla que no es el chat');
     assert.equal(f.board.store.automations[f.item.id].consecutiveFailures, day - 11);
     assert.equal(f.board.store.automations[f.item.id].enabled, day < 14);
     assert.equal(f.board.card(`routine-${f.item.id}`)?.need, 'stuck');
@@ -139,28 +140,62 @@ test('blocked scheduled start fails only after its original max-run window and c
   assert.equal(f.board.store.automations[f.item.id].nextRunAt, null);
 });
 
-test('account and folder prompts report an actionable failure immediately without confirming anything', async () => {
-  for (const [name, line, reason] of [
-    ['owner-choice', 'This session belongs to another account | Change login', 'otra cuenta'],
-    ['folder-choice', 'No, exit | Yes, I trust this folder', 'autorizar la carpeta'],
-  ]) {
-    const f = await blockedScheduled(name);
+// Another program (an account mover) resumes a routine's Claude in its own pane under another account: Claude then asks
+// to trust the folder, or whose account the thread is. The run answers both the way a wake does and goes on to send.
+test('a routine left on the folder-trust or account choice is walked to its composer and its run goes on', async () => {
+  const trust = await readFile(new URL('./fixtures/claude-screens/folder-trust.txt', import.meta.url));
+  const composer = await readFile(new URL('./fixtures/claude-screens/composer-default.txt', import.meta.url));
+  // The real prompt's text above its two choices (Claude 2.1.352, "No, exit" selected first).
+  const plain = trust.toString().replace(/\x1b\][^\x1b]*\x1b\\/g, '').replace(/\x1b\[[0-9;]*m/g, '').split('\n');
+  const head = plain.slice(0, plain.findIndex(line => line.includes('No, exit')));
+  const fakeClaude = (keys: string, start: 'trust' | 'owner') => `import { appendFileSync } from 'node:fs';
+const rule = '▔'.repeat(60);
+const owner = ['Exit Claude Code', 'Change login', 'Copy to ops@example.com and continue'];
+const confirm = ['Continue', 'Go Back'];
+let screen = '${start}', at = 0;
+const rows = (list, sel) => list.map((row, i) => (i === sel ? '  ❯ ' : '    ') + row).join('\\n');
+function draw() {
+  process.stdout.write('\\x1b[2J\\x1b[H');
+  if (screen === 'composer') return process.stdout.write(Buffer.from('${composer.toString('base64')}', 'base64'));
+  const body = screen === 'trust' ? [...${JSON.stringify(head)}, rows(['No, exit', 'Yes, I trust this folder'], at), '', '  enter to confirm · esc to cancel']
+    : screen === 'owner'
+    ? ['', rule, '  This session belongs to another account', '', '  Started as    another account', '  Logged in as  ops@example.com', '', rows(owner, at), '', '  enter to confirm · esc to exit']
+    : ['', rule, '  Copy this session to ops@example.com?', '', rows(confirm, at), '', '  enter to confirm · esc to cancel'];
+  process.stdout.write(body.join('\\n'));
+}
+draw();
+process.stdin.setRawMode(true); process.stdin.resume();
+process.stdin.on('data', data => {
+  if (screen === 'composer') return;
+  appendFileSync('${keys}', data);
+  const s = data.toString(), list = screen === 'trust' ? ['No, exit', 'Yes, I trust this folder'] : screen === 'owner' ? owner : confirm;
+  if (/\\x1b[\\[O]B/.test(s)) at = Math.min(at + 1, list.length - 1);
+  else if (/\\x1b[\\[O]A/.test(s)) at = Math.max(at - 1, 0);
+  else if (s.includes('\\r')) {
+    if (screen === 'trust' && at === 1 || screen === 'confirm' && at === 0) screen = 'composer';
+    else if (screen === 'owner' && at === 2) { screen = 'confirm'; at = 1; }
+    else process.exit(3);
+  }
+  draw();
+});`;
+  for (const [start, expected] of [['trust', 'DE'], ['owner', 'DDEUE']] as const) {
+    const f = await blockedScheduled(`walk-${start}`, 60);
+    f.config.agents.claude = { ...f.config.agents.fake, process: 'claude' };
+    f.board.store.automations[f.item.id].threadMode = 'same';
+    const routine = f.board.config.routines!.find(item => item.id === f.item.id)!;
     const pane = f.board.pane(`routine-${f.item.id}`)!.id;
-    await tmux(f.config, ['send-keys', '-t', pane, line, 'Enter']);
-    const capture = () => tmux(f.config, ['capture-pane', '-p', '-t', pane]);
-    await wait(async () => (await capture()).includes('ECHO:' + line));
-    for (const text of [name === 'owner-choice' ? '❯ Exit Claude Code' : '❯ No, exit', 'Enter to confirm']) {
-      await tmux(f.config, ['send-keys', '-t', pane, text, 'Enter']);
-    }
-    await wait(async () => (await capture()).includes('ECHO:Enter to confirm'));
-    const before = await capture();
+    const keys = join(f.dir, 'keys'), script = join(f.dir, 'claude.mjs');
+    await writeFile(keys, ''); await writeFile(script, fakeClaude(keys, start));
+    await tmux(f.config, ['resize-window', '-t', pane, '-x', '170', '-y', '46']);
+    await tmux(f.config, ['respawn-pane', '-k', '-t', pane, `exec node '${script}'`]);
+    await wait(async () => /enter to confirm/.test(await tmux(f.config, ['capture-pane', '-p', '-t', pane])));
+    f.board.store.automations[f.item.id].agent = 'claude'; f.board.card(`routine-${f.item.id}`)!.agent = 'claude'; routine.agent = 'claude';
     f.set('2026-11-12T12:01:00.000Z'); await f.board.automations.tick();
+    const pressed = (await readFile(keys, 'utf8')).replace(/\x1b[[O]B/g, 'D').replace(/\x1b[[O]A/g, 'U').replace(/\r/g, 'E');
+    assert.equal(pressed, expected, 'trust: down to "Yes, I trust this folder" and confirm; account: copy and continue; never exit');
     const item = f.board.automations.get(f.item.id);
-    assert.equal(item.lastRun?.status, 'failed');
-    assert.ok(item.lastRun?.summary.includes(reason));
-    assert.equal(item.consecutiveFailures, 1);
-    assert.equal(f.board.card(`routine-${item.id}`)?.need, 'stuck');
-    assert.equal(await capture(), before);
+    assert.notEqual(item.lastRun?.status, 'failed', item.lastRun?.summary);
+    assert.equal(item.consecutiveFailures, 0);
   }
 });
 

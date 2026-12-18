@@ -47,6 +47,8 @@ const replyHash = (value: string) => createHash('sha256').update(value).digest('
 const archivedColumn = (config: Config, card: Card) => config.boards.find(item => item.id === card.board)?.groups[card.column] === 'archived';
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 const normalized = (path: string) => path.trim().toLowerCase().replace(/\/+$/, '');
+/** Claude's own answer when its account's sign-in is gone (an expired or revoked login): the turn never reached a model. */
+const signInLost = (text: unknown) => typeof text === 'string' && /^(?:Failed to authenticate\b|OAuth token has expired\b|Invalid API key\b|Not logged in\b|Please run \/login\b)/i.test(text.trim());
 function hideSecrets(value: string) { return /(?:sk-|Bearer\s|password|token=|[a-f0-9]{32,}|[A-Za-z0-9+/=_-]{48,})/i.test(value) ? '' : value; }
 function cleanSummary(value: string) { return hideSecrets(value.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim().slice(0, 140)); }
 function titleSummary(title: string, session: string) {
@@ -1962,6 +1964,8 @@ export class BoardService {
     const cards = this.state.cards.map(item => item.id === id ? next : item);
     this.state = { ...this.state, cards, ...this.makeInbox(cards.filter(item => this.config.boards.some(board => board.id === item.board))) }; this.publish();
   }
+  /** An idle protocol Claude worker whose last answer is Claude's own sign-in error: a message or a wake resumes it. */
+  protocolSignInLost(id: string) { const card = this.card(id); return card?.transport === 'protocol' && card.agent === 'claude' && card.agentState === 'idle' && signInLost(card.lastSaid); }
   async sleepProtocol(id: string) {
     const card = this.card(id), saved = this.store.cards[id];
     if (!card || card.transport !== 'protocol' || !saved) throw new Error('protocol session required');
@@ -2011,7 +2015,10 @@ export class BoardService {
     }
     const card = this.card(id); if (!card) throw new Error('card not found');
     if (card.transport === 'protocol') {
-      if (card.agentState !== 'gone') throw new Error('session running');
+      // A worker whose account lost its sign-in answers every turn with that error: it is stopped and resumed like a
+      // sleeping one, under the account Forge picks now.
+      if (card.agentState !== 'gone' && !this.protocolSignInLost(id)) throw new Error('session running');
+      if (card.agentState !== 'gone') { await protocolRequest(this.store, id, { cmd: 'stop' }); await waitProtocolStopped(this.store, id); }
       const saved = this.store.cards[id];
       const home = card.agent === 'claude' && saved?.resumeHome ? await pickHome(this.config, 'claude', saved.resumeHome) : saved?.resumeHome;
       await wakeProtocol(this.store, id, home);
@@ -2975,7 +2982,7 @@ export class BoardService {
     if (this.store.cards[id]?.pendingWakeSwitch) await this.wakeReady(id, `mensaje: ${line.slice(0, 80)}`);
     const card = this.card(id); if (!card) throw new Error('card not found');
     if (card.transport === 'protocol') {
-      if (card.agentState === 'gone') await this.wakeReady(id, `mensaje: ${line.slice(0, 80)}`);
+      if (card.agentState === 'gone' || this.protocolSignInLost(id)) await this.wakeReady(id, `mensaje: ${line.slice(0, 80)}`);
       await protocolRequest(this.store, id, { cmd: 'send', text: line }); return;
     }
     if (card.agent === 'claude' || card.agent === 'codex') await this.ensureLiveTerminal(id, `mensaje: ${line.slice(0, 80)}`);

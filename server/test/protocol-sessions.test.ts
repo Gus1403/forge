@@ -942,6 +942,35 @@ test('a sleeping Claude protocol session wakes on the selected account home', as
   }
 });
 
+test('a Claude protocol session whose account lost its sign-in resumes on the selected account at the next message', async () => {
+  const id = 'protocol-signed-out'; workers.push(id);
+  const originalHome = config.agents.claude.homesGlob, originalHooks = config.hooks;
+  const expired = join(dir, 'claude-7'), current = join(dir, 'claude-8');
+  await mkdir(join(expired, 'projects'), { recursive: true }); await mkdir(join(current, 'projects'), { recursive: true });
+  const chooser = join(dir, 'signed-out-chooser');
+  await writeFile(chooser, `#!/bin/sh\nprintf '%s\\n' '${current}'\n`); await chmod(chooser, 0o755);
+  config.agents.claude.homesGlob = join(dir, 'claude*');
+  try {
+    assert.equal((await api('/api/sessions', 'POST', { name: id, agent: 'claude', model: 'fake-claude', account: 'claude-7', task: 'context', transport: 'protocol' })).status, 201);
+    await until(async () => { await board.refresh(); return (await protocolStatus(store, id))?.state === 'idle' && board.card(id)?.lastSaid === 'Context kept.'; });
+    const nativeId = (await protocolStatus(store, id))?.nativeId;
+    await writeFile(join(expired, 'signed-out'), '');
+    assert.equal((await api(`/api/cards/${id}/send`, 'POST', { text: 'context again' })).status, 200);
+    await until(async () => { await board.refresh(); return board.protocolSignInLost(id); });
+    assert.equal(board.card(id)?.agentState, 'idle', 'a worker whose login is gone still looks alive');
+    config.hooks = { ...originalHooks, pickAccount: chooser };
+    assert.equal((await api(`/api/cards/${id}/send`, 'POST', { text: 'context after the move' })).status, 200);
+    await until(async () => { await board.refresh(); return board.card(id)?.lastSaid === 'Context kept.'; });
+    assert.equal(store.cards[id].resumeHome, current);
+    assert.equal(JSON.parse(await readFile(join(dir, 'protocol', id, 'launch.json'), 'utf8')).home, current);
+    assert.equal((await protocolStatus(store, id))?.nativeId, nativeId, 'the same conversation continues');
+    assert.ok((await readFile(join(dir, 'protocol', id, 'events.jsonl'), 'utf8')).includes('context after the move'));
+  } finally {
+    config.agents.claude.homesGlob = originalHome;
+    config.hooks = originalHooks;
+  }
+});
+
 test('a board pass started before terminal handoff cannot publish the old agent after it', async () => {
   const id = 'race-terminal'; workers.push(id);
   assert.equal((await api('/api/sessions', 'POST', { name: id, agent: 'claude', model: 'fake-claude', account: 'claude-1', task: 'Race context' })).status, 201);

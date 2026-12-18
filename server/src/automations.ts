@@ -7,8 +7,9 @@ import { runRoutine } from './agent-socket.js';
 import { exactSessionTarget, tmux } from './tmux.js';
 import { paneText } from './tmux.js';
 import { parseClaudeScreen } from './conversation-parity.js';
+import { waitForSessionReady } from './sessions.js';
 
-export interface AutomationRun { n: number; trigger: 'schedule' | 'manual' | 'agent'; scheduledAt: string | null; startedAt: string; finishedAt: string | null; status: 'waiting' | 'running' | 'ok' | 'needs' | 'failed' | 'timeout' | 'skipped'; summary: string; result: string; threadId: string | null; retryContext?: string; lastAttemptAt?: string }
+export interface AutomationRun { n: number; trigger: 'schedule' | 'manual' | 'agent'; scheduledAt: string | null; startedAt: string; finishedAt: string | null; status: 'waiting' | 'running' | 'ok' | 'needs' | 'failed' | 'timeout' | 'skipped'; summary: string; result: string; threadId: string | null; retryContext?: string; lastAttemptAt?: string; lastAttemptError?: string }
 export interface Automation { id: string; name: string; enabled: boolean; schedule: Schedule; agent: string; model: string; threadMode: 'same' | 'new'; session: string; dir: string; createdBy: string; createdAt: string; nextRunAt: string | null; lastRun: AutomationRun | null; consecutiveFailures: number; pausedReason?: string; maxRunMinutes: number }
 
 const editable = new Set(['name', 'enabled', 'schedule', 'agent', 'model', 'threadMode', 'session', 'instructions', 'maxRunMinutes']);
@@ -38,6 +39,8 @@ const blockedReason = (screen: string) => {
   if (tail.includes('Yes, I trust this folder') && tail.includes('No, exit')) return 'falta autorizar la carpeta';
   return '';
 };
+// A run that never started says, when its window ends, what its last attempt met, in the owner's words.
+const expiredReason = (message = '') => /screen blocked/i.test(message) ? 'la sesión quedó en una pantalla que no es el chat' : /draft in composer/i.test(message) ? 'había texto sin enviar en la caja' : 'la sesión siguió ocupada';
 const RETRY_MS = 10 * 60_000;
 
 export class Automations {
@@ -115,7 +118,7 @@ export class Automations {
     if (!this.store.deletedAutomations.includes(id)) this.store.deletedAutomations.push(id);
     await this.store.save(); this.sync(); await this.board.refresh();
   }
-  private publicRun(run: AutomationRun) { const { retryContext: _context, lastAttemptAt: _attempt, ...visible } = run; return visible; }
+  private publicRun(run: AutomationRun) { const { retryContext: _context, lastAttemptAt: _attempt, lastAttemptError: _error, ...visible } = run; return visible; }
   async list() { return { automations: await Promise.all(Object.values(this.store.automations).map(async a => ({ ...a, lastRun: a.lastRun && this.publicRun(a.lastRun), instructionsLength: (await readFile(join(a.dir, 'instructions.md'), 'utf8')).length }))), presets: automationPresets }; }
   async detail(id: string) { const item = this.get(id); return { ...item, lastRun: item.lastRun && this.publicRun(item.lastRun), instructions: await readFile(join(item.dir, 'instructions.md'), 'utf8'), notes: await readFile(join(item.dir, 'notes.md'), 'utf8').catch(() => ''), runs: this.runs(id) }; }
   runs(id: string, before?: number) { this.get(id); return (this.store.automationRuns[id] || []).filter(run => before === undefined || run.n < before).slice(-20).reverse().map(run => this.publicRun(run)); }
@@ -124,7 +127,7 @@ export class Automations {
   private waiting(item: Automation) { return [...(this.store.automationRuns[item.id] || [])].reverse().find(run => run.status === 'waiting') || null; }
   private finished(item: Automation, run: AutomationRun, status: AutomationRun['status'], summary: string, result: string, countFailure = true) {
     run.status = status; run.finishedAt = this.board.now().toISOString(); run.summary = summary; run.result = result; item.lastRun = run;
-    delete run.retryContext; delete run.lastAttemptAt;
+    delete run.retryContext; delete run.lastAttemptAt; delete run.lastAttemptError;
     if (status === 'ok' || status === 'needs') item.consecutiveFailures = 0;
     if (countFailure && (status === 'failed' || status === 'timeout')) {
       item.consecutiveFailures++;
@@ -159,6 +162,14 @@ export class Automations {
     item.session = normalizeSessionName(`automation-${item.id}-${n}`);
     this.sync(); await this.store.save(); await this.board.refresh();
   }
+  // A routine session that another program resumed in place under another account or folder (an account move) stops
+  // on Claude's folder-trust or account choice. Forge answers them the way it does for a session it starts or wakes:
+  // its folders are its own, and the thread is copied to the signed-in account. Any other screen is left alone.
+  private async unblock(item: Automation) {
+    const id = `routine-${item.id}`, pane = this.board.pane(id);
+    if (!pane || this.board.card(id)?.agent !== 'claude' || !blockedReason(await paneText(this.board.config, pane.id).catch(() => ''))) return;
+    await waitForSessionReady(this.board, id, 'claude', item.session, pane.id).catch(() => {});
+  }
   async run(id: string, trigger: AutomationRun['trigger'] = 'manual', scheduledAt: string | null = null, context?: string, retry?: AutomationRun, draftWaitMs?: number) {
     const item = this.get(id);
     if (this.running(item) || this.waiting(item) && !retry) throw new Error('automation already running');
@@ -169,12 +180,13 @@ export class Automations {
     run.lastAttemptAt = this.board.now().toISOString();
     await this.store.save();
     try {
+      await this.unblock(item);
       await this.rotate(item, n);
       const routine = this.board.config.routines!.find(r => r.id === id)!;
       routine.prompt = this.prompt(item, n, run.scheduledAt || run.startedAt);
       const card = await runRoutine(this.board, id, context, draftWaitMs);
       run.status = 'running'; run.summary = ''; run.startedAt = this.board.now().toISOString();
-      delete run.retryContext; delete run.lastAttemptAt;
+      delete run.retryContext; delete run.lastAttemptAt; delete run.lastAttemptError;
       run.threadId = this.store.cards[card.id]?.resumeId || card.sessionId || null;
       await this.store.save();
       return this.detail(id);
@@ -183,7 +195,7 @@ export class Automations {
       const pane = /screen blocked/i.test(message) && this.board.pane(`routine-${id}`);
       const reason = pane ? blockedReason(await paneText(this.board.config, pane.id).catch(() => '')) : '';
       if (!reason && (trigger === 'schedule' || trigger === 'agent') && transientStart(message) && this.board.now().getTime() <= Date.parse(scheduledAt || run.startedAt) + item.maxRunMinutes * 60000) {
-        run.status = 'waiting'; run.summary = WAITING; run.retryContext = context;
+        run.status = 'waiting'; run.summary = WAITING; run.retryContext = context; run.lastAttemptError = message;
         const card = this.board.card(`routine-${id}`);
         if (card) await this.board.store.set({ ...card, need: null, needReason: '', runningSince: null, waitingSince: scheduledAt || run.startedAt, lastStatus: null, lastSummary: WAITING, updatedAt: this.board.now().toISOString() });
         await this.store.save(); await this.board.refresh();
@@ -230,7 +242,7 @@ export class Automations {
         const pending = this.waiting(item);
         if (item.enabled && pending && (mode === 'on' || pending.trigger === 'agent')) {
           if (now.getTime() > Date.parse(pending.scheduledAt || pending.startedAt) + item.maxRunMinutes * 60000) {
-            this.finished(item, pending, 'failed', 'No inició: la sesión siguió ocupada', '');
+            this.finished(item, pending, 'failed', `No inició: ${expiredReason(pending.lastAttemptError)}`, '');
             await this.store.save();
             await this.board.routine('done', item.id, 'failed', pending.summary, '');
           } else if (now.getTime() >= Date.parse(pending.lastAttemptAt || pending.startedAt) + RETRY_MS) {

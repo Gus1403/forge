@@ -1,0 +1,45 @@
+
+[38;5;220m──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ [1mAccessing workspace:[0m
+
+[1m[38;5;220m [39m/srv/example/automations/daily[0m
+
+[1m [0mQuick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source project, or work from your team).
+ If not, take a moment to review what's in this folder first.
+
+ Claude Code'll be able to read, edit, and execute files here.
+
+ Files here can run code and change settings without asking. [38;5;248m]8;id=zaxmda;https://code.claude.com/docs/en/security\Security guide]8;;\
+
+ [38;5;153m❯ No, exit[39m
+[38;5;153m   [39mYes, I trust this folder
+
+ [38;5;248menter to confirm · esc to cancel[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

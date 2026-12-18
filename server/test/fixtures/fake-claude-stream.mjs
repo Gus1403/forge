@@ -30,6 +30,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   row({ type: 'user', message: { role: 'user', content: Array.isArray(content) && content.some(part => part.type !== 'text') ? content : prompt } });
   const messageId = `msg-${randomUUID()}`;
   active = { messageId, timer: null };
+  // An account home whose sign-in is gone answers every turn the way the CLI does.
+  if (existsSync(join(home, 'signed-out'))) { finish('Failed to authenticate: this login reached its time limit and cannot be renewed.', true); return; }
   if (process.env.FAKE_AUTH_FAIL === '1' && prompt.startsWith('[FORGE_HARNESS_HANDOFF]')) { finish('Failed to authenticate: OAuth session expired and could not be refreshed', true); return; }
   if (/crash/.test(prompt) && !existsSync(join(dir, 'crashed'))) { writeFileSync(join(dir, 'crashed'), '1'); process.exit(7); }
   if (/approve/.test(prompt)) { request = 'permission'; emit({ type: 'control_request', request_id: 'approval-1', request: { subtype: 'can_use_tool', tool_name: 'Write', input: { file_path: join(process.cwd(), 'proof.txt'), content: 'ok' } } }); return; }
