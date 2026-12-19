@@ -256,7 +256,8 @@ export class Automations {
         const scheduledAt = item.nextRunAt;
         item.nextRunAt = nextRunAt(item.schedule, now);
         await this.store.save(); this.sync();
-        if (mode === 'log') {
+        // `external` automations are started by a timer of the machine's own, which prepares their data first: only logged.
+        if (mode === 'log' || this.board.config.automations?.external?.includes(item.id)) {
           await appendFile(join(dirname(this.store.path), 'automations.jsonl'), JSON.stringify({ at: now.toISOString(), id: item.id, scheduledAt, action: 'would-start' }) + '\n', { mode: 0o600 });
           continue;
         }

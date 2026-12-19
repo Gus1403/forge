@@ -339,6 +339,23 @@ test('scheduler starts one due fake-agent run with its scheduled instant', async
   await f.board.automations.done(item.id, 'ok', 'Scheduled done');
 });
 
+test('the scheduler starts its own automations and only logs the ones another timer starts', async () => {
+  const f = await fixture('external', 'on');
+  const own = await f.board.automations.create(input('Own', { kind: 'cron', cron: '1 12 * * *', timezone: 'UTC' }));
+  const timed = await f.board.automations.create(input('Timed', { kind: 'cron', cron: '1 12 * * *', timezone: 'UTC' }));
+  f.config.automations = validate({ ...f.config, routines: undefined, automations: { scheduler: 'on', external: [timed.id], dataDir: f.dir } }).automations;
+  f.set('2026-11-12T12:01:00.000Z'); await f.board.automations.tick();
+  assert.deepEqual(f.board.store.automationRuns[own.id].map(run => [run.trigger, run.status]), [['schedule', 'running']]);
+  assert.equal(f.board.store.automationRuns[timed.id].length, 0);
+  assert.equal(f.board.store.automations[timed.id].nextRunAt, '2026-11-13T12:01:00.000Z');
+  const rows = (await readFile(join(f.dir, 'automations.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(rows.map(row => [row.id, row.action]), [[timed.id, 'would-start']]);
+  await f.board.automations.run(timed.id, 'agent');
+  assert.equal(f.board.store.automationRuns[timed.id][0].status, 'running', 'its own timer still starts it');
+  await f.board.automations.done(own.id); await f.board.automations.done(timed.id);
+  for (const external of ['timed', [1], ['']]) assert.throws(() => validate({ ...f.config, routines: undefined, automations: { external: external as string[] } }), /Invalid automations config/);
+});
+
 test('fake agent gets one prompt and same thread persists; new mode rotates an owned session', async () => {
   const f = await fixture('threads', 'off');
   const same = await f.board.automations.create(input('Same'));
