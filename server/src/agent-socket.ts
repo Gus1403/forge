@@ -47,6 +47,8 @@ export async function runRoutine(board: BoardService, id: unknown, context: unkn
       else await send(board.config, pane.id, prompt);
     }
     else await board.startRoutineSession(routine.id, prompt);
+    // The session already reported this run's result: marking it started now would reopen its card.
+    if (board.store.automations[routine.id]?.lastRun?.finishedAt) return board.card(card.id)!;
     return await board.routine('start', routine.id, undefined, undefined, undefined);
   } finally { active.delete(routine.id); }
 }

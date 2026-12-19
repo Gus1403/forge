@@ -356,6 +356,24 @@ test('the scheduler starts its own automations and only logs the ones another ti
   for (const external of ['timed', [1], ['']]) assert.throws(() => validate({ ...f.config, routines: undefined, automations: { external: external as string[] } }), /Invalid automations config/);
 });
 
+test('a run that reports its result before its start returns keeps that result', async () => {
+  for (const moment of ['before the card is marked started', 'while it is being marked']) {
+    const f = await fixture(`early-${moment.length}`, 'on');
+    const item = await f.board.automations.create(input(`Early ${moment.slice(0, 6)}`, { kind: 'cron', cron: '1 12 * * *', timezone: 'UTC' }));
+    const report = () => f.board.automations.done(item.id, 'needs', 'Listo');
+    const start = f.board.startRoutineSession.bind(f.board), routine = f.board.routine.bind(f.board);
+    if (moment.startsWith('before')) f.board.startRoutineSession = async (...args) => { const card = await start(...args); await report(); return card; };
+    else f.board.routine = async (...args) => { const card = await routine(...args); if (args[0] === 'start') await report(); return card; };
+    f.set('2026-11-12T12:01:00.000Z'); await f.board.automations.tick();
+    const run = f.board.store.automationRuns[item.id][0], card = f.board.card(`routine-${item.id}`);
+    assert.deepEqual([run.status, run.summary, run.trigger], ['needs', 'Listo', 'schedule'], moment);
+    assert.deepEqual([card?.runningSince, card?.need, card?.needReason], [null, 'ask', 'Listo'], moment);
+    f.set('2026-11-13T12:01:00.000Z'); await f.board.automations.tick();
+    assert.equal(f.board.store.automationRuns[item.id].length, 2);
+    assert.notEqual(f.board.store.automationRuns[item.id][1].status, 'skipped', 'the next slot is not blocked');
+  }
+});
+
 test('fake agent gets one prompt and same thread persists; new mode rotates an owned session', async () => {
   const f = await fixture('threads', 'off');
   const same = await f.board.automations.create(input('Same'));

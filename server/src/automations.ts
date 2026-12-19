@@ -179,7 +179,7 @@ export class Automations {
     const n = retry?.n ?? (this.store.automationRuns[id]?.at(-1)?.n || 0) + 1;
     const run: AutomationRun = retry || { n, trigger, scheduledAt, startedAt: this.board.now().toISOString(), finishedAt: null, status: 'running', summary: '', result: '', threadId: null };
     if (!retry) this.append(item, run);
-    else item.lastRun = run;
+    else { run.status = 'running'; item.lastRun = run; }
     run.lastAttemptAt = this.board.now().toISOString();
     await this.store.save();
     try {
@@ -188,12 +188,15 @@ export class Automations {
       const routine = this.board.config.routines!.find(r => r.id === id)!;
       routine.prompt = this.prompt(item, n, run.scheduledAt || run.startedAt);
       const card = await runRoutine(this.board, id, context, draftWaitMs);
+      // A short run can report its result before its own start returns: that result stands.
+      if (run.finishedAt) return this.detail(id);
       run.status = 'running'; run.summary = ''; run.startedAt = this.board.now().toISOString();
       delete run.retryContext; delete run.lastAttemptAt; delete run.lastAttemptError;
       run.threadId = this.store.cards[card.id]?.resumeId || card.sessionId || null;
       await this.store.save();
       return this.detail(id);
     } catch (error) {
+      if (run.finishedAt) return this.detail(id);
       const message = error instanceof Error ? error.message : String(error);
       const pane = /screen blocked/i.test(message) && this.board.pane(`routine-${id}`);
       const reason = pane ? blockedReason(await paneText(this.board.config, pane.id).catch(() => '')) : '';
