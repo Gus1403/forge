@@ -48,6 +48,8 @@ export class Automations {
   private legacy: NonNullable<BoardService['config']['routines']>;
   private legacyBoardName: string | undefined;
   private passing = false;
+  // Results being written, by run: a start that ends meanwhile waits for them.
+  private reporting = new WeakMap<AutomationRun, Promise<void>>();
   constructor(private board: BoardService) { this.legacy = [...(board.config.routines || [])]; this.legacyBoardName = board.config.boards.find(item => item.routines)?.name; for (const item of Object.values(this.store.automations)) item.lastRun = this.store.automationRuns[item.id]?.at(-1) || null; this.sync(); }
   get store() { return this.board.store; }
   get(id: string) { const item = this.store.automations[id]; if (!item) throw new Error('automation not found'); return item; }
@@ -187,7 +189,7 @@ export class Automations {
       await this.rotate(item, n);
       const routine = this.board.config.routines!.find(r => r.id === id)!;
       routine.prompt = this.prompt(item, n, run.scheduledAt || run.startedAt);
-      const card = await runRoutine(this.board, id, context, draftWaitMs);
+      const card = await runRoutine(this.board, id, context, draftWaitMs, async () => { await this.reporting.get(run)?.catch(() => {}); return !!run.finishedAt; });
       // A short run can report its result before its own start returns: that result stands.
       if (run.finishedAt) return this.detail(id);
       run.status = 'running'; run.summary = ''; run.startedAt = this.board.now().toISOString();
@@ -227,9 +229,9 @@ export class Automations {
     const run = this.running(item);
     if (!run) throw new Error('automation not running');
     if (!['ok', 'needs', 'failed'].includes(status) || typeof summary !== 'string' || summary.length > 240 || /[\r\n]/.test(summary)) throw new Error('invalid run result');
-    await this.board.routine('done', id, status, summary, result);
-    this.finished(item, run, status, summary, result);
-    await this.store.save();
+    const report = (async () => { await this.board.routine('done', id, status, summary, result); this.finished(item, run, status, summary, result); await this.store.save(); })();
+    this.reporting.set(run, report);
+    await report;
     return this.detail(id);
   }
   async tick() {

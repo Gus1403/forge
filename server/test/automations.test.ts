@@ -357,14 +357,16 @@ test('the scheduler starts its own automations and only logs the ones another ti
 });
 
 test('a run that reports its result before its start returns keeps that result', async () => {
-  for (const moment of ['before the card is marked started', 'while it is being marked']) {
+  for (const moment of ['before the card is marked started', 'being written as the start ends', 'while it is being marked']) {
     const f = await fixture(`early-${moment.length}`, 'on');
     const item = await f.board.automations.create(input(`Early ${moment.slice(0, 6)}`, { kind: 'cron', cron: '1 12 * * *', timezone: 'UTC' }));
-    const report = () => f.board.automations.done(item.id, 'needs', 'Listo');
+    let reported: Promise<unknown> = Promise.resolve();
+    const report = () => reported = f.board.automations.done(item.id, 'needs', 'Listo');
     const start = f.board.startRoutineSession.bind(f.board), routine = f.board.routine.bind(f.board);
     if (moment.startsWith('before')) f.board.startRoutineSession = async (...args) => { const card = await start(...args); await report(); return card; };
+    else if (moment.startsWith('being')) f.board.startRoutineSession = async (...args) => { const card = await start(...args); void report(); return card; };
     else f.board.routine = async (...args) => { const card = await routine(...args); if (args[0] === 'start') await report(); return card; };
-    f.set('2026-11-12T12:01:00.000Z'); await f.board.automations.tick();
+    f.set('2026-11-12T12:01:00.000Z'); await f.board.automations.tick(); await reported;
     const run = f.board.store.automationRuns[item.id][0], card = f.board.card(`routine-${item.id}`);
     assert.deepEqual([run.status, run.summary, run.trigger], ['needs', 'Listo', 'schedule'], moment);
     assert.deepEqual([card?.runningSince, card?.need, card?.needReason], [null, 'ask', 'Listo'], moment);
@@ -372,6 +374,16 @@ test('a run that reports its result before its start returns keeps that result',
     assert.equal(f.board.store.automationRuns[item.id].length, 2);
     assert.notEqual(f.board.store.automationRuns[item.id][1].status, 'skipped', 'the next slot is not blocked');
   }
+});
+
+test('a slot skipped while a run starts does not pass for that run\'s result', async () => {
+  const f = await fixture('skip-during-start', 'on');
+  const item = await f.board.automations.create(input('Skip during start', { kind: 'cron', cron: '1 12 * * *', timezone: 'UTC' }));
+  const start = f.board.startRoutineSession.bind(f.board);
+  f.board.startRoutineSession = async (...args) => { const card = await start(...args); f.set('2026-11-12T12:01:00.000Z'); await f.board.automations.tick(); return card; };
+  await f.board.automations.run(item.id);
+  assert.deepEqual(f.board.store.automationRuns[item.id].map(run => run.status), ['running', 'skipped']);
+  assert.ok(f.board.card(`routine-${item.id}`)?.runningSince, 'the card shows the run that did start');
 });
 
 test('fake agent gets one prompt and same thread persists; new mode rotates an owned session', async () => {
