@@ -214,6 +214,9 @@ export class Automations {
     if (context !== undefined) run.retryContext = context;
     await this.store.save();
     try {
+      // An account mover may have replaced the session since the board last looked: its old pane is gone then.
+      const known = this.board.pane(`routine-${id}`);
+      if (!known || await paneText(this.board.config, known.id).then(() => false, () => true)) await this.board.refresh();
       await this.leaveSignedOut(item, run);
       await this.unblock(item);
       await this.rotate(item, n);

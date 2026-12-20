@@ -179,16 +179,23 @@ process.stdin.on('data', data => {
   }
   draw();
 });`;
-  for (const [start, expected] of [['trust', 'DE'], ['owner', 'DDEUE']] as const) {
-    const f = await blockedScheduled(`walk-${start}`, 60);
+  for (const [start, expected, replaced] of [['trust', 'DE', false], ['owner', 'DDEUE', false], ['trust', 'DE', true]] as const) {
+    const f = await blockedScheduled(`walk-${start}${replaced ? '-replaced' : ''}`, 60);
     f.config.agents.claude = { ...f.config.agents.fake, process: 'claude' };
     f.board.store.automations[f.item.id].threadMode = 'same';
     const routine = f.board.config.routines!.find(item => item.id === f.item.id)!;
-    const pane = f.board.pane(`routine-${f.item.id}`)!.id;
-    const keys = join(f.dir, 'keys'), script = join(f.dir, 'claude.mjs');
-    await writeFile(keys, ''); await writeFile(script, fakeClaude(keys, start));
-    await tmux(f.config, ['resize-window', '-t', pane, '-x', '170', '-y', '46']);
-    await tmux(f.config, ['respawn-pane', '-k', '-t', pane, `exec node '${script}'`]);
+    let pane = f.board.pane(`routine-${f.item.id}`)!.id;
+    const keys = join(f.dir, 'keys'), script = join(f.dir, 'claude');
+    await writeFile(keys, ''); await writeFile(script, `#!${process.execPath}\n` + fakeClaude(keys, start)); await chmod(script, 0o755);
+    if (replaced) { // the whole session is new, and the board has not looked since
+      const gone = pane;
+      await tmux(f.config, ['new-session', '-d', '-s', `${f.item.session}-next`, '-x', '170', '-y', '46', `exec '${script}'`]);
+      await tmux(f.config, ['kill-session', '-t', `=${f.item.session}`]); await tmux(f.config, ['rename-session', '-t', `=${f.item.session}-next`, f.item.session]);
+      pane = (await tmux(f.config, ['display-message', '-p', '-t', `=${f.item.session}:`, '#{pane_id}'])).trim(); assert.notEqual(pane, gone);
+    } else {
+      await tmux(f.config, ['resize-window', '-t', pane, '-x', '170', '-y', '46']);
+      await tmux(f.config, ['respawn-pane', '-k', '-t', pane, `exec '${script}'`]);
+    }
     await wait(async () => /enter to confirm/.test(await tmux(f.config, ['capture-pane', '-p', '-t', pane])));
     f.board.store.automations[f.item.id].agent = 'claude'; f.board.card(`routine-${f.item.id}`)!.agent = 'claude'; routine.agent = 'claude';
     f.set('2026-11-12T12:01:00.000Z'); await f.board.automations.tick();
