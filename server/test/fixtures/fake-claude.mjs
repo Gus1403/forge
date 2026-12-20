@@ -10,12 +10,13 @@
 // line, default "Working"), FAKE_STREAM (the status line hidden while working and a line of answer added every 250 ms, as while text streams),
 // FAKE_PICKER_DELAY (ms before a submitted /model opens the picker), FAKE_DIALOG_ON_PASTE (a question dialog opens
 // when a paste starts; the pasted text goes nowhere), FAKE_PASTE_MANGLE (a paste shows other text in the box).
+// A file named `signed-out` in $CLAUDE_CONFIG_DIR makes the next submitted line open the login dialog.
 // "/config" opens a settings list with no numbered options (an un-numbered selector, Escape closes it).
 // Sleeper (iteration 12), all opt-in: `--resume <id>` or FAKE_SESSION_ID writes the Claude session registry
 // ($CLAUDE_CONFIG_DIR/sessions/<pid>.json) for that conversation, with FAKE_REGISTRY_STATUS (busy, waiting, idle) as its
 // validated status; FAKE_CHILDREN (a JSON list of argv lists) starts those child processes; FAKE_SUGGEST draws that dim
 // prompt suggestion in the empty input box (`❯\xa0ESC[2m…ESC[0m`, as Claude Code does).
-import { appendFileSync, closeSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 
@@ -44,6 +45,9 @@ function render() {
     bottom = [rule, ' Bash command', ' Create empty file made3.txt', '╌'.repeat(cols), ' touch made3.txt', '╌'.repeat(cols), ' Permission rule Bash requires confirmation for this command.', ' Do you want to proceed?', ' ❯ 1. Yes', '   2. No', ' Esc to cancel · Tab to amend'];
   } else if (state.screen === 'settings') {
     bottom = [rule, ' Settings', '', ' ❯ Auto-compact                 true', '   Show tips                    true', '   Theme                        Dark mode', '', ' Enter/Space to change · Esc to exit'];
+  } else if (state.screen === 'login') {
+    // the real 2.1.352 dialog, opened by a message when the account's login expired
+    bottom = ['∷ Login expired · Sign in again to continue', '▔'.repeat(cols), '  Login', '', '  Your login expired. Sign in again to continue.', '', '  Select login method:', '', '  ❯ 1. Claude account with subscription · Individual, Team, or Enterprise', '    2. Anthropic Console account · API usage billing', '    3. 3rd-party platform · Bedrock, Microsoft Foundry, Google Vertex AI', '', '  esc to cancel'];
   } else if (state.screen === 'question') {
     bottom = [rule, ' ☐ Fruit', 'Which fruit do you prefer?', '❯ 1. Apple', '     Apple', '  2. Pear', '     Pear', 'Enter to select · ↑/↓ to navigate · Esc to cancel'];
   } else if (state.screen === 'picker') {
@@ -74,6 +78,7 @@ function submit(text) {
   if (text === '/model') { state.delayed = false; state.screen = 'picker'; state.row = MODELS.findIndex(([name]) => name === state.model); state.level = state.effort; return render(); }
   state.history.push(`❯ ${text}`, `● Escribo: ${text}`);
   if (process.env.FAKE_CLAUDE_TRANSCRIPT) appendFileSync(process.env.FAKE_CLAUDE_TRANSCRIPT, JSON.stringify({ type: 'user', uuid: `fake-${Date.now()}`, timestamp: new Date().toISOString(), message: { content: text } }) + '\n');
+  if (process.env.CLAUDE_CONFIG_DIR && existsSync(`${process.env.CLAUDE_CONFIG_DIR}/signed-out`)) { state.screen = 'login'; return render(); }
   state.screen = 'working'; state.started = Date.now();
   clearInterval(state.timer);
   // FAKE_STREAM: the answer grows above the box while the status line is hidden, as while Claude streams text

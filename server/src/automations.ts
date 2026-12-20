@@ -7,7 +7,9 @@ import { runRoutine } from './agent-socket.js';
 import { exactSessionTarget, tmux } from './tmux.js';
 import { paneText } from './tmux.js';
 import { parseClaudeScreen } from './conversation-parity.js';
-import { ownerMoveKey } from './claude-screen.js';
+import { ownerMoveKey, signedOutScreen } from './claude-screen.js';
+import { pickHome } from './agents.js';
+import { liveChildren } from './work-active.js';
 import { waitForSessionReady } from './sessions.js';
 
 export interface AutomationRun { n: number; trigger: 'schedule' | 'manual' | 'agent'; scheduledAt: string | null; startedAt: string; finishedAt: string | null; status: 'waiting' | 'running' | 'ok' | 'needs' | 'failed' | 'timeout' | 'skipped'; summary: string; result: string; threadId: string | null; retryContext?: string; lastAttemptAt?: string; lastAttemptError?: string }
@@ -175,6 +177,21 @@ export class Automations {
     if (parseClaudeScreen(screen).screen.kind === 'composer' || !blockedReason(screen) && !ownerMoveKey(screen)) return;
     await waitForSessionReady(this.board, id, 'claude', item.session, pane.id).catch(() => {});
   }
+  // A session whose account lost its sign-in answers nothing until someone signs in again. Forge closes it, and the run
+  // wakes the same conversation under the account it picks now. It stays as it is when that is the same account, when
+  // the conversation is unknown, or while the session has a draft or work of its own running.
+  private async leaveSignedOut(item: Automation) {
+    const id = `routine-${item.id}`, pane = this.board.pane(id), source = this.board.conversationSource(id);
+    if (!pane || !source?.id || this.board.card(id)?.agent !== 'claude') return false;
+    const screen = await paneText(this.board.config, pane.id).catch(() => '');
+    const parsed = parseClaudeScreen(screen);
+    if (!signedOutScreen(screen) || parsed.screen.kind === 'running' || parsed.draft && parsed.draft !== 'Once fixed, resend your message') return false;
+    const home = await pickHome(this.board.config, 'claude', source.home);
+    if (!home || home === source.home || source.pid && (await liveChildren(source.pid)).length) return false;
+    await tmux(this.board.config, ['kill-session', '-t', exactSessionTarget(pane.session)]);
+    await this.board.refresh();
+    return true;
+  }
   async run(id: string, trigger: AutomationRun['trigger'] = 'manual', scheduledAt: string | null = null, context?: string, retry?: AutomationRun, draftWaitMs?: number) {
     const item = this.get(id);
     if (this.running(item) || this.waiting(item) && !retry) throw new Error('automation already running');
@@ -183,8 +200,10 @@ export class Automations {
     if (!retry) this.append(item, run);
     else { run.status = 'running'; item.lastRun = run; }
     run.lastAttemptAt = this.board.now().toISOString();
+    if (context !== undefined) run.retryContext = context;
     await this.store.save();
     try {
+      await this.leaveSignedOut(item);
       await this.unblock(item);
       await this.rotate(item, n);
       const routine = this.board.config.routines!.find(r => r.id === id)!;
@@ -193,7 +212,7 @@ export class Automations {
       // A short run can report its result before its own start returns: that result stands.
       if (run.finishedAt) return this.detail(id);
       run.status = 'running'; run.summary = ''; run.startedAt = this.board.now().toISOString();
-      delete run.retryContext; delete run.lastAttemptAt; delete run.lastAttemptError;
+      delete run.lastAttemptAt; delete run.lastAttemptError;
       run.threadId = this.store.cards[card.id]?.resumeId || card.sessionId || null;
       await this.store.save();
       return this.detail(id);
@@ -246,6 +265,13 @@ export class Automations {
           this.finished(item, current, 'timeout', 'Empezó y no terminó', '');
           await this.store.save();
           await this.board.routine('done', item.id, 'failed', 'Empezó y no terminó', '');
+        } else if (current && !current.lastAttemptAt && await this.leaveSignedOut(item).catch(() => false)) {
+          // Its login ended during the run (Claude only finds out when it answers): the same run is handed over again.
+          current.status = 'waiting';
+          // the stored card, not the public one: only it carries the conversation to resume
+          const card = this.store.cards[`routine-${item.id}`];
+          if (card) { await this.store.set({ ...card, runningSince: null }); await this.board.refresh(); }
+          await this.run(item.id, current.trigger, current.scheduledAt, current.retryContext, current, 0).catch(() => {});
         }
         const pending = this.waiting(item);
         if (item.enabled && pending && (mode === 'on' || pending.trigger === 'agent')) {

@@ -13,6 +13,7 @@ import { Store } from '../src/store.js';
 import { createHttp } from '../src/http.js';
 import { startAgentSocket } from '../src/agent-socket.js';
 import { tmux } from '../src/tmux.js';
+import { signedOutScreen } from '../src/claude-screen.js';
 
 delete process.env.TMUX; delete process.env.TMUX_PANE;
 process.env.FORJA_TMUX_SOCKET = `forja-test-auto-${process.pid}`;
@@ -384,6 +385,52 @@ test('a slot skipped while a run starts does not pass for that run\'s result', a
   await f.board.automations.run(item.id);
   assert.deepEqual(f.board.store.automationRuns[item.id].map(run => run.status), ['running', 'skipped']);
   assert.ok(f.board.card(`routine-${item.id}`)?.runningSince, 'the card shows the run that did start');
+});
+
+test('only Claude\'s own sign-in message at the bottom of the screen counts as signed out', () => {
+  const box = ['─'.repeat(40), '❯ Once fixed, resend your message', '─'.repeat(40), '  Opus 5.5 | ctx: 84k/200k (42%)', '  ⏵⏵ bypass permissions on (shift+tab to cycle)'];
+  assert.equal(signedOutScreen(['∷ Login reached its time limit · Please run /login', ...box].join('\n')), true);
+  assert.equal(signedOutScreen(['∷ Login expired · Sign in again to continue', '  Login', '  Your login expired. Sign in again to continue.', '  Select login method:', '  ❯ 1. Claude account with subscription', '    2. Anthropic Console account', '    3. 3rd-party platform', '  esc to cancel'].join('\n')), true);
+  assert.equal(signedOutScreen(['● The screen said "Login expired · Please run /login" and Select login method: 1.', ...box].join('\n')), false);
+  assert.equal(signedOutScreen(['∷ Login expired · Please run /login', '● Back on another account.', '  Done.', '  All good.', ...box].join('\n')), false);
+});
+
+test('a routine whose account lost its sign-in goes on under the account picked now, with the same run and context', async () => {
+  for (const when of ['during', 'before'] as const) {
+    const f = await fixture(`signed-out-${when}`, 'on');
+    const homes = ['home-a', 'home-b'].map(name => join(f.dir, name)), picked = join(f.dir, 'picked'), chooser = join(f.dir, 'chooser'), claude = join(f.dir, 'fakeclaude');
+    for (const home of homes) { await mkdir(join(home, 'sessions'), { recursive: true }); await mkdir(join(home, 'projects', 'p'), { recursive: true }); await writeFile(join(home, 'projects', 'p', 'conv-1.jsonl'), JSON.stringify({ type: 'user', timestamp: '2026-11-12T11:00:00.000Z', message: { role: 'user', content: 'hola' } }) + '\n'); }
+    await writeFile(claude, `#!${process.execPath}\n` + await readFile(join(import.meta.dirname, 'fixtures', 'fake-claude.mjs'), 'utf8')); await chmod(claude, 0o755);
+    await writeFile(chooser, `#!/bin/sh\ncat '${picked}'\n`); await chmod(chooser, 0o755);
+    await writeFile(picked, homes[0]); await writeFile(join(homes[0], 'signed-out'), '');
+    f.config.agents.claude = { label: 'Claude', process: 'fakeclaude', models: ['test'], homesGlob: join(f.dir, 'home-*'), homeEnv: 'CLAUDE_CONFIG_DIR', workingPattern: 'esc to interrupt',
+      launch: `env FAKE_SESSION_ID=conv-1 FAKE_CLAUDE_LOG='${join(f.dir, 'first.log')}' '${claude}'`, resume: `env FAKE_CLAUDE_LOG='${join(f.dir, 'resumed.log')}' '${claude}' --resume {id}` };
+    f.config.hooks = { pickAccount: chooser };
+    const item = await f.board.automations.create({ ...input(`Out ${when}`, { kind: 'cron', cron: '1 12 * * *', timezone: 'UTC' }), agent: 'claude' });
+    await f.board.automations.run(item.id, 'agent', null, 'informe del dia');
+    const card = `routine-${item.id}`, runs = () => f.board.store.automationRuns[item.id];
+    const shown = () => tmux(f.config, ['capture-pane', '-p', '-t', `=${item.session}:`]);
+    await wait(async () => signedOutScreen(await shown()));
+    await wait(async () => { await f.board.refresh(); return f.board.conversationSource(card)?.id === 'conv-1' && f.board.conversationSource(card)?.home === homes[0]; });
+    const session = f.board.pane(card)!.pid; // tmux numbers sessions from zero again once its last one closes
+    await f.board.automations.tick();
+    assert.equal(f.board.pane(card)?.pid, session, 'with no other account there is nowhere to go');
+    await writeFile(picked, homes[1]);
+    // the board's own pass also ticks: whichever sees the dialog first moves the session
+    if (when === 'during') { const end = Date.now() + 20000; while (runs()[0].lastAttemptAt || f.board.pane(card)?.pid === session || !f.board.pane(card)) { if (Date.now() > end) throw new Error('not moved'); await f.board.automations.tick(); await new Promise(resolve => setTimeout(resolve, 100)); } }
+    else { await f.board.automations.done(item.id, 'failed', 'Sin login'); await f.board.automations.run(item.id, 'agent', null, 'informe del dia'); }
+    assert.equal(runs().at(-1)!.status, 'running', JSON.stringify(runs().at(-1)));
+    const log = await readFile(join(f.dir, 'resumed.log'), 'utf8');
+    assert.equal(log.split('Automatización: ').length - 1, 1, 'the prompt is handed over once');
+    assert.ok(log.includes(`Ejecución ${when === 'during' ? 1 : 2} · `) && log.includes('informe del dia'), log);
+    assert.equal(runs().length, when === 'during' ? 1 : 2); assert.equal(runs().at(-1)!.status, 'running');
+    assert.equal(f.board.store.cards[card].resumeHome, homes[1]); assert.equal(f.board.store.cards[card].resumeId, 'conv-1');
+    assert.ok(f.board.card(card)?.runningSince);
+    const moved = f.board.pane(card)!.pid; assert.notEqual(moved, session);
+    await f.board.automations.tick(); assert.equal(f.board.pane(card)?.pid, moved, 'it moves once');
+    await f.board.automations.done(item.id, 'ok', 'Listo');
+    assert.equal('retryContext' in runs().at(-1)!, false);
+  }
 });
 
 test('fake agent gets one prompt and same thread persists; new mode rotates an owned session', async () => {
