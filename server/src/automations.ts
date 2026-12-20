@@ -12,7 +12,7 @@ import { pickHome } from './agents.js';
 import { liveChildren } from './work-active.js';
 import { waitForSessionReady } from './sessions.js';
 
-export interface AutomationRun { n: number; trigger: 'schedule' | 'manual' | 'agent'; scheduledAt: string | null; startedAt: string; finishedAt: string | null; status: 'waiting' | 'running' | 'ok' | 'needs' | 'failed' | 'timeout' | 'skipped'; summary: string; result: string; threadId: string | null; retryContext?: string; lastAttemptAt?: string; lastAttemptError?: string }
+export interface AutomationRun { n: number; trigger: 'schedule' | 'manual' | 'agent'; scheduledAt: string | null; startedAt: string; finishedAt: string | null; status: 'waiting' | 'running' | 'ok' | 'needs' | 'failed' | 'timeout' | 'skipped'; summary: string; result: string; threadId: string | null; retryContext?: string; lastAttemptAt?: string; lastAttemptError?: string; leftHomes?: string[] }
 export interface Automation { id: string; name: string; enabled: boolean; schedule: Schedule; agent: string; model: string; threadMode: 'same' | 'new'; session: string; dir: string; createdBy: string; createdAt: string; nextRunAt: string | null; lastRun: AutomationRun | null; consecutiveFailures: number; pausedReason?: string; maxRunMinutes: number }
 
 const editable = new Set(['name', 'enabled', 'schedule', 'agent', 'model', 'threadMode', 'session', 'instructions', 'maxRunMinutes']);
@@ -123,7 +123,7 @@ export class Automations {
     if (!this.store.deletedAutomations.includes(id)) this.store.deletedAutomations.push(id);
     await this.store.save(); this.sync(); await this.board.refresh();
   }
-  private publicRun(run: AutomationRun) { const { retryContext: _context, lastAttemptAt: _attempt, lastAttemptError: _error, ...visible } = run; return visible; }
+  private publicRun(run: AutomationRun) { const { retryContext: _context, lastAttemptAt: _attempt, lastAttemptError: _error, leftHomes: _left, ...visible } = run; return visible; }
   async list() { return { automations: await Promise.all(Object.values(this.store.automations).map(async a => ({ ...a, lastRun: a.lastRun && this.publicRun(a.lastRun), instructionsLength: (await readFile(join(a.dir, 'instructions.md'), 'utf8')).length }))), presets: automationPresets }; }
   async detail(id: string) { const item = this.get(id); return { ...item, lastRun: item.lastRun && this.publicRun(item.lastRun), instructions: await readFile(join(item.dir, 'instructions.md'), 'utf8'), notes: await readFile(join(item.dir, 'notes.md'), 'utf8').catch(() => ''), runs: this.runs(id) }; }
   runs(id: string, before?: number) { this.get(id); return (this.store.automationRuns[id] || []).filter(run => before === undefined || run.n < before).slice(-20).reverse().map(run => this.publicRun(run)); }
@@ -132,7 +132,7 @@ export class Automations {
   private waiting(item: Automation) { return [...(this.store.automationRuns[item.id] || [])].reverse().find(run => run.status === 'waiting') || null; }
   private finished(item: Automation, run: AutomationRun, status: AutomationRun['status'], summary: string, result: string, countFailure = true) {
     run.status = status; run.finishedAt = this.board.now().toISOString(); run.summary = summary; run.result = result; item.lastRun = run;
-    delete run.retryContext; delete run.lastAttemptAt; delete run.lastAttemptError;
+    delete run.retryContext; delete run.lastAttemptAt; delete run.lastAttemptError; delete run.leftHomes;
     if (status === 'ok' || status === 'needs') item.consecutiveFailures = 0;
     if (countFailure && (status === 'failed' || status === 'timeout')) {
       item.consecutiveFailures++;
@@ -144,7 +144,8 @@ export class Automations {
   private prompt(item: Automation, n: number, at: string) { return `Automatización: ${item.name}\nEjecución ${n} · ${at}\nLee ${join(item.dir, 'instructions.md')} y ${join(item.dir, 'notes.md')}. Haz esta ejecución. Al terminar, usa forge automation done ${item.id} --status ok|needs|failed --summary "<una frase>" [--result <ruta o URL>].`; }
   private async rotate(item: Automation, n: number) {
     if (item.threadMode !== 'new') return;
-    const previous = item.session;
+    const previous = item.session, next = normalizeSessionName(`automation-${item.id}-${n}`);
+    if (previous === next) return; // handed over again: this run already has its own thread
     const card = this.board.card(`routine-${item.id}`);
     if (card?.turn === 'working' && !card.runningSince) throw new Error('agent working');
     const pane = this.board.pane(`routine-${item.id}`);
@@ -164,7 +165,7 @@ export class Automations {
     const cardId = `routine-${item.id}`;
     const saved = this.store.cards[cardId];
     if (saved) this.store.cards[cardId] = { ...saved, resumeId: undefined, resumeHome: undefined, resumeCwd: undefined, segments: [], sessionId: undefined, sessionCreated: undefined, sleptAt: undefined };
-    item.session = normalizeSessionName(`automation-${item.id}-${n}`);
+    item.session = next;
     this.sync(); await this.store.save(); await this.board.refresh();
   }
   // A routine session that another program resumed in place under another account or folder (an account move) stops
@@ -179,15 +180,20 @@ export class Automations {
   }
   // A session whose account lost its sign-in answers nothing until someone signs in again. Forge closes it, and the run
   // wakes the same conversation under the account it picks now. It stays as it is when that is the same account, when
-  // the conversation is unknown, or while the session has a draft or work of its own running.
-  private async leaveSignedOut(item: Automation) {
+  // the conversation is unknown, while the session has a draft or work of its own running, or when this run already left
+  // the picked account. `waiting` is saved before closing, so a restart in between finds the run and retries it.
+  private async leaveSignedOut(item: Automation, run: AutomationRun, waiting = false) {
     const id = `routine-${item.id}`, pane = this.board.pane(id), source = this.board.conversationSource(id);
     if (!pane || !source?.id || this.board.card(id)?.agent !== 'claude') return false;
     const screen = await paneText(this.board.config, pane.id).catch(() => '');
     const parsed = parseClaudeScreen(screen);
     if (!signedOutScreen(screen) || parsed.screen.kind === 'running' || parsed.draft && parsed.draft !== 'Once fixed, resend your message') return false;
     const home = await pickHome(this.board.config, 'claude', source.home);
-    if (!home || home === source.home || source.pid && (await liveChildren(source.pid)).length) return false;
+    if (!home || home === source.home || run.leftHomes?.includes(home) || source.pid && (await liveChildren(source.pid)).length) return false;
+    if (run.finishedAt || this.reporting.has(run)) return false; // its result came in meanwhile
+    (run.leftHomes ||= []).push(source.home);
+    if (waiting) run.status = 'waiting';
+    await this.store.save();
     await tmux(this.board.config, ['kill-session', '-t', exactSessionTarget(pane.session)]);
     await this.board.refresh();
     return true;
@@ -203,7 +209,7 @@ export class Automations {
     if (context !== undefined) run.retryContext = context;
     await this.store.save();
     try {
-      await this.leaveSignedOut(item);
+      await this.leaveSignedOut(item, run);
       await this.unblock(item);
       await this.rotate(item, n);
       const routine = this.board.config.routines!.find(r => r.id === id)!;
@@ -265,9 +271,8 @@ export class Automations {
           this.finished(item, current, 'timeout', 'Empezó y no terminó', '');
           await this.store.save();
           await this.board.routine('done', item.id, 'failed', 'Empezó y no terminó', '');
-        } else if (current && !current.lastAttemptAt && await this.leaveSignedOut(item).catch(() => false)) {
+        } else if (current && !current.lastAttemptAt && await this.leaveSignedOut(item, current, true).catch(() => false)) {
           // Its login ended during the run (Claude only finds out when it answers): the same run is handed over again.
-          current.status = 'waiting';
           // the stored card, not the public one: only it carries the conversation to resume
           const card = this.store.cards[`routine-${item.id}`];
           if (card) { await this.store.set({ ...card, runningSince: null }); await this.board.refresh(); }

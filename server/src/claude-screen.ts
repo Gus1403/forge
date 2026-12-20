@@ -198,9 +198,10 @@ export function ownerMoveKey(screen: string): 'Down' | 'Up' | 'Enter' | null {
 }
 
 /** Claude says its account's sign-in is gone: the login dialog it opens, or its error as the last answer above the box.
- * Whole lines at the bottom of the screen only, so a conversation that mentions one of them is not taken for it. */
+ * Whole lines at the bottom of the screen only, and the error at column 0, where Claude never draws a conversation's
+ * own text, so one that mentions them is not taken for it. */
 export function signedOutScreen(screen: string): boolean {
-  const tail = strip(screen).split('\n').map(line => line.trim()).filter(Boolean).slice(-8);
-  return tail.includes('Select login method:') && tail.some(line => /^❯\s*\d+\.\s/.test(line))
+  const tail = strip(screen).split('\n').map(line => line.trimEnd()).filter(Boolean).slice(-8);
+  return tail.some(line => line.trim() === 'Select login method:') && tail.some(line => /^\s*❯\s*\d+\.\s/.test(line))
     || tail.some(line => /^∷ Login (?:expired|reached its time limit) · (?:Please run \/login|Sign in again to continue)$/.test(line));
 }
