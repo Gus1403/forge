@@ -185,14 +185,19 @@ export class Automations {
   private async leaveSignedOut(item: Automation, run: AutomationRun, waiting = false) {
     const id = `routine-${item.id}`, pane = this.board.pane(id), source = this.board.conversationSource(id);
     if (!pane || !source?.id || this.board.card(id)?.agent !== 'claude') return false;
-    const screen = await paneText(this.board.config, pane.id).catch(() => '');
-    const parsed = parseClaudeScreen(screen);
-    if (!signedOutScreen(screen) || parsed.screen.kind === 'running' || parsed.draft && parsed.draft !== 'Once fixed, resend your message') return false;
+    // The error can still be on screen while the next turn already streams: then Claude itself says it is busy.
+    const signedOut = async () => {
+      const screen = await paneText(this.board.config, pane.id).catch(() => '');
+      const { screen: { kind }, draft } = parseClaudeScreen(screen);
+      return signedOutScreen(screen) && kind !== 'running' && !(kind === 'composer' && this.board.card(id)?.agentState === 'busy') && (!draft || draft === 'Once fixed, resend your message');
+    };
+    if (!await signedOut()) return false;
     const home = await pickHome(this.board.config, 'claude', source.home);
     if (!home || home === source.home || run.leftHomes?.includes(home) || source.pid && (await liveChildren(source.pid)).length) return false;
-    if (run.finishedAt || this.reporting.has(run)) return false; // its result came in meanwhile
+    if (!await signedOut() || run.finishedAt || this.reporting.has(run)) return false; // it moved on, or its result came in, meanwhile
     (run.leftHomes ||= []).push(source.home);
-    if (waiting) run.status = 'waiting';
+    // the stored card, not the public one: only it carries the conversation to resume
+    if (waiting) { run.status = 'waiting'; const card = this.store.cards[id]; if (card) await this.store.set({ ...card, runningSince: null }); }
     await this.store.save();
     await tmux(this.board.config, ['kill-session', '-t', exactSessionTarget(pane.session)]);
     await this.board.refresh();
@@ -273,13 +278,10 @@ export class Automations {
           await this.board.routine('done', item.id, 'failed', 'Empezó y no terminó', '');
         } else if (current && !current.lastAttemptAt && await this.leaveSignedOut(item, current, true).catch(() => false)) {
           // Its login ended during the run (Claude only finds out when it answers): the same run is handed over again.
-          // the stored card, not the public one: only it carries the conversation to resume
-          const card = this.store.cards[`routine-${item.id}`];
-          if (card) { await this.store.set({ ...card, runningSince: null }); await this.board.refresh(); }
           await this.run(item.id, current.trigger, current.scheduledAt, current.retryContext, current, 0).catch(() => {});
         }
         const pending = this.waiting(item);
-        if (item.enabled && pending && (mode === 'on' || pending.trigger === 'agent')) {
+        if (pending && (item.enabled && (mode === 'on' || pending.trigger === 'agent') || pending.leftHomes)) {
           if (now.getTime() > Date.parse(pending.scheduledAt || pending.startedAt) + item.maxRunMinutes * 60000) {
             this.finished(item, pending, 'failed', `No inició: ${expiredReason(pending.lastAttemptError)}`, '');
             await this.store.save();

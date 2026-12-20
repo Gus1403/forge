@@ -10,7 +10,8 @@
 // line, default "Working"), FAKE_STREAM (the status line hidden while working and a line of answer added every 250 ms, as while text streams),
 // FAKE_PICKER_DELAY (ms before a submitted /model opens the picker), FAKE_DIALOG_ON_PASTE (a question dialog opens
 // when a paste starts; the pasted text goes nowhere), FAKE_PASTE_MANGLE (a paste shows other text in the box).
-// A file named `signed-out` in $CLAUDE_CONFIG_DIR makes the next submitted line open the login dialog.
+// A file named `signed-out` in $CLAUDE_CONFIG_DIR makes the next submitted line open the login dialog, or,
+// when it holds `line`, answers it with the login error and keeps the empty box.
 // "/config" opens a settings list with no numbered options (an un-numbered selector, Escape closes it).
 // Sleeper (iteration 12), all opt-in: `--resume <id>` or FAKE_SESSION_ID writes the Claude session registry
 // ($CLAUDE_CONFIG_DIR/sessions/<pid>.json) for that conversation, with FAKE_REGISTRY_STATUS (busy, waiting, idle) as its
@@ -78,7 +79,10 @@ function submit(text) {
   if (text === '/model') { state.delayed = false; state.screen = 'picker'; state.row = MODELS.findIndex(([name]) => name === state.model); state.level = state.effort; return render(); }
   state.history.push(`❯ ${text}`, `● Escribo: ${text}`);
   if (process.env.FAKE_CLAUDE_TRANSCRIPT) appendFileSync(process.env.FAKE_CLAUDE_TRANSCRIPT, JSON.stringify({ type: 'user', uuid: `fake-${Date.now()}`, timestamp: new Date().toISOString(), message: { content: text } }) + '\n');
-  if (process.env.CLAUDE_CONFIG_DIR && existsSync(`${process.env.CLAUDE_CONFIG_DIR}/signed-out`)) { state.screen = 'login'; return render(); }
+  if (process.env.CLAUDE_CONFIG_DIR && existsSync(`${process.env.CLAUDE_CONFIG_DIR}/signed-out`)) {
+    if (readFileSync(`${process.env.CLAUDE_CONFIG_DIR}/signed-out`, 'utf8') === 'line') state.history.push('∷ Login reached its time limit · Please run /login'); else state.screen = 'login';
+    return render();
+  }
   state.screen = 'working'; state.started = Date.now();
   clearInterval(state.timer);
   // FAKE_STREAM: the answer grows above the box while the status line is hidden, as while Claude streams text
