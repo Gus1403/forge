@@ -219,6 +219,7 @@ export class Automations {
       if (!known || await paneText(this.board.config, known.id).then(() => false, () => true)) await this.board.refresh();
       await this.leaveSignedOut(item, run);
       await this.unblock(item);
+      await this.leaveSignedOut(item, run); // a trusted folder can open straight onto the login dialog
       await this.rotate(item, n);
       const routine = this.board.config.routines!.find(r => r.id === id)!;
       routine.prompt = this.prompt(item, n, run.scheduledAt || run.startedAt);

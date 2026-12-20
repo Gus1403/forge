@@ -499,6 +499,23 @@ test('a session that works again under its old sign-in error is left alone until
   await s.board.automations.done(s.id, 'ok', 'Listo');
 });
 
+test('a login dialog that opens right after the folder is trusted moves the run in the same attempt', async () => {
+  const s = await signedOut('after-trust');
+  await s.board.automations.done(s.id, 'failed', 'Sin login');
+  const script = join(s.dir, 'moved', 'fakeclaude'), session = s.board.store.automations[s.id].session; await mkdir(join(s.dir, 'moved'));
+  const trust = [' Trust this folder?', ' /srv/example', '', ' ❯ No, exit', '   Yes, I trust this folder', '', ' enter to confirm · esc to cancel'];
+  const login = ['  Login', '  Your login expired. Sign in again to continue.', '  Select login method:', '  ❯ 1. Claude account with subscription', '    2. Anthropic Console account', '  esc to cancel'];
+  await writeFile(script, `#!${process.execPath}\nlet down = false; const draw = lines => process.stdout.write('\\x1b[2J\\x1b[H' + lines.join('\\r\\n'));\ndraw(${JSON.stringify(trust)});\nprocess.stdin.setRawMode(true); process.stdin.on('data', data => { const key = data.toString(); if (/B$/.test(key)) { down = true; draw(${JSON.stringify(trust.map(line => line.includes('No, exit') ? '   No, exit' : line.includes('Yes,') ? ' ❯ Yes, I trust this folder' : line))}); } else if (key.includes('\\r')) { if (!down) process.exit(3); draw(${JSON.stringify(login)}); } });\n`); await chmod(script, 0o755);
+  await tmux(s.config, ['kill-session', '-t', `=${session}`]);
+  await tmux(s.config, ['new-session', '-d', '-s', session, '-x', '120', '-y', '40', '-c', s.dir, `exec env CLAUDE_CONFIG_DIR='${s.homes[0]}' '${script}'`]);
+  await wait(async () => (await s.shown()).includes('Yes, I trust this folder'));
+  await writeFile(s.picked, s.homes[1]);
+  await s.board.automations.run(s.id, 'agent', null, 'informe del dia', undefined, 0);
+  const log = await s.resumed();
+  assert.deepEqual([s.runs()[1].status, log.split('Automatización: ').length - 1, s.board.store.cards[s.card].resumeHome, s.board.store.cards[s.card].resumeId], ['running', 1, s.homes[1], 'conv-1']);
+  await s.board.automations.done(s.id, 'ok', 'Listo');
+});
+
 test('fake agent gets one prompt and same thread persists; new mode rotates an owned session', async () => {
   const f = await fixture('threads', 'off');
   const same = await f.board.automations.create(input('Same'));
