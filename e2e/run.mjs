@@ -405,8 +405,8 @@ async function setUp() {
     if (req.url === '/pages/expired') { res.writeHead(404); res.end('Expired'); return; }
     // the transcription service the dictation route calls (OpenAI's shape, verbose_json)
     if (req.url === '/v1/audio/transcriptions' && req.method === 'POST') {
-      let bytes = 0; req.on('data', c => bytes += c.length);
-      req.on('end', () => { dictationUpstream.push({ bytes, auth: req.headers.authorization === 'Bearer e2e-dummy-key', type: String(req.headers['content-type'] || '') }); res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ text: 'DICTADO-E2E revisa el plan anual', duration: 1.5, language: 'es' })); });
+      let bytes = 0; const parts = []; req.on('data', c => { bytes += c.length; parts.push(c); });
+      req.on('end', () => { const body = Buffer.concat(parts).toString('latin1'); dictationUpstream.push({ bytes, auth: req.headers.authorization === 'Bearer e2e-dummy-key', type: String(req.headers['content-type'] || ''), wav: body.includes('filename="dictation.wav"') && body.includes('Content-Type: audio/wav') && body.includes('RIFF') && body.includes('WAVE') }); res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ text: 'DICTADO-E2E revisa el plan anual', duration: 1.5, language: 'es' })); });
       return;
     }
     res.writeHead(404).end();
@@ -3258,12 +3258,40 @@ async function run() {
     await until(async () => (await d.locator('.ccb textarea').inputValue()) === tr('Antes del dictado: DICTADO-E2E revisa el plan anual'), 15000);
     assert.equal(dictationUpstream.length, 1, 'one transcription');
     assert.ok(dictationUpstream[0].auth && dictationUpstream[0].bytes > 1000 && /^multipart\/form-data/.test(dictationUpstream[0].type), `the route sent the recording upstream: ${JSON.stringify(dictationUpstream[0])}`);
+    assert.ok(dictationUpstream[0].wav, 'the recording went up as the WAV the waveform heard');
+    // the log keeps the facts that tell silence from lost words: the fake microphone's tone is loud, the text came back
+    const row = JSON.parse((await readFile(join(dir, 'dictation.jsonl'), 'utf8')).trim().split('\n').at(-1));
+    assert.ok(row.mime === 'audio/wav' && row.client === 'chrome' && row.textLength > 0 && row.peakDb > -40 && row.clientPeakDb > -40, `dictation facts: ${JSON.stringify(row)}`);
     await d.waitForTimeout(800);
     assert.equal((await captureJoined('prog-chat')).split('DICTADO-E2E').length, sentBefore, 'dictation never sends by itself');
     const health = (await api('/api/health')).data.dictation;
     assert.ok(health.configured && health.requests7d >= 1, `health counts it: ${JSON.stringify(health)}`);
     await snap(d, 'dictado');
     await d.locator('.ccb textarea').fill('');
+  });
+  if (process.env.E2E_BROWSER !== 'webkit') await step('dictation: a microphone that sends no sound is said so, and nothing is uploaded', d, async () => {
+    await d.goto(base + '/#/card/prog-chat');
+    await d.locator('.thead .tabs [role="tab"][aria-selected="true"]', { hasText: tr('Conversación') }).waitFor({ timeout: 10000 });
+    // a live track of digital silence (what a muted or blocked input gives)
+    await d.evaluate(() => {
+      navigator.mediaDevices.getUserMedia = async () => {
+        const ctx = new AudioContext();
+        const osc = ctx.createOscillator(); const gain = ctx.createGain(); gain.gain.value = 0;
+        const out = ctx.createMediaStreamDestination(); osc.connect(gain).connect(out); osc.start();
+        return out.stream;
+      };
+    });
+    const before = dictationUpstream.length;
+    await d.locator('.cci.mic').click();
+    await d.locator('.cdict').waitFor();
+    await d.waitForTimeout(1200);
+    await d.locator('.cdict .rb.ok').click();
+    const alert = d.locator('.cdst.err');
+    await alert.waitFor({ timeout: 5000 });
+    assert.match(await alert.innerText(), /No te escuché|Didn't hear you/, 'he is told the microphone sent nothing');
+    assert.equal(dictationUpstream.length, before, 'a silent recording is never uploaded');
+    assert.equal(await d.locator('.ccb textarea').inputValue(), '', 'nothing lands in the box');
+    await d.reload();
   });
   await step('the terminal already has text: his message from the conversation is sent in its place, with no question', d, async () => {
     await d.goto(base + '/#/card/prog-chat');

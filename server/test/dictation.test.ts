@@ -52,7 +52,10 @@ test('streams multipart model, language and prompt; returns transcription and pr
     const rows = (await readFile(log, 'utf8')).trim().split('\n');
     assert.equal(rows.length, 1);
     const row = JSON.parse(rows[0]);
-    assert.deepEqual(Object.keys(row), ['at', 'seconds', 'bytes', 'ms', 'ok', 'status']);
+    // the facts that tell silence from lost words ride along; never the text, the prompt or the audio
+    assert.deepEqual(Object.keys(row), ['at', 'seconds', 'bytes', 'ms', 'ok', 'status', 'textLength', 'language', 'mime', 'client', 'peakDb', 'clientPeakDb']);
+    assert.equal(row.textLength, 10); assert.equal(row.language, 'spanish'); assert.equal(row.mime, 'audio/webm'); assert.equal(row.peakDb, null);
+    assert.ok(!rows[0].includes('Nombre del hilo'));
     assert.equal(row.bytes, 13); assert.equal(row.seconds, 2.5); assert.equal(row.ok, true); assert.equal(row.status, 200);
     assert.ok(!rows[0].includes('hola mundo') && !rows[0].includes('private audio'));
   } finally { await f.cleanup(); delete process.env.FORJA_DICTATION_TEST_KEY; }
@@ -168,4 +171,56 @@ test('an audio-only MP4 (Safari) is forwarded under a name the provider accepts'
     for (const type of ['audio/mp4', 'audio/webm;codecs=opus', 'audio/mpeg', 'audio/ogg;codecs=opus', 'audio/wav']) assert.equal((await post(f.url, Buffer.from('a'), { 'Content-Type': type })).status, 200);
     assert.deepEqual(names, ['dictation.m4a', 'dictation.webm', 'dictation.mp3', 'dictation.ogg', 'dictation.wav']);
   } finally { await f.cleanup(); }
+});
+
+const wav = (samples: number[]) => {
+  const data = Buffer.alloc(samples.length * 2);
+  samples.forEach((v, i) => data.writeInt16LE(v, i * 2));
+  const head = Buffer.alloc(44);
+  head.write('RIFF', 0, 'ascii'); head.writeUInt32LE(36 + data.length, 4); head.write('WAVE', 8, 'ascii'); head.write('fmt ', 12, 'ascii');
+  head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22); head.writeUInt32LE(16000, 24); head.writeUInt32LE(32000, 28);
+  head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34); head.write('data', 36, 'ascii'); head.writeUInt32LE(data.length, 40);
+  return Buffer.concat([head, data]);
+};
+
+test('the log says how loud a WAV was, which client sent it and how much text came back', async () => {
+  process.env.FORJA_DICTATION_TEST_KEY = 'fake-secret';
+  const replies = ['', 'hola'];
+  const f = await fixture(async (req, res) => {
+    for await (const _chunk of req) { /* drain */ }
+    res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ text: replies.shift(), duration: 1, language: 'spanish' }));
+  });
+  try {
+    const silent = await post(f.url, wav(new Array(4000).fill(0)), { 'Content-Type': 'audio/wav', 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) ForgeApp/1.0', 'X-Audio-Peak-Db': '-200' });
+    assert.equal(silent.status, 200);
+    assert.deepEqual(await silent.json(), { text: '', seconds: 1, language: 'spanish' });
+    const loud = await post(f.url, wav([0, 16384, -16384, 8, 0]), { 'Content-Type': 'audio/wav', 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', 'X-Audio-Peak-Db': '-6.1' });
+    assert.equal(loud.status, 200);
+    const rows = (await readFile(join(f.dir, 'dictation.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    assert.deepEqual(rows.map(row => [row.client, row.mime, row.textLength, row.peakDb, row.clientPeakDb]), [
+      ['forge-mac', 'audio/wav', 0, -200, -200],
+      ['chrome', 'audio/wav', 4, -6, -6.1],
+    ]);
+  } finally { await f.cleanup(); delete process.env.FORJA_DICTATION_TEST_KEY; }
+});
+
+test('a WAV peak is measured across chunk boundaries that split a sample', async () => {
+  process.env.FORJA_DICTATION_TEST_KEY = 'fake-secret';
+  const f = await fixture(async (req, res) => {
+    for await (const _chunk of req) { /* drain */ }
+    res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ text: 'x', duration: 1 }));
+  });
+  try {
+    const body = wav([1, 2, -32768, 3]);
+    // 45 bytes, then the rest: the loud sample straddles the two pieces
+    const stream = Readable.from((async function* () { yield body.subarray(0, 45); yield body.subarray(45, 49); yield body.subarray(49); })());
+    const response = await new Promise<number>((resolve, reject) => {
+      const u = new URL(`${f.url}/api/dictation`);
+      const r = httpRequest({ host: u.hostname, port: u.port, path: u.pathname, method: 'POST', headers: { 'Content-Type': 'audio/wav' } }, res => { res.resume(); res.on('end', () => resolve(res.statusCode || 0)); });
+      r.on('error', reject); stream.pipe(r);
+    });
+    assert.equal(response, 200);
+    const row = JSON.parse((await readFile(join(f.dir, 'dictation.jsonl'), 'utf8')).trim());
+    assert.equal(row.peakDb, 0);
+  } finally { await f.cleanup(); delete process.env.FORJA_DICTATION_TEST_KEY; }
 });

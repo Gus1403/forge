@@ -170,12 +170,12 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
   const pendingNewUploads = new Map<string, { owner: string; path: string; at: number }>();
   const server = createServer(async (req, res) => {
     const start = Date.now(); let path = '/'; let emailHash = '-';
-    const dictationMeasured = { bytes: 0, seconds: 0 };
+    const dictationMeasured: { bytes: number; seconds: number; facts?: import('./dictation.js').Facts } = { bytes: 0, seconds: 0 };
     securityHeaders(res);
     res.on('finish', () => {
       const ms = Date.now() - start;
       console.log(`${req.method} ${path} ${res.statusCode} ${ms}ms ${emailHash}`);
-      if (req.method === 'POST' && path === '/api/dictation') dictation.record({ at: board.now().toISOString(), seconds: dictationMeasured.seconds, bytes: dictationMeasured.bytes, ms, ok: res.statusCode === 200, status: res.statusCode });
+      if (req.method === 'POST' && path === '/api/dictation') dictation.record({ at: board.now().toISOString(), seconds: dictationMeasured.seconds, bytes: dictationMeasured.bytes, ms, ok: res.statusCode === 200, status: res.statusCode, ...dictationMeasured.facts });
     });
     try {
       path = new URL(req.url || '/', 'http://localhost').pathname;

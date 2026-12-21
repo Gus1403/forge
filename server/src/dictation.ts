@@ -12,7 +12,46 @@ const TIMEOUT_MS = 120_000;
 // The provider picks its decoder from the file name: an audio-only MP4 (what Safari records) is refused as .mp4 and accepted as .m4a.
 const EXTENSION: Record<string, string> = { 'audio/webm': 'webm', 'audio/mp4': 'm4a', 'audio/mpeg': 'mp3', 'audio/wav': 'wav', 'audio/ogg': 'ogg' };
 type Result = { status: number; body: { error: string } | { text: string; seconds: number | null; language: string | null } };
-type Row = { at: string; seconds: number; bytes: number; ms: number; ok: boolean; status: number };
+type Row = { at: string; seconds: number; bytes: number; ms: number; ok: boolean; status: number } & Partial<Facts>;
+/** What tells "nothing was heard" apart from "the words got lost", never the words or the audio themselves. */
+export type Facts = { textLength: number | null; language: string | null; mime: string | null; client: string; peakDb: number | null; clientPeakDb: number | null };
+/** The kind of client from its User-Agent: the Forge apps name themselves (ForgeApp/x), browsers by engine. */
+export function clientFamily(ua: string | undefined): string {
+  const value = String(ua || '');
+  if (/ForgeApp\//.test(value)) return /iPhone|iPad|iOS/.test(value) ? 'forge-ios' : 'forge-mac';
+  if (/Edg\//.test(value)) return 'edge';
+  if (/Firefox\//.test(value)) return 'firefox';
+  if (/Chrome\/|CriOS\//.test(value)) return 'chrome';
+  if (/Version\/[\d.]+.*Safari\//.test(value)) return /iPhone|iPad/.test(value) ? 'safari-ios' : 'safari';
+  if (/AppleWebKit\//.test(value)) return 'webkit';
+  return value ? 'other' : 'unknown';
+}
+/** The loudest sample of a 16-bit PCM WAV as it streams by, in dBFS (null for any other format). */
+class WavPeak {
+  private header = Buffer.alloc(0);
+  private odd: number | null = null;
+  private max = 0;
+  private pcm: boolean | null = null;
+  push(chunk: Buffer): void {
+    if (this.pcm === false) return;
+    let data = chunk;
+    if (this.pcm === null) {
+      this.header = Buffer.concat([this.header, chunk]);
+      if (this.header.length < 44) return;
+      const ok = this.header.toString('ascii', 0, 4) === 'RIFF' && this.header.toString('ascii', 8, 12) === 'WAVE' && this.header.readUInt16LE(20) === 1 && this.header.readUInt16LE(34) === 16 && this.header.toString('ascii', 36, 40) === 'data';
+      this.pcm = ok;
+      if (!ok) return;
+      data = this.header.subarray(44);
+      this.header = Buffer.alloc(0);
+    }
+    let i = 0;
+    if (this.odd !== null && data.length) { this.sample(Buffer.from([this.odd, data[0]]).readInt16LE(0)); this.odd = null; i = 1; }
+    for (; i + 1 < data.length; i += 2) this.sample(data.readInt16LE(i));
+    if (i < data.length) this.odd = data[i];
+  }
+  private sample(v: number) { const a = Math.abs(v); if (a > this.max) this.max = a; }
+  db(): number | null { return this.pcm ? (this.max ? Math.round(200 * Math.log10(this.max / 32768)) / 10 : -Infinity) : null; }
+}
 
 export class Dictation {
   private key: string | null | undefined;
@@ -50,7 +89,7 @@ export class Dictation {
     return this.keyLoading;
   }
 
-  private options(req: IncomingMessage): { language?: string; prompt?: string; seconds: number } | Result {
+  private options(req: IncomingMessage): { language?: string; prompt?: string; seconds: number; clientPeakDb: number | null } | Result {
     const query = new URL(req.url || '/', 'http://localhost').searchParams;
     const language = query.get('language');
     const prompt = query.get('prompt');
@@ -59,17 +98,23 @@ export class Dictation {
     const rawSeconds = req.headers['x-audio-seconds'];
     const seconds = rawSeconds === undefined ? 0 : Number(rawSeconds);
     if (rawSeconds !== undefined && (Array.isArray(rawSeconds) || String(rawSeconds).trim() === '' || !Number.isFinite(seconds) || seconds < 0)) return { status: 400, body: { error: 'invalid audio seconds' } };
-    return { ...(language === null ? {} : { language }), ...(prompt === null ? {} : { prompt }), seconds };
+    const rawPeak = req.headers['x-audio-peak-db'];
+    const peak = rawPeak === undefined || Array.isArray(rawPeak) ? NaN : Number(rawPeak);
+    const clientPeakDb = Number.isFinite(peak) && peak <= 0 && peak >= -200 ? peak : null;
+    return { ...(language === null ? {} : { language }), ...(prompt === null ? {} : { prompt }), seconds, clientPeakDb };
   }
 
-  async transcribe(req: IncomingMessage, measured: { bytes: number; seconds: number }): Promise<Result> {
+  async transcribe(req: IncomingMessage, measured: { bytes: number; seconds: number; facts?: Facts }): Promise<Result> {
     const type = String(req.headers['content-type'] || '').split(';', 1)[0].trim().toLowerCase();
+    const facts: Facts = { textLength: null, language: null, mime: MIME.has(type) ? type : null, client: clientFamily(req.headers['user-agent']), peakDb: null, clientPeakDb: null };
+    measured.facts = facts;
     if (!MIME.has(type)) return { status: 415, body: { error: 'unsupported audio' } };
     const length = req.headers['content-length'];
     if (length !== undefined && Number(length) > MAX_BYTES) return { status: 413, body: { error: 'too large' } };
     const options = this.options(req);
     if ('status' in options) return options;
     measured.seconds = options.seconds;
+    facts.clientPeakDb = options.clientPeakDb;
     const key = await this.getKey();
     if (!key) return { status: 503, body: { error: 'dictation not configured' } };
 
@@ -82,10 +127,12 @@ export class Dictation {
     let oversized = false;
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; controller.abort(); }, TIMEOUT_MS);
+    const peak = new WavPeak();
     const upload = Readable.from((async function* () {
       yield prefix;
       for await (const chunk of req) {
         measured.bytes += chunk.length;
+        peak.push(chunk as Buffer);
         if (measured.bytes > MAX_BYTES) { oversized = true; controller.abort(); return; }
         yield chunk;
       }
@@ -103,6 +150,10 @@ export class Dictation {
       const data = value as Record<string, unknown>;
       const seconds = typeof data.duration === 'number' && Number.isFinite(data.duration) && data.duration >= 0 ? data.duration : null;
       measured.seconds = seconds ?? options.seconds;
+      const db = peak.db();
+      facts.peakDb = db === null ? null : Number.isFinite(db) ? db : -200;
+      facts.textLength = (data.text as string).trim().length;
+      facts.language = typeof data.language === 'string' ? data.language : null;
       return { status: 200, body: { text: data.text as string, seconds, language: typeof data.language === 'string' ? data.language : null } };
     } catch {
       return { status: oversized ? 413 : timedOut ? 504 : 502, body: { error: oversized ? 'too large' : timedOut ? 'timeout' : 'transcription failed' } };

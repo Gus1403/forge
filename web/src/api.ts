@@ -326,8 +326,14 @@ export const api = {
   newUpload: (file: File, options: Omit<UploadOptions, 'composeOnly'> = {}) =>
     uploadTo<{ path: string; uploadId: string }>('/api/uploads', undefined, file, { name: file.name || 'archivo' }, options),
   /** Dictation (docs/ref-api.md): the recording as raw bytes; the thread's name is the vocabulary hint. */
-  dictate: (audio: Blob, seconds: number, prompt: string) =>
-    request<{ text: string; seconds: number | null; language: string | null }>('POST', `/api/dictation${prompt ? `?prompt=${encodeURIComponent(prompt.slice(0, 400))}` : ''}`, undefined, { blob: audio, headers: { 'X-Audio-Seconds': String(Math.max(0, Math.round(seconds * 10) / 10)) } }),
+  dictate: (audio: Blob, seconds: number, prompt: string, peakDb?: number) =>
+    request<{ text: string; seconds: number | null; language: string | null }>('POST', `/api/dictation${prompt ? `?prompt=${encodeURIComponent(prompt.slice(0, 400))}` : ''}`, undefined, {
+      blob: audio,
+      headers: {
+        'X-Audio-Seconds': String(Math.max(0, Math.round(seconds * 10) / 10)),
+        ...(peakDb !== undefined && Number.isFinite(peakDb) ? { 'X-Audio-Peak-Db': String(Math.round(peakDb * 10) / 10) } : {}),
+      },
+    }),
   pushKey: () => request<{ publicKey: string }>('GET', '/api/push/key'),
   pushSubscribe: (subscription: PushSubscriptionJSON) => request<void>('POST', '/api/push/subscribe', subscription),
   pushUnsubscribe: (endpoint: string) => request<void>('POST', '/api/push/unsubscribe', { endpoint }),

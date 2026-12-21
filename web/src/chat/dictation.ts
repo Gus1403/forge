@@ -1,25 +1,68 @@
-// Dictation (docs/ref-api.md "Dictation"): the microphone records with MediaRecorder in a format the route takes
-// (audio/webm on Chrome and Firefox, audio/mp4 on Safari), a live level from an AnalyserNode, at most 5 minutes; the
-// audio goes to POST /api/dictation and its text comes back to the composer, which puts it at the caret. It never sends
-// anything by itself. The microphone shows only when the server says dictation is configured and this browser records.
+// Dictation (docs/ref-api.md "Dictation"): the microphone goes through Web Audio, the same graph the waveform reads, and
+// what it hears is kept as 16 kHz mono PCM, sent as audio/wav to POST /api/dictation, at most 5 minutes. What the waveform
+// shows is exactly what is sent: no browser encoder in between (WebKit's MediaRecorder handed over silent audio while the
+// live level moved). A recording with no sound at all is never uploaded: the person is told the microphone sent nothing.
+// The text comes back to the box that started it, at the caret; it never sends anything by itself.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { api, ApiError } from '../api';
 
 export const DICTATION_MAX_S = 300;
 export const DICTATION_WARN_S = 270;
-/** The formats POST /api/dictation takes, in the order a browser is asked for them. */
-const MIMES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/ogg'];
+/** The rate the recording is kept at: speech needs no more, and 5 minutes stay under 10 MB. */
+export const DICTATION_RATE = 16000;
+/** Below this peak (about -70 dBFS) the microphone sent no sound: a muted, wrong or blocked input. */
+export const DICTATION_SILENT_PEAK = 0.0003;
 
-export function recordingMime(): string | null {
-  if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices?.getUserMedia) return null;
-  for (const type of MIMES) {
-    try {
-      if (MediaRecorder.isTypeSupported(type)) return type;
-    } catch {
-      /* an old isTypeSupported */
-    }
+type AudioContextCtor = typeof AudioContext;
+const audioContextCtor = (): AudioContextCtor | null =>
+  typeof window === 'undefined' ? null : ((window.AudioContext ?? (window as unknown as { webkitAudioContext?: AudioContextCtor }).webkitAudioContext) || null);
+
+/** True when this browser can capture the microphone through Web Audio. */
+export function canRecord(): boolean {
+  const Ctx = audioContextCtor();
+  return !!Ctx && !!navigator.mediaDevices?.getUserMedia && typeof Ctx.prototype.createScriptProcessor === 'function';
+}
+
+/** Mono float samples at `from` Hz → `to` Hz by averaging (a low-pass that is enough for speech). */
+export function resample(input: Float32Array, from: number, to: number): Float32Array {
+  if (from === to) return input;
+  const ratio = from / to;
+  const out = new Float32Array(Math.floor(input.length / ratio));
+  for (let i = 0; i < out.length; i++) {
+    const a = Math.floor(i * ratio);
+    const b = Math.min(input.length, Math.floor((i + 1) * ratio));
+    let sum = 0;
+    for (let j = a; j < b; j++) sum += input[j];
+    out[i] = b > a ? sum / (b - a) : input[a] ?? 0;
   }
-  return null;
+  return out;
+}
+
+/** 16-bit PCM WAV of mono float samples. */
+export function encodeWav(samples: Float32Array, rate: number): Blob {
+  const buffer = new ArrayBuffer(44 + samples.length * 2);
+  const view = new DataView(buffer);
+  const ascii = (at: number, text: string) => {
+    for (let i = 0; i < text.length; i++) view.setUint8(at + i, text.charCodeAt(i));
+  };
+  ascii(0, 'RIFF');
+  view.setUint32(4, 36 + samples.length * 2, true);
+  ascii(8, 'WAVE');
+  ascii(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true);
+  view.setUint32(28, rate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  ascii(36, 'data');
+  view.setUint32(40, samples.length * 2, true);
+  for (let i = 0; i < samples.length; i++) {
+    const v = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(44 + i * 2, v < 0 ? v * 0x8000 : v * 0x7fff, true);
+  }
+  return new Blob([buffer], { type: 'audio/wav' });
 }
 
 // GET /api/health once per page load: { dictation: { configured } }
@@ -48,7 +91,7 @@ export function useDictationReady(): boolean {
     },
     () => configured,
   );
-  return !!ready && !!recordingMime();
+  return !!ready && canRecord();
 }
 
 export type DictPhase = 'idle' | 'recording' | 'transcribing';
@@ -66,123 +109,159 @@ export interface Dictation {
   clearError: () => void;
 }
 
+interface Take {
+  ctx: AudioContext;
+  stream: MediaStream | null;
+  processor: ScriptProcessorNode | null;
+  chunks: Float32Array[];
+  frames: number;
+  peak: number;
+  timer: number;
+  keep: boolean;
+  done: boolean;
+}
+
 export function useDictation(prompt: string, onText: (text: string) => void): Dictation {
   const [phase, setPhase] = useState<DictPhase>('idle');
   const [seconds, setSeconds] = useState(0);
   const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const rec = useRef<{ recorder: MediaRecorder; stream: MediaStream; ctx: AudioContext | null; chunks: Blob[]; startedAt: number; timer: number; keep: boolean; mime: string } | null>(null);
+  const rec = useRef<Take | null>(null);
   const text = useRef(onText);
   text.current = onText;
   const hint = useRef(prompt);
   hint.current = prompt;
 
-  const release = useCallback(() => {
-    const r = rec.current;
-    if (!r) return;
+  const release = useCallback((r: Take) => {
     window.clearInterval(r.timer);
-    for (const track of r.stream.getTracks()) track.stop();
-    void r.ctx?.close().catch(() => undefined);
+    if (r.processor) r.processor.onaudioprocess = null;
+    for (const track of r.stream?.getTracks() ?? []) track.stop();
+    void r.ctx.close().catch(() => undefined);
     setAnalyser(null);
   }, []);
 
-  const finish = useCallback(() => {
-    const r = rec.current;
-    if (!r || r.recorder.state === 'inactive') return;
-    r.keep = true;
-    r.recorder.stop();
-  }, []);
-  const cancel = useCallback(() => {
-    const r = rec.current;
-    if (!r) return;
-    r.keep = false;
-    if (r.recorder.state !== 'inactive') r.recorder.stop();
-    else {
-      release();
+  const stop = useCallback(
+    (keep: boolean) => {
+      const r = rec.current;
+      if (!r || r.done) return;
+      r.done = true;
+      r.keep = keep;
       rec.current = null;
-      setPhase('idle');
-    }
-  }, [release]);
+      release(r);
+      if (!keep) return setPhase('idle');
+      const took = r.frames / r.ctx.sampleRate;
+      if (!r.frames || r.peak < DICTATION_SILENT_PEAK) {
+        setPhase('idle');
+        return setError('silent');
+      }
+      const all = new Float32Array(r.frames);
+      let at = 0;
+      for (const chunk of r.chunks) {
+        all.set(chunk, at);
+        at += chunk.length;
+      }
+      const wav = encodeWav(resample(all, r.ctx.sampleRate, DICTATION_RATE), DICTATION_RATE);
+      setPhase('transcribing');
+      api.dictate(wav, took, hint.current, 20 * Math.log10(r.peak)).then(
+        (out) => {
+          setPhase('idle');
+          const said = (out?.text ?? '').trim();
+          if (said) text.current(said);
+          else setError('empty');
+        },
+        (err) => {
+          setPhase('idle');
+          const status = err instanceof ApiError ? err.status : 0;
+          if (status === 401) return;
+          setError(status === 503 ? 'off' : status === 413 ? 'long' : 'failed');
+        },
+      );
+    },
+    [release],
+  );
+  const finish = useCallback(() => stop(true), [stop]);
+  const cancel = useCallback(() => stop(false), [stop]);
 
   const start = useCallback(() => {
-    const mime = recordingMime();
-    if (!mime || rec.current) return;
+    const Ctx = audioContextCtor();
+    if (!Ctx || rec.current || !canRecord()) return;
     setError(null);
     setSeconds(0);
+    // created and resumed inside the click: WebKit keeps a context made later suspended, and a suspended graph hears nothing
+    let ctx: AudioContext;
+    try {
+      ctx = new Ctx();
+    } catch {
+      return setError('failed');
+    }
+    void ctx.resume().catch(() => undefined);
+    const r: Take = { ctx, stream: null, processor: null, chunks: [], frames: 0, peak: 0, timer: 0, keep: false, done: false };
+    rec.current = r;
     void (async () => {
       let stream: MediaStream;
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true } });
       } catch (err) {
         const name = (err as Error | undefined)?.name;
-        setError(name === 'NotFoundError' || name === 'OverconstrainedError' ? 'nomic' : name === 'NotAllowedError' || name === 'SecurityError' ? 'denied' : 'failed');
-        return;
+        rec.current = null;
+        r.done = true;
+        void ctx.close().catch(() => undefined);
+        return setError(name === 'NotFoundError' || name === 'OverconstrainedError' ? 'nomic' : name === 'NotAllowedError' || name === 'SecurityError' ? 'denied' : 'failed');
       }
-      let recorder: MediaRecorder;
-      try {
-        recorder = new MediaRecorder(stream, { mimeType: mime });
-      } catch {
+      r.stream = stream;
+      if (r.done) {
         for (const track of stream.getTracks()) track.stop();
-        setError('failed');
         return;
       }
-      let ctx: AudioContext | null = null;
       try {
-        ctx = new AudioContext();
+        if (ctx.state !== 'running') await ctx.resume();
+        const source = ctx.createMediaStreamSource(stream);
         const node = ctx.createAnalyser();
         node.fftSize = 512;
-        ctx.createMediaStreamSource(stream).connect(node);
+        source.connect(node);
+        const processor = ctx.createScriptProcessor(4096, 1, 1);
+        const mute = ctx.createGain();
+        mute.gain.value = 0;
+        source.connect(processor);
+        processor.connect(mute);
+        mute.connect(ctx.destination);
+        processor.onaudioprocess = (e) => {
+          if (r.done) return;
+          const input = e.inputBuffer.getChannelData(0);
+          const copy = new Float32Array(input);
+          for (let i = 0; i < copy.length; i++) {
+            const v = Math.abs(copy[i]);
+            if (v > r.peak) r.peak = v;
+          }
+          r.chunks.push(copy);
+          r.frames += copy.length;
+        };
+        r.processor = processor;
         setAnalyser(node);
       } catch {
-        ctx = null;
-      }
-      const r = { recorder, stream, ctx, chunks: [] as Blob[], startedAt: performance.now(), timer: 0, keep: false, mime };
-      rec.current = r;
-      recorder.ondataavailable = (e) => e.data.size && r.chunks.push(e.data);
-      recorder.onstop = () => {
-        const took = (performance.now() - r.startedAt) / 1000;
-        release();
         rec.current = null;
-        if (!r.keep) return setPhase('idle');
-        const blob = new Blob(r.chunks, { type: (recorder.mimeType || r.mime).split(';')[0] });
-        if (!blob.size) {
-          setPhase('idle');
-          return setError('empty');
-        }
-        setPhase('transcribing');
-        api.dictate(blob, took, hint.current).then(
-          (out) => {
-            setPhase('idle');
-            const said = (out?.text ?? '').trim();
-            if (said) text.current(said);
-            else setError('empty');
-          },
-          (err) => {
-            setPhase('idle');
-            const status = err instanceof ApiError ? err.status : 0;
-            if (status === 401) return;
-            setError(status === 503 ? 'off' : status === 413 ? 'long' : 'failed');
-          },
-        );
-      };
+        r.done = true;
+        release(r);
+        return setError('failed');
+      }
+      const startedAt = performance.now();
       r.timer = window.setInterval(() => {
-        const s = (performance.now() - r.startedAt) / 1000;
+        const s = (performance.now() - startedAt) / 1000;
         setSeconds(Math.floor(s));
-        if (s >= DICTATION_MAX_S) finish();
+        if (s >= DICTATION_MAX_S) stop(true);
       }, 250);
-      recorder.start(1000);
       setPhase('recording');
     })();
-  }, [finish, release]);
+  }, [release, stop]);
 
   // leaving the thread while recording drops the recording
   useEffect(
     () => () => {
       const r = rec.current;
       if (!r) return;
-      r.keep = false;
-      if (r.recorder.state !== 'inactive') r.recorder.stop();
-      release();
+      r.done = true;
+      rec.current = null;
+      release(r);
     },
     [release],
   );
