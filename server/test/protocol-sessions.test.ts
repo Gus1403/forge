@@ -1094,13 +1094,13 @@ test('new session defaults follow the folder for CLI threads and notes and respe
   };
   config.boards.push({ ...config.boards[0], id: 'accounts', name: 'Accounts', default: false, customers: true, match: ['^account-'] });
   config.agents.codex.models.push('gpt-6.3-astra');
-  config.agents.claude.models.push('claude-sonnet-5-5');
-  t.after(() => { config.boards.pop(); config.agents.codex.models.pop(); config.agents.claude.models.pop(); });
+  config.agents.claude.models.push('claude-sonnet-5-5', 'claude-sonnet-5-6');
+  t.after(() => { config.boards.pop(); config.agents.codex.models.pop(); config.agents.claude.models.splice(-2); });
   const expected = ['codex', 'gpt-6.3-astra'];
   assert.deepEqual(await start('thread', 'new', 'Test export', '--folder', 'Work'), expected);
   const note = await board.note('Review export', 'Check totals.');
   assert.deepEqual(await start('note', 'start', note.id, '--transport', 'protocol'), expected);
-  assert.deepEqual(await start('thread', 'new', 'Account sample', '--folder', 'Accounts'), ['claude', 'claude-sonnet-5-5']);
+  assert.deepEqual(await start('thread', 'new', 'Account sample', '--folder', 'Accounts'), ['claude', 'claude-sonnet-5-6']);
   assert.deepEqual(await start('thread', 'new', 'Custom review', '--agent', 'claude'), ['claude', 'fake-claude']);
   assert.deepEqual(await start('thread', 'new', 'Custom model', '--model', 'fake-codex'), ['codex', 'fake-codex']);
 });

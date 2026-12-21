@@ -1958,8 +1958,8 @@ export class BoardService {
     const models = agents[agent]?.models;
     if (!models?.length) throw new Error('invalid session options');
     const preferred = agent === 'codex' && program ? programModel
-      : agent === 'claude' && folder.customers ? 'claude-sonnet-5-5'
-      : agent === 'claude' && !args.agent ? 'claude-opus-5-5' : undefined;
+      : agent === 'claude' && folder.customers ? 'claude-sonnet-5-6'
+      : agent === 'claude' && !args.agent ? 'claude-opus-5-6' : undefined;
     return { folder, agent, model: explicit ?? (preferred && models.includes(preferred) ? preferred : models[0]) };
   }
   /** A browser start shows its card as soon as tmux has the pane, while the CLI starts and takes the first prompt. */

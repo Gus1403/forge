@@ -152,13 +152,13 @@ test('unknown note and target return the contract errors without consuming a not
   assert.equal(board.card(note.id)?.kind, 'note');
 });
 
-test('configured Claude uses Opus 5.5 for a new note session', async () => {
+test('configured Claude uses Opus 5.6 for a new note session', async () => {
   const claude = join(dir, 'claudeagent'); await copyFile(fake, claude); await chmod(claude, 0o755);
-  config.agents.claude = { label: 'Claude', process: 'claudeagent', models: ['claude-sonnet-5-5', 'claude-opus-5-5'], homesGlob: home, homeEnv: 'FAKE_HOME', launch: `${claude} --model {model}`, readyPattern: 'READY' };
+  config.agents.claude = { label: 'Claude', process: 'claudeagent', models: ['claude-sonnet-5-6', 'claude-opus-5-5', 'claude-opus-5-6'], homesGlob: home, homeEnv: 'FAKE_HOME', launch: `${claude} --model {model}`, readyPattern: 'READY' };
   const note = await board.note('Use chosen model', 'Run the approved work.');
   const started = await request({ noteId: note.id });
   assert.equal(started.ok, true);
-  assert.equal(started.card.agent, 'claude'); assert.equal(started.card.model, 'claude-opus-5-5');
+  assert.equal(started.card.agent, 'claude'); assert.equal(started.card.model, 'claude-opus-5-6');
   assert.equal(started.card.startedBy, 'prog-source');
   await until(async () => (await pane(started.card.id)).includes('Run the approved work.'));
 });

@@ -89,7 +89,7 @@ User conversation events may include `attachments` in message order. Each item h
 
 ## Agent socket
 
-New sessions from `forge thread new`, `forge note start` and pending work prefer Codex with `gpt-6.3-astra` in the default work folder and Claude with `claude-sonnet-5-5` in customer folders when configured. Explicit thread options take precedence. Giving a note to an existing session keeps its agent and model.
+New sessions from `forge thread new`, `forge note start` and pending work prefer Codex with `gpt-6.3-astra` in the default work folder and Claude with `claude-sonnet-5-6` in customer folders when configured. When Forge defaults to Claude outside customer folders, it prefers `claude-opus-5-6` if available. Explicit thread options take precedence. Giving a note to an existing session keeps its agent and model.
 
 The Unix socket accepts one JSON command per line and returns one JSON response. A request has `cmd`, `args`, and optional `session` and `pane`. The CLI uses commands including `board`, `ask`, `answer`, `questions`, `forge-thread`, `forge-folder`, `automation`, `note`, `done`, and page operations. `forge ask` accepts repeated `--option 'label::consequence'` (two to four), `--recommended N` and `--multi`, or the message fields of [Message questions](#message-questions); socket `ask` accepts `options`, `recommended`, `multi` and `message`. Session-bound requests infer their card from tmux and reject an explicit different card. Both CLI and server validate input; the server decides ownership and persists changes.
 
