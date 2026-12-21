@@ -29,7 +29,7 @@ import { protocolStatus, protocolRequest, wakeProtocol, protocolDir, waitProtoco
 import { handoffContinuation, handoffPrompt, switchProtocolToProtocol, switchProtocolToTerminal, switchTerminalToProtocol, verifyTerminalHandoff } from './protocol/switch.js';
 import { codexPrompt, createSession, waitForSessionReady } from './sessions.js';
 import { codexRollout } from './rollouts.js';
-import { boardNamePrefix, normalizeSessionName } from './config.js';
+import { boardNamePrefix, homeBoard, normalizeSessionName } from './config.js';
 import { appendFile, mkdir, open, readFile, readdir, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
@@ -1945,6 +1945,19 @@ export class BoardService {
     void this.refresh().catch(() => console.error('board refresh failed'));
     return next;
   }
+  newSessionDefaults(name: string, args: { agent?: unknown; model?: unknown } = {}) {
+    const folder = boardFor(this.config, name, this.customerMembers);
+    const { agents } = this.config;
+    const program = folder === homeBoard(this.config) && !folder.customers && !folder.routines;
+    const preferred = folder.customers ? 'claude-sonnet-5-5' : program ? 'gpt-6.3-astra' : undefined;
+    const model = typeof args.model === 'string' ? args.model : preferred;
+    const matching = model && Object.keys(agents).find(id => agents[id].models.includes(model));
+    const agent = typeof args.agent === 'string' ? args.agent : matching || (agents.claude ? 'claude' : Object.keys(agents)[0]);
+    const models = agents[agent]?.models;
+    if (!models?.length) throw new Error('invalid session options');
+    const selected = model && models.includes(model) ? model : models[0];
+    return { folder, agent, model: typeof args.model === 'string' ? args.model : selected };
+  }
   /** A browser start shows its card as soon as tmux has the pane, while the CLI starts and takes the first prompt. */
   async showStartingSession(name: string, kind: string, model: string, account: string | null): Promise<Card> {
     const pane = (await panes(this.config)).find(item => item.session === name && !item.dead);
@@ -3472,9 +3485,6 @@ export class BoardService {
         await this.wakeReady(card.id, 'waker');
         await this.messageToSession(card.id, line);
       } else {
-        const agentEntry = this.config.agents.claude ? ['claude', this.config.agents.claude] as const : Object.entries(this.config.agents)[0];
-        if (!agentEntry?.[1].models[0]) throw new Error('no agent');
-        const model = agentEntry[0] === 'claude' && agentEntry[1].models.includes('claude-opus-5-5') ? 'claude-opus-5-5' : agentEntry[1].models[0];
         const base = normalizeSessionName(card.session || card.id);
         let name = '';
         for (let suffix = 2; !name; suffix++) {
@@ -3483,7 +3493,8 @@ export class BoardService {
         }
         const saved = this.store.cards[card.id] || card;
         const briefs = card.pending!.map(item => saved.pendingBriefs?.[item.noteId] || this.card(item.noteId)?.brief || `Tarea: ${item.title}`);
-        const created = await createSession(this, { name, agent: agentEntry[0], model, account: 'auto', task: briefs.join('\n\n') });
+        const { agent, model } = this.newSessionDefaults(name);
+        const created = await createSession(this, { name, agent, model, account: 'auto', task: briefs.join('\n\n') });
         const pending = saved.pending || [];
         await this.store.set({ ...(this.store.cards[created.id] || created), pending, pendingBriefs: saved.pendingBriefs });
         await this.store.set({ ...saved, pending: [], pendingBriefs: {} });

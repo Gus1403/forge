@@ -1084,3 +1084,23 @@ test('forge thread new starts Claude and Codex on protocol by default; --transpo
   assert.equal(plain.status, 201, JSON.stringify(plain.value));
   assert.equal(plain.value.transport ?? 'terminal', 'terminal');
 });
+
+test('new session defaults follow the folder for CLI threads and notes and respect overrides', async t => {
+  const env = { ...process.env, FORJA_AGENT_SOCKET: config.agentSocket, FORJA_STRICT: '1', TMUX: '', TMUX_PANE: '' };
+  const start = async (...args: string[]) => {
+    const card = JSON.parse((await exec(process.execPath, [join(root, 'cli/forge'), ...args, '--json'], { env })).stdout);
+    workers.push(card.id);
+    return [card.agent, card.model];
+  };
+  config.boards.push({ ...config.boards[0], id: 'accounts', name: 'Accounts', default: false, customers: true, match: ['^account-'] });
+  config.agents.codex.models.push('gpt-6.3-astra');
+  config.agents.claude.models.push('claude-sonnet-5-5');
+  t.after(() => { config.boards.pop(); config.agents.codex.models.pop(); config.agents.claude.models.pop(); });
+  const expected = ['codex', 'gpt-6.3-astra'];
+  assert.deepEqual(await start('thread', 'new', 'Test export', '--folder', 'Work'), expected);
+  const note = await board.note('Review export', 'Check totals.');
+  assert.deepEqual(await start('note', 'start', note.id, '--transport', 'protocol'), expected);
+  assert.deepEqual(await start('thread', 'new', 'Account sample', '--folder', 'Accounts'), ['claude', 'claude-sonnet-5-5']);
+  assert.deepEqual(await start('thread', 'new', 'Custom review', '--agent', 'claude'), ['claude', 'fake-claude']);
+  assert.deepEqual(await start('thread', 'new', 'Custom model', '--model', 'fake-codex'), ['codex', 'fake-codex']);
+});

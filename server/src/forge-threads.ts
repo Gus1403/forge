@@ -83,9 +83,7 @@ export async function forgeThreadRequest(board: BoardService, action: string, ar
     const preferred = typeof args.name === 'string' && args.name.trim() ? args.name : message.slice(0, 40);
     const base = `${boardNamePrefix(homeBoard(board.config))}${normalizeSessionName(preferred).slice(0, 38) || 'thread'}`;
     let id = base; for (let n = 2; board.card(id) || board.state.others.some(item => item.session === id); n++) id = `${base}-${n}`;
-    const agent = typeof args.agent === 'string' ? args.agent : board.config.agents.claude ? 'claude' : Object.keys(board.config.agents)[0];
-    const model = typeof args.model === 'string' ? args.model : board.config.agents[agent]?.models[0];
-    const expectedFolder = board.config.boards.find(item => item.match?.some(pattern => new RegExp(pattern).test(id))) || board.config.boards.find(item => item.default) || board.config.boards[0];
+    const { agent, model, folder: expectedFolder } = board.newSessionDefaults(id, args);
     if (args.folder !== undefined && ![fold(expectedFolder.id), fold(expectedFolder.name)].includes(fold(args.folder))) throw new Error('folder cannot be selected for this session name');
     // Claude and Codex CLI threads use Texto en vivo unless a transport is given.
     const transport = args.transport ?? (agent === 'claude' || agent === 'codex' ? 'protocol' : undefined);

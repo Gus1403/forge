@@ -69,9 +69,6 @@ async function startNote(board: BoardService, request: { session?: string; pane?
     await board.give(note.id, target.id, starter);
     return { ok: true, card: await board.recordStartedBy(note.id, starter) };
   }
-  const agentEntry = board.config.agents.claude ? ['claude', board.config.agents.claude] as const : Object.entries(board.config.agents)[0];
-  if (!agentEntry?.[1].models[0]) throw new Error('no agent');
-  const model = agentEntry[0] === 'claude' && agentEntry[1].models.includes('claude-opus-5-5') ? 'claude-opus-5-5' : agentEntry[1].models[0];
   let name: string;
   if (args.name !== undefined) {
     if (typeof args.name !== 'string') throw new Error('invalid name');
@@ -82,7 +79,8 @@ async function startNote(board: BoardService, request: { session?: string; pane?
     name = base;
     for (let suffix = 2; taken(name); suffix++) name = `${base}-${suffix}`;
   }
-  return { ok: true, card: await createSession(board, { name, agent: agentEntry[0], model, account: 'auto', fromNote: note.id, transport: args.transport }, undefined, starter) };
+  const { agent, model } = board.newSessionDefaults(name);
+  return { ok: true, card: await createSession(board, { name, agent, model, account: 'auto', fromNote: note.id, transport: args.transport }, undefined, starter) };
 }
 export async function handleAgentRequest(board: BoardService, request: { cmd?: string; args?: Record<string, unknown>; session?: string; pane?: string }): Promise<{ ok: boolean; data?: unknown; card?: import('./types.js').Card; state?: import('./types.js').State | 'open' | 'answered' | 'closed'; cardId?: string; deletedId?: string; questionId?: string; question?: import('./types.js').Question; questions?: unknown[]; action?: string; hint?: string; url?: string; updated?: boolean; answer?: string | null; saved?: unknown; answeredAt?: string | null; }> {
   const args = request.args || {};
