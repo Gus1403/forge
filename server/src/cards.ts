@@ -1949,14 +1949,18 @@ export class BoardService {
     const folder = boardFor(this.config, name, this.customerMembers);
     const { agents } = this.config;
     const program = folder === homeBoard(this.config) && !folder.customers && !folder.routines;
-    const preferred = folder.customers ? 'claude-sonnet-5-5' : program ? 'gpt-6.3-astra' : undefined;
-    const model = typeof args.model === 'string' ? args.model : preferred;
-    const matching = model && Object.keys(agents).find(id => agents[id].models.includes(model));
-    const agent = typeof args.agent === 'string' ? args.agent : matching || (agents.claude ? 'claude' : Object.keys(agents)[0]);
+    const explicit = typeof args.model === 'string' ? args.model : undefined;
+    const owner = explicit && Object.keys(agents).find(id => agents[id].models.includes(explicit));
+    const programModel = 'gpt-6.3-astra';
+    const useCodex = program && agents.codex?.models.includes(programModel);
+    const fallback = agents.claude ? 'claude' : Object.keys(agents)[0];
+    const agent = typeof args.agent === 'string' ? args.agent : owner || (useCodex ? 'codex' : fallback);
     const models = agents[agent]?.models;
     if (!models?.length) throw new Error('invalid session options');
-    const selected = model && models.includes(model) ? model : models[0];
-    return { folder, agent, model: typeof args.model === 'string' ? args.model : selected };
+    const preferred = agent === 'codex' && program ? programModel
+      : agent === 'claude' && folder.customers ? 'claude-sonnet-5-5'
+      : agent === 'claude' && !args.agent ? 'claude-opus-5-5' : undefined;
+    return { folder, agent, model: explicit ?? (preferred && models.includes(preferred) ? preferred : models[0]) };
   }
   /** A browser start shows its card as soon as tmux has the pane, while the CLI starts and takes the first prompt. */
   async showStartingSession(name: string, kind: string, model: string, account: string | null): Promise<Card> {
