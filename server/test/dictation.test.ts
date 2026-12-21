@@ -53,7 +53,7 @@ test('streams multipart model, language and prompt; returns transcription and pr
     assert.equal(rows.length, 1);
     const row = JSON.parse(rows[0]);
     // the facts that tell silence from lost words ride along; never the text, the prompt or the audio
-    assert.deepEqual(Object.keys(row), ['at', 'seconds', 'bytes', 'ms', 'ok', 'status', 'textLength', 'language', 'mime', 'client', 'peakDb', 'clientPeakDb']);
+    assert.deepEqual(Object.keys(row), ['at', 'seconds', 'bytes', 'ms', 'ok', 'status', 'textLength', 'language', 'mime', 'client', 'peakDb', 'clientPeakDb', 'rangeDb', 'noSpeech', 'dropped']);
     assert.equal(row.textLength, 10); assert.equal(row.language, 'spanish'); assert.equal(row.mime, 'audio/webm'); assert.equal(row.peakDb, null);
     assert.ok(!rows[0].includes('Nombre del hilo'));
     assert.equal(row.bytes, 13); assert.equal(row.seconds, 2.5); assert.equal(row.ok, true); assert.equal(row.status, 200);
@@ -222,5 +222,25 @@ test('a WAV peak is measured across chunk boundaries that split a sample', async
     assert.equal(response, 200);
     const row = JSON.parse((await readFile(join(f.dir, 'dictation.jsonl'), 'utf8')).trim());
     assert.equal(row.peakDb, 0);
+  } finally { await f.cleanup(); delete process.env.FORJA_DICTATION_TEST_KEY; }
+});
+
+test('a sentence invented for steady noise is dropped; quiet speech and a scored-low real word are kept', async () => {
+  process.env.FORJA_DICTATION_TEST_KEY = 'fake-secret';
+  // one second at 16 kHz: a steady hiss, and the same hiss with a louder burst in the middle
+  const hiss = Array.from({ length: 16000 }, (_, i) => ((i * 7919) % 41) - 20);
+  const word = hiss.map((v, i) => i > 6000 && i < 10000 ? v + Math.round(400 * Math.sin(i / 5)) : v);
+  const replies = [0.8, 0.72, 0.01].map(score => ({ text: 'Thanks for watching', duration: 1, language: 'english', segments: [{ no_speech_prob: score }] }));
+  const f = await fixture(async (req, res) => {
+    for await (const _chunk of req) { /* drain */ }
+    res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(replies.shift()));
+  });
+  try {
+    const texts: string[] = [];
+    for (const samples of [hiss, word, hiss]) texts.push((await (await post(f.url, wav(samples), { 'Content-Type': 'audio/wav' })).json()).text);
+    assert.deepEqual(texts, ['', 'Thanks for watching', 'Thanks for watching']);
+    const rows = (await readFile(join(f.dir, 'dictation.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    assert.deepEqual(rows.map(row => [row.dropped, row.noSpeech, row.textLength]), [[true, 0.8, 0], [false, 0.72, 19], [false, 0.01, 19]]);
+    assert.ok(rows[0].rangeDb < 5 && rows[1].rangeDb > 9, `the level range tells them apart: ${rows.map(row => row.rangeDb)}`);
   } finally { await f.cleanup(); delete process.env.FORJA_DICTATION_TEST_KEY; }
 });

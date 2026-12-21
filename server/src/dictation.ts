@@ -14,7 +14,7 @@ const EXTENSION: Record<string, string> = { 'audio/webm': 'webm', 'audio/mp4': '
 type Result = { status: number; body: { error: string } | { text: string; seconds: number | null; language: string | null } };
 type Row = { at: string; seconds: number; bytes: number; ms: number; ok: boolean; status: number } & Partial<Facts>;
 /** What tells "nothing was heard" apart from "the words got lost", never the words or the audio themselves. */
-export type Facts = { textLength: number | null; language: string | null; mime: string | null; client: string; peakDb: number | null; clientPeakDb: number | null };
+export type Facts = { textLength: number | null; language: string | null; mime: string | null; client: string; peakDb: number | null; clientPeakDb: number | null; rangeDb: number | null; noSpeech: number | null; dropped: boolean };
 /** The kind of client from its User-Agent: the Forge apps name themselves (ForgeApp/x), browsers by engine. */
 export function clientFamily(ua: string | undefined): string {
   const value = String(ua || '');
@@ -26,8 +26,17 @@ export function clientFamily(ua: string | undefined): string {
   if (/AppleWebKit\//.test(value)) return 'webkit';
   return value ? 'other' : 'unknown';
 }
-/** The loudest sample of a 16-bit PCM WAV as it streams by, in dBFS (null for any other format). */
-class WavPeak {
+/** Whisper invents a sentence for room noise ("thanks for watching"). Its text is dropped only when both signs agree:
+ * every segment is scored as no speech, and the level is flat. Steady noise spans under 5 dB, speech 9 dB or more even
+ * when barely audible; the score alone also flags a real one-word "hola". */
+const NO_SPEECH = 0.6;
+const FLAT_DB = 7;
+/** The loudest sample of a 16-bit PCM WAV as it streams by, in dBFS, and how far its level moves (null for any other format). */
+class WavLevel {
+  private static readonly FRAME = 320;
+  private frames: number[] = [];
+  private energy = 0;
+  private count = 0;
   private header = Buffer.alloc(0);
   private odd: number | null = null;
   private max = 0;
@@ -49,7 +58,17 @@ class WavPeak {
     for (; i + 1 < data.length; i += 2) this.sample(data.readInt16LE(i));
     if (i < data.length) this.odd = data[i];
   }
-  private sample(v: number) { const a = Math.abs(v); if (a > this.max) this.max = a; }
+  private sample(v: number) {
+    const a = Math.abs(v); if (a > this.max) this.max = a;
+    this.energy += v * v;
+    if (++this.count === WavLevel.FRAME) { this.frames.push(10 * Math.log10(this.energy / this.count + 0.1)); this.energy = 0; this.count = 0; }
+  }
+  /** dB between the quiet (10th percentile) and the loud (95th) 20 ms frames of a 16 kHz recording. */
+  range(): number | null {
+    if (!this.pcm || this.frames.length < 10) return null;
+    const sorted = [...this.frames].sort((a, b) => a - b);
+    return Math.round(10 * (sorted[Math.floor(sorted.length * 0.95)] - sorted[Math.floor(sorted.length * 0.1)])) / 10;
+  }
   db(): number | null { return this.pcm ? (this.max ? Math.round(200 * Math.log10(this.max / 32768)) / 10 : -Infinity) : null; }
 }
 
@@ -106,7 +125,7 @@ export class Dictation {
 
   async transcribe(req: IncomingMessage, measured: { bytes: number; seconds: number; facts?: Facts }): Promise<Result> {
     const type = String(req.headers['content-type'] || '').split(';', 1)[0].trim().toLowerCase();
-    const facts: Facts = { textLength: null, language: null, mime: MIME.has(type) ? type : null, client: clientFamily(req.headers['user-agent']), peakDb: null, clientPeakDb: null };
+    const facts: Facts = { textLength: null, language: null, mime: MIME.has(type) ? type : null, client: clientFamily(req.headers['user-agent']), peakDb: null, clientPeakDb: null, rangeDb: null, noSpeech: null, dropped: false };
     measured.facts = facts;
     if (!MIME.has(type)) return { status: 415, body: { error: 'unsupported audio' } };
     const length = req.headers['content-length'];
@@ -127,12 +146,12 @@ export class Dictation {
     let oversized = false;
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; controller.abort(); }, TIMEOUT_MS);
-    const peak = new WavPeak();
+    const level = new WavLevel();
     const upload = Readable.from((async function* () {
       yield prefix;
       for await (const chunk of req) {
         measured.bytes += chunk.length;
-        peak.push(chunk as Buffer);
+        level.push(chunk as Buffer);
         if (measured.bytes > MAX_BYTES) { oversized = true; controller.abort(); return; }
         yield chunk;
       }
@@ -150,11 +169,16 @@ export class Dictation {
       const data = value as Record<string, unknown>;
       const seconds = typeof data.duration === 'number' && Number.isFinite(data.duration) && data.duration >= 0 ? data.duration : null;
       measured.seconds = seconds ?? options.seconds;
-      const db = peak.db();
+      const db = level.db();
       facts.peakDb = db === null ? null : Number.isFinite(db) ? db : -200;
-      facts.textLength = (data.text as string).trim().length;
+      facts.rangeDb = level.range();
+      const scores = (Array.isArray(data.segments) ? data.segments : []).map(segment => Number((segment as Record<string, unknown> | null)?.no_speech_prob));
+      facts.noSpeech = scores.length && scores.every(Number.isFinite) ? Math.round(100 * Math.min(...scores)) / 100 : null;
+      facts.dropped = facts.noSpeech !== null && facts.noSpeech >= NO_SPEECH && facts.rangeDb !== null && facts.rangeDb < FLAT_DB;
+      const text = facts.dropped ? '' : data.text as string;
+      facts.textLength = text.trim().length;
       facts.language = typeof data.language === 'string' ? data.language : null;
-      return { status: 200, body: { text: data.text as string, seconds, language: typeof data.language === 'string' ? data.language : null } };
+      return { status: 200, body: { text, seconds, language: typeof data.language === 'string' ? data.language : null } };
     } catch {
       return { status: oversized ? 413 : timedOut ? 504 : 502, body: { error: oversized ? 'too large' : timedOut ? 'timeout' : 'transcription failed' } };
     } finally {
