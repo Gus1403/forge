@@ -3586,7 +3586,7 @@ async function threadLife(view, scheme) {
   await fold.click();
   await fold.scrollIntoViewIfNeeded();
   const rows = await page.evaluate(() => [...document.querySelectorAll('.drow')].map((d) => ({ id: d.dataset.deletedId, n: d.querySelector('.dn').textContent.trim(), s: d.querySelector('small').textContent, b: d.querySelector('button').textContent, h: d.querySelector('button').getBoundingClientRect().height })));
-  check(rows.map((x) => x.id).join() === 'prog-batches,prog-queue' && rows.every((x) => x.n && x.s === `${F.deletedAgo(L.ago.now)} · ${F.daysLeft(30)}` && x.b === F.restore && (desk || x.h >= 40)), `${tag} newest first, when, and the days left: ${JSON.stringify(rows)}`);
+  check(rows.map((x) => x.id).join() === 'prog-batches,prog-queue' && rows.map((x) => x.n).join() === 'Batches,Queue' && rows.every((x) => x.s === `${F.deletedAgo(L.ago.now)} · ${F.daysLeft(30)}` && x.b === F.restore && (desk || x.h >= 40)), `${tag} newest first, when, and the days left: ${JSON.stringify(rows)}`);
   await noOverflow('Borrados');
   await shot('08-borrados');
   // a restore the server refuses: it is back under Borrados, with why

@@ -754,7 +754,8 @@ const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, ki
 /** A deleted thread under its folder: when he deleted it, how long it can still come back, and Restaurar. */
 function DeletedRow({ item: x, toast, upsert }: { item: DeletedThread; toast: (text: string, action?: ToastAction) => void; upsert: (card: Card) => void }) {
   const now = useNow();
-  const name = x.name || cardName({ id: x.id, title: x.id, name: null });
+  // (a thread nobody named comes with its technical name)
+  const name = cardName({ id: x.id, title: x.name, name: null });
   const days = Math.max(1, Math.ceil((Date.parse(x.purgeAt) - now) / 86400000));
   return (
     <div className="drow" data-deleted-id={x.id}>
