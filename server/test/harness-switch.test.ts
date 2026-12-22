@@ -24,6 +24,12 @@ const cli = join(import.meta.dirname, '../../cli/forja');
 const api = async (path: string, init?: RequestInit) => { const r = await fetch(base + path, init); return { status: r.status, data: await r.json() }; };
 const post = (path: string, data: object) => api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
 async function until(check: () => Promise<boolean> | boolean, ms = 5000) { const end = Date.now() + ms; while (Date.now() < end) { if (await check()) return true; await new Promise(resolve => setTimeout(resolve, 50)); } return false; }
+/** The fake agent's log lines once `count` of them match: it writes a line just after the send that brought it returned. */
+async function agentLog(kind: string, match: (line: string) => boolean, count = 1) {
+  const read = async () => (await readFile(join(dir, `${kind}.log`), 'utf8')).split('\n');
+  await until(async () => (await read().catch(() => [] as string[])).filter(match).length >= count);
+  return read();
+}
 async function launchFakeKind(name: string, kind: 'claude' | 'codex', extra: string) {
   await tmux(config, ['new-session', '-d', '-s', name, '-c', dir, `exec env FAKE_KIND=${kind} ${kind === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME'}='${join(dir, `.${kind}`)}' ${extra} '${join(dir, `fake${kind}`)}' --model ${kind}-test`]);
   assert.ok(await until(async () => { await board.refresh(); return board.card(name)?.agent === kind; }));
@@ -66,7 +72,7 @@ test('Claude to Codex and back preserves one card and pages both native historie
   assert.equal((await stat(handoff)).mode & 0o777, 0o600);
   assert.match(await readFile(handoff, 'utf8'), /user: First owner turn/);
   assert.match(await readFile(handoff, 'utf8'), /wait for the next owner message/);
-  const codexLog = (await readFile(join(dir, 'codex.log'), 'utf8')).trim().split('\n');
+  const codexLog = await agentLog('codex', line => line.startsWith('[FORGE_HARNESS_HANDOFF]'));
   assert.equal(codexLog.filter(line => line.startsWith('[FORGE_HARNESS_HANDOFF]')).length, 1);
   assert.match(codexLog.find(line => line.startsWith('[FORGE_HARNESS_HANDOFF]'))!, /wait for the next owner message/);
   const conversation = new ConversationService(board, false);
@@ -104,7 +110,7 @@ test('first Codex task waits through folder trust and is delivered once', async 
   try {
     const card = await createSession(board, { name: 'startup-trust', task: 'Reply READY.', agent: 'codex', model: 'codex-test', account: 'auto' });
     assert.equal(card.agent, 'codex');
-    const lines = (await readFile(join(dir, 'codex.log'), 'utf8')).split('\n').filter(line => line === 'Reply READY.');
+    const lines = (await agentLog('codex', line => line === 'Reply READY.')).filter(line => line === 'Reply READY.');
     assert.equal(lines.length, 1);
     assert.match(await conversationText(board, 'startup-trust', 65536), /user: Reply READY\./);
   } finally { config.agents.codex.launch = oldLaunch; config.agents.codex.readyPattern = oldReady; }
@@ -119,7 +125,7 @@ test('Claude to Codex sends the handoff before Codex has opened its rollout', as
     assert.equal(switched.status, 200, JSON.stringify(switched.data));
     assert.equal(switched.data.agent, 'codex');
     assert.match(await conversationText(board, 'switch-delayed-source', 65536), /Remember willow/);
-    const handoffs = (await readFile(join(dir, 'codex.log'), 'utf8')).split('\n').filter(line => line.startsWith('[FORGE_HARNESS_HANDOFF]') && line.includes('switch-delayed-source-1.md'));
+    const handoffs = (await agentLog('codex', line => line.startsWith('[FORGE_HARNESS_HANDOFF]') && line.includes('switch-delayed-source-1.md'))).filter(line => line.startsWith('[FORGE_HARNESS_HANDOFF]') && line.includes('switch-delayed-source-1.md'));
     assert.equal(handoffs.length, 1);
   } finally { config.agents.codex.launch = oldLaunch; }
 });
@@ -218,7 +224,7 @@ test('reload during a switch shares one server operation and another target gets
   assert.equal(same.status, 200, JSON.stringify(same.data));
   assert.equal(same.data.agent, 'codex');
   assert.equal(same.data.segments.length, 1);
-  const handoffs = (await readFile(join(dir, 'codex.log'), 'utf8')).split('\n').filter(line => line.startsWith('[FORGE_HARNESS_HANDOFF]') && line.includes('switch-reload-1.md'));
+  const handoffs = (await agentLog('codex', line => line.startsWith('[FORGE_HARNESS_HANDOFF]') && line.includes('switch-reload-1.md'))).filter(line => line.startsWith('[FORGE_HARNESS_HANDOFF]') && line.includes('switch-reload-1.md'));
   assert.equal(handoffs.length, 1);
 });
 
@@ -245,8 +251,8 @@ for (const from of ['claude', 'codex'] as const) test(`terminal ${from} mid-turn
   const result = await post(`/api/cards/${id}/harness`, { agent: to, model: `${to}-test` });
   assert.equal(result.status, 200, JSON.stringify(result.data));
   assert.equal(result.data.segments[0].interrupted, true);
-  assert.match((await readFile(join(dir, `${to}.log`), 'utf8')).split('\n').find(line => line.startsWith('[FORGE_HARNESS_HANDOFF]') && line.includes(id))!, /Continue the interrupted owner request/);
-  const lines = (await readFile(join(dir, `${to}.log`), 'utf8')).split('\n').filter(line => messages.includes(line));
+  assert.match((await agentLog(to, line => line.startsWith('[FORGE_HARNESS_HANDOFF]') && line.includes(id))).find(line => line.startsWith('[FORGE_HARNESS_HANDOFF]') && line.includes(id))!, /Continue the interrupted owner request/);
+  const lines = (await agentLog(to, line => messages.includes(line), 2)).filter(line => messages.includes(line));
   assert.deepEqual(lines, messages);
   const conversation = new ConversationService(board, false);
   try {
@@ -265,7 +271,7 @@ test('terminal switch interrupts the queued Claude turn that starts after the fi
   assert.deepEqual([before.status, before.data.state, before.data.queued], [200, 'turn', 1]);
   const switched = await post(`/api/cards/${id}/harness`, { agent: 'codex', model: 'codex-test' });
   assert.equal(switched.status, 200, JSON.stringify(switched.data));
-  const lines = (await readFile(join(dir, 'codex.log'), 'utf8')).split('\n').filter(line => line === message);
+  const lines = (await agentLog('codex', line => line === message)).filter(line => line === message);
   assert.deepEqual(lines, [message]);
   const conversation = new ConversationService(board, false);
   try {
@@ -280,7 +286,7 @@ test('Claude startup chooses trust instead of the new default exit option', asyn
   try {
     const card = await createSession(board, { name: 'trust-default-no', task: 'Trusted first message', agent: 'claude', model: 'claude-test', account: 'auto' });
     assert.equal(card.agent, 'claude');
-    assert.ok((await readFile(join(dir, 'claude.log'), 'utf8')).split('\n').includes('Trusted first message'));
+    assert.ok((await agentLog('claude', line => line === 'Trusted first message')).includes('Trusted first message'));
   } finally { config.agents.claude.launch = launch; }
 });
 
