@@ -118,6 +118,18 @@ export interface ThreadEntry {
   at: string;
 }
 
+/** A deleted thread the server still keeps (GET /api/deleted); `purgeAt` is when it can no longer be restored. */
+export interface DeletedThread {
+  id: string;
+  name: string;
+  board: string;
+  agent: AgentKind | null;
+  deletedAt: string;
+  purgeAt: string;
+  wasArchived: boolean;
+  conversationKept: boolean;
+}
+
 export interface Card {
   /** Protocol sessions (docs/ref-api.md): absent means `terminal`. */
   transport?: 'terminal' | 'protocol';
@@ -220,6 +232,8 @@ export interface Card {
   lastSaid?: string;
   /** A customer card whose session process is not running (an icon only). */
   asleep?: boolean;
+  /** False only when its agent's conversation file is known to be missing: nothing can bring it back. */
+  conversationKept?: boolean;
   /** No running session, and the board knows how to start it again (POST /wake). */
   canWake?: boolean;
   /** Something receives a message written to it (POST /message): without it the board offers no text box. */

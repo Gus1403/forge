@@ -1547,6 +1547,8 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   // (a pane whose program exited counts too: writing resumes it there)
   const asleep = !card.session || card.agentState === 'gone';
   const canWrite = !asleep || !!card.canWake;
+  // its conversation file is missing: it is read (what is left of it), never written to
+  const lost = asleep && card.conversationKept === false;
   const [waking, setWaking] = useState(false);
   const wakeCall = useRef<Promise<unknown> | null>(null);
   const [stripMenu, setStripMenu] = useState<'model' | 'mode' | null>(null);
@@ -1658,7 +1660,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         setFiles((f) => [...sending, ...f]);
         setRestore({ text, seq: Date.now() });
         if (status === 401 || stop.signal.aborted) return;
-        if (wakeFailed) return setUnsent(status === 404 ? m.wakeCannot : t.wakeFailed);
+        if (wakeFailed) return setUnsent(err instanceof ApiError && err.reason === 'conversation gone' ? m.forge.conversationLost : status === 404 ? m.wakeCannot : t.wakeFailed);
         // the terminal's box already holds text: say what it is, and let him send his own in its place
         // (only real text: an empty or unknown draft is never shown as one)
         if (status === 409 && err instanceof ApiError && err.reason === 'draft in composer' && err.draft?.trim() && !dialogRef.current) return setTermDraft(err.draft);
@@ -1892,7 +1894,11 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   // nothing to show yet (loading, or the session has not written its transcript): the same view, its composer ready,
   // and in place of the messages a quiet outline while it loads, or one line that says why with the terminal a tap away
   const emptyState =
-    events.length || pending.length ? null : status === 'loading' ? (
+    events.length || pending.length ? null : lost ? (
+      <div className="cempty">
+        <p>{m.forge.conversationLost}</p>
+      </div>
+    ) : status === 'loading' ? (
       <div className="cskel" role="status" aria-label={t.loading}>
         <i className="u" />
         <i />
@@ -2031,10 +2037,10 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
           {movingText(moving)}
         </p>
       )}
-      {asleep && !moving && !card.movedTo && (
+      {asleep && !moving && !card.movedTo && !(lost && !events.length) && (
         <p className="csleep" role="status">
           {waking || thread?.waking ? <Spinner size={13} /> : <Moon size={13} aria-hidden="true" />}
-          {waking || thread?.waking ? m.waking : thread?.error || (!canWrite ? t.endedLine : card.closedAt ? t.archivedLine : t.asleepLine)}
+          {waking || thread?.waking ? m.waking : thread?.error || (lost ? m.forge.conversationLost : !canWrite ? t.endedLine : card.closedAt ? t.archivedLine : t.asleepLine)}
           {/* the thread's wake failed: its reason, and Despertar to try again (writing still wakes it too) */}
           {!waking && !thread?.waking && !!thread?.error && canWrite && (
             <button className="btn sm cwake" onClick={thread.retry}>
@@ -2109,7 +2115,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
             </>
           ) : null
         }
-        placeholder={placeholder}
+        placeholder={lost ? t.lostBox : placeholder}
         slashes={claude && !protocol}
         // the "/" menu's skills are read once the conversation itself answers (never for a thread that has none)
         skillsCard={status === 'ready' ? card.id : null}

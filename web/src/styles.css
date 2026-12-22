@@ -81,7 +81,8 @@ a { color: inherit; text-decoration: none; }
 .cdlgbg { position: fixed; inset: 0; z-index: 90; background: rgba(15, 23, 42, .35); display: grid; place-items: center; padding: 16px; }
 .cdlg { width: 360px; max-width: 100%; background: var(--sf); border: 1px solid var(--bd); border-radius: 14px; padding: 20px; box-shadow: 0 20px 48px var(--shadow2); }
 .cdlg h2 { margin: 0; font-size: 16px; overflow-wrap: anywhere; }
-.cdlg p { margin: 6px 0 18px; color: var(--tx2); font-size: 13.5px; }
+.cdlg p { margin: 6px 0 0; color: var(--tx2); font-size: 13.5px; }
+.cdlg .acts { margin-top: 18px; }
 .cdlg .acts { display: flex; justify-content: flex-end; gap: 8px; }
 .btn.danger { background: var(--red); border-color: var(--red); color: #fff; }
 .btn.danger:hover:not(:disabled) { filter: brightness(.95); background: var(--red); }
@@ -386,6 +387,12 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 @keyframes pulse { 50% { opacity: .2; } }
 .side .more { display: block; height: 24px; padding: 0 8px 0 calc(26px + var(--ind, 0px)); color: var(--tx3); font-size: 12.5px; width: 100%; border: 0; background: transparent; border-radius: 8px; text-align: left; }
 .side .more:hover { color: var(--tx2); background: var(--hov); }
+/* a deleted thread: its name, when, how long it can still come back, and Restaurar */
+.drow { display: flex; align-items: center; gap: 8px; padding: 4px 6px 4px calc(26px + var(--ind, 0px)); color: var(--tx3); font-size: 13px; }
+.drow .dt { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.drow .dn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drow small { font-size: 11.5px; line-height: 1.35; }
+.drow .b { flex: none; color: var(--tx2); }
 /* Salud de Forge: tmux sessions that are not threads, read only */
 .otras { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--bd); }
 .otras h3 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
@@ -416,7 +423,11 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 .cmpop button:disabled:hover { background: transparent; }
 .cmpop hr { border: 0; border-top: 1px solid var(--bd); margin: 4px 0; width: 100%; }
 .cmpop .mh { font-size: 11px; color: var(--tx3); padding: 6px 9px 3px; letter-spacing: .05em; text-transform: uppercase; font-weight: 600; }
-.mfacts { border-top: 1px solid var(--bd); margin-top: 4px; padding-bottom: 4px; }
+.cmpop .chev { margin-left: auto; color: var(--tx3); transition: transform .15s; }
+.cmpop .chev.open { transform: rotate(90deg); }
+.cmpop .mnote { margin: 0; padding: 6px 9px; font-size: 12.5px; color: var(--tx3); line-height: 1.4; }
+/* what Detalles opens, under it */
+.mfacts { padding: 0 0 4px 23px; }
 .mfacts a { color: var(--pri-h); }
 .mfacts a:hover { text-decoration: underline; }
 .mfacts p { margin: 0; padding: 2px 9px; font-size: 12px; color: var(--tx3); white-space: normal; overflow-wrap: anywhere; line-height: 1.45; }
@@ -441,6 +452,14 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 /* ---------- headers in the main area (thread, Para ti, Configuración, new session) ---------- */
 .oh { flex: none; display: flex; align-items: center; gap: 8px; min-height: calc(56px + var(--sat)); padding: calc(8px + var(--sat)) calc(12px + var(--sar)) 8px 20px; border-bottom: 1px solid var(--bd); background: var(--bg); }
 .oh .tt { min-width: 0; flex: 1; }
+/* on a desk the thread's title opens its menu: the title and its small chevron are one target */
+.ttm { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; margin-left: -6px; padding: 0 2px 0 6px; border-radius: 8px; cursor: pointer; vertical-align: top; }
+.ttm h1 { min-width: 0; }
+.ttm:hover, .ttm.on { background: var(--hov); }
+.ttm .cmenu, .ttm .cmenu:hover, .ttm .cmenu.on { width: 24px; height: 28px; background: transparent; color: var(--tx3); }
+.ttm:hover .cmenu, .ttm.on .cmenu { color: var(--tx); }
+.ttm:has(.cmenu:focus-visible) { box-shadow: 0 0 0 2px var(--pri); }
+.ttm .cmenu:focus-visible { outline: 0; }
 /* round 4: the thread's header is its glyph and its name; words only while it switches agents */
 .thead .hg { flex: none; width: 18px; height: 18px; display: grid; place-items: center; }
 .thead .sw { flex: none; font-size: 12.5px; color: var(--tx3); white-space: nowrap; }
@@ -766,6 +785,9 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 .phone .kid .row { height: 40px; font-size: 14px; }
 .phone .fold .sech > .sec { height: 36px; font-size: 13px; }
 .phone .side .more { height: 40px; font-size: 14px; }
+.phone .drow { padding-top: 6px; padding-bottom: 6px; font-size: 15px; }
+.phone .drow small { font-size: 12.5px; }
+.phone .drow .b { height: 40px; }
 .phone .row .tw { width: 22px; height: 36px; }
 .dp .trap { position: absolute; width: 1px; height: 1px; overflow: hidden; }
 .phone .dp { position: fixed; inset: 0; z-index: 40; border-left: 0; grid-column: auto; grid-row: auto; }

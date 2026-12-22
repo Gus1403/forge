@@ -1,4 +1,4 @@
-import type { AccountsView, Card, ClosedQuestion, GiveOption, HealthView, HostsView, InboxPlace, KeyName, ListMode, Lists, MoveAllRow, MoveResult, Options, Place, State, SwitchPreflight } from './types';
+import type { AccountsView, Card, ClosedQuestion, DeletedThread, GiveOption, HealthView, HostsView, InboxPlace, KeyName, ListMode, Lists, MoveAllRow, MoveResult, Options, Place, State, SwitchPreflight } from './types';
 import type { ControlOp, ControlResult, ConversationFrame, ConversationPage, ConversationStatus, Expanded, SkillsPayload, TaskChunk, TasksPayload } from './chat/types';
 import { boardRoute, setPublicUrl, type Link } from './links';
 import { m } from './messages';
@@ -268,8 +268,12 @@ export const api = {
   switchPreflight: (id: string, to: string, model: string) => request<SwitchPreflight>('GET', `${card(id)}/switch/preflight?to=${encodeURIComponent(to)}&model=${encodeURIComponent(model)}`),
   /** Iteration 10: Cerrar ends the session's CLI and archives the card; 409 `working` unless `force`. */
   end: (c: Card, force = false) => request<Card>('POST', `${card(c.id)}/end`, { sessionId: c.sessionId, sessionCreated: c.sessionCreated, force }),
-  /** Iteration 10: Borrar removes the card for good (the transcript stays on disk). */
+  /** Borrar: the thread leaves every list and is kept 30 days (`deleted`, `restore`). */
   remove: (c: Card, force = false) => request<void>('DELETE', card(c.id), c.kind === 'session' ? { sessionId: c.sessionId, sessionCreated: c.sessionCreated, force } : {}),
+  deleted: () => request<{ items: DeletedThread[] }>('GET', '/api/deleted'),
+  restore: (id: string) => request<Card>('POST', `${card(id)}/restore`, {}),
+  /** Its dot shows until he opens it (`seen`). */
+  unread: (id: string) => request<unknown>('POST', `${card(id)}/unread`, {}),
   /** Iteration 7: the owner opened the card (clears its dot unless a question or a customer waits). */
   seen: (id: string) => request<{ ok: true }>('POST', `${card(id)}/seen`, {}),
   /** Starts the card's session again; 409 when it is running, 404 when it cannot be woken. */

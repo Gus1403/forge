@@ -22,14 +22,18 @@ export function cardKeys(cards: Card[]): Map<string, string> {
 // The keys of the cards on screen; useForja refreshes it before anything renders a link.
 let keys = new Map<string, string>();
 
+/** A stopped session whose conversation file is missing cannot wake or take a message: no surface offers either. */
+const unreachable = (c: Card): Card => (c.conversationKept === false && !c.session && (c.canWake || c.canMessage) ? { ...c, canWake: false, canMessage: false } : c);
+
 /** Keeps the previous object for every card that did not change (address included), so memoized tiles skip the event. */
 // What the configured add-on shows (docs/ref-addons.md): owner label and tag, event tag labels. Refreshed with
 // every state, read by components that render outside the state's props.
 let addon: State['addon'] = undefined;
 export const addonView = () => addon;
 
-function share(prev: State | null, next: State): State {
-  if (next.addon) addon = next.addon;
+function share(prev: State | null, raw: State): State {
+  if (raw.addon) addon = raw.addon;
+  const next = { ...raw, cards: raw.cards.map(unreachable) };
   if (!prev) return next;
   const old = new Map(prev.cards.map((c) => [c.id, c]));
   const before = cardKeys(prev.cards);
@@ -143,7 +147,8 @@ export function useForja() {
     };
   }, []);
 
-  const upsert = useCallback((card: Card) => {
+  const upsert = useCallback((raw: Card) => {
+    const card = unreachable(raw);
     setState((s) => {
       if (!s) return s;
       const i = s.cards.findIndex((c) => c.id === card.id);

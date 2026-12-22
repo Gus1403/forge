@@ -968,6 +968,7 @@ const server = http.createServer(async (req, res) => {
     const device = p.match(/^\/api\/devices\/([a-f0-9-]{36})$/);
     if (device && req.method === 'DELETE') { db.devices = db.devices.filter(item => item.id !== device[1]); res.writeHead(204); return res.end(); }
     if (p === '/api/hosts' && req.method === 'GET') return send(res, 200, { hosts: db.hosts, default: db.lastHost });
+    if (p === '/api/deleted' && req.method === 'GET') return send(res, 200, { items: db.engine.deletedList() });
     if (p === '/api/health' && req.method === 'GET') return send(res, 200, { ...(db.healthStuck !== undefined ? (db.healthStuck ? { stuck: db.healthStuck } : {}) : { stuck: { today: { entered: 3, cleared: 2, nudges: 2, medianDetectMs: 95000 }, last7: Array.from({ length: 7 }, (_, i) => ({ day: new Date(Date.now() - (6 - i) * 86400000).toISOString().slice(0, 10), entered: [1, 0, 2, 4, 1, 0, 3][i], nudges: [1, 0, 1, 3, 0, 0, 2][i] })) } }), state: { checkedAt: null, mismatches24h: 0 }, terminal: { opens7d: db.terminalOpens.filter((at) => Date.now() - at < 7 * 86400000).length }, dictation: { configured: db.dictation.configured, requests7d: db.dictation.log.length, seconds7d: db.dictation.log.reduce((n, x) => n + (x.seconds || 0), 0) } });
     if (p === '/api/metrics/terminal-open' && req.method === 'POST') { if (find(body.cardId)) db.terminalOpens.push(Date.now()); return send(res, 200, { ok: true }); }
     const pageDetail = p.match(/^\/api\/pages\/([^/]+)$/);
@@ -1390,6 +1391,10 @@ const server = http.createServer(async (req, res) => {
     if (cm) {
       const c = find(decodeURIComponent(cm[1]));
       if (!c && !cm[2] && req.method === 'DELETE') return send(res, 204);
+      if (cm[2] === 'restore' && req.method === 'POST') {
+        const r = db.engine.restore(decodeURIComponent(cm[1]));
+        return send(res, r.status, r.card ?? { error: r.error });
+      }
       if (!c) return send(res, 404, { error: 'not found' });
       const action = cm[2];
       const destructive = (!action && req.method === 'DELETE') || req.method === 'POST' && (action === 'end' || action === 'close' || action === 'move' && body.to === 'archived');
@@ -1424,6 +1429,12 @@ const server = http.createServer(async (req, res) => {
         return res.end(`<!doctype html><meta charset="utf-8"><title>Entrega</title><h1>${c.work}</h1>`);
       }
       if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
+      // its conversation file is missing: nothing can start it again
+      if (c.conversationKept === false && !c.session && ['wake', 'reopen', 'send', 'message'].includes(action)) return send(res, 409, { error: 'conversation gone' });
+      if (action === 'unread') {
+        db.engine.unread(c.id);
+        return send(res, 200, { ok: true });
+      }
       if (action === 'seen') {
         db.engine.seen(c.id);
         return send(res, 200, { ok: true });

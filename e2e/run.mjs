@@ -437,17 +437,11 @@ async function run() {
   // opened here
   const rowSel = id => `.side .row[data-id="${id}"]`;
   const folderRows = (page, id) => page.locator(`.fold[data-folder="${id}"] > .row[data-id]`).evaluateAll(rs => rs.map(r => r.dataset.id));
-  // round 4: the thread's header is its name and its one glyph (no sentence); its ⋯ is its row's on a desk
+  // round 4: the thread's header is its name and its one glyph (no sentence); its menu opens from its title on a desk
   const headGlyph = page => page.evaluate(() => { const g = document.querySelector('.thead .hg'); if (!g) return null; return g.querySelector('.fspin') ? 'work' : g.querySelector('.fq') ? 'ask' : g.querySelector('.fdot') ? 'done' : g.querySelector('.fmoon') ? 'sleep' : 'rest'; });
-  const threadMenu = async page => {
-    if (await page.locator('.thead .cmenu').count()) return page.locator('.thead .cmenu').click();
-    const id = await page.locator('.thead').getAttribute('data-id');
-    const row = page.locator(rowSel(id));
-    // an archived thread's row shows once its folder's "Archivados · N" line is opened
-    const closedArchive = page.locator('.side button.more[data-archived][aria-expanded="false"]');
-    for (let i = 0; i < 5 && !(await row.count()) && await closedArchive.count(); i++) await closedArchive.first().click();
-    await row.scrollIntoViewIfNeeded(); await row.hover(); await row.locator('.cmenu').click();
-  };
+  // (its title on a desk, the header's ⋯ on a phone)
+  const threadMenu = page => page.locator('.thead .cmenu').click();
+  const threadDetails = async page => { await threadMenu(page); await page.locator('.cmpop [data-act="details"]').click(); await page.locator('.cmpop .mfacts').waitFor(); };
   const fromMenu = async (page, act) => { await threadMenu(page); await page.locator(`.cmpop [data-act="${act}"]`).click(); };
   const todas = async page => {
     await page.goto(base + '/#/inbox');
@@ -773,7 +767,7 @@ async function run() {
     assert.ok(fills, 'the page fills the panel beside its thread');
     await snap(d, 'pagina-panel');
     // Escape closes the panel, not the thread
-    await d.locator('.thead h1').click();
+    await d.locator('.thead .hg').click(); // (the title opens the thread's menu)
     await d.keyboard.press('Escape');
     await d.locator('.dp').waitFor({ state: 'detached' });
     assert.match(d.url(), /#\/card\/prog-resize$/, 'Escape closes the panel, not the thread');
@@ -939,9 +933,12 @@ async function run() {
     assert.equal(await d.locator('.hc').count(), 0, 'no hover preview');
     await d.mouse.move(900, 450);
     assert.equal(await d.locator('.tbot .say textarea').count(), 1);
-    // technical details live in the thread's ⋯, under Técnico
+    // technical details live in the thread's menu, behind Detalles
     await threadMenu(d);
-    assert.equal(await d.locator('.cmpop .mfacts .mh').textContent(), tr('Técnico'));
+    assert.equal(await d.locator('.cmpop .mfacts').count(), 0);
+    assert.equal(await d.locator('.cmpop [data-act="details"]').innerText(), L.forge.details);
+    await d.locator('.cmpop [data-act="details"]').click();
+    await d.locator('.cmpop .mfacts').waitFor();
     await snap(d, 'hilo-se-detuvo');
     await d.keyboard.press('Escape');
     await d.reload();
@@ -970,8 +967,8 @@ async function run() {
     await d.locator('.pal .pi.on[data-key="prog-alpha"]').waitFor();
     await d.keyboard.press('Escape');
     await d.locator('.pal').waitFor({ state: 'detached' });
-    // what it crosses is in the thread's ⋯ under Técnico
-    await d.goto(base + '/#/card/prog-alpha'); await threadMenu(d);
+    // what it crosses is in the thread's menu under Detalles
+    await d.goto(base + '/#/card/prog-alpha'); await threadDetails(d);
     await d.locator('.cmpop .mfacts p', { hasText: `${L.crosses}: prog-wide` }).waitFor();
     await d.keyboard.press('Escape');
     const listing = (await cli('prog-alpha','board')).stdout;
@@ -1140,7 +1137,7 @@ async function run() {
     await d.goto(base + '/#/card/it10-next-b');
     await d.locator('.thead[data-id="it10-next-b"]').waitFor();
     await d.locator(`${rowSel('it10-next-b')}[data-status="rest"]`).waitFor();
-    await d.locator('.thead h1').click();
+    await d.locator('.thead .hg').click(); // (the title opens the thread's menu)
     const listIds = () => d.locator('.side .row[data-id]').evaluateAll(rs => rs.map(r => r.dataset.id));
     const ids = await listIds();
     const at = ids.indexOf('it10-next-b');
@@ -1171,42 +1168,42 @@ async function run() {
     // The resumed CLI paints after tmux reattaches the session: wait for it like every other pane read.
     await until(async () => /RESUMED:/.test(await capture('it10-close')), 15000);
     assert.match(await capture('it10-close'), /RESUMED:/);
-    // Borrar of a working session says it stops it, and only that confirmation sends force
+    // Borrar asks once, working or not: it says it stops, and it can be restored for 30 days
     await say('it10-close', 'WORK');
     await until(async () => !!(await cardOf('it10-close'))?.workActive, 15000);
     await threadMenu(d);
     await d.getByRole('menuitem', { name: tr('Borrar') }).click();
-    assert.equal(await d.getByRole('alertdialog').locator('p').innerText(), tr('Está trabajando. Si la borras, se detiene ahora.'));
+    assert.equal(await d.getByRole('alertdialog').locator('p').innerText(), L.confirmDeleteBody);
     const deletingWorking = d.waitForRequest(request => request.method() === 'DELETE' && request.url().endsWith('/api/cards/it10-close'), { timeout: 10000 });
     await d.getByRole('alertdialog').getByRole('button', { name: tr('Borrar') }).click();
-    assert.equal((await deletingWorking).postDataJSON().force, true, 'the working confirmation sends force');
+    assert.equal((await deletingWorking).postDataJSON().force, true, 'a confirmed Borrar sends force');
     await until(async () => !(await cardOf('it10-close')));
     await d.reload();
     assert.ok(!(await state()).cards.some(c => c.id === 'it10-close'));
     assert.ok(!(await tmux('list-sessions', '-F', '#{session_name}')).split('\n').includes('it10-close'), 'Borrar ended the reopened fake session');
-    // a session that does not work: the plain question, no force, and the server removes it
+    // a session that does not work: the same question, and the server removes it from every list
     await d.goto(base + '/#/card/it10-next-b');
     await d.locator('.thead[data-id="it10-next-b"]').waitFor();
     // a fake agent counts as working for 60 s after its last activity
     await until(async () => (await cardOf('it10-next-b')).workActive === false, 90000);
     await threadMenu(d);
     await d.getByRole('menuitem', { name: tr('Borrar') }).click();
-    assert.equal(await d.getByRole('alertdialog').locator('p').innerText(), tr('Se quita de Forge; su historial queda guardado.'));
+    assert.equal(await d.getByRole('alertdialog').locator('p').innerText(), L.confirmDeleteBody);
     const deletingResting = d.waitForRequest(request => request.method() === 'DELETE' && request.url().endsWith('/api/cards/it10-next-b'), { timeout: 10000 });
     const deletedResting = d.waitForResponse(response => response.request().method() === 'DELETE' && response.url().endsWith('/api/cards/it10-next-b'), { timeout: 10000 });
     await d.getByRole('alertdialog').getByRole('button', { name: tr('Borrar') }).click();
-    assert.equal((await deletingResting).postDataJSON().force, false, 'Borrar of a resting session sends no force');
+    assert.equal((await deletingResting).postDataJSON().force, true, 'the question said it stops the session, so force goes');
     assert.equal((await deletedResting).status(), 204);
     await until(async () => !(await cardOf('it10-next-b')));
-    await toast(d, tr('Borrada.'));
+    await toast(d, `${tr('Borrada.')}${L.forge.restore}`);
     for (const name of names.filter(name => name !== 'it10-close' && name !== 'it10-next-b')) {
       const card = await cardOf(name);
       assert.equal((await api(`/api/cards/${name}`, 'DELETE', { sessionId: card.sessionId, sessionCreated: card.sessionCreated, force: true })).status, 204);
     }
   });
-  await step('phone: the thread has no stage selector; its ⋯ names the agent under Técnico', p, async () => {
+  await step('phone: the thread has no stage selector; its ⋯ names the agent under Detalles', p, async () => {
     await p.goto(base + '/#/card/prog-alpha'); await p.locator('.xterm-screen').waitFor();
-    await p.locator('.thead .cmenu').click();
+    await threadDetails(p);
     await p.locator('.cmpop .mfacts p', { hasText: 'Fake Agent' }).waitFor();
     assert.equal(await p.getByLabel('Etapa').count(), 0); assert.equal(await p.locator('.main select, .cmpop select').count(), 0);
     assert.doesNotMatch(await p.locator('.cmpop').innerText(), /Etapa/);
@@ -2232,9 +2229,8 @@ async function run() {
     // every Claude session card has the conversation (no switch): it opens on Conversación
     await d.locator('.thead .tabs [role="tab"][aria-selected="true"]', { hasText: tr('Conversación') }).waitFor({ timeout: 10000 });
     assert.equal((await cardOf('prog-chat')).conversation, true, 'a Claude session card has the conversation by rule');
-    await threadMenu(d);
-    await d.locator('.cmpop .mfacts').waitFor();
-    assert.equal(await d.locator('[role="switch"], .convsw').count(), 0, 'Técnico has no Conversación switch');
+    await threadDetails(d);
+    assert.equal(await d.locator('[role="switch"], .convsw').count(), 0, 'Detalles has no Conversación switch');
     assert.doesNotMatch(await d.locator('.cmpop').innerText(), new RegExp(lit('Conversación')));
     await d.keyboard.press('Escape');
     await d.locator('.cmpop').waitFor({ state: 'detached' });

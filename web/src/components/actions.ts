@@ -1,17 +1,28 @@
 // What the owner does to a thread (docs/ref-api.md, iteración 10 "end", "delete", "reopen"; iteración 15 "pinned",
-// "name"). Every action shows at once (optimistic) and comes back only if the server refused it.
+// "name"; thread life: "unread", "restore", GET /api/deleted). Every action shows at once (optimistic) and goes back,
+// saying why, only if the server refused it.
 import { useSyncExternalStore } from 'react';
 import { api, ApiError } from '../api';
+import { cardName } from '../format';
 import { m } from '../messages';
-import type { Card } from '../types';
+import { go, href, type ToastAction } from '../store';
+import type { Card, DeletedThread } from '../types';
 
-type Toast = (text: string) => void;
+type Toast = (text: string, action?: ToastAction) => void;
+type Upsert = (card: Card) => void;
 
-/** Threads the owner just archived (shown archived at once) or deleted (gone at once) while the server answers. */
+/** How long what he did still shows after the server took it: a state frame read just before it cannot undo it. */
+const HOLD_MS = 5000;
+const DAY = 86400000;
+const KEPT_DAYS = 30;
+
+/** Threads the owner just archived (shown archived at once) or deleted (gone at once). */
 const archiving = new Set<string>();
 const gone = new Set<string>();
-/** Pinned and names the owner just set, until the server's next state says the same. */
-const patched = new Map<string, { pinned?: boolean; name?: string | null }>();
+/** Pin, name and unread mark the owner just set, by card and field; `n` says which action set it. */
+type Patch = { pinned?: boolean; name?: string | null; dot?: true };
+const patched = new Map<string, Map<keyof Patch, { value: unknown; n: number }>>();
+let actions = 0;
 let version = 0;
 const listeners = new Set<() => void>();
 function bump() {
@@ -30,28 +41,55 @@ export function useMoves(): number {
 }
 export const isGone = (id: string) => gone.has(id);
 export const isArchiving = (id: string) => archiving.has(id);
-/** The card with what the owner just changed on it (pinned, name) until the server catches up. */
+/** The card with what the owner just changed on it (pinned, name, unread) until the server catches up. */
 export function withPatch(c: Card): Card {
-  const p = patched.get(c.id);
-  if (!p) return c;
-  if ((p.pinned === undefined || p.pinned === c.pinned) && (p.name === undefined || p.name === c.name)) return c;
+  const fields = patched.get(c.id);
+  if (!fields) return c;
+  const news = [...fields].filter(([k, f]) => f.value !== c[k]);
+  if (!news.length) return c;
   // (a name he gives is his: it changes at once, never with the cross-fade of a name the server gave)
-  return { ...c, ...p, ...(p.name !== undefined ? { nameSource: 'owner' as const } : {}) };
+  return { ...c, ...Object.fromEntries(news.map(([k, f]) => [k, f.value])), ...(fields.has('name') ? { nameSource: 'owner' as const } : {}) };
+}
+function show(id: string, patch: Patch): number {
+  const n = ++actions;
+  const fields = patched.get(id) ?? new Map<keyof Patch, { value: unknown; n: number }>();
+  for (const [k, value] of Object.entries(patch)) fields.set(k as keyof Patch, { value, n });
+  patched.set(id, fields);
+  bump();
+  return n;
+}
+/** Drops what action `n` showed (a later one on the same field stays). */
+function unshow(id: string, n: number) {
+  const fields = patched.get(id);
+  if (!fields) return;
+  for (const [k, f] of fields) if (f.n === n) fields.delete(k);
+  if (!fields.size) patched.delete(id);
+  bump();
+}
+/** Something else decides that field now (a drag that pins or unpins, opening an unread thread). */
+export function forgetPatch(id: string, field: keyof Patch) {
+  if (patched.get(id)?.delete(field)) bump();
 }
 
 const quiet = (err: unknown) => err instanceof ApiError && err.status === 401;
-/** The server's short reason, in the owner's words. */
-const REASONS: Record<string, string> = {
-  'has open questions': m.dropNo.questions,
-  'cannot archive': m.dropNo.customer,
-};
-function refused(err: unknown, toast: Toast) {
+/** Says what did not happen (`what`: "No se borró «X»") and why, in plain words. */
+function refused(err: unknown, toast: Toast, what: string) {
   if (quiet(err)) return;
-  const no = err instanceof ApiError && err.status === 409 ? REASONS[err.reason] : undefined;
-  toast(no ?? m.actionFailed);
+  const { status, reason } = err instanceof ApiError ? err : { status: 0, reason: '' };
+  if (reason === 'has open questions') return toast(m.dropNo.questions);
+  if (reason === 'cannot archive') return toast(m.dropNo.customer);
+  const why = m.forge.notDone.why;
+  toast(`${what}: ${reason === 'conversation gone' ? why.lost : status === 0 ? why.offline : status === 404 ? why.gone : status === 409 ? why.changed : status === 400 ? why.invalid : why.server}.`);
 }
 
 const isWorking = (err: unknown) => err instanceof ApiError && err.status === 409 && err.reason === 'working';
+
+/** The open thread gives way to home at once; what it returns opens it again, unless he already went elsewhere. */
+function leave(id: string): () => void {
+  if (window.location.hash !== href.card(id)) return () => {};
+  go(href.home);
+  return () => window.location.hash === href.home && go(href.card(id));
+}
 
 /** Cerrar: ends the session and archives the card. A server without /end still has /close. */
 async function endCall(c: Card, force: boolean) {
@@ -63,104 +101,195 @@ async function endCall(c: Card, force: boolean) {
   }
 }
 
-/** Archivar (the server's Cerrar). A session that started working meanwhile asks the working question (`done` after it). */
-export async function endCard(c: Card, toast: Toast, force = false, done?: () => void): Promise<boolean> {
+/** Archivar: one that works asks first (it stops the session). */
+export function archiveCard(c: Card, toast: Toast, upsert: Upsert, back?: HTMLElement | null) {
+  if (c.workActive) askThread({ card: c, action: 'end', back });
+  else void endCard(c, toast, upsert);
+}
+
+/** Archives now. A session that started working meanwhile asks the working question. */
+export async function endCard(c: Card, toast: Toast, upsert: Upsert, force = false): Promise<void> {
+  const back = leave(c.id);
   archiving.add(c.id);
   bump();
   try {
-    await endCall(c, force);
-    toast(m.forge.archived);
-    window.setTimeout(() => archiving.delete(c.id) && bump(), 800);
-    return true;
+    const out = await endCall(c, force);
+    if (out && typeof out === 'object' && 'id' in out) upsert(out);
+    toast(c.conversationKept === false ? m.forge.archivedOnly : m.forge.archived);
+    window.setTimeout(() => archiving.delete(c.id) && bump(), HOLD_MS);
   } catch (err) {
     archiving.delete(c.id);
     bump();
-    if (!force && isWorking(err)) askWorking({ card: c, action: 'end', done });
-    else refused(err, toast);
-    return false;
+    back();
+    if (!force && isWorking(err)) askThread({ card: c, action: 'end' });
+    else refused(err, toast, m.forge.notDone.archive(cardName(c)));
   }
+}
+
+// ---------- deleted threads (docs/ref-api.md, "Thread life"): 30 days to bring one back ----------
+/** What the server said last, and what he deleted here that its list may not have yet. */
+let listed: DeletedThread[] = [];
+const added = new Map<string, DeletedThread>();
+/** Threads on their way back, shown asleep in their folder until the server's own card is there. */
+const restoring = new Map<string, Card>();
+let reads = 0;
+let known: Set<string> | null = null;
+
+/** Every deleted thread he can still bring back, newest first. */
+export function deletedThreads(): DeletedThread[] {
+  const now = Date.now();
+  const mine = [...added.values()].filter((x) => !listed.some((y) => y.id === x.id));
+  return [...mine, ...listed].filter((x) => !restoring.has(x.id) && Date.parse(x.purgeAt) > now).sort((a, b) => Date.parse(b.deletedAt) - Date.parse(a.deletedAt));
+}
+async function readDeleted() {
+  const n = ++reads;
+  const items = await api.deleted().then((r) => r.items, () => null);
+  // (an answer from before the last delete or restore says nothing new)
+  if (!items || n !== reads) return;
+  listed = items;
+  for (const x of items) added.delete(x.id);
+  bump();
+}
+/** Each state's cards: one that left, or a deleted one that is back (from any device), reads the deleted list again. */
+export function noteThreads(cards: Card[]) {
+  const now = new Set(cards.map((c) => c.id));
+  const left = !known || [...known].some((id) => !now.has(id));
+  known = now;
+  if (left || listed.some((x) => now.has(x.id) && !gone.has(x.id))) void readDeleted();
+}
+/** The cards with the threads on their way back among them. */
+export function withRestoring(cards: Card[]): Card[] {
+  const back = [...restoring.values()].filter((r) => !cards.some((c) => c.id === r.id));
+  return back.length ? [...cards, ...back] : cards;
+}
+/** A deleted thread as it comes back: at rest and asleep, or archived if it was. */
+function asleep(x: DeletedThread, was?: Card): Card {
+  const blank: Card = { id: x.id, pinned: false, name: x.name, workingSince: null, kind: 'session', session: null, board: x.board, column: 0, title: x.id, work: '', touches: [], crosses: [], requestedBy: null, agent: x.agent, model: null, account: null, agentState: 'gone', background: 0, need: null, needReason: '', questions: [], thread: [], awaitingReply: false, activityAt: null, size: null, updatedAt: x.deletedAt };
+  return { ...(was ?? blank), session: null, sessionId: undefined, agentState: 'gone', workActive: false, activity: { state: 'none' }, turn: 'rest', why: null, line: '', dot: false, asleep: true, canWake: false, questions: [], waiting: [], closedAt: x.wasArchived ? (was?.closedAt ?? x.deletedAt) : null, conversationKept: x.conversationKept };
 }
 
 /**
- * Borrar: the card leaves Forge for good (its transcript stays on disk). `force` only after the owner confirmed
- * stopping a working session; without it a session that works answers 409 `working` and this returns 'working' (no
- * toast), so the menu can ask that question instead.
+ * Borrar, after its one question (which says it stops the session, so `force` always goes): the thread leaves the
+ * lists, the server keeps it 30 days, and the toast offers Restaurar.
  */
-export async function deleteCard(c: Card, toast: Toast, force = false): Promise<boolean | 'working'> {
+export async function deleteCard(c: Card, toast: Toast, upsert: Upsert): Promise<void> {
+  const back = leave(c.id);
+  const at = Date.now();
+  const item: DeletedThread = { id: c.id, name: cardName(c), board: c.board, agent: c.agent, deletedAt: new Date(at).toISOString(), purgeAt: new Date(at + KEPT_DAYS * DAY).toISOString(), wasArchived: !!c.closedAt, conversationKept: c.conversationKept !== false };
   gone.add(c.id);
+  added.set(c.id, item);
   bump();
   try {
-    await api.remove(c, force);
-    toast(m.deleted);
-    window.setTimeout(() => gone.delete(c.id) && bump(), 800);
-    return true;
+    await api.remove(c, true);
+    toast(m.deleted, { label: m.forge.restore, run: () => void restoreCard(item, toast, upsert, c) });
+    window.setTimeout(() => gone.delete(c.id) && bump(), HOLD_MS);
+    void readDeleted();
   } catch (err) {
     gone.delete(c.id);
+    added.delete(c.id);
     bump();
-    if (!force && isWorking(err)) return 'working';
-    refused(err, toast);
-    return false;
+    back();
+    refused(err, toast, m.forge.notDone.remove(cardName(c)));
   }
 }
 
-/** Fijar / Quitar de fijados and the owner's own name (`null` clears it): shown at once, back on a refusal. */
+/** Restaurar: back in its folder at once, asleep (the agent is not started). `was`: its card, when it was deleted here. */
+export async function restoreCard(x: DeletedThread, toast: Toast, upsert: Upsert, was?: Card): Promise<void> {
+  if (restoring.has(x.id)) return;
+  const hidden = gone.delete(x.id);
+  restoring.set(x.id, asleep(x, was));
+  reads++;
+  bump();
+  try {
+    const out = await api.restore(x.id);
+    listed = listed.filter((y) => y.id !== x.id);
+    added.delete(x.id);
+    if (out && typeof out === 'object' && 'id' in out) upsert(out);
+    toast(m.forge.restored);
+    window.setTimeout(() => restoring.delete(x.id) && bump(), HOLD_MS);
+  } catch (err) {
+    restoring.delete(x.id);
+    if (hidden) gone.add(x.id);
+    if (err instanceof ApiError && err.status === 404) added.delete(x.id);
+    bump();
+    refused(err, toast, m.forge.notDone.restore(x.name));
+  }
+  void readDeleted();
+}
+
 /** The cards the owner named in this tab (P04: a new session's provisional title never overwrites his name). */
 export const ownerNamed = new Set<string>();
-export async function patchCard(c: Card, patch: { pinned?: boolean; name?: string | null }, toast: Toast, upsert: (c: Card) => void, done?: string): Promise<boolean> {
+/** Fijar / Quitar de fijados and the owner's own name (`null` clears it): shown at once, back on a refusal. */
+export async function patchCard(c: Card, patch: { pinned?: boolean; name?: string | null }, toast: Toast, upsert: Upsert, done?: string): Promise<boolean> {
   if ('name' in patch) ownerNamed.add(c.id);
-  patched.set(c.id, { ...patched.get(c.id), ...patch });
-  bump();
+  const n = show(c.id, patch);
   try {
     const out = await api.patchCard(c.id, patch);
     if (out && typeof out === 'object' && 'id' in out) upsert(out);
     if (done) toast(done);
+    window.setTimeout(() => unshow(c.id, n), HOLD_MS);
     return true;
   } catch (err) {
-    if (!quiet(err)) toast(err instanceof ApiError && err.status === 400 ? m.saveFailed : m.actionFailed);
+    unshow(c.id, n);
+    const not = m.forge.notDone;
+    refused(err, toast, ('name' in patch ? not.rename : patch.pinned ? not.pin : not.unpin)(cardName(c)));
     return false;
-  } finally {
-    patched.delete(c.id);
-    bump();
+  }
+}
+
+/** Threads he marked unread while they were open: looking at them on is not opening them again. */
+export const leftUnread = new Set<string>();
+/** Marcar como no leída: its dot stays until he opens it. It asks nothing of him, so nothing counts it. */
+export async function markUnread(c: Card, toast: Toast): Promise<void> {
+  leftUnread.add(c.id);
+  const n = show(c.id, { dot: true });
+  try {
+    await api.unread(c.id);
+    window.setTimeout(() => unshow(c.id, n), HOLD_MS);
+  } catch (err) {
+    leftUnread.delete(c.id);
+    unshow(c.id, n);
+    refused(err, toast, m.forge.notDone.unread(cardName(c)));
   }
 }
 
 /**
- * Borrar or Archivar of a session that works asks its own question (it stops the session). Forge asks it once, from
- * App (WorkingConfirm), so it is still asked when the row left the list optimistically and came back on 409.
+ * The question before Borrar (always) and before Archivar a session that works. Forge asks it once, from App
+ * (ThreadConfirm), so it stays when the row moves in the list, or left it optimistically and came back on 409.
  */
-export interface WorkingAsk {
+export interface ThreadAsk {
   card: Card;
   action: 'delete' | 'end';
-  /** After the card was removed or archived. */
-  done?: () => void;
   /** Where the focus goes back on Cancelar. */
   back?: HTMLElement | null;
 }
-let workingAsk: WorkingAsk | null = null;
-export function askWorking(ask: WorkingAsk | null) {
-  workingAsk = ask;
+let threadAsk: ThreadAsk | null = null;
+export function askThread(ask: ThreadAsk | null) {
+  threadAsk = ask;
   bump();
 }
-export function useWorkingAsk(): WorkingAsk | null {
+export function useThreadAsk(): ThreadAsk | null {
   useMoves();
-  return workingAsk;
+  return threadAsk;
 }
 
 /** Reabrir an archived card: the server resumes its session. */
-export async function reopenCard(c: Card, toast: Toast, upsert: (c: Card) => void): Promise<boolean> {
+export async function reopenCard(c: Card, toast: Toast, upsert: Upsert): Promise<boolean> {
   try {
     const out = await api.reopen(c.id);
+    archiving.delete(c.id);
     if (out && typeof out === 'object' && 'id' in out) upsert(out);
+    bump();
     toast(m.reopened);
     return true;
   } catch (err) {
-    refused(err, toast);
+    refused(err, toast, m.forge.notDone.reopen(cardName(c)));
     return false;
   }
 }
 
 /** Despertar from a menu: the board starts the session again with its saved conversation. */
-export async function wakeCard(c: Card, toast: Toast, upsert: (c: Card) => void): Promise<boolean> {
+export async function wakeCard(c: Card, toast: Toast, upsert: Upsert): Promise<boolean> {
   try {
     const out = await api.wake(c.id);
     if (out && typeof out === 'object' && 'id' in out) upsert(out);
@@ -169,7 +298,7 @@ export async function wakeCard(c: Card, toast: Toast, upsert: (c: Card) => void)
   } catch (err) {
     if (quiet(err)) return false;
     const status = err instanceof ApiError ? err.status : 0;
-    toast(status === 409 ? m.wakeRunning : status === 404 ? m.wakeCannot : m.actionFailed);
+    toast(err instanceof ApiError && err.reason === 'conversation gone' ? m.forge.conversationLost : status === 409 ? m.wakeRunning : status === 404 ? m.wakeCannot : m.actionFailed);
     return false;
   }
 }

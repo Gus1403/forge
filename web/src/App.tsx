@@ -24,7 +24,8 @@ import { noteLastBoard, startingCards, startingOf, useStarting } from './compone
 import { InstallHint } from './components/InstallHint';
 import { AutomationPage, AutomationsIndex } from './components/Automations';
 import { makeActs, PageScreen } from './components/TeToca';
-import { SwitchConfirm, WorkingConfirm } from './components/CardMenu';
+import { SwitchConfirm, ThreadConfirm } from './components/CardMenu';
+import { isGone, noteThreads, useMoves, withRestoring } from './components/actions';
 import { MoveDialogs } from './components/Hosts';
 import { noteCards, onMoved } from './components/move';
 import { refreshHosts } from './hosts';
@@ -41,13 +42,16 @@ const ownerName = (email: string) => {
 /** `forja`: the live board, kept by the root so a language change (which draws the app again) keeps it and its stream. */
 export function App({ forja }: { forja: ReturnType<typeof useForja> }) {
   const { toast, show } = useToast();
-  const { state, inbox, phase, offline, options } = forja;
+  const { state, phase, offline, options } = forja;
   // the agents' labels for what a failed switch says ("El hilo sigue en Codex")
   useEffect(() => setAgentOptions(options?.agents ?? []), [options]);
   // round 4: a session he just started shows at once, as its row and its thread, while the server opens it
   useStarting();
   const opening = startingCards().filter((c) => !forja.cards.some((x) => x.id === c.id));
-  const cards = useMemo(() => (opening.length ? [...forja.cards, ...opening] : forja.cards), [forja.cards, opening.map((c) => c.id).join()]);
+  // what he just restored is back at once; what he just deleted asks nothing more
+  const moves = useMoves();
+  const cards = useMemo(() => withRestoring(opening.length ? [...forja.cards, ...opening] : forja.cards), [forja.cards, opening.map((c) => c.id).join(), moves]);
+  const inbox = useMemo(() => forja.inbox.filter((i) => !i.cardId || !isGone(i.cardId)), [forja.inbox, moves]);
   const route = useRoute();
   // "@" in a composer lists these threads
   const threads = useMemo(() => ({ cards, boards: state?.boards ?? [] }), [cards, state?.boards]);
@@ -107,6 +111,9 @@ export function App({ forja }: { forja: ReturnType<typeof useForja> }) {
   }, [phase]);
   useEffect(() => noteCards(forja.cards), [forja.cards]);
   useEffect(() => {
+    if (phase === 'ready') noteThreads(forja.cards);
+  }, [phase, forja.cards]);
+  useEffect(() => {
     onMoved((id, newId) => openId === id && go(href.card(newId)));
     return () => onMoved(null);
   }, [openId]);
@@ -147,10 +154,6 @@ export function App({ forja }: { forja: ReturnType<typeof useForja> }) {
   const owner = { name: ownerName(me), warn: !!accounts?.providers.some((p) => p.accounts.length > 0 && !p.accounts.some((a) => a.usable)) };
 
   const pageActs = useMemo(() => makeActs(show, forja.upsert), [show, forja.upsert]);
-  // after Archivar or Borrar went through, the thread gives way to home, unless the owner already went elsewhere
-  const leave = (id: string) => {
-    if (window.location.hash === href.card(id)) go(href.home);
-  };
 
   // ⌘K anywhere; ↑/↓ outside text fields walk the list as it shows
   useEffect(() => {
@@ -224,7 +227,7 @@ export function App({ forja }: { forja: ReturnType<typeof useForja> }) {
       main = <StartingThread key={openCard.id} card={openCard} phone={phone} touch={touch} />;
     else if (route.name === 'card')
       main = openCard ? (
-        <Thread key={openCard.id} card={openCard} cards={cards} agents={options?.agents ?? []} boards={state.boards} phone={phone} touch={touch} toast={show} upsert={forja.upsert} onGone={() => leave(openCard.id)} conversations={state.features?.conversation !== false} />
+        <Thread key={openCard.id} card={openCard} cards={cards} agents={options?.agents ?? []} boards={state.boards} phone={phone} touch={touch} toast={show} upsert={forja.upsert} conversations={state.features?.conversation !== false} />
       ) : (
         <div className="empty">
           <p>{m.cardMissing}</p>
@@ -303,7 +306,7 @@ export function App({ forja }: { forja: ReturnType<typeof useForja> }) {
         </div>
       )}
       <ThreadsContext.Provider value={threads}>{body}</ThreadsContext.Provider>
-      <WorkingConfirm toast={show} />
+      <ThreadConfirm cards={cards} toast={show} upsert={forja.upsert} />
       <SwitchConfirm toast={show} upsert={forja.upsert} />
       <MoveDialogs openId={openId} toast={show} upsert={forja.upsert} />
       <div className={cx('toast', toast && 'show')} role="status" aria-live="polite">

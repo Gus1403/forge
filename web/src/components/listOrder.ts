@@ -1,5 +1,5 @@
 // Iteración 16: the owner orders his threads (docs/ref-api.md). Fijados is always in his order; a folder is in
-// Prioridad (Forge's rule) or Manual (his order). Dragging a row, Alt+↑/↓ on a focused row and "Mover …" in its ⋯ all
+// Prioridad (Forge's rule) or Manual (his order). Dragging a row, Alt+↑/↓ on a focused row and "Mover al principio" in its ⋯ all
 // end here: the order shows at once (optimistic) and the server's next state confirms it. Dragging inside a folder in
 // Prioridad switches that folder to Manual, with "Deshacer".
 import { useSyncExternalStore } from 'react';
@@ -7,7 +7,7 @@ import { api, ApiError } from '../api';
 import { m } from '../messages';
 import type { Card, ListMode, Place } from '../types';
 import type { ToastAction } from '../store';
-import { patchCard } from './actions';
+import { forgetPatch, patchCard } from './actions';
 
 type Toast = (text: string, action?: ToastAction) => void;
 
@@ -64,6 +64,7 @@ export async function placeThread(c: Card, place: Place & { list: string }, toas
   const at = place.before ? ids.indexOf(place.before) : place.after ? ids.indexOf(place.after) + 1 : place.position === 'top' ? 0 : ids.length;
   ids.splice(at < 0 ? ids.length : at, 0, c.id);
   const fromList = listOf(c);
+  if (fromList !== place.list) forgetPatch(c.id, 'pinned');
   const wasPriority = place.list !== 'pinned' && (rowPlaces.get(c.id)?.mode ?? 'priority') === 'priority' && fromList === place.list;
   orders.set(place.list, ids);
   if (place.list !== 'pinned') modes.set(place.list, 'manual');
@@ -97,7 +98,7 @@ export function dropThread(c: Card, place: Place & { list: string }, toast: Toas
   return placeThread(c, place, toast, upsert);
 }
 
-/** One step with the keyboard or the ⋯ menu: up, down, or the top of its list. */
+/** One step with the keyboard (up, down), or the ⋯ menu's top of its list. */
 export function moveThread(c: Card, step: 'up' | 'down' | 'top', toast: Toast, upsert: (card: Card) => void) {
   const at = rowPlaces.get(c.id);
   if (!at) return;

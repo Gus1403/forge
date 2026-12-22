@@ -1,5 +1,5 @@
 // Forge: one thread in the main area. Its header is its name with its glyph (round 4): one chip only for a delivery or
-// result, else a stored page; Conversación / Terminal; on a phone its ⋯ (on a desk the row's ⋯ has every action). Then
+// result, else a stored page; Conversación / Terminal; its menu, from its title on a desk and a ⋯ on a phone. Then
 // the session's own view (SessionView), and the card's open question pinned above the composer with Sí / No (what is
 // written in the composer then answers it). Opening a thread is what "seen" means.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -21,7 +21,7 @@ import { hasSessionView, noSessionText, SessionView, showsConversation, WhyLine 
 import { TerminalView } from './TerminalView';
 import { UploadBar, uploadError, type UploadProgress } from './UploadBar';
 import { askSwitch, useSwitching } from './harness';
-import { useMoves, withPatch } from './actions';
+import { forgetPatch, leftUnread, useMoves, withPatch } from './actions';
 import { hostOf } from '../hosts';
 import { HostLabel, MovedNotice, movingText } from './Hosts';
 import { useMoving } from './move';
@@ -35,14 +35,12 @@ interface Props {
   touch: boolean;
   toast: Toast;
   upsert: (card: Card) => void;
-  /** After Archivar or Borrar of this thread. */
-  onGone: () => void;
   /** The server's conversation feature (state.features.conversation; absent counts as on). */
   conversations?: boolean;
 }
 
 
-export function Thread({ card: c, cards, agents, boards, phone, touch, toast, upsert, onGone, conversations = true }: Props) {
+export function Thread({ card: c, cards, agents, boards, phone, touch, toast, upsert, conversations = true }: Props) {
   useHiddenVersion();
   const acts = useRef<Acts>(makeActs(toast, upsert)).current;
   // Iteration 7: opening a thread is what "seen" means (its dot goes, unless a question or a customer waits); something
@@ -59,7 +57,12 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
     posted.current = { id: c.id, dot, since };
     const opened = was?.id !== c.id;
     const news = !opened && dot && (!was.dot || was.since !== since) && document.visibilityState === 'visible';
-    if (opened || news) void api.seen(c.id).catch(() => undefined);
+    // (one he marked unread while it was open stays unread until he opens it again)
+    if (opened) {
+      leftUnread.delete(c.id);
+      forgetPatch(c.id, 'dot');
+    }
+    if (opened || (news && !leftUnread.has(c.id))) void api.seen(c.id).catch(() => undefined);
   }, [c.id, dot, c.since]);
 
   const [tab, setTab] = useConvTab(c.id);
@@ -167,7 +170,7 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
   const switching = useSwitching(c.id, c);
   // moving to another machine: the same words beside its name, with the step it is in
   const moving = useMoving(c.id);
-  const status = switching || moving ? 'work' : statusOf(c, isHiddenQuestion);
+  const status = switching || moving ? 'work' : statusOf(named, isHiddenQuestion);
   const wall = c.movedTo ? <MovedNotice card={c} /> : <LimitWall card={c} agents={agents} />;
   const board = boards.find((b) => b.id === c.board);
   const renaming = useRenaming(c.id, 'head');
@@ -184,12 +187,14 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
             <ChevronLeft size={20} />
           </a>
         )}
-        <HeadMark card={c} status={status} touch={touch} toast={toast} />
+        <HeadMark card={named} status={status} touch={touch} toast={toast} />
         <div className="tt">
           {renaming ? (
             <RenameBox card={c} toast={toast} upsert={upsert} className="h1" />
-          ) : (
+          ) : phone || c.kind === 'note' ? (
             <CrossFade as="h1" title={name} text={name} fade={named.nameSource === 'auto'} onDoubleClick={() => rename.start(c.id, 'head')} />
+          ) : (
+            <CardMenu card={named} board={board} toast={toast} upsert={upsert} facts={{ agents, cards }} where="head" title={<CrossFade as="h1" title={name} text={name} fade={named.nameSource === 'auto'} />} />
           )}
         </div>
         {/* (while it moves, the words beside it already name the machines) */}
@@ -229,9 +234,7 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
             </button>
           </div>
         )}
-        {/* the row's ⋯ in the list has every action; on a phone the list is not beside the thread */}
-        {/* an automation's session has no row in the list: a routine's header keeps the ⋯ on a desk too */}
-        {(phone || c.kind === 'routine') && <CardMenu card={c} board={board} toast={toast} upsert={upsert} onDone={onGone} facts={{ agents, cards }} where="head" />}
+        {phone && <CardMenu card={named} board={board} toast={toast} upsert={upsert} facts={{ agents, cards }} where="head" />}
       </div>
       <div ref={bodyRef} className={cx('tbody', termQ && wide && 'qside')}>
         {view ? (
