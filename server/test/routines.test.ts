@@ -33,10 +33,12 @@ async function fixture(start = '2026-10-14T12:00:00Z', dueAt: string | null = '1
 test('routine done maps ok, needs and failed to the public turn signal', async () => {
   const f = await fixture();
   try {
-    for (const [status, need, reason, why, turn, dot] of [['ok', null, '', 'done', 'you', true], ['needs', 'ask', 'Review the finding', 'done', 'you', true], ['failed', 'stuck', 'Review the finding', 'failed', 'rest', false]] as const) {
+    for (const [status, need, reason, why, turn, dot] of [['ok', null, '', 'done', 'you', true], ['needs', 'ask', 'Review the finding', 'question', 'you', true], ['failed', 'stuck', 'Review the finding', 'failed', 'rest', false]] as const) {
+      const question = status === 'needs' ? await f.board.ask('routine-daily', 'Review?') : null;
       const card = await f.board.routine('done', 'daily', status, 'Review the finding', undefined);
       assert.equal(card.lastStatus, status); assert.equal(card.need, need); assert.equal(card.needReason, reason);
       assert.equal(card.why, why); assert.equal(card.turn, turn); assert.equal(card.dot, dot);
+      if (question) await f.board.closeQuestion(question.id, 'resolved');
       assert.equal(card.lastSummary, 'Review the finding'); assert.equal(card.lastRunAt, '2026-10-14T12:00:00.000Z');
     }
     const failed = await f.board.routine('done', 'daily', 'failed', '', undefined);
@@ -47,13 +49,17 @@ test('routine done maps ok, needs and failed to the public turn signal', async (
 test('moving a needs routine to rest settles that run until a later needs run', async () => {
   const f = await fixture();
   try {
+    const question = await f.board.ask('routine-daily', 'Review one?');
     const first = await f.board.routine('done', 'daily', 'needs', 'Review one', undefined);
     assert.equal(first.column, 0);
     f.setTime('2026-10-14T12:01:00Z');
+    await assert.rejects(f.board.move('routine-daily', 'rest'), /open questions/);
+    await f.board.closeQuestion(question.id, 'resolved');
     const settled = await f.board.move('routine-daily', 'rest');
     assert.equal(settled.column, 2);
     await f.board.refresh(); assert.equal(f.board.card('routine-daily')?.column, 2);
     f.setTime('2026-10-14T12:02:00Z');
+    await f.board.ask('routine-daily', 'Review two?');
     const second = await f.board.routine('done', 'daily', 'needs', 'Review two', undefined);
     assert.equal(second.column, 0);
   } finally { await f.close(); }
@@ -102,11 +108,14 @@ test('daily reset keeps the last run and moves yesterday to rest', async () => {
   const f = await fixture();
   try {
     await f.board.routine('start', 'daily', undefined, undefined, undefined);
+    const question = await f.board.ask('routine-daily', 'Fix report?');
     await f.board.routine('done', 'daily', 'needs', 'Fix report', 'https://example.test/report');
+    await f.board.closeQuestion(question.id, 'resolved');
     f.setTime('2026-10-15T09:00:00Z'); await f.board.refresh();
     const card = f.board.card('routine-daily')!;
     assert.equal(card.column, 2); assert.equal(card.turn, 'rest'); assert.equal(card.resultUrl, ''); assert.equal(card.need, null);
-    assert.equal(card.lastStatus, 'needs'); assert.equal(card.lastSummary, 'Fix report');
+    assert.equal(card.lastStatus, null); assert.equal(card.history?.[0].status, 'needs');
+    assert.equal(card.lastSummary, 'Fix report');
     assert.equal(card.lastRunAt, '2026-10-14T12:00:00.000Z');
   } finally { await f.close(); }
 });
@@ -189,9 +198,10 @@ test('a question or a clear on a routine that ran today never turns it into miss
   const f = await fixture('2026-10-14T13:00:05Z');
   try {
     await f.board.routine('start', 'daily', undefined, undefined, undefined);
+    await f.board.ask('routine-daily', 'Backup card?');
     await f.board.routine('done', 'daily', 'needs', 'Two decisions wait', undefined);
     await f.board.patch('routine-daily', { need: null });
-    await f.board.ask('routine-daily', 'Backup card?'); await f.board.ask('routine-daily', 'Go ahead?');
+    await f.board.ask('routine-daily', 'Go ahead?');
     f.setTime('2026-10-14T13:30:01Z'); await f.board.refresh();
     assert.equal(f.board.card('routine-daily')?.lastStatus, 'needs');
     assert.equal(f.board.card('routine-daily')?.history?.[0]?.status, 'needs');

@@ -23,11 +23,13 @@ function fail(message, code = 1) { const text = String(message).replace(/\s+/g, 
 const commands = {
   thread: ['list', 'find', 'show', 'read', 'send', 'new', 'rename', 'pin', 'move', 'archive', 'reopen', 'delete', 'switch', 'wake', 'note', 'done'],
   folder: ['list', 'mode'],
+  routine: ['start', 'run', 'done'],
   automation: ['list', 'show', 'create', 'edit', 'pause', 'resume', 'run', 'runs', 'delete', 'start', 'done', 'dir'],
   ask: ['<question> [--option "label::consequence" (repeat 2–4)] [--recommended N] [--multi] [--due ISO|YYYY-MM-DD[THH:MM]] [--amount "N [CUR]"] [--impact customer|money|production|internal]', '<question> --to <who gets it> --channel whatsapp|email|… --message "<exact text>" (repeat per bubble, or --message-file <path>) [--send-at "<when it goes out>"] [--theirs "<their last message>" --theirs-at YYYY-MM-DD[THH:MM]] [--ours "<our last message>" --ours-at …] [--attach "<file name>" (repeat)] [--recommended 1|2]', '--facts <id> [--due ...] [--amount ...] [--impact ...] (empty value clears)', '--mine', '--close <id>'], questions: ['(list)', '--close-stale <id>'], answer: ['<text>', '--relay <words>'],
   page: ['publish', 'answers', 'close'], account: ['list'],
 };
-const notes = { ask: '--due: a date alone lasts until that day ends, and a time without an offset is local, both in the owner\'s time zone (config ownerTimeZone, default UTC). An offset or Z is kept.' };
+const runHelp = 'A paused run exits 4. Use the page for a manual run. For done --status needs, use forge ask on this card first or finish with --status ok.';
+const notes = { routine: runHelp, automation: `edit <id> --session <name> assigns a dedicated session. prepare and escalateTo are config-only.\n${runHelp}`, ask: '--due: a date alone lasts until that day ends, and a time without an offset is local, both in the owner\'s time zone (config ownerTimeZone, default UTC). An offset or Z is kept.' };
 function help(noun) {
   if (noun && commands[noun]) console.log(`forge ${noun} ${['ask', 'questions', 'answer'].includes(noun) ? '[options]' : '<verb>'}\n${['ask', 'questions', 'answer'].includes(noun) ? 'Forms' : 'Verbs'}: ${commands[noun].join(', ')}\nRead verbs accept --json.${notes[noun] ? `\n${notes[noun]}` : ''}`);
   else console.log(`forge <noun> <verb>\nNouns: ${Object.keys(commands).join(', ')}\nAlso: whoami, board\nUse forge <noun> --help for verbs.`);
@@ -173,7 +175,9 @@ else if (head === 'automation' && ['list', 'show', 'create', 'edit', 'pause', 'r
   cmd = 'automation'; args.action = action; args.id = value;
   if (action === 'delete' && flags.yes !== true) { fail('automation delete needs --yes'); process.exit(); }
   if (['create', 'edit'].includes(action)) {
+    if (flags.prepare !== undefined || flags['escalate-to'] !== undefined) { fail('prepare and escalateTo are config-only'); process.exit(); }
     const input = {};
+    if (action === 'edit' && flags.session !== undefined) input.session = flags.session;
     if (flags.name !== undefined) input.name = flags.name;
     if (flags.schedule !== undefined) {
       if (flags.schedule === 'manual') input.schedule = { kind: 'manual' };
@@ -220,7 +224,7 @@ socket.on('end', () => {
         else { console.error(response.error); for (const item of response.candidates || []) console.error(`${item.id}\t${item.name}\t${item.why}`); }
         process.exitCode = response.code; return;
       }
-      fail(response.error || 'server error', ['routine not found', 'routine has no session', 'automation not found'].includes(response.error) ? 2 : ['routine already running', 'automation already running'].includes(response.error) ? 3 : 1); return;
+      fail(response.error || 'server error', ['routine not found', 'routine has no session', 'automation not found'].includes(response.error) ? 2 : ['routine already running', 'automation already running'].includes(response.error) ? 3 : response.error === 'automation paused' ? 4 : 1); return;
     }
     // the hint first on stderr, the id last on stdout: a caller reading stdout, or the last line of both, gets the id
     if (cmd === 'forge-thread') {

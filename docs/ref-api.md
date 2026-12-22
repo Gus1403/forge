@@ -69,6 +69,32 @@ Uploads use `POST /api/cards/:id/uploads` to announce a file, `PUT /api/cards/:i
 
 A run types its prompt into the automation's session. A Claude session that was resumed in its pane under another account home stops on Claude's folder-trust or account choice; the run answers them as a wake does (trust the folder, copy the thread to the signed-in account and continue) and then sends. A session whose account lost its sign-in, before or during a run, is closed when `hooks.pickAccount` selects another account and it has no work of its own running; the same conversation wakes there and gets the run's prompt again. Any other screen, a draft in the box or a working session makes a scheduled or agent run wait and retry every ten minutes until `maxRunMinutes` after its slot; it then fails with what the last attempt met: `No inició: la sesión quedó en una pantalla que no es el chat`, `… había texto sin enviar en la caja` or `… la sesión siguió ocupada`.
 
+### Preparation and recovery
+
+Only the local config file can set `automations.prepare` and `automations.escalateTo`. For example, an installation with a daily report and an operations card can use this configuration.
+
+```json
+{
+  "automations": {
+    "scheduler": "on",
+    "prepare": {
+      "daily-report": { "command": "/opt/forge/prepare-report", "timeoutMs": 90000 }
+    },
+    "escalateTo": "operations"
+  }
+}
+```
+
+Use a trusted executable at an absolute path and an integer timeout of 1–2147483647 ms. Forge launches it asynchronously without a shell or arguments before each new run, including page runs and recovery attempts. It appends the last nonempty stdout line to the supplied context, keeping the final 1000 characters of the combined line. Keep secrets out of stdout. A launch error, nonzero exit or timeout adds a short failure message to the prompt and the agent still starts. A blocked delivery reuses the same preparation. Make scripts safe to repeat and remove any call that launches the automation itself.
+
+To move an id from an external timer, stop the timer and let the last invocation finish. Set up preparation, confirm the Forge schedule and time zone, remove the id from `external` and load the config with the scheduler on. Pausing cancels pending starts, preparation and scheduled retries. Both `forge routine run <id>` and `forge automation run <id>` exit 4 when paused. The page can still request a manual run without resuming the schedule. A pause cannot undo work already delivered to an agent or performed by a script.
+
+A failure, timeout or expired start window schedules one new attempt 30 minutes after failure, strictly before the next regular slot if there is one. The failed run carries `retryAt` until claimed or cancelled. The new run carries `retryOf` with its predecessor's run number. These survive a server restart. A newer run supersedes a pending retry. The regular schedule wins ties and overdue collisions. If the retry fails, Forge adds one line to the configured card and keeps the automation enabled. When no retry fits, two consecutive failures also produce one line. Success or resuming after a pause resets the streak. Without an escalation card, three consecutive failures still pause the automation.
+
+For a separate persistent session, use `forge automation edit daily-report --session report-worker --thread same` while idle. Use an unused name. The old session stays intact. If a sleeping Claude or Codex conversation file is gone, the next run starts fresh.
+
+Both `forge automation done` and `forge routine done` accept `--status needs` only with an open question on that card or a question asked there during this run. Use `forge ask "Which result should I use?"` first, or finish with `--status ok`. Rejection leaves the run open. Once no answer is outstanding, the card drops the request and list/detail show the completed run as `ok`. Run history retains the reported status.
+
 A Claude protocol session whose last answer is Claude's own sign-in error (`Failed to authenticate…`, `OAuth token has expired…`, `Please run /login`) is treated as asleep: the next message, `/wake` or `forge thread wake` stops its worker and resumes the same conversation under the account `hooks.pickAccount` selects.
 
 The server stores question, page and notification identifiers unchanged when an installation gains or removes an add-on. An external page provider is optional; stored pages remain readable without it. See [ref-addons.md](ref-addons.md) for provider fields.

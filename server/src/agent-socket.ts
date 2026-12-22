@@ -5,9 +5,12 @@ import { dirname, join } from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
 import type { BoardService } from './cards.js';
 import { boardNamePrefix, homeBoard, normalizeSessionName, socketPath } from './config.js';
+import { conversationFiles } from './links.js';
+import { codexRollout } from './rollouts.js';
 import { send, tmux } from './tmux.js';
 import { automaticSend, routineDraftWait } from './conversation-parity.js';
-import { createSession } from './sessions.js';
+import { pickHome } from './agents.js';
+import { createSession, waitForSessionReady } from './sessions.js';
 import { askFormat, askHint } from './ask-format.js';
 import { forgeThreadRequest, forgeFolderRequest, forgeAccountRequest, ThreadReferenceError } from './forge-threads.js';
 
@@ -25,6 +28,15 @@ async function sessionName(board: BoardService, raw: unknown, pane?: unknown): P
   return (await tmux(board.config, ['display-message', '-p', '-t', target, '#{session_name}'])).trim();
 }
 const starting = new WeakMap<BoardService, Set<string>>();
+async function missingConversation(board: BoardService, id: string, agent?: string | null) {
+  const { resumeHome, resumeId } = board.store.cards[id] || {};
+  if (!resumeHome || !resumeId) return false;
+  if (agent === 'codex') return !await codexRollout(resumeHome, undefined, resumeId);
+  if (agent !== 'claude') return false;
+  try { return !(await conversationFiles(board.config, resumeHome, undefined, resumeId)).length; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true; throw error; }
+}
+
 /** `reported`: whether this very run already gave its result; its card is then left as that result put it. */
 export async function runRoutine(board: BoardService, id: unknown, context: unknown, draftWaitMs = routineDraftWait(), reported?: () => Promise<boolean>) {
   const routine = typeof id === 'string' ? board.config.routines?.find(item => item.id === id) : undefined;
@@ -42,7 +54,26 @@ export async function runRoutine(board: BoardService, id: unknown, context: unkn
     const prompt = `${routine.prompt ?? 'Corre tu rutina de hoy.'}${context ? `\n${context}` : ''}`;
     let pane = board.pane(card.id);
     // Its session is gone or its pane is at a shell, and its conversation is known: resume it (iteration 12).
-    if ((!pane || card.agentState === 'gone') && card.canWake) { await board.wakeReady(card.id, 'routine run'); pane = board.pane(card.id); }
+    if ((!pane || card.agentState === 'gone') && card.canWake) {
+      if (board.automations.has(routine.id) && await missingConversation(board, card.id, card.agent || routine.agent)) {
+        if (pane) {
+          // As on wake, a remaining shell needs an agent before it can take a prompt.
+          const item = board.automations.get(routine.id), agent = board.config.agents[item.agent];
+          const home = await pickHome(board.config, item.agent);
+          if (!home) throw new Error('no account home');
+          const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+          const command = `exec env ${agent.homeEnv}=${quote(home)} ${agent.launch.replaceAll('{model}', quote(item.model))}`;
+          if (pane.dead) await tmux(board.config, ['respawn-pane', '-t', pane.id, '-c', item.dir, command]);
+          else await send(board.config, pane.id, `cd ${quote(item.dir)} && ${command}`);
+        }
+        board.automations.clearConversation(routine.id);
+        await board.store.save();
+        if (pane) await waitForSessionReady(board, card.id, routine.agent!, routine.session);
+      } else {
+        await board.wakeReady(card.id, 'routine run');
+        pane = board.pane(card.id);
+      }
+    }
     if (pane) {
       if (card.agent === 'claude' || (routine.agent ?? Object.keys(board.config.agents)[0]) === 'claude') await automaticSend(board.config, pane.id, prompt, board.conversationSource(card.id), draftWaitMs);
       else await send(board.config, pane.id, prompt);

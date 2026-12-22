@@ -192,7 +192,9 @@ test('a card shows its newest question of the week, older ones go to Antiguas, a
 
 test('routine history replaces same day, caps at 60 and exposes 14 in state', async () => {
   await board.routine('start', 'daily', undefined, undefined, undefined);
+  const first = await board.ask('routine-daily', 'Review first?');
   await board.routine('done', 'daily', 'needs', 'First', 'https://example.test/first');
+  await board.closeQuestion(first.id, 'resolved');
   await board.routine('done', 'daily', 'ok', 'Replacement', undefined);
   assert.equal(board.history('routine-daily').length, 1);
   assert.equal(board.history('routine-daily')[0].summary, 'Replacement');
@@ -217,6 +219,7 @@ test('a routine can hand in a file of the day, which the card then serves', asyn
 
 test('inbox has one item per dotted card and external ask, ordered in the first SSE event', async () => {
   const question = await board.note('Question'); await assert.rejects(board.ask(question.id, 'Decide?'), /notes cannot ask/);
+  const routineQuestion = await board.ask('routine-daily', 'Routine needs owner');
   await board.routine('done', 'daily', 'needs', 'Routine needs owner', undefined);
   const listFile = join(dir, 'inbox-items.json');
   await writeFile(listFile, JSON.stringify([{ id: 'latest', session: 'missing-session', label: 'External', text: 'Outside question', since: now.toISOString() }]));
@@ -232,6 +235,7 @@ test('inbox has one item per dotted card and external ask, ordered in the first 
   assert.match(first, /"inbox":/); controller.abort();
   assert.equal((await api('/api/inbox/x:latest/dismiss', 'POST', {})).status, 200);
   assert.ok(!board.state.inbox.some(item => item.id === 'x:latest'));
+  await board.closeQuestion(routineQuestion.id, 'resolved');
 });
 
 test('card links, transcript scan and file endpoint: linked files only, size, CSP; transcript scan keeps its roots', async () => {

@@ -1530,6 +1530,11 @@ export class BoardService {
     const board = this.config.boards.find(item => item.id === card.board)!;
     card.questions = this.questionsFor(card.id).map(q => this.publicQuestion(q));
     card.questionsOpen = card.questions.filter(q => !q.answerPending).length;
+    // A historical needs result is not a new inbox item after the question closes.
+    if (card.kind === 'routine' && card.lastStatus === 'needs' && !card.questionsOpen) {
+      card.lastStatus = null;
+      if (card.need === 'ask') { card.need = null; card.needReason = ''; }
+    }
     const firstOpen = card.questions.find(q => !q.answerPending);
     const question = firstOpen ? { text: firstOpen.text, at: firstOpen.askedAt } : null;
     const oldest = card.questions.length ? card.questions.at(-1)!.askedAt : undefined;
@@ -2808,6 +2813,7 @@ export class BoardService {
       if (result === undefined) result = '';
       if (typeof result !== 'string' || result.length > 500) throw new Error('invalid result URL');
       if (result && !validManualLink(result)) throw new Error('invalid result URL');
+      if (status === 'needs') this.automations.requireQuestion(id, card.runningSince);
       if (result) await this.keepFile(result);
       const need = status === 'needs' ? 'ask' : status === 'failed' ? 'stuck' : null;
       const previousStart = this.store.cards[card.id]?.lastStartedAt;
@@ -3196,6 +3202,11 @@ export class BoardService {
     if (visible) {
       visible.questions = visible.questions.map(item => item.id === id ? this.publicQuestion(q) : item);
       visible.questionsOpen = visible.questions.filter(item => !item.answerPending).length;
+      const live = visible.kind === 'routine' && this.placedFacts.get(visible.id);
+      if (live) {
+        this.placeCard(visible, live);
+        this.state = { ...this.state, ...this.makeInbox(this.state.cards) };
+      }
     }
     this.notifyAborts.get(id)?.abort();
     const timer = this.noticeTimers.get(id); if (timer) clearTimeout(timer); this.noticeTimers.delete(id);

@@ -1180,9 +1180,11 @@ test('push routes send encrypted VAPID requests on inbox appearances and retire 
     await pushBoard.refresh();
     assert.equal(pushBoard.card('routine-daily')?.needReason, 'Empezó y no terminó');
     await sleep(200); assert.equal(requests.length, 3, 'a failed routine without a question stays out of Para ti');
+    const review = await pushBoard.ask('routine-daily', 'Review needed?');
     await pushBoard.routine('done', 'daily', 'needs', 'Review needed', undefined);
-    assert.equal(pushBoard.card('routine-daily')?.why, 'done');
+    assert.equal(pushBoard.card('routine-daily')?.why, 'question');
     await until(async () => requests.length === 4);
+    await pushBoard.closeQuestion(review.id, 'resolved');
     await pushBoard.routine('start', 'daily', undefined, undefined, undefined);
     await pushBoard.routine('done', 'daily', 'failed', 'Failed later', undefined);
     await sleep(200); assert.equal(requests.length, 4, 'failed without an open question sends no notice');
