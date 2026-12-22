@@ -524,6 +524,7 @@ class TranscriptIndex {
   results = new Map<string, Spot>();
   /** The newest row time seen (a blob row has none of its own). */
   lastAt: string | null = null;
+  lastReplyAt?: string;
   dirs = new Map<string, { mtimeMs: number; entries: Map<string, Entry> }>();
   private busy: Promise<void> | null = null;
   constructor(readonly path: string) {}
@@ -532,6 +533,7 @@ class TranscriptIndex {
 
   private reset(dev: number, ino: number, size: number) {
     Object.assign(this, { dev, ino, start: Math.max(0, size - TAIL), model: null, configuredModel: null, modelSelected: false, effort: null, queue: [] });
+    this.lastReplyAt = undefined;
     this.offset = this.start;
     this.tasks.clear(); this.calls.clear(); this.stops.clear(); this.events.clear(); this.results.clear();
   }
@@ -611,6 +613,8 @@ class TranscriptIndex {
     }
     if (row.type === 'assistant') {
       const model = row.message?.model;
+      if (row.timestamp && !row.isApiErrorMessage && model !== '<synthetic>' && Array.isArray(row.message?.content)
+        && row.message.content.some((part: Row) => part?.type === 'text' && part.text?.trim())) this.lastReplyAt = row.timestamp;
       if (typeof model === 'string' && model !== '<synthetic>') this.model = model;
       for (const { part, eventId } of toolsIn(row)) {
         if (!eventId) continue;
@@ -647,7 +651,9 @@ class TranscriptIndex {
       if (item && typeof result.outputFile === 'string') item.outputFile = result.outputFile;
       if (item && (part.is_error || result.status === 'completed' || result.status === 'failed' || result.status === 'killed')) { item.status = part.is_error || result.status === 'failed' || /\[Request interrupted by user\]|Tool result missing due to internal error/i.test(typeof part.content === 'string' ? part.content : JSON.stringify(part.content ?? '')) ? 'failed' : result.status === 'killed' ? 'stopped' : 'done'; item.endedAt = row.timestamp || null; }
     }
-    const notice = claudeTaskNotice(row);
+    // A session can sleep with a task notification still queued, before the CLI writes a user turn.
+    const notice = claudeTaskNotice(row.type === 'queue-operation' && row.operation === 'enqueue'
+      ? { type: 'user', message: { content: row.content } } : row);
     if (notice) {
       const item = this.tasks.get(notice.id || '') || [...this.tasks.values()].find(task => task.toolEventId === this.calls.get(notice.tool || '')?.eventId);
       if (item) {
@@ -803,7 +809,6 @@ async function inventory(file: Bound, config: Config, snapshot?: Process[], watc
     const path = task.kind === 'agent' ? join(childRoot(file), `agent-${task.childId || task.id}.jsonl`) : task.outputFile && dirname(task.outputFile) === taskRoot(file) ? task.outputFile : join(taskRoot(file), `${task.id}.output`);
     if (status === 'running' && task.kind === 'agent' && entry && await sidechainInterrupted(path, childRoot(file))) { status = 'failed'; endedAt = new Date(entry.mtimeMs).toISOString(); }
     const shellLive = (task.kind === 'shell' || task.kind === 'monitor') && activeShells.has(path);
-    if (shellLive) { status = 'running'; endedAt = null; }
     if (status === 'running') {
       const live = task.kind === 'shell' || task.kind === 'monitor' ? shellLive
         // a subagent or lane call with no completion record is running while the Claude process that launched it lives
@@ -994,7 +999,7 @@ export class ConversationParity {
     if (card?.conversation && card.agent === 'codex') return { tasks: [], running: 0, finishedTotal: 0, nextPage: null, observedAt: new Date().toISOString() };
     if (card?.conversation && card.agent === 'claude' && !this.board.conversationSource(id)) return { tasks: [], running: 0, finishedTotal: 0, nextPage: null, observedAt: new Date().toISOString() };
     const file = await bound(this.board, id);
-    const { all } = await inventory(file, this.config, snapshot);
+    const { all, index } = await inventory(file, this.config, snapshot);
     const running = all.filter(task => task.status === 'running').sort((a, b) => b.recency - a.recency);
     const finished = all.filter(task => task.status !== 'running').sort((a, b) => b.recency - a.recency);
     const shown = [...(page === 0 ? running : []), ...finished.slice(page * TASK_PAGE, (page + 1) * TASK_PAGE)];
@@ -1010,7 +1015,7 @@ export class ConversationParity {
       task.durationMs = task.status === 'running' ? null : task.endedAt && task.startedAt ? Math.max(0, Date.parse(task.endedAt) - Date.parse(task.startedAt)) : null;
       task.elapsedMs = task.status === 'running' && task.startedAt ? Math.max(0, now - Date.parse(task.startedAt)) : task.durationMs ?? null;
     }
-    return { tasks: shown.map(({ outputFile, recency, lane, result, waitTarget, ...task }) => ({ ...task, ...(forActivity ? { outputPath: task.kind === 'agent' ? join(childRoot(file), `agent-${task.childId || task.id}.jsonl`) : task.kind === 'lane' ? lane?.launch.log : outputFile || join(taskRoot(file), `${task.id}.output`), waitTarget } : {}) })), running: running.length, finishedTotal: finished.length, nextPage: (page + 1) * TASK_PAGE < finished.length ? page + 1 : null, observedAt: new Date().toISOString(), ...(forActivity ? { activityInputs: [file.path, taskRoot(file), childRoot(file)] } : {}) };
+    return { tasks: shown.map(({ outputFile, recency, lane, result, waitTarget, ...task }) => ({ ...task, ...(forActivity ? { outputPath: task.kind === 'agent' ? join(childRoot(file), `agent-${task.childId || task.id}.jsonl`) : task.kind === 'lane' ? lane?.launch.log : outputFile || join(taskRoot(file), `${task.id}.output`), waitTarget } : {}) })), running: running.length, finishedTotal: finished.length, nextPage: (page + 1) * TASK_PAGE < finished.length ? page + 1 : null, observedAt: new Date().toISOString(), ...(forActivity ? { activityInputs: [file.path, taskRoot(file), childRoot(file)], lastReplyAt: index.lastReplyAt } : {}) };
   }
 
   async stopTask(id: string, taskId: string) {

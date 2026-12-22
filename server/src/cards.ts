@@ -10,7 +10,7 @@ import { parseCodexScreen } from './codex-screen.js';
 import { protocolLastTurnAt, protocolLastTurnStatus, protocolTasks } from './protocol/tasks.js';
 import { classifyActivity } from './activity.js';
 import { ActivitySampler, taskOutputOwners } from './activity-sampler.js';
-import { JOB_STUCK, legacyStuck, nudgeLine, STUCK_CODES, stuckFromTasks, stuckShown, type StuckCode } from './stuck.js';
+import { JOB_STUCK, jobDisappeared, legacyStuck, nudgeLine, STUCK_CODES, stuckFromTasks, stuckShown, type StuckCode } from './stuck.js';
 import { StuckCounter } from './stuck-counter.js';
 import { Automations } from './automations.js';
 import { KeptFiles, isLocalFile, secretRefusal, type FileProblem } from './kept-files.js';
@@ -29,7 +29,7 @@ import { protocolStatus, protocolRequest, wakeProtocol, protocolDir, waitProtoco
 import { handoffContinuation, handoffPrompt, switchProtocolToProtocol, switchProtocolToTerminal, switchTerminalToProtocol, verifyTerminalHandoff } from './protocol/switch.js';
 import { codexPrompt, createSession, waitForSessionReady } from './sessions.js';
 import { codexRollout } from './rollouts.js';
-import { boardNamePrefix, homeBoard, normalizeSessionName } from './config.js';
+import { boardNamePrefix, homeBoard } from './config.js';
 import { appendFile, mkdir, open, readFile, readdir, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
@@ -147,6 +147,12 @@ function hook(command: string, args: string[] = [], timeout = 10000): Promise<st
 /** Answers go out at once (owner decision 2026-12-03: "perfectly instant"); the hold that allowed an Undo is 0. */
 export const ANSWER_HOLD_MS = 0;
 
+type WakerRow = {
+  at: string; card: string; mode: 'log' | 'on'; reason: string; pending: string[];
+  action: 'wake' | 'message' | 'messageSession' | 'escalate';
+  outcome: 'logged' | 'started' | 'sent' | 'failed';
+};
+
 export class BoardService {
   hosts?: import('./hosts.js').Hosts;
   remoteCards = new Map<string, Card[]>();
@@ -208,7 +214,7 @@ export class BoardService {
   private notifyRunning = 0;
   private notifyAborts = new Map<string, AbortController>();
   private wakerRunning = false;
-  private wakerHistory: { at: string; card: string }[] | null = null;
+  private wakerHistory: WakerRow[] | null = null;
   private liveAgents = new Map<string, Detected>();
   private settingSources = new Map<string, { pid: number; nativeId: string | undefined; path: string | undefined; registryMtime: number; stamp?: string; setting?: { model: string | null; effort: string | null } }>();
   private sleeperRunning = false;
@@ -1105,7 +1111,7 @@ export class BoardService {
       card.questions = card.questions.filter(question => !this.store.questions[question.id]?.closedAt);
       card.questionsOpen = card.questions.filter(question => !question.answerPending).length;
     }
-    this.state = { ...this.state, cards: ordered.cards.map((card, index) => { const { pendingBriefs: _private, pendingHarnessSetting: _pendingSetting, pendingWakeSwitch: _pendingWake, namingAttempted: _namingAttempted, activityJob: _activityJob, stoppedNotices: _stoppedNotices, stoppedLatched: _stoppedLatched, fileProblems: _fileProblems, ...publicCard } = card as StoredCard & Card; const desired = this.store.cards[card.id]?.pendingWakeSwitch; return { ...publicCard, ...harnessFacts[index], ...(desired ? { agent: desired.agent, model: desired.model, ...(desired.effort ? { effort: desired.effort } : {}), transport: desired.transport } : {}), ...(this.store.cards[card.id]?.lines ? { lines: this.store.cards[card.id].lines } : {}), stuck: legacyStuck(this.stuckReason(card), card), conversation: card.transport === 'protocol' ? this.hasConversation(card) && !!card.sessionId : this.hasConversation(card) && (card.agent === 'codex' ? !!this.conversationSource(card.id) : !!card.session || !!this.conversationSource(card.id)), canMessage: card.transport === 'protocol' || !!this.messageRoute(card), ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}), ...this.fileProblemsOf(card) }; }), ...this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString(), lists: lists.view };
+    this.state = { ...this.state, cards: ordered.cards.map((card, index) => { const { pendingBriefs: _private, noteAt: _noteAt, pendingHarnessSetting: _pendingSetting, pendingWakeSwitch: _pendingWake, namingAttempted: _namingAttempted, activityJob: _activityJob, stoppedNotices: _stoppedNotices, stoppedLatched: _stoppedLatched, fileProblems: _fileProblems, ...publicCard } = card as StoredCard & Card; const desired = this.store.cards[card.id]?.pendingWakeSwitch; return { ...publicCard, ...harnessFacts[index], ...(desired ? { agent: desired.agent, model: desired.model, ...(desired.effort ? { effort: desired.effort } : {}), transport: desired.transport } : {}), ...(this.store.cards[card.id]?.lines ? { lines: this.store.cards[card.id].lines } : {}), stuck: legacyStuck(this.stuckReason(card), card), conversation: card.transport === 'protocol' ? this.hasConversation(card) && !!card.sessionId : this.hasConversation(card) && (card.agent === 'codex' ? !!this.conversationSource(card.id) : !!card.session || !!this.conversationSource(card.id)), canMessage: card.transport === 'protocol' || !!this.messageRoute(card), ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}), ...this.fileProblemsOf(card) }; }), ...this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString(), lists: lists.view };
     const inboxIds = this.state.inbox.filter(item => item.cardId && !item.old).map(item => item.cardId!);
     inboxIds.forEach((id, index) => this.followers.set(id, inboxIds.slice(index + 1)));
     await this.enrichActivity();
@@ -1265,6 +1271,11 @@ export class BoardService {
         try {
           const listing = card.transport === 'protocol' ? await protocolTasks(this.store, card.id, 0, true, this.processSnapshot, this.outputOwners) : await parity.tasks(card.id, 0, true, this.processSnapshot);
           this.rememberTasks(card.id, listing); this.taskSampleAt.set(card.id, now);
+          // A whole response to an automatic nudge can fit between polls. It has no owner reply thread.
+          const reply = 'lastReplyAt' in listing ? listing.lastReplyAt : undefined;
+          if (saved && typeof reply === 'string' && Date.parse(reply) > (Date.parse(saved.lastTurnAt || '') || 0)) {
+            saved.lastTurnAt = reply; changed = true;
+          }
           activityCosts.push({ id: card.id, ms: Date.now() - sampleStarted });
           tasks = listing.tasks.map(task => this.activitySampler.observe(`${card.id}:${task.id}`, task, this.processSnapshot, this.outputOwners, this.clock().getTime()));
           this.taskFacts.set(card.id, tasks);
@@ -1278,14 +1289,24 @@ export class BoardService {
       const previous = this.lastJobs.get(card.id);
       const seenRunning = this.seenRunningTasks.get(card.id) || [];
       const known = new Map(seenRunning.map(task => [`${task.id}:${task.startedAt}`, task]));
-      for (const task of tasks) if (task.status === 'running' && task.alive !== false) known.set(`${task.id}:${task.startedAt}`, task);
+      for (const task of tasks) {
+        const key = `${task.id}:${task.startedAt}`, seen = known.get(key);
+        if (task.status === 'running' && task.alive !== false) known.set(key, task);
+        // Secondary jobs have no stored jobDiedAt. Keep their first disappearance fixed across polls too.
+        else if (seen && !seen.endedAt && jobDisappeared(task)) known.set(key, { ...seen, endedAt: task.endedAt || this.clock().toISOString() });
+      }
       this.seenRunningTasks.set(card.id, [...known.values()].filter(task => this.clock().getTime() - Date.parse(task.startedAt || '') < 86400000));
       if (card.activity.job?.alive) {
         const job = card.activity.job;
         this.lastJobs.set(card.id, job);
         if (saved && (saved.activityJob?.since !== job.since || saved.activityJob.label !== job.label)) { saved.activityJob = { ...job, quietMs: null }; changed = true; }
         if (saved?.jobDiedAt) { delete saved.jobDiedAt; changed = true; }
-      } else if (previous && saved && !saved.jobDiedAt && tasks.some(task => task.label === previous.label && task.startedAt === previous.since && (task.status === 'ended' || task.status === 'running' && task.alive === false))) { saved.jobDiedAt = this.clock().toISOString(); changed = true; }
+      } else if (previous && saved) {
+        const task = tasks.find(task => task.label === previous.label && task.startedAt === previous.since);
+        if (task && jobDisappeared(task)) {
+          if (!saved.jobDiedAt) { saved.jobDiedAt = this.clock().toISOString(); changed = true; }
+        } else if (task && saved.jobDiedAt) { delete saved.jobDiedAt; changed = true; }
+      }
       card.stuck = stuckFromTasks(card, tasks, previous, saved?.lastTurnAt, this.clock().getTime(), saved?.jobDiedAt, this.seenRunningTasks.get(card.id)) || card.stuck || null;
     }));
     if (process.env.FORJA_PROFILE === '1') console.error(`activity samples=${activityCosts.length} top=${activityCosts.sort((a, b) => b.ms - a.ms).slice(0, 8).map(item => `${item.id}:${item.ms}`).join(',')}`);
@@ -2644,6 +2665,7 @@ export class BoardService {
     if (fast) {
       const board = this.config.boards.find(item => item.id === card.board)!;
       const next = { ...card, closedAt: at, seenAt: at, delivery: null, repliedAt: undefined, column: column(board, 'archived'), turn: 'rest' as const, dot: false, why: 'closed' as const, line: '', since: at };
+      next.stuck = legacyStuck(this.stuckReason(next), next);
       await this.publishSingleCardMutation(this.state.cards.map(item => item.id === id ? next : item));
       return next;
     }
@@ -2742,7 +2764,8 @@ export class BoardService {
     const { provisional: _provisional, ...patch } = input;
     const next = { ...current, ...latest, ...patch, updatedAt: this.clock().toISOString() } as Card;
     if (input.name !== undefined) next.nameSource = input.provisional ? 'first-words' : 'owner';
-    await this.store.set({ ...next, need: input.need === undefined ? this.store.cards[id]?.need || null : next.need, needReason: input.needReason === undefined ? this.store.cards[id]?.needReason || '' : next.needReason, crosses: [] }); await this.refresh(); return this.card(id)!;
+    const note = input.work !== undefined || input.touches !== undefined || input.requestedBy !== undefined;
+    await this.store.set({ ...next, ...(note ? { noteAt: next.updatedAt } : {}), need: input.need === undefined ? this.store.cards[id]?.need || null : next.need, needReason: input.needReason === undefined ? this.store.cards[id]?.needReason || '' : next.needReason, crosses: [] }); await this.refresh(); return this.card(id)!;
   }
   async recordStartedBy(id: string, session: string) {
     const card = this.card(id); if (!card) throw new Error('card not found');
@@ -3018,7 +3041,7 @@ export class BoardService {
     else await send(this.config, pane.id, line);
     if (requireSource && (kind === 'claude' || kind === 'codex')) await this.assertLiveTerminal(id);
   }
-  private async messageToSession(id: string, line: string, waitMs = 0, replace = false) {
+  private async messageToSession(id: string, line: string, waitMs = 0, replace = false, allowRoutineStart = true) {
     if (this.store.cards[id]?.pendingWakeSwitch) await this.wakeReady(id, `mensaje: ${line.slice(0, 80)}`);
     const card = this.card(id); if (!card) throw new Error('card not found');
     if (card.transport === 'protocol') {
@@ -3030,7 +3053,7 @@ export class BoardService {
     if (route === 'pane') { await this.sendMessageToPane(id, line, waitMs, replace); return; }
     if (route === 'hook') { await runHook(this.config.hooks!.messageSession!, [card.session || card.id, line], 20000); return; }
     if (route === 'wake') { await this.wakeReady(id, `mensaje: ${line.slice(0, 80)}`); await this.sendMessageToPane(id, line, waitMs, replace); return; }
-    if (route === 'routine') { await this.startRoutineSession(id.slice('routine-'.length), line); return; }
+    if (route === 'routine' && allowRoutineStart) { await this.startRoutineSession(id.slice('routine-'.length), line); return; }
     throw new Error('session not running');
   }
   async sendThreadMessage(id: string, line: string, wake = false) {
@@ -3471,6 +3494,12 @@ export class BoardService {
     const last = card.activityAt || card.pending.at(-1)!.at;
     return this.clock().getTime() - Date.parse(last) >= 48 * 3600000 ? 'idle' : null;
   }
+  private wakerProgress(id: string, since: number) {
+    const saved = this.store.cards[id];
+    if (Date.parse(saved?.noteAt || '') > since || Date.parse(saved?.delivery?.at || '') > since) return true;
+    return Object.values(this.store.questions).some(q => (q.cardId ?? this.cardForSession(this.resolveSession(q.session))) === id
+      && (Date.parse(q.askedAt) > since || Date.parse(q.reopenedAt || '') > since));
+  }
   private async wakerPass() {
     if (this.wakerRunning) return;
     this.wakerRunning = true;
@@ -3478,42 +3507,58 @@ export class BoardService {
       const file = join(dirname(this.store.path), 'waker.jsonl');
       if (!this.wakerHistory) {
         const lines = await readFile(file, 'utf8').catch(error => { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return ''; throw error; });
-        this.wakerHistory = lines.split('\n').filter(Boolean).flatMap(line => { try { const row = JSON.parse(line); return typeof row.at === 'string' && typeof row.card === 'string' ? [{ at: row.at, card: row.card }] : []; } catch { return []; } });
-      }
-      const now = this.clock().getTime();
-      const recent = this.wakerHistory.filter(row => now - Date.parse(row.at) < 3600000 && now >= Date.parse(row.at));
-      if (recent.length >= 10 || recent.some(row => now - Date.parse(row.at) < 120000)) return;
-      const card = this.state.cards.find(item => this.stuckReason(item) && !this.wakerHistory!.some(row => row.card === item.id && now >= Date.parse(row.at) && now - Date.parse(row.at) < 86400000));
-      if (!card) return;
-      const reason = this.stuckReason(card)!;
-      const customer = this.config.boards.find(board => board.id === card.board)?.customers;
-      const live = !!this.pane(card.id) && card.agentState !== 'gone' && !card.closedAt;
-      const action = live ? 'message' : !customer && card.kind === 'session' && card.canWake ? 'wake' : customer && this.config.hooks?.messageSession ? 'messageSession' : 'create';
-      const at = this.clock().toISOString();
-      await mkdir(dirname(file), { recursive: true, mode: 0o700 });
-      await appendFile(file, JSON.stringify({ at, card: card.id, reason, action }) + '\n', { mode: 0o600 });
-      this.wakerHistory.push({ at, card: card.id });
-      if (this.config.waker?.mode !== 'on') return;
-      const line = `[FORGE] Trabajo aprobado pendiente: ${card.pending!.map(item => item.title).join(', ')}. Síguelo hasta producción y ciérralo con forge card done.`;
-      if (action === 'message' || action === 'messageSession') await this.messageToSession(card.id, line);
-      else if (action === 'wake') {
-        await this.wakeReady(card.id, 'waker');
-        await this.messageToSession(card.id, line);
-      } else {
-        const base = normalizeSessionName(card.session || card.id);
-        let name = '';
-        for (let suffix = 2; !name; suffix++) {
-          const candidate = `${base.slice(0, 48 - String(suffix).length - 1)}-${suffix}`;
-          if (!this.card(candidate) && !this.state.others.some(other => other.session === candidate) && !this.config.routines?.some(routine => routine.session === candidate)) name = candidate;
+        this.wakerHistory = [];
+        for (const line of lines.split('\n')) {
+          if (!line) continue;
+          let row: WakerRow;
+          try { row = JSON.parse(line); } catch { continue; }
+          // Old decisions lack a mode and proof of delivery. Count only the start of each live attempt.
+          if (row && typeof row.card === 'string' && Number.isFinite(Date.parse(row.at)) && row.outcome !== 'sent' && row.outcome !== 'failed') this.wakerHistory.push(row);
         }
-        const saved = this.store.cards[card.id] || card;
-        const briefs = card.pending!.map(item => saved.pendingBriefs?.[item.noteId] || this.card(item.noteId)?.brief || `Tarea: ${item.title}`);
-        const { agent, model } = this.newSessionDefaults(name);
-        const created = await createSession(this, { name, agent, model, account: 'auto', task: briefs.join('\n\n') });
-        const pending = saved.pending || [];
-        await this.store.set({ ...(this.store.cards[created.id] || created), pending, pendingBriefs: saved.pendingBriefs });
-        await this.store.set({ ...saved, pending: [], pendingBriefs: {} });
-        await this.refresh();
+      }
+      const mode = this.config.waker?.mode ?? 'log';
+      const now = this.clock().getTime();
+      const history = this.wakerHistory.filter(row => (row.mode ?? 'log') === mode && Date.parse(row.at) <= now);
+      const recent = history.filter(row => now - Date.parse(row.at) < 3600000);
+      if (recent.length >= 10 || recent.some(row => now - Date.parse(row.at) < 120000)) return;
+      for (const card of this.state.cards) {
+        const reason = this.stuckReason(card);
+        if (!reason) continue;
+        const prior = history.filter(row => row.card === card.id);
+        if (prior.some(row => now - Date.parse(row.at) < 86400000)) continue;
+        const pending = card.pending!.map(item => item.noteId).sort();
+        const same = prior.filter(row => row.pending?.length === pending.length && pending.every((id, i) => row.pending[i] === id));
+        if (same.some(row => row.action === 'escalate')) continue;
+        // A question may have opened and closed between passes. Unrelated patches also change updatedAt.
+        const stalled = mode === 'on' && same.length >= 2 && !this.wakerProgress(card.id, Date.parse(same.at(-2)!.at));
+        const route = this.messageRoute(card);
+        const action = stalled ? 'escalate' : route === 'pane' && !card.closedAt ? 'message'
+          : route === 'hook' ? 'messageSession' : route === 'wake' && card.kind === 'session' ? 'wake' : 'escalate';
+        const target = this.config.waker?.escalateTo;
+        const logOnly = mode === 'log' || action === 'escalate' && !target;
+        const row: WakerRow = { at: new Date(now).toISOString(), card: card.id, reason, action, pending, mode, outcome: logOnly ? 'logged' : 'started' };
+        const append = (entry: WakerRow) => appendFile(file, JSON.stringify(entry) + '\n', { mode: 0o600 });
+        // Reserve the slot before touching a session. A restart mid-send must not send a second time.
+        await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+        await append(row);
+        this.wakerHistory.push(row);
+        if (logOnly) return;
+        let outcome: WakerRow['outcome'] = 'sent';
+        try {
+          if (action === 'escalate') {
+            await this.addCardLine(target, `[FORGE] ${card.id} tiene trabajo aprobado pendiente. ${stalled ? 'Dos intentos sin avance.' : 'No hay sesión disponible para continuarlo.'}`, 'forge');
+          } else {
+            const line = `[FORGE] Trabajo aprobado pendiente: ${card.pending!.map(item => item.title).join(', ')}. Termínalo y ciérralo con forge card done --reason "<resumen>". Si ya está hecho, ciérralo ahora. Si necesitas una decisión de ${ownerLabel(this.config)}, usa forge ask.`;
+            if (action === 'wake') await this.wakeReady(card.id, 'waker');
+            // The assignment may have moved or been delivered while the session resumed.
+            const current = this.store.cards[card.id]?.pending;
+            if (current?.length !== pending.length || !current.every(item => pending.includes(item.noteId)) || this.questionsFor(card.id).length) throw new Error('work changed');
+            if (action === 'messageSession') await runHook(this.config.hooks!.messageSession!, [card.session || card.id, line], 20000);
+            else await this.messageToSession(card.id, line, 0, false, false);
+          }
+        } catch { outcome = 'failed'; }
+        await append({ ...row, outcome });
+        return;
       }
     } finally { this.wakerRunning = false; }
   }

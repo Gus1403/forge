@@ -22,19 +22,26 @@ export function waitTargetFromCommand(command: string): string | null {
   return pid ? `pid:${pid}` : null;
 }
 
+export const jobDisappeared = (task: ActivityTask) => task.status === 'ended' || task.status === 'running' && task.alive === false;
+
 /** Derive the card warning from task and conversation facts: a job that died, or finished with the session idle. A job
  * that is only quiet is waiting, never stuck. The caller owns any intervention. */
 export function stuckFromTasks(card: Card, tasks: ActivityTask[], previous: Activity['job'] | undefined, lastTurnAt: string | undefined, now: number, diedAt?: string, seenRunning: ActivityTask[] = []): StuckMark | null {
-  if (card.activity.state === 'turn') return null;
+  if (card.activity.state === 'turn' || card.closedAt || card.asleep || card.agentState === 'gone' || card.delivery && !card.pending?.length) return null;
   const reactedAfter = (at: number) => [lastTurnAt, card.repliedAt, card.delivery?.at, ...card.questions.map(q => q.askedAt), ...card.thread.filter(row => row.from === 'session').map(row => row.at)].some(value => !!value && Date.parse(value) > at);
   const live = tasks.filter(task => task.status === 'running' && task.alive !== false);
   const active = live.some(task => task.kind === 'agent' || task.kind === 'lane' || taskRecentlyWrote(task, now) || (task.cpuWindowMs ?? 0) >= 10000 && (task.cpuPct ?? 0) >= 1);
-  const wasRunning = (task: ActivityTask) => seenRunning.some(seen => seen.id === task.id && seen.startedAt === task.startedAt) || !!previous && task.label === previous.label && task.startedAt === previous.since;
-  const died = tasks.find(task => wasRunning(task) && (task.status === 'ended' || task.status === 'running' && task.alive === false));
-  if (died && !reactedAfter(Date.parse(diedAt || died.endedAt || new Date(now).toISOString()))) return { code: 'job-died', label: died.label, since: diedAt || died.endedAt || new Date(now).toISOString() };
+  const seen = (task: ActivityTask) => seenRunning.find(item => item.id === task.id && item.startedAt === task.startedAt);
+  const primary = (task: ActivityTask) => !!previous && task.label === previous.label && task.startedAt === previous.since;
+  const wasRunning = (task: ActivityTask) => !!seen(task) || primary(task);
+  for (const task of tasks) {
+    if (!jobDisappeared(task) || !wasRunning(task)) continue;
+    const since = task.endedAt || (primary(task) && diedAt) || seen(task)?.endedAt || new Date(now).toISOString();
+    if (!reactedAfter(Date.parse(since))) return { code: 'job-died', label: task.label, since };
+  }
   const finished = tasks.filter(task => wasRunning(task) && ['done', 'failed', 'stopped'].includes(task.status) && task.endedAt).sort((a, b) => Date.parse(a.endedAt!) - Date.parse(b.endedAt!))[0];
   const reported = !!finished && card.kind === 'routine' && !!card.history?.some(row => Date.parse(row.endedAt) >= Date.parse(finished.endedAt!) && !!row.summary);
-  if (finished && !card.asleep && !reported && !active && now - Date.parse(finished.endedAt!) >= 300000 && !reactedAfter(Date.parse(finished.endedAt!))) return { code: 'job-finished-idle', label: finished.label, since: new Date(Date.parse(finished.endedAt!) + 300000).toISOString() };
+  if (finished && !reported && !active && now - Date.parse(finished.endedAt!) >= 300000 && !reactedAfter(Date.parse(finished.endedAt!))) return { code: 'job-finished-idle', label: finished.label, since: new Date(Date.parse(finished.endedAt!) + 300000).toISOString() };
   return null;
 }
 

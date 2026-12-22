@@ -79,7 +79,9 @@ test('note add starts by default; --keep leaves an addressable unplaced note; --
   const [id] = added.split('\t');
   assert.match(id, /^note-/); assert.equal(board.card(id)?.kind, 'note');
   assert.ok(!board.state.cards.some(card => card.id === id));
+  assert.ok(!Object.values(board.store.cards).some(card => card.pending?.some(item => item.noteId === id)));
   const started = JSON.parse((await exec('node', [cli, 'note', 'start', id, '--name', 'chained'], { env })).stdout);
+  assert.deepEqual(started.pending.map((item: { noteId: string }) => item.noteId), [id]);
   assert.equal(started.id, 'chained'); assert.equal(board.card(id)?.givenTo, 'chained');
   const once = JSON.parse((await exec('node', [cli, 'note', 'add', '--title', 'One step', '--work', 'Add and start.', '--start'], { env })).stdout);
   assert.equal(once.id, 'prog-one-step'); assert.equal(once.startedBy, 'prog-source');

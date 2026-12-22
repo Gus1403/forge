@@ -54,7 +54,7 @@ test('default log mode counts a gone card and records one decision without start
   assert.equal(board.state.stuck, 1);
   assert.equal(board.card('lost')?.stuck?.code, 'gone'); // the web lists cards by this mark, never by its own rule
   await until(async () => (await decisions(board)).length === 1);
-  assert.deepEqual((await decisions(board))[0], { at: new Date(now).toISOString(), card: 'lost', reason: 'gone', action: 'create' });
+  assert.deepEqual((await decisions(board))[0], { at: new Date(now).toISOString(), card: 'lost', reason: 'gone', action: 'escalate', mode: 'log', pending: ['n'], outcome: 'logged' });
   assert.equal(board.card('lost-2'), undefined);
   await board.refresh(); assert.equal((await decisions(board)).length, 1);
 });
@@ -98,15 +98,22 @@ test('on mode messages a live pane once and a closed program resumes before the 
   assert.equal((await decisions(board)).at(-1)?.action, 'wake');
 });
 
-test('on mode starts a new -2 session with full briefs and moves pending when wake is impossible', async () => {
+test('only an explicit note start creates a replacement with the full brief and moves pending', async () => {
   let now = Date.now(); const board = await makeBoard('on-create', 'on', () => new Date(now));
+  await board.store.set({ id: 'n', kind: 'note', title: 'Full task', work: 'Full brief survives', updatedAt: old(now) });
   await board.store.set({ id: 'unwakeable', kind: 'session', updatedAt: old(now), activityAt: old(now), pending: [{ noteId: 'n', title: 'Full task', at: old(now), by: 'owner' }], pendingBriefs: { n: 'Tarea: Full task\nFull brief survives' } });
   await board.refresh();
+  await until(async () => (await decisions(board)).length === 1);
+  assert.deepEqual((await decisions(board))[0], { at: new Date(now).toISOString(), card: 'unwakeable', reason: 'gone', action: 'escalate', mode: 'on', pending: ['n'], outcome: 'logged' });
+  assert.equal(board.card('unwakeable-2'), undefined);
+  assert.deepEqual(board.card('unwakeable')?.pending?.map(item => item.noteId), ['n']);
+  assert.match(board.store.cards.unwakeable.pendingBriefs!.n, /Full brief survives/);
+  await handleAgentRequest(board, { cmd: 'note-start', args: { noteId: 'n', name: 'unwakeable-2' } });
   await until(async () => !!board.card('unwakeable-2')?.pending?.length, 30000);
   assert.deepEqual(board.card('unwakeable')?.pending, []);
   assert.equal(board.card('unwakeable-2')?.pending?.[0].noteId, 'n');
   await until(async () => (await pane('unwakeable-2')).includes('Full brief survives'));
-  assert.equal((await decisions(board))[0].action, 'create');
+  assert.equal((await decisions(board))[0].action, 'escalate');
 });
 
 test('an asleep customer is woken through messageSession with only the Forge line', async () => {

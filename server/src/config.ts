@@ -31,7 +31,7 @@ export interface Config {
   dictation?: { keyEnv?: string; keyFile?: string; keyVar?: string; model?: string; baseUrl?: string };
   harness?: { handoffBytes?: number };
   accounts?: { stateFile?: string };
-  waker?: { mode?: 'log' | 'on' };
+  waker?: { mode?: 'log' | 'on'; escalateTo?: string };
   /** A job that died or finished with its session idle: Forge tells the session itself after `graceMs` (default 60 s);
    * the warning shows only if nothing moved `holdMs` (default 5 min) after that. `autoNudge: false` shows it at once. */
   stuck?: { autoNudge?: boolean; graceMs?: number; holdMs?: number };
@@ -123,7 +123,9 @@ export function validate(config: Config): Config {
     try { new Intl.DateTimeFormat('en-US', { timeZone: config.ownerTimeZone }); } catch { throw new Error('Invalid ownerTimeZone config'); }
   }
   if (config.stuck !== undefined && (typeof config.stuck !== 'object' || config.stuck === null || (config.stuck.autoNudge !== undefined && typeof config.stuck.autoNudge !== 'boolean') || [config.stuck.graceMs, config.stuck.holdMs].some(value => value !== undefined && (!Number.isInteger(value) || value < 0 || value > 86400000)))) throw new Error('Invalid stuck config');
-  if (config.waker !== undefined && (typeof config.waker !== 'object' || config.waker === null || (config.waker.mode !== undefined && !['log', 'on'].includes(config.waker.mode)))) throw new Error('Invalid waker config');
+  if (config.waker !== undefined && (typeof config.waker !== 'object' || config.waker === null || Array.isArray(config.waker)
+    || config.waker.escalateTo !== undefined && (typeof config.waker.escalateTo !== 'string' || !/^[^\s\x00-\x1f]{1,128}$/.test(config.waker.escalateTo))
+    || (config.waker.mode !== undefined && !['log', 'on'].includes(config.waker.mode)))) throw new Error('Invalid waker config');
   for (const key of ['askFormat', 'staleCheck'] as const) {
     const value = config[key] as Record<string, unknown> | null | undefined;
     if (value !== undefined && (typeof value !== 'object' || value === null || Object.keys(value).some(name => name !== 'mode') || value.mode !== undefined && !['log', 'on'].includes(value.mode as string))) throw new Error(`Invalid ${key} config`);
