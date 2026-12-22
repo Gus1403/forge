@@ -82,6 +82,16 @@ async function readScreen(config: Config, pane: string, source?: { home: string;
   return kind === 'codex' ? parseCodexScreen(text) : parseClaudeScreen(text, { busy: state === 'busy' });
 }
 
+/** The same, waiting up to PASTE_SHOW_MS while it shows nothing Forge knows: a redraw caught halfway is not a refusal.
+ * A dialog is known and returns at once; no key is pressed here. */
+async function settledScreen(config: Config, pane: string, source?: { home: string; pid?: number } | null, kind: 'claude' | 'codex' = 'claude') {
+  const deadline = Date.now() + PASTE_SHOW_MS;
+  let screen = await readScreen(config, pane, source, kind);
+  while (screen.screen.kind === 'unknown' && Date.now() < deadline) { await wait(50); screen = await readScreen(config, pane, source, kind); }
+  return screen;
+}
+const screenBlocked = (kind: string) => Object.assign(new Error('screen blocked'), { screen: kind });
+
 /** Pasting a Codex $skill mention opens its completion popup. Escape keeps the
  * exact draft in the composer; confirmTyped then verifies it before Enter sends. */
 async function closeCodexSkillCompletion(config: Config, pane: string, text: string, kind: 'claude' | 'codex') {
@@ -123,8 +133,8 @@ async function confirmTyped(config: Config, pane: string, source: { home: string
   const landed = (screen: Awaited<ReturnType<typeof readScreen>>) => !!screen.draft && (exact ? ownTyped(screen.draft, text) : PASTE_TOKEN.test(screen.draft) || squash(screen.draft).endsWith(squash(text)));
   const deadline = Date.now() + PASTE_SHOW_MS;
   let screen = await readScreen(config, pane, source, kind);
-  while (kinds.includes(screen.screen.kind) && !landed(screen) && Date.now() < deadline) { await wait(50); screen = await readScreen(config, pane, source, kind); }
-  if (!kinds.includes(screen.screen.kind)) throw new Error('screen blocked');
+  while ((kinds.includes(screen.screen.kind) || screen.screen.kind === 'unknown') && !landed(screen) && Date.now() < deadline) { await wait(50); screen = await readScreen(config, pane, source, kind); }
+  if (!kinds.includes(screen.screen.kind)) throw screenBlocked(screen.screen.kind);
   if (landed(screen)) return;
   // A redraw may alter the pasted text; never submit a message that differs from the owner's words.
   // Forge's own text that the box does not show as typed: not a draft someone left, so never reported as one.
@@ -134,12 +144,17 @@ async function confirmTyped(config: Config, pane: string, source: { home: string
   throw new Error('screen blocked');
 }
 
-/** Empties the input box with the CLI's own Ctrl+U (one per line, and a few more), checking the screen after each. */
+/** Empties the input box with the CLI's own Ctrl+U, checking the screen after each. One press takes a visual row or a
+ * line break and a scrolled box shows only its last rows, so it goes on while the box keeps changing: it stops when the
+ * box is empty, another screen shows, or CLEAR_STUCK presses in a row change nothing. */
+const CLEAR_STUCK = 20;
 async function clearBox(config: Config, pane: string, source: { home: string; pid?: number } | null | undefined, screen: Awaited<ReturnType<typeof readScreen>>, kinds = SENDABLE, kind: 'claude' | 'codex' = 'claude') {
-  for (let i = 0; i < 2 * (screen.draft || '').split('\n').length + 4 && screen.draft && kinds.includes(screen.screen.kind); i++) {
+  for (let same = 0; same < CLEAR_STUCK && screen.draft && kinds.includes(screen.screen.kind);) {
+    const shown = screen.draft;
     await tmux(config, ['send-keys', '-t', pane, 'C-u']);
     await wait(60);
-    screen = await readScreen(config, pane, source, kind);
+    screen = await settledScreen(config, pane, source, kind);
+    same = screen.draft === shown ? same + 1 : 0;
   }
   return screen;
 }
@@ -1344,9 +1359,9 @@ export function sendGuard(config: Config, pane: string, input: Row, text: string
   if (input.requireComposer !== true && typeof input.expectedScreenNonce !== 'string') return null;
   return {
     before: async () => {
-      let screen = await readScreen(config, pane, source, kind);
+      let screen = await settledScreen(config, pane, source, kind);
       if (typeof input.expectedScreenNonce === 'string' && screen.screen.nonce !== input.expectedScreenNonce) throw new Error('stale screen');
-      if (!SENDABLE.includes(screen.screen.kind)) throw new Error('screen blocked');
+      if (!SENDABLE.includes(screen.screen.kind)) throw screenBlocked(screen.screen.kind);
       // The message written in the conversation is the one that is sent (owner, 2026-11-13: "the thing on the terminal
       // doesn't matter"): text already in the terminal's box is emptied with Ctrl+U first; refused only if it stays
       if (screen.draft) screen = await clearBox(config, pane, source, screen, SENDABLE, kind);
@@ -1371,7 +1386,7 @@ export function routineDraftWait() {
 export async function automaticSend(config: Config, pane: string, text: string, source?: { home: string; pid?: number } | null, waitMs = 0, replace = false, kind: 'claude' | 'codex' = 'claude') {
   const deadline = Date.now() + waitMs;
   const check = async () => {
-    const screen = await readScreen(config, pane, source, kind);
+    const screen = await settledScreen(config, pane, source, kind);
     if (!SENDABLE.includes(screen.screen.kind)) return 'screen blocked';
     if (screen.draft) return ownTyped(screen.draft, text) ? 'own text' : 'draft in composer';
     return null;

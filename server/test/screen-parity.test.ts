@@ -12,7 +12,7 @@ import { validate, type Config } from '../src/config.js';
 import { Store } from '../src/store.js';
 import { createHttp } from '../src/http.js';
 import { tmux } from '../src/tmux.js';
-import { automaticSend, ConversationParity, parseClaudeScreen } from '../src/conversation-parity.js';
+import { automaticSend, ConversationParity, ownTyped, parseClaudeScreen, sendGuard } from '../src/conversation-parity.js';
 import { handleAgentRequest } from '../src/agent-socket.js';
 import { normalizeClaude } from '../../shared/transcript.mjs';
 import { procStart } from '../src/agents.js';
@@ -131,6 +131,8 @@ test('P0 real layouts: each screen kind comes from its own shape, the fleet foot
     'composer-scrolled-draft': ['composer', 'bypassPermissions'],
     // a scrolled box under a title too long for its rule: "─── ↑ 3 more  <title…> ─", no dashes after "more"
     'composer-scrolled-long-title': ['composer', 'bypassPermissions'],
+    // a real 2.1.354 session: paragraphs with blank lines between them, scrolled so that a blank line is the first row
+    'composer-scrolled-blank-first': ['composer', 'bypassPermissions'],
     // a session title longer than the box fills its top rule: " <title…> ─", with no leading dashes
     'composer-long-title': ['composer', 'bypassPermissions'],
     // a named session shows its name in the top rule, after "↑ N more"
@@ -965,6 +967,40 @@ test('routine run leaves a permission dialog unanswered', async () => {
     assert.doesNotMatch(await logOf(name), /permission:answered|^line:/m);
     assert.equal(board.card('routine-permission')?.runningSince, null);
   } finally { delete process.env.FORJA_DRAFT_WAIT_MS; }
+});
+
+test('a scrolled message whose first visible row is blank is still Forge\u2019s own text in the box', async () => {
+  const { draft } = parseClaudeScreen(await fixture('composer-scrolled-blank-first'));
+  assert.ok(draft?.startsWith('P02 invented sample words') && draft.endsWith('harmless input box'));
+  assert.equal(ownTyped(draft!, `P00 rows above the box\n\n${draft}`), true);
+  assert.equal(ownTyped(draft!, `${draft} and words the box does not show`), false);
+});
+
+test('a retry empties leftover text taller than the box shows before typing', async () => {
+  // an input box that shows its last 6 rows of 60 and, like the CLI, drops one row per Ctrl+U
+  const box = `const rows=Array.from({length:60},(_,i)=>i%4===3?'':'leftover row '+i);const draw=()=>{const seen=rows.slice(-6),more=rows.length-seen.length;process.stdout.write('\\x1b[2J\\x1b[H'+[more?'─── ↑ '+more+' more '+'─'.repeat(40):'─'.repeat(50),...(seen.length?seen:['']).map((r,i)=>(more||i?(r?'  ':''):'❯ ')+r),'─'.repeat(50),'  ⏵⏵ bypass permissions on (shift+tab to cycle)'].join('\\r\\n'))};process.stdin.setRawMode(true);process.stdin.on('data',d=>{for(const c of d)if(c===21)rows.pop();draw()});draw();`;
+  const id = (await tmux(config, ['new-session', '-d', '-P', '-F', '#{pane_id}', '-s', 'tall-leftover', '-x', '100', '-y', '30', process.execPath, '-e', box])).trim();
+  const draft = async () => parseClaudeScreen(await tmux(config, ['capture-pane', '-p', '-e', '-t', id])).draft;
+  assert.ok(await until(async () => !!(await draft())?.includes('leftover row 58')));
+  await sendGuard(config, id, { requireComposer: true }, 'Hello')!.before();
+  assert.equal(await draft(), '');
+  await tmux(config, ['kill-session', '-t', '=tall-leftover']);
+});
+
+test('a send waits out a screen caught mid-redraw and refuses a dialog at once, pressing nothing in either', async () => {
+  const pane = async (name: string, script: string) => (await tmux(config, ['new-session', '-d', '-P', '-F', '#{pane_id}', '-s', name, '-x', '148', '-y', '46', 'bash', '-c', script])).trim();
+  const show = (name: string) => `clear; cat '${join(screens, `${name}.txt`)}'`;
+  const log = join(await mkdtemp(join(tmpdir(), 'forge-redraw-')), 'keys.txt');
+  const guard = (id: string) => sendGuard(config, id, { requireComposer: true }, 'Hello')!.before();
+  const redraw = await pane('redraw', `echo loading; sleep 0.6; ${show('live-bypass-idle')}; IFS= read -r -n 1 key; printf %s "$key" > '${log}'; sleep 60`);
+  await guard(redraw);
+  await assert.rejects(readFile(log, 'utf8'), { code: 'ENOENT' });
+  const dialog = await pane('redraw-dialog', `${show('permission-bash')}; sleep 60`);
+  assert.ok(await until(async () => parseClaudeScreen(await tmux(config, ['capture-pane', '-p', '-e', '-t', dialog])).screen.kind === 'permission'));
+  const started = Date.now();
+  await assert.rejects(guard(dialog), (error: Error & { screen?: string }) => error.message === 'screen blocked' && error.screen === 'permission');
+  assert.ok(Date.now() - started < 1000, 'a known dialog is not waited for');
+  await tmux(config, ['kill-session', '-t', '=redraw']); await tmux(config, ['kill-session', '-t', '=redraw-dialog']);
 });
 
 test('the owner\u2019s messages replace a draft left in the terminal; a direct send without the composer flag does not', async () => {
