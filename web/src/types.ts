@@ -224,6 +224,8 @@ export interface Card {
   /** Who named the thread: its first words, the server once after its first answer (`auto`), or the owner. */
   nameSource?: 'first-words' | 'auto' | 'owner';
   dot?: boolean;
+  /** The dot is the owner's own "Marcar como no leída" (until he opens it): it notifies nobody. */
+  markedUnread?: boolean;
   why?: Why | null;
   /** The one line under the title; the prefix words ("Terminó: ") are the web's. */
   line?: string;

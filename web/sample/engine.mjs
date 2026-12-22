@@ -132,6 +132,7 @@ export function createEngine(opts) {
     return {
       ...rest,
       conversationKept: c.conversationKept !== false,
+      markedUnread: !!c.unread && !c.closedAt,
       // owner 2026-11-13: a thread switches at any time (a turn is interrupted); `switching` is the operation under way
       harness: { canSwitch: !!c.session && (c.kind === 'session' || c.kind === 'routine') && !!(opts.agents || []).find(agent => agent.id !== c.agent), ...(!c.session ? { reason: 'no pane' } : {}), targets: (opts.agents || []).filter(agent => agent.id !== c.agent).map(({ id, label, models }) => ({ agent: id, label, models })), switching: c.switching ?? null },
       limit: c.limit || null,

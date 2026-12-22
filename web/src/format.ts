@@ -399,8 +399,8 @@ export function statusReason(c: Card, status: ThreadStatus, now: number, hidden?
     return n > 1 ? m.forge.reason.asks(n) : g.ask;
   }
   if (status === 'done') {
-    // marked unread by him: it did not just finish
-    if (!['finished', 'done', 'replied', 'customer', 'question'].includes(c.why ?? '')) return m.forge.reason.unread;
+    // (marked unread by him: it did not just finish)
+    if (c.markedUnread) return m.forge.reason.unread;
     const when = relative(c.closedAt ?? c.since ?? c.activityAt, now);
     return when ? m.forge.reason.doneAgo(when) : g.done;
   }

@@ -60,7 +60,7 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
     // (one he marked unread while it was open stays unread until he opens it again)
     if (opened) {
       leftUnread.delete(c.id);
-      forgetPatch(c.id, 'dot');
+      forgetPatch(c.id, 'dot', 'markedUnread');
     }
     if (opened || (news && !leftUnread.has(c.id))) void api.seen(c.id).catch(() => undefined);
   }, [c.id, dot, c.since]);

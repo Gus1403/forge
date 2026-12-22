@@ -20,7 +20,7 @@ const KEPT_DAYS = 30;
 const archiving = new Set<string>();
 const gone = new Set<string>();
 /** Pin, name and unread mark the owner just set, by card and field; `n` says which action set it. */
-type Patch = { pinned?: boolean; name?: string | null; dot?: true };
+type Patch = { pinned?: boolean; name?: string | null; dot?: true; markedUnread?: true };
 const patched = new Map<string, Map<keyof Patch, { value: unknown; n: number }>>();
 let actions = 0;
 let version = 0;
@@ -67,8 +67,9 @@ function unshow(id: string, n: number) {
   bump();
 }
 /** Something else decides that field now (a drag that pins or unpins, opening an unread thread). */
-export function forgetPatch(id: string, field: keyof Patch) {
-  if (patched.get(id)?.delete(field)) bump();
+export function forgetPatch(id: string, ...fields: (keyof Patch)[]) {
+  const shown = patched.get(id);
+  if (shown && fields.filter((k) => shown.delete(k)).length) bump();
 }
 
 const quiet = (err: unknown) => err instanceof ApiError && err.status === 401;
@@ -242,7 +243,7 @@ export const leftUnread = new Set<string>();
 /** Marcar como no leída: its dot stays until he opens it. It asks nothing of him, so nothing counts it. */
 export async function markUnread(c: Card, toast: Toast): Promise<void> {
   leftUnread.add(c.id);
-  const n = show(c.id, { dot: true });
+  const n = show(c.id, { dot: true, markedUnread: true });
   try {
     await api.unread(c.id);
     window.setTimeout(() => unshow(c.id, n), HOLD_MS);

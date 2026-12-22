@@ -3709,6 +3709,45 @@ async function threadLife(view, scheme) {
   await s.close();
 }
 
+// ---- marking a thread unread on one device never notifies another one: with the tab hidden and this page the one that
+// notifies, the dot arrives and nothing else (no notification, no sound, no number); a question does notify
+const NOTIFIES = () => {
+  window.__notes = [];
+  window.__sounds = 0;
+  delete window.PushManager; // the server cannot push to this browser: the page notifies by itself
+  const stub = function (title, o) { window.__notes.push(`${title}|${o?.tag}`); };
+  stub.permission = 'granted';
+  stub.requestPermission = async () => 'granted';
+  Object.defineProperty(window, 'Notification', { configurable: true, value: stub });
+  if (window.ServiceWorkerRegistration) ServiceWorkerRegistration.prototype.showNotification = async function (title, o) { window.__notes.push(`${title}|${o?.tag}`); };
+  HTMLMediaElement.prototype.play = async function () { window.__sounds++; };
+};
+async function unreadIsQuiet(view) {
+  await mock('/__mock/reset');
+  const tag = `[${view} ${LANG} no leída en silencio]`;
+  const s = await session(view, { initScript: `(${HIDEABLE})();(${NOTIFIES})();` });
+  const { page } = s;
+  await page.goto(`${WEB}/${view === 'desk' ? '#/inbox' : '#/'}`);
+  const row = (id) => page.locator(`.side .row[data-id="${id}"]`);
+  await row('prog-batches').waitFor();
+  const seen = () => page.evaluate(() => ({ notes: window.__notes, sounds: window.__sounds, title: document.title, cnt: document.querySelector('[data-nav="inbox"] .cnt, .tabbar .cnt')?.textContent ?? '', folders: [...document.querySelectorAll('.fold .ny')].map((n) => n.textContent).join() }));
+  await page.evaluate(() => window.__setHidden(true));
+  const before = await seen();
+  // another device marks it
+  await fetch(`${MOCK}/api/cards/prog-batches/unread`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  await row('prog-batches').locator('.fdot').waitFor();
+  await page.waitForTimeout(500);
+  const after = await seen();
+  check(!before.notes.length && JSON.stringify(after) === JSON.stringify(before), `${tag} only its dot arrives: ${JSON.stringify([before, after])}`);
+  // the same page does notify a question, also on the thread he marked unread
+  for (const id of ['prog-agenda', 'prog-batches']) {
+    await mock('/__mock/scenario', { patch: { id, questions: [{ id: `quiet-${id}`, text: '¿Seguimos con la prueba?', askedAt: new Date().toISOString(), via: 'board' }] } });
+    await until(async () => (await seen()).notes.filter((n) => n.endsWith(`|${id}`)).length === 1, `${tag} a question on ${id} notifies once: ${JSON.stringify((await seen()).notes)}`);
+  }
+  await page.evaluate(() => window.__setHidden(false));
+  await s.close();
+}
+
 // ---- big files (docs/ref-api.md §6): sent in chunks with a progress bar, in the composer and on the terminal ----
 const BIG_FILE = path.join(out, 'grabacion-60mb.m4a');
 const MiB = 1024 * 1024;
@@ -7799,6 +7838,7 @@ try {
   for (const view of ['desk', 'phone']) if (want('message')) await messageBox(view);
   for (const view of ['desk', 'phone']) if (want('message') || want('send')) await refusedSend(view);
   for (const view of ['desk', 'phone']) for (const scheme of ['light', 'dark']) if (want('life')) await threadLife(view, scheme);
+  for (const view of ['desk', 'phone']) if (want('life')) await unreadIsQuiet(view);
   for (const view of ['desk', 'phone']) if (want('upload')) await bigUpload(view);
   for (const view of ['desk', 'phone']) if (want('hidden')) await hiddenTabs(view);
   for (const view of ['desk', 'phone']) if (want('convtabs')) await convTabs(view);

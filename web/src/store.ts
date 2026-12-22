@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { api, events, setUnauthorizedHandler } from './api';
 import type { Card, InboxItem, Options, State } from './types';
-import { cardName, cardSlug } from './format';
+import { cardName, cardSlug, openQuestions } from './format';
 
 export type Phase = 'loading' | 'ready' | 'unauthorized' | 'error';
 
@@ -745,6 +745,10 @@ function pageNotifies(state: PushState): boolean {
   return notifications.permission() === 'granted' && !(push.supported() && state !== 'failed');
 }
 
+/** A dot worth a notification: not the one he put himself with Marcar como no leída (here or on another device), unless
+ * the thread asks something. */
+const isNews = (c: Card) => !!c.dot && (!c.markedUnread || openQuestions(c).length > 0);
+
 /**
  * Notifies when a card gets the blue dot (the owner's turn) while the tab is hidden. Only
  * where the server cannot push to this browser: with push, the service worker shows the server's
@@ -755,10 +759,10 @@ export function useNeedNotifications(cards: Card[], ready: boolean) {
   useEffect(() => {
     if (!ready) return;
     const before = prev.current;
-    prev.current = new Map(cards.map((c) => [c.id, !!c.dot]));
+    prev.current = new Map(cards.map((c) => [c.id, isNews(c)]));
     if (!before || !document.hidden || !pageNotifies(pushState)) return;
     for (const c of cards) {
-      if (c.dot && before.get(c.id) === false) void notifications.show(c);
+      if (isNews(c) && before.get(c.id) === false) void notifications.show(c);
     }
   }, [cards, ready]);
 }
