@@ -216,6 +216,10 @@ export class BoardService {
   private notifyAborts = new Map<string, AbortController>();
   private wakerRunning = false;
   private wakerHistory: WakerRow[] | null = null;
+  agentIdentity(id: string) {
+    const agent = this.liveAgents.get(id);
+    if (agent) return { agentPid: agent.pid, agentStarted: this.processSnapshot.find(proc => proc.pid === agent.pid)?.startedTicks };
+  }
   private liveAgents = new Map<string, Detected>();
   private settingSources = new Map<string, { pid: number; nativeId: string | undefined; path: string | undefined; registryMtime: number; stamp?: string; setting?: { model: string | null; effort: string | null } }>();
   private sleeperRunning = false;
@@ -781,6 +785,18 @@ export class BoardService {
     mark('outputOwners');
     const checkedUnits = new Map<string, Promise<number | null>>();
     const active = [...new Set(allPanes.map(pane => pane.session))].map(session => allPanes.find(pane => pane.session === session && pane.windowActive && pane.paneActive) || allPanes.find(pane => pane.session === session && pane.windowActive) || allPanes.find(pane => pane.session === session)!);
+    // new-session installs the marker atomically. A crash before the next
+    // state write leaves a reservation that only this session can claim.
+    for (const pane of active) {
+      const id = pane.session, wake = this.store.restoredWakes[id];
+      if (!wake || !this.reservedSession(id)) continue;
+      const marker = await tmux(this.config, ['show-environment', '-t', pane.sessionId, 'FORGE_WAKE_TOKEN']).catch(() => '');
+      const saved = this.store.cards[id];
+      if (marker.trim() !== 'FORGE_WAKE_TOKEN=' + wake.token || this.store.restoredWakes[id] !== wake || saved?.deletedAt || !saved?.restoredAt) continue;
+      delete this.store.restoredWakes[id];
+      await this.store.set({ ...saved, resumeHome: wake.home, sessionId: pane.sessionId, sessionCreated: pane.sessionCreated,
+        restoredAt: undefined, sleptAt: undefined, closedAt: null, goneSince: undefined, wokeAt: this.clock().toISOString() });
+    }
     this.livePanes = new Map(active.filter(pane => !this.reservedSession(pane.session)).map(pane => [pane.session, pane]));
     const cards: Card[] = []; const others: { session: string }[] = [];
     let capturesRemaining = Math.max(1, Math.ceil(active.length / 12));
@@ -2242,8 +2258,15 @@ export class BoardService {
       // a board pass that sees the new pane before this write would take it for another conversation and drop the card.
       // A restored thread must retain its reservation if external creation wins the race.
       if (!routine && !this.reservedSession(id)) await this.store.set({ ...saved, sessionId: undefined, sessionCreated: undefined, restoredAt: undefined });
+      const marker: string[] = [];
+      if (!routine && this.reservedSession(id)) {
+        const token = randomUUID();
+        this.store.restoredWakes[id] = { token, home };
+        await this.store.save();
+        marker.push('-e', 'FORGE_WAKE_TOKEN=' + token);
+      }
       let created = '';
-      try { created = await tmux(this.config, ['new-session', '-d', '-P', '-F', '#{session_id}\t#{session_created}', '-s', name, '-c', cwd, `exec env ${agent.homeEnv}=${quote(home)} ${command}`]); }
+      try { created = await tmux(this.config, ['new-session', '-d', ...marker, '-P', '-F', '#{session_id}\t#{session_created}', '-s', name, '-c', cwd, `exec env ${agent.homeEnv}=${quote(home)} ${command}`]); }
       catch (error) {
         if (!/duplicate session|already exists/i.test(String(error))) throw new Error('agent did not start');
         throw new Error(this.reservedSession(id) ? SESSION_CONFLICT : 'session running');
@@ -2251,7 +2274,8 @@ export class BoardService {
       this.resume.set(id, { id: saved.resumeId, home, cwd });
       // A routine card takes the new identity at once, so its open questions are not read as another conversation's.
       const [sessionId, sessionCreated] = created.trim().split('\t');
-      await this.store.set({ ...this.store.cards[id], resumeHome: home, restoredAt: undefined, sessionId: routine ? sessionId || undefined : undefined, sessionCreated: routine ? sessionCreated || undefined : undefined, closedAt: null, goneSince: undefined, sleptAt: undefined, wokeAt: this.clock().toISOString() });
+      delete this.store.restoredWakes[id];
+      await this.store.set({ ...this.store.cards[id], resumeHome: home, restoredAt: undefined, sessionId: sessionId || undefined, sessionCreated: sessionCreated || undefined, closedAt: null, goneSince: undefined, sleptAt: undefined, wokeAt: this.clock().toISOString() });
     }
     return this.showWoken(id, card.kind === 'routine' ? this.config.routines?.find(item => `routine-${item.id}` === id)?.session || id : id);
   }
@@ -3340,10 +3364,12 @@ export class BoardService {
       if (card.agentState === 'gone' || await this.protocolSignInLost(id)) await this.wakeReady(id, `mensaje: ${line.slice(0, 80)}`);
       await protocolRequest(this.store, id, { cmd: 'send', text: line }); return;
     }
+    // Keep the original route through readiness. A sleeping customer with
+    // both hooks needs the wake to finish before the message hook runs.
     let route = this.messageRoute(card);
-    if (route !== 'hook' && (card.agent === 'claude' || card.agent === 'codex')) {
+    if ((route !== 'hook' || this.config.hooks?.wakeCustomer) && (card.agent === 'claude' || card.agent === 'codex')) {
       await this.ensureLiveTerminal(id, `mensaje: ${line.slice(0, 80)}`);
-      route = 'pane';
+      if (route !== 'hook') route = 'pane';
     }
     if (route === 'pane') { await this.sendMessageToPane(id, line, waitMs, replace); return; }
     if (route === 'hook') { await runHook(this.config.hooks!.messageSession!, [card.session || card.id, line], 20000); return; }

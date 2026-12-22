@@ -1,6 +1,8 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import type { Attempt } from './send-recovery.js';
+import { WorkerRefusal } from './protocol/client.js';
+import { createHash, randomUUID } from 'node:crypto';
 import { statePath } from './config.js';
 import type { StoredCard, StoredQuestion, StoredWalkPage } from './types.js';
 import type { PushSubscriptionRecord } from './push.js';
@@ -10,8 +12,9 @@ import type { DeviceRecord, PairCode } from './devices.js';
 export const SEND_KEY_MS = 24 * 60 * 60 * 1000;
 
 export class Store {
-  sendKeys: Record<string, { at: number; result: unknown }> = Object.create(null);
-  private sendsInFlight = new Map<string, Promise<unknown>>();
+  restoredWakes: Record<string, { token: string; home: string }> = Object.create(null);
+  sendKeys: Record<string, { at: number; fingerprint?: string; result?: unknown; attempt?: Attempt }> = Object.create(null);
+  private sendsInFlight = new Map<string, { fingerprint: string; send: Promise<unknown> }>();
   cards: Record<string, StoredCard> = Object.create(null);
   questions: Record<string, StoredQuestion> = Object.create(null);
   walkPages: Record<string, StoredWalkPage> = Object.create(null);
@@ -35,7 +38,7 @@ export class Store {
   readonly path: string;
   private pending: Promise<void> = Promise.resolve();
   constructor(path = statePath()) { this.path = path; }
-  async load() { try { const data = JSON.parse(await readFile(this.path, 'utf8')); this.cards = Object.assign(Object.create(null), data.cards || {}); this.questions = Object.assign(Object.create(null), data.questions || {}); this.walkPages = Object.assign(Object.create(null), data.walkPages || {}); this.answers = data.answers || []; this.subscriptions = Array.isArray(data.subscriptions) ? data.subscriptions.slice(-20) : []; this.devices = Array.isArray(data.devices) ? data.devices : []; this.pairCodes = Array.isArray(data.pairCodes) ? data.pairCodes : []; this.routineDay = data.routineDay || ''; this.dismissed = Array.isArray(data.dismissed) ? data.dismissed : []; this.sessionAliases = Object.assign(Object.create(null), data.sessionAliases || {}); this.order = Object.assign(Object.create(null), data.order || {}); this.recheckEvents = Array.isArray(data.recheckEvents) ? data.recheckEvents : []; this.listModes = Object.assign(Object.create(null), data.listModes || {}); this.tombstones = Object.assign(Object.create(null), data.tombstones || {}); this.customerDismissed = Object.assign(Object.create(null), data.customerDismissed || {}); this.automations = Object.assign(Object.create(null), data.automations || {}); this.automationRuns = Object.assign(Object.create(null), data.automationRuns || {}); this.deletedAutomations = Array.isArray(data.deletedAutomations) ? data.deletedAutomations : []; this.sendKeys = Object.assign(Object.create(null), data.sendKeys || {}); this.lastHost = typeof data.lastHost === 'string' ? data.lastHost : 'local'; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } }
+  async load() { try { const data = JSON.parse(await readFile(this.path, 'utf8')); this.cards = Object.assign(Object.create(null), data.cards || {}); this.questions = Object.assign(Object.create(null), data.questions || {}); this.walkPages = Object.assign(Object.create(null), data.walkPages || {}); this.answers = data.answers || []; this.subscriptions = Array.isArray(data.subscriptions) ? data.subscriptions.slice(-20) : []; this.devices = Array.isArray(data.devices) ? data.devices : []; this.pairCodes = Array.isArray(data.pairCodes) ? data.pairCodes : []; this.routineDay = data.routineDay || ''; this.dismissed = Array.isArray(data.dismissed) ? data.dismissed : []; this.sessionAliases = Object.assign(Object.create(null), data.sessionAliases || {}); this.order = Object.assign(Object.create(null), data.order || {}); this.recheckEvents = Array.isArray(data.recheckEvents) ? data.recheckEvents : []; this.listModes = Object.assign(Object.create(null), data.listModes || {}); this.tombstones = Object.assign(Object.create(null), data.tombstones || {}); this.customerDismissed = Object.assign(Object.create(null), data.customerDismissed || {}); this.automations = Object.assign(Object.create(null), data.automations || {}); this.automationRuns = Object.assign(Object.create(null), data.automationRuns || {}); this.deletedAutomations = Array.isArray(data.deletedAutomations) ? data.deletedAutomations : []; this.restoredWakes = Object.assign(Object.create(null), data.restoredWakes || {}); this.sendKeys = Object.assign(Object.create(null), data.sendKeys || {}); this.lastHost = typeof data.lastHost === 'string' ? data.lastHost : 'local'; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } }
   save() {
     // Stringify synchronously for a consistent snapshot. Most rows already
     // lack the derived collections and need no copy on every single edit.
@@ -44,7 +47,7 @@ export class Store {
       cards[id] = card.questions || card.waiting || card.tasks
         ? { ...card, questions: undefined, waiting: undefined, tasks: undefined } : card;
     }
-    const data = JSON.stringify({ cards, questions: this.questions, walkPages: this.walkPages, answers: this.answers, subscriptions: this.subscriptions, devices: this.devices, pairCodes: this.pairCodes, routineDay: this.routineDay, dismissed: this.dismissed, sessionAliases: this.sessionAliases, order: this.order, recheckEvents: this.recheckEvents, listModes: this.listModes, tombstones: this.tombstones, customerDismissed: this.customerDismissed, automations: this.automations, automationRuns: this.automationRuns, deletedAutomations: this.deletedAutomations, lastHost: this.lastHost, sendKeys: this.sendKeys });
+    const data = JSON.stringify({ cards, questions: this.questions, walkPages: this.walkPages, answers: this.answers, subscriptions: this.subscriptions, devices: this.devices, pairCodes: this.pairCodes, routineDay: this.routineDay, dismissed: this.dismissed, sessionAliases: this.sessionAliases, order: this.order, recheckEvents: this.recheckEvents, listModes: this.listModes, tombstones: this.tombstones, customerDismissed: this.customerDismissed, automations: this.automations, automationRuns: this.automationRuns, deletedAutomations: this.deletedAutomations, lastHost: this.lastHost, restoredWakes: this.restoredWakes, sendKeys: this.sendKeys });
 
     this.pending = this.pending.catch(() => {}).then(async () => {
       await mkdir(dirname(this.path), { recursive: true });
@@ -68,25 +71,55 @@ export class Store {
   delete(id: string) { delete this.cards[id]; return this.save(); }
   sentWith(key: string, now = Date.now()) {
     const seen = this.sendKeys[key];
-    return seen && now - seen.at < SEND_KEY_MS ? seen : undefined;
+    return seen && (seen.attempt || now - seen.at < SEND_KEY_MS) ? seen : undefined;
   }
-  async sendOnce(card: string, clientKey: unknown, deliver: () => Promise<unknown>) {
+  async sendOnce(card: string, clientKey: unknown, input: { text: unknown; uploadIds?: unknown; files?: unknown },
+    recover: (attempt: Attempt, at: number) => Promise<unknown>,
+    deliver: (reserve?: (attempt: Attempt) => Promise<void>) => Promise<unknown>) {
     if (clientKey === undefined) return deliver();
     if (typeof clientKey !== 'string' || !/^[A-Za-z0-9._:-]{8,100}$/.test(clientKey)) throw new Error('invalid idempotencyKey');
     const key = card + '\u0000' + clientKey;
-    // The operation owns the lock, even if its HTTP connection has already closed.
+    const fingerprint = createHash('sha256').update(JSON.stringify([input.text, input.uploadIds ?? [], input.files ?? []])).digest('hex');
     const running = this.sendsInFlight.get(key);
-    if (running) return running;
     const seen = this.sentWith(key);
-    if (seen) return seen.result;
-    const send = deliver().then(async result => {
+    // A null-text probe can read an existing receipt but can never initiate a send.
+    if (input.text === null && seen && !seen.attempt) return seen.result;
+    if (running && running.fingerprint !== fingerprint || seen && seen.fingerprint !== fingerprint) throw new Error('key reused');
+    if (running) return running.send;
+    if (seen && !seen.attempt) return seen.result;
+    const send = (async () => {
+      let result: unknown;
+      if (seen?.attempt) {
+        result = await recover(seen.attempt, seen.at).catch(() => { throw new Error('delivery uncertain'); });
+        if (result === null) {
+          delete this.sendKeys[key];
+          await this.save();
+        }
+      }
+      if (!seen || result === null) {
+        // Commit before the first irreversible step. Errors before that
+        // point (validation, composer checks) never reserve a key.
+        let reserved = false;
+        try {
+          result = await deliver(async attempt => {
+            this.sendKeys[key] = { at: Date.now(), fingerprint, attempt };
+            await this.save();
+            reserved = true;
+          });
+        } catch (error) {
+          if (reserved && !(error instanceof WorkerRefusal)) throw new Error('delivery uncertain');
+          delete this.sendKeys[key];
+          if (reserved) await this.save();
+          throw error;
+        }
+      }
       const at = Date.now();
-      for (const [old, entry] of Object.entries(this.sendKeys)) if (at - entry.at >= SEND_KEY_MS) delete this.sendKeys[old];
-      this.sendKeys[key] = { at, result };
-      await this.save();
+      for (const [old, entry] of Object.entries(this.sendKeys)) if (!entry.attempt && at - entry.at >= SEND_KEY_MS) delete this.sendKeys[old];
+      this.sendKeys[key] = { at, fingerprint, result };
+      await this.save().catch(() => { throw new Error('delivery uncertain'); });
       return result;
-    });
-    this.sendsInFlight.set(key, send);
+    })();
+    this.sendsInFlight.set(key, { fingerprint, send });
     try { return await send; } finally { this.sendsInFlight.delete(key); }
   }
   recordAnswer(card: string, questionId: string, value: string, routed?: { questionId: string; ok: boolean; reason?: string }[], relayedBy?: string) { this.answers.push({ card, questionId, text: value, answeredAt: new Date().toISOString(), ...(routed ? { routed } : {}), ...(relayedBy ? { relayedBy } : {}) }); this.answers = this.answers.slice(-500); return this.save(); }

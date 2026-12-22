@@ -463,6 +463,8 @@ test('a signed-out run moves once, waits on disk while it moves, and never after
   await s.board.automations.done(s.id, 'failed', 'Sin login');
 
   const late = await signedOut('late');
+  // The binding refresh above starts its own chooser check.
+  await wait(() => !late.board.automations['passing']);
   await writeFile(late.chooser, `#!/bin/sh\ntouch '${join(late.dir, 'asked')}'\nsleep 1\nprintf '%s\\n' '${late.homes[1]}'\n`);
   const tick = late.board.automations.tick();
   await wait(() => readFile(join(late.dir, 'asked')).then(() => true, () => false));
@@ -976,25 +978,33 @@ test('retry does not advance the three-slot pause counter', async () => {
   }
 });
 
+async function withBackgroundWork(f: Awaited<ReturnType<typeof fixture>>) {
+  const agent = join(f.dir, 'fakeagent');
+  await writeFile(agent, (await readFile(fake, 'utf8')).replace('while IFS', "sh -c 'sleep 300; :' &\nwhile IFS"), { mode: 0o700 });
+  f.config.agents.fake.launch = agent;
+}
+
 test('overdue live run escalates once, survives restart and accepts late done', async () => {
   const f = await fixture('overdue', 'on');
   const target = await f.board.automations.create(input('Monitor'));
   const card = 'routine-' + target.id;
   f.config.automations!.escalateTo = card;
-  const { id } = await f.board.automations.create({ ...input('Late', daily), maxRunMinutes: 1 });
+  await withBackgroundWork(f);
+  const { id } = await f.board.automations.create({ ...input('Late', daily), maxRunMinutes: 800 });
   f.set(atMinute('01')); await f.board.automations.tick();
-  f.set(atMinute('03')); await f.board.automations.tick();
+  f.set('2026-11-13T02:00:00Z'); await f.board.automations.tick();
   const store = new Store(f.board.store.path); await store.load();
   const board = new BoardService(f.config, store, () => f.board.now());
   await board.refresh();
   // refresh starts a background tick that may still be checking tmux.
   await wait(() => !board.automations['passing']);
-  f.set(atMinute('34')); await board.automations.tick();
+  f.set('2026-11-13T03:00:00Z'); await board.automations.tick();
   assert.equal(board.automations.runs(id).length, 1);
   assert.equal(board.card(card)?.lines?.length, 1);
   f.set('2026-11-13T12:01:00Z'); await board.automations.tick();
   assert.equal(board.automations.runs(id)[0].status, 'skipped');
-  await board.automations.done(id, 'ok', 'Late result');
+  assert.equal(board.automations.runs(id)[1].status, 'timeout');
+  await board.automations.done(id, 'ok', 'Late result', '', 1);
   assert.equal(board.automations.runs(id).find(run => run.n === 1)?.status, 'ok');
   assert.equal(board.card(card)?.lines?.length, 1);
   assert.equal(board.automations.get(id).consecutiveFailures, 0);
@@ -1002,13 +1012,114 @@ test('overdue live run escalates once, survives restart and accepts late done', 
 
 test('overdue run becomes retryable only once the session disappears', async () => {
   const f = await fixture('gone-late', 'on');
-  const { id, session } = await f.board.automations.create({ ...input('Gone late', daily), maxRunMinutes: 1 });
+  await withBackgroundWork(f);
+  const { id, session } = await f.board.automations.create({ ...input('Gone late', daily), maxRunMinutes: 2 });
   f.set(atMinute('01')); await f.board.automations.tick();
-  f.set(atMinute('03')); await f.board.automations.tick();
+  f.set('2026-11-12T12:03:30Z'); await f.board.automations.tick();
+  assert.equal(f.board.automations.runs(id)[0].status, 'running');
   assert.equal(f.board.automations.runs(id)[0].retryAt, undefined);
   await tmux(f.config, ['kill-session', '-t', session]);
   f.set(atMinute('04')); await f.board.automations.tick();
   assert.equal(f.board.automations.runs(id)[0].retryAt, atMinute('34'));
   f.set(atMinute('34')); await f.board.automations.tick();
   assert.equal(f.board.automations.runs(id)[0].retryOf, 1);
+});
+
+for (const state of ['idle', 'shell', 'dead', 'question', 'blocked', 'codex', 'working', 'background']) {
+  test('14 days without a stranded run: ' + state, async t => {
+    const original = process.env.FORJA_TMUX_SOCKET!;
+    process.env.FORJA_TMUX_SOCKET = original + '-' + state;
+    t.after(async () => {
+      await exec('tmux', ['-L', process.env.FORJA_TMUX_SOCKET!, 'kill-server']).catch(() => {});
+      process.env.FORJA_TMUX_SOCKET = original;
+    });
+    const f = await fixture('fortnight-' + state, 'log');
+    const active = state === 'working' || state === 'background';
+    const kind = state === 'codex' ? 'codex' : 'fake';
+    const path = join(f.dir, 'watch-' + state);
+    f.config.agents[kind] = { ...f.config.agents.fake, process: 'watch-' + state, workingPattern: '^ACTIVE$' };
+    const { id, session } = await f.board.automations.create({ ...input('Watch ' + state, daily), agent: kind, maxRunMinutes: 2 });
+    const text = state === 'working' ? 'ACTIVE' : state === 'blocked' ? 'Enter to confirm' : 'Ready';
+    await writeFile(path, '#!/bin/sh\necho "' + text + '"\n' + (state === 'background' ? "sh -c 'sleep 300; : ' &\n" : '') + 'read -r line\n', { mode: 0o700 });
+    await tmux(f.config, ['new-session', '-d', '-s', session, state === 'shell' ? 'sh' : path]);
+    if (state === 'dead') {
+      await tmux(f.config, ['set-option', '-w', '-t', session, 'remain-on-exit', 'on']);
+      await tmux(f.config, ['send-keys', '-t', session, 'Enter']);
+      await wait(async () => (await tmux(f.config, ['display-message', '-p', '-t', session, '#{pane_dead}'])).trim() === '1');
+    }
+    await f.board.refresh();
+    if (state === 'question') await f.board.ask('routine-' + id, 'Ready?');
+    const a = f.board.automations;
+    for (let day = 0; day < 14; day++) {
+      const now = Date.parse(atMinute('02')) + day * 86400000;
+      f.set(new Date(now).toISOString());
+      if (!a.get(id).enabled) await a.resume(id);
+      await a.tick();
+      await a.start(id);
+      f.set(new Date(now + 121000).toISOString());
+      await a.tick();
+      assert.equal(a.runs(id)[0].status, active ? 'running' : 'timeout', state + ' day ' + day);
+      if (active) {
+        await assert.rejects(a.run(id), /running.*until/i);
+        f.set(new Date(now + 240000).toISOString());
+        await a.tick();
+        assert.equal(a.runs(id)[0].status, 'timeout');
+        assert.equal(a.runs(id)[0].retryAt, undefined);
+      }
+    }
+    assert.equal(a.runs(id).filter(row => row.status === 'timeout').length, 14);
+    await a.pause(id);
+    await a.edit(id, { session: 'fresh-' + state });
+    captureStart(f.board, []);
+    await a.run(id);
+    assert.equal(a.runs(id)[0].status, 'running');
+    console.log(state, '14 timeouts, pause + session change + manual start OK');
+  });
+}
+
+test('overdue manual recovery and a numbered late result leave a newer run intact', async () => {
+  const f = await fixture('late-number');
+  const a = f.board.automations;
+  const { id } = await a.create({ ...input('Bound result'), maxRunMinutes: 1 });
+  captureStart(f.board, []);
+  await a.run(id);
+  f.set(atMinute('03'));
+  await a.run(id);
+  const socket = await startAgentSocket(f.board);
+  try {
+    const done = (...extra: string[]) => exec(cli, ['automation', 'done', id, '--summary', 'Old result', ...extra], { env: { ...process.env, FORJA_AGENT_SOCKET: f.config.agentSocket } });
+    await assert.rejects(done(), /--run/);
+    await done('--run', '1');
+    assert.deepEqual(a.runs(id).map(row => [row.n, row.status, row.summary]), [[2, 'running', ''], [1, 'ok', 'Old result']]);
+    assert.ok(f.board.card('routine-' + id)?.runningSince);
+    assert.equal(a.get(id).lastRun?.n, 2);
+    assert.equal(a.get(id).consecutiveFailures, 1);
+    await done('--run', '2');
+    assert.equal(a.runs(id)[0].status, 'ok');
+  } finally { socket.close(); }
+});
+
+test('a live Codex turn ends grace on completion and a replacement in the same pane cannot inherit it', async () => {
+  const f = await fixture('rollout-turn', 'log');
+  const program = join(f.dir, 'rollout-agent'), rollout = join(f.dir, 'rollout-test.jsonl');
+  f.config.agents.codex = { ...f.config.agents.fake, process: 'rollout-agent' };
+  const a = f.board.automations;
+  const { id, session } = await a.create({ ...input('Turn'), agent: 'codex', maxRunMinutes: 2 });
+  await writeFile(program, `#!/bin/sh\nexec 3<'${rollout}'\nread -r line\n`, { mode: 0o700 });
+  const event = (type: string) => JSON.stringify({ type: 'event_msg', payload: { type } }) + '\n';
+  await writeFile(rollout, event('task_started'));
+  await tmux(f.config, ['new-session', '-d', '-s', session, program]);
+  await f.board.refresh();
+  await a.start(id);
+  f.set(atMinute('03')); await a.tick();
+  assert.ok(a.runs(id)[0].overdueAt);
+  await writeFile(rollout, event('task_started') + event('task_complete'));
+  await a.tick();
+  assert.equal(a.runs(id)[0].status, 'timeout');
+  await a.start(id);
+  await writeFile(rollout, event('task_started'));
+  await tmux(f.config, ['respawn-pane', '-k', '-t', session, program]);
+  f.set(atMinute('06')); await a.tick();
+  assert.equal(a.runs(id)[0].status, 'timeout');
+  assert.equal(a.runs(id)[0].overdueAt, undefined);
 });

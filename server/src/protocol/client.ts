@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import type { Store } from '../store.js';
 import type { Launch } from './wire.js';
 
-export type ProtocolStatus = { seq: number; nativeId?: string; nativePath?: string; state: 'busy' | 'waiting' | 'idle' | 'gone'; model: string; effort?: string; permissionMode?: Launch['permissionMode']; lastSaid: string; partials: Record<string, string>; partialKinds?: Record<string, 'text' | 'thinking'>; queued?: string[] | null; pending?: { requestId: string; type: 'permission' | 'question'; params: unknown }; uncertain?: boolean; stopped?: boolean; pid?: number; agentPid?: number; background?: number; limit?: unknown };
+export type ProtocolStatus = { worker?: string; seq: number; nativeId?: string; nativePath?: string; state: 'busy' | 'waiting' | 'idle' | 'gone'; model: string; effort?: string; permissionMode?: Launch['permissionMode']; lastSaid: string; partials: Record<string, string>; partialKinds?: Record<string, 'text' | 'thinking'>; queued?: string[] | null; pending?: { requestId: string; type: 'permission' | 'question'; params: unknown }; uncertain?: boolean; stopped?: boolean; pid?: number; agentPid?: number; background?: number; limit?: unknown };
 export type ProtocolEvent = { seq: number; type: string; [key: string]: unknown };
 const workerFile = fileURLToPath(new URL('./worker.ts', import.meta.url));
 const socketOf = (store: Store, card: string) => join(dirname(store.path), 'protocol', card, 'control.sock');
@@ -31,22 +31,26 @@ export async function waitProtocolStopped(store: Store, card: string) {
   throw new Error('worker did not stop');
 }
 
+export class WorkerRefusal extends Error {}
+
 export async function protocolRequest(store: Store, card: string, command: Record<string, unknown>, timeout = 10000): Promise<any> {
   const path = socketOf(store, card);
   return new Promise((resolve, reject) => {
     const socket = createConnection(path); let input = '';
-    const timer = setTimeout(() => { socket.destroy(); reject(new Error('worker timeout')); }, timeout);
-    socket.on('error', error => { clearTimeout(timer); reject(error); });
+    let wrote = false;
+    const failure = (error: Error) => reject(!wrote && command.cmd === 'send' ? new WorkerRefusal('session not running') : error);
+    const timer = setTimeout(() => { socket.destroy(); failure(new Error('worker timeout')); }, timeout);
+    socket.on('error', error => { clearTimeout(timer); failure(error); });
     socket.on('data', chunk => {
       input += chunk.toString('utf8');
       for (;;) {
         const at = input.indexOf('\n'); if (at < 0) break;
         const line = input.slice(0, at); input = input.slice(at + 1);
-        try { const value = JSON.parse(line); if (value.id !== 1) continue; clearTimeout(timer); socket.end(); value.error ? reject(new Error(value.error)) : resolve(value.result); return; }
+        try { const value = JSON.parse(line); if (value.id !== 1) continue; clearTimeout(timer); socket.end(); value.error ? reject(value.refused === true ? new WorkerRefusal(value.error) : new Error(value.error)) : resolve(value.result); return; }
         catch (error) { clearTimeout(timer); socket.destroy(); reject(error); return; }
       }
     });
-    socket.on('connect', () => socket.write(JSON.stringify({ id: 1, ...command }) + '\n'));
+    socket.on('connect', () => { if (!socket.destroyed) { wrote = true; socket.write(JSON.stringify({ id: 1, ...command }) + '\n'); } });
   });
 }
 

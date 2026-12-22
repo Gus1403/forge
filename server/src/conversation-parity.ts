@@ -1344,6 +1344,21 @@ export class ConversationParity {
   }
 }
 
+// Keyed sends get exactly one Enter. Leave a swallowed Enter for
+// reconciliation so the transcript is checked before pressing it again.
+export async function confirmedSubmission(config: Config, pane: string, text: string, kind: 'claude' | 'codex', retryEnter = false, source?: { home: string; pid?: number } | null) {
+  const end = Date.now() + SUBMIT_SHOW_MS;
+  for (;;) {
+    const screen = await readScreen(config, pane, source, kind);
+    if (!screen.draft || !ownTyped(screen.draft, text)) return true;
+    if (Date.now() >= end) {
+      if (retryEnter) return false;
+      throw new Error('delivery uncertain');
+    }
+    await wait(100);
+  }
+}
+
 /** /send for a conversation client: text and Enter go only into the input box, idle or while a turn runs (the CLI
  * queues it); any other screen (a dialog, a menu, an unknown selector) is refused with 409. Checked before the paste
  * and again right before the Enter (confirmTyped). */
@@ -1388,7 +1403,7 @@ export function routineDraftWait() {
  * automatic line (a routine run, a delivery notice) waits (routineDraftWait). */
 /** `replace` (the owner's own answer or board message): text another hand left in the box is emptied first, as the
  * conversation's composer does; automatic lines never replace. */
-export async function automaticSend(config: Config, pane: string, text: string, source?: { home: string; pid?: number } | null, waitMs = 0, replace = false, kind: 'claude' | 'codex' = 'claude') {
+export async function automaticSend(config: Config, pane: string, text: string, source?: { home: string; pid?: number } | null, waitMs = 0, replace = false, kind: 'claude' | 'codex' = 'claude', reserve?: () => Promise<void>) {
   const deadline = Date.now() + waitMs;
   const check = async () => {
     const screen = await settledScreen(config, pane, source, kind);
@@ -1397,22 +1412,14 @@ export async function automaticSend(config: Config, pane: string, text: string, 
     return null;
   };
   // After Enter the box no longer holds this text (it is empty, or the CLI took it and shows something else).
-  const submitted = async () => {
-    const end = Date.now() + SUBMIT_SHOW_MS;
-    for (;;) {
-      const screen = await readScreen(config, pane, source, kind);
-      if (!screen.draft || !ownTyped(screen.draft, text)) return true;
-      if (Date.now() >= end) return false;
-      await wait(100);
-    }
-  };
+  const submitted = () => confirmedSubmission(config, pane, text, kind, !reserve, source);
   let blocked = await check();
   while (blocked && blocked !== 'own text' && Date.now() < deadline) {
     await wait(Math.min(2000, deadline - Date.now()));
     blocked = await check();
   }
   if (blocked === 'own text') {
-    await guardedEnter(config, pane, { before: async () => { const reason = await check(); if (reason !== 'own text') throw new Error(reason || 'screen blocked'); }, submitted });
+    await guardedEnter(config, pane, { before: async () => { const reason = await check(); if (reason !== 'own text') throw new Error(reason || 'screen blocked'); await reserve?.(); }, submitted });
     return;
   }
   if (blocked && !(replace && blocked === 'draft in composer')) throw new Error(blocked);
@@ -1422,7 +1429,7 @@ export async function automaticSend(config: Config, pane: string, text: string, 
       if (replace && reason === 'draft in composer') { await clearBox(config, pane, source, await readScreen(config, pane, source, kind), SENDABLE, kind); reason = await check(); }
       if (reason) throw new Error(reason === 'own text' ? 'draft in composer' : reason);
     },
-    beforeEnter: async () => { await closeCodexSkillCompletion(config, pane, text, kind); await confirmTyped(config, pane, source, text, '', SENDABLE, true, kind); },
+    beforeEnter: async () => { await closeCodexSkillCompletion(config, pane, text, kind); await confirmTyped(config, pane, source, text, '', SENDABLE, true, kind); await reserve?.(); },
     submitted,
     delivery: deliveryFor(kind),
   });

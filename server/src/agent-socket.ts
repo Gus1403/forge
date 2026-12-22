@@ -200,7 +200,7 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
     if (typeof id === 'string' && board.automations.has(id)) {
       if (args.action === 'run') { await board.automations.run(id, 'agent', null, args.context as string | undefined); return { ok: true, card: board.card(`routine-${id}`) }; }
       if (args.action === 'start') { await board.automations.start(id); return { ok: true, card: board.card(`routine-${id}`) }; }
-      if (args.action === 'done') { await board.automations.done(id, args.status as 'ok' | 'needs' | 'failed' | undefined, args.summary as string | undefined, args.result as string | undefined); return { ok: true, card: board.card(`routine-${id}`) }; }
+      if (args.action === 'done') { await board.automations.done(id, args.status as 'ok' | 'needs' | 'failed' | undefined, args.summary as string | undefined, args.result as string | undefined, args.run); return { ok: true, card: board.card(`routine-${id}`) }; }
     }
     if (args.action === 'run') return { ok: true, card: await runRoutine(board, id, args.context) };
     return { ok: true, card: await board.routine(args.action, id, args.status, args.summary, args.result) };
@@ -224,7 +224,7 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
     if (action === 'resume') return { ok: true, data: await board.automations.resume(id) };
     if (action === 'run') return { ok: true, data: await board.automations.run(id, 'agent') };
     if (action === 'start') return { ok: true, data: await board.automations.start(id) };
-    if (action === 'done') return { ok: true, data: await board.automations.done(id, args.status as 'ok' | 'needs' | 'failed' | undefined, args.summary as string | undefined, args.result as string | undefined) };
+    if (action === 'done') return { ok: true, data: await board.automations.done(id, args.status as 'ok' | 'needs' | 'failed' | undefined, args.summary as string | undefined, args.result as string | undefined, args.run) };
     if (action === 'delete') { if (args.yes !== true) throw new Error('automation delete needs --yes'); await board.automations.remove(id); return { ok: true, data: { deletedId: id } }; }
     throw new Error('invalid automation action');
   }

@@ -478,3 +478,43 @@ PATH='${path}' exec tmux "$@"
   try { assert.equal((await panes(config))[0].session, 'sample'); }
   finally { process.env.PATH = path; }
 });
+
+test('restart between restored tmux creation and card save adopts only the marked session', async t => {
+  const { config, board, store, clock } = await fixture(t);
+  config.agents.claude.resume = 'sleep 60';
+  await board.deleteCard('sample');
+  await board.restoreCard('sample');
+  const save = store.save.bind(store);
+  store.save = async () => {
+    if ((await panes(config)).some(p => p.session === 'sample')) throw new Error('simulated restart');
+    await save();
+  };
+  await assert.rejects(board.wake('sample'), /simulated restart/);
+  const disk = new Store(store.path); await disk.load();
+  const next = new BoardService(config, disk, clock);
+  await next.refresh();
+  const pane = (await panes(config))[0];
+  assert.equal(next.pane('sample')?.pid, pane.pid);
+  assert.equal(next.card('sample')?.work, 'Notes');
+  assert.equal(next.reservedSession('sample'), false);
+  assert.deepEqual(next.state.others, []);
+  const again = new Store(store.path); await again.load();
+  assert.equal(again.cards.sample.sessionId, pane.sessionId);
+  assert.equal(again.cards.sample.restoredAt, undefined);
+});
+
+test('a different wake marker cannot claim an interrupted restoration', async t => {
+  const { config, board, store, clock } = await fixture(t);
+  await board.deleteCard('sample');
+  await board.restoreCard('sample');
+  store.restoredWakes.sample = { token: 'expected', home: store.cards.sample.resumeHome! };
+  await store.save();
+  await tmux(config, ['new-session', '-d', '-e', 'FORGE_WAKE_TOKEN=another', '-s', 'sample', 'sleep 60']);
+  const disk = new Store(store.path); await disk.load();
+  const next = new BoardService(config, disk, clock);
+  await next.refresh();
+  assert.equal(next.pane('sample'), undefined);
+  assert.deepEqual(next.state.others, [{ session: 'sample' }]);
+  await assert.rejects(next.wake('sample'), /session running.*rename/);
+  assert.equal(next.card('sample')?.work, 'Notes');
+});

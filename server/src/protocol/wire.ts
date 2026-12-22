@@ -30,6 +30,7 @@ export class WireAgent {
   nativePath?: string;
   private resuming: boolean;
   constructor(private launch: Launch, private emit: Emit) { this.resuming = !!launch.nativeId; this.nativeId = launch.nativeId || (launch.kind === 'claude' ? randomUUID() : ''); this.nativePath = launch.nativePath; }
+  get isSwitching() { return this.switching; }
   get running() { return !!this.child && this.child.exitCode === null; }
   get pid() { return this.child?.pid; }
   get working() { return this.busy; }
@@ -71,10 +72,10 @@ export class WireAgent {
     }
     this.emit({ type: 'ready', nativeId: this.nativeId, nativePath: this.nativePath, model });
   }
-  async send(text: string, files: string[] = []) {
+  async send(text: string, files: string[] = [], deliveryId?: string) {
     if (!this.running) throw new Error('agent gone');
     if (this.switching) throw new Error('switch in progress');
-    if (this.busy) { this.queue.push({ text, files }); this.emit({ type: 'queued', text }); return { queued: true }; }
+    if (this.busy) { this.queue.push({ text, files }); this.emit({ type: 'queued', text, deliveryId }); return { queued: true }; }
     this.busy = true; this.text = ''; this.messageId = ''; this.lastTextEventId = ''; this.finalized.clear(); this.block = 0; this.blockTools.clear();
     this.emit({ type: 'status', state: 'busy' });
     const kinds = await Promise.all(files.map(imageType));
@@ -94,7 +95,7 @@ export class WireAgent {
       const result = await this.call('turn/start', { threadId: this.nativeId, input, model: this.launch.model, ...(this.launch.effort ? { effort: this.launch.effort } : {}) });
       this.turnId = result.turn?.id || this.turnId;
     }
-    this.emit({ type: 'user', text: [text, ...files.filter((_, index) => !kinds[index]).map(path => `Attached file: ${basename(path).replace(/^[0-9a-f-]{36}-/i, '')}`)].filter(Boolean).join('\n'), images: kinds.filter(Boolean).length, files });
+    this.emit({ type: 'user', deliveryId, text: [text, ...files.filter((_, index) => !kinds[index]).map(path => `Attached file: ${basename(path).replace(/^[0-9a-f-]{36}-/i, '')}`)].filter(Boolean).join('\n'), images: kinds.filter(Boolean).length, files });
     return { queued: false };
   }
   private final(eventId: string, md: string) { if (!this.finalized.has(eventId)) { this.finalized.add(eventId); this.emit({ type: 'final', eventId, k: 'text', md }); } }

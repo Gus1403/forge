@@ -51,7 +51,19 @@ A state snapshot contains `boards`, `cards`, `inbox`, `others`, `tool`, `feature
 
 For each new composer submission, generate `crypto.randomUUID()` once and send it as the JSON field `idempotencyKey` in `POST /api/cards/:id/send` alongside the usual text, session, composer guard and upload fields. Save the key with the pending message before sending. On disconnect, reload or **Try again**, resend the same body to the same card with the same key. An edit or intentional new send gets a new key, even for identical text.
 
-The optional key accepts 8–100 characters matching `^[A-Za-z0-9._:-]{8,100}$`. Concurrent requests share one delivery. For 24 hours after acceptance, including across server restarts, a repeat returns the original HTTP 200 result (including the protocol queue decision) before checking session identity or consumed uploads. A refused attempt leaves the key free. On `409 {"error":"stale upload"}`, upload again and retry the same message with its key and replacement upload ids. Without a key each request is independent.
+The optional key accepts 8–100 characters matching `^[A-Za-z0-9._:-]{8,100}$`. Concurrent requests share one delivery. For 24 hours after acceptance, including across server restarts, a repeat returns the original HTTP 200 result (including the protocol queue decision) before checking session identity or consumed uploads. The key binds the exact text, upload IDs and file list. A refusal before submission leaves it free. On `409 {"error":"stale upload"}`, upload again and retry the same message with its key and replacement upload ids. Without a key each request is independent.
+
+| HTTP response | Composer action |
+| --- | --- |
+| 200 `{"ok":true}` or `{"queued":false}` or `{"queued":true}` | Clear the pending submission. The last response means the worker queued it. |
+| 409 `{"error":"delivery uncertain"}` | Keep the original key, body and attachments. A retry checks the original conversation or worker journal. Only the exact text still in that same box or a worker confirming refusal allows submission again. An unknown outcome keeps returning 409. Never mint a new key automatically. |
+| 409 `{"error":"key reused"}` | Another payload owns this key, or an older receipt lacks a payload fingerprint. Keep edits separate and use a fresh key for a new submission. |
+| 409 with `error` equal to `stale session`, `stale screen`, `screen blocked`, `text not confirmed` or `draft in composer` | Refresh the session and composer before retrying. A draft error may include `draft`. |
+| 404 `{"error":"session not running"}` or `{"error":"card not found"}` | Refresh the card and check its session. |
+| 400 `{"error":"request failed"}` | Check the key and input. |
+| Disconnect or unexpected error | Retain the same request for recovery. |
+
+Forge persists a pending attempt before sending to a worker, pressing Enter in a guarded composer or pasting into an unguarded terminal. Pending attempts survive restarts and stay reserved until resolved. A worker can rule out delivery only if it can reject any delayed copy of that request. A replaced worker can still supply journal evidence of acceptance.
 
 ### Thread lifecycle
 
@@ -115,7 +127,9 @@ To move an id from an external timer, stop the timer and let the last invocation
 
 A failed result, expired start window, failed start or timeout with the session gone schedules one new attempt 30 minutes after failure, strictly before the next regular slot if there is one. The failed run carries `retryAt` until claimed or cancelled. The new run carries `retryOf` with its predecessor's run number. These survive a server restart. A newer run supersedes a pending retry. The regular schedule wins ties and overdue collisions. If the retry fails, Forge adds one line to the configured card and keeps the automation enabled. When no retry fits, two consecutive failures also produce one line. Success or resuming after a pause resets the streak. Without an escalation card, three consecutive failed runs pause the automation. An automatic retry belongs to the original run for this count.
 
-After the time limit, a run whose session is still alive stays `running` with `overdueAt`. Forge adds one line to the escalation card if configured. The run can still report `done` and later slots skip while it remains active. A late success clears the streak. A late failure or the loss of that session permits normal recovery.
+After the time limit, Forge checks the original agent process for an active turn or its own background work. An idle agent, shell or dead pane times out immediately. Real work keeps the run open with `overdueAt` and `releaseAt` until the next scheduled slot or one more full time limit, whichever comes first. The escalation card gets one notice if configured. At this bound Forge records a timeout and leaves the process alone. A slot coinciding with that bound skips while the agent is working. There is no recovery retry of live work. Pause remains available. Manual start and session reassignment recheck expired runs and report the latest release time if still busy.
+
+Use `forge automation done <id> --run N` with the number in the prompt. The routine alias accepts the same flag. After a timeout the number is required to distinguish late replies. When a newer run exists, a late result updates just the original row. Run history holds up to 100 rows.
 
 For a separate persistent session, use `forge automation edit daily-report --session report-worker --thread same` while idle. Use an unused name. Deleted threads reserve their names. The old session stays intact. Once assigned, the session keeps its name even when a deleted display name matches. If a sleeping Claude or Codex conversation file is gone, the next run starts fresh in a new session, a dead pane or the remaining shell.
 

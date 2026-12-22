@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { createServer, type Socket } from 'node:net';
 import { readFile, writeFile, appendFile, mkdir, rename, stat, chmod, unlink, open } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -111,6 +112,10 @@ export async function runWorker(dir: string) {
     socket.on('close', () => peers.delete(socket));
     socket.on('error', () => peers.delete(socket));
   });
+  // A negative receipt fences a delayed first request. A restarted
+  // worker has a new identity and cannot prove an earlier non-delivery.
+  const worker = randomUUID();
+  const receipts = new Map<string, { queued?: boolean; refused?: boolean }>();
   const handle = async (socket: Socket, command: Command) => {
     const restartForSetting = async () => {
       const old = agent; settingRestart = true; old.stop();
@@ -127,7 +132,7 @@ export async function runWorker(dir: string) {
           const ids = (await readFile(`/proc/${agent.pid}/task/${agent.pid}/children`, 'utf8').catch(() => '')).trim().split(/\s+/).map(Number).filter(Boolean);
           for (const id of ids) if (/^(?:sh|bash|zsh|fish|dash|ksh)$/.test((await readFile(`/proc/${id}/comm`, 'utf8').catch(() => '')).trim())) background++;
         }
-        reply(socket, command.id, { ...state, agentPid: agent?.pid, background, queued: agent.queued }); return;
+        reply(socket, command.id, { ...state, worker, agentPid: agent?.pid, background, queued: agent.queued }); return;
       }
       case 'subscribe': {
         const from = Number(command.from || 0);
@@ -138,12 +143,33 @@ export async function runWorker(dir: string) {
         reply(socket, command.id, { seq: state.seq, partials: state.partials, state: state.state });
         peers.add(socket); return;
       }
+      case 'delivery': {
+        if (command.worker !== worker || !command.deliveryId) throw new Error('unknown delivery');
+        const token = command.deliveryId;
+        if (!receipts.has(token)) receipts.set(token, { refused: true });
+        reply(socket, command.id, { worker, nativeId: state.nativeId, ...receipts.get(token) }); return;
+      }
       case 'send': {
         if (typeof command.text !== 'string' || command.text.length > 60000) throw new Error('invalid text');
         const files = command.files === undefined ? [] : command.files;
         if (!Array.isArray(files) || files.length > 20 || files.some((path: unknown) => typeof path !== 'string' || !path.startsWith('/'))) throw new Error('invalid files');
         for (const path of files) if (!(await stat(path)).isFile()) throw new Error('invalid file');
-        reply(socket, command.id, await agent.send(command.text, files)); return;
+        const token = command.deliveryId;
+        if (token) {
+          if (command.worker !== worker || command.nativeId !== state.nativeId || receipts.has(token)) throw new Error('stale delivery');
+          if (!agent.running || agent.isSwitching) {
+            receipts.set(token, { refused: true });
+            socket.write(JSON.stringify({ id: command.id, refused: true, error: agent.isSwitching ? 'switch in progress' : 'session not running' }) + '\n');
+            return;
+          }
+          receipts.set(token, {});
+        }
+        // Once send has started, even a familiar error string might come
+        // from the remote side after it accepted the turn.
+        const result = await agent.send(command.text, files, token);
+        if (token) receipts.set(token, result);
+        reply(socket, command.id, result);
+        return;
       }
       case 'approve': case 'deny': case 'answer': {
         if (typeof command.requestId !== 'string' || !command.requestId) throw new Error('requestId required');

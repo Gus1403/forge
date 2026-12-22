@@ -1134,3 +1134,20 @@ test('protocol idempotency key returns the actual acceptance after a disconnect'
     assert.deepEqual(await api(path, 'POST', { ...input, sessionId: 'stale' }), { status: 200, value: { queued: false } });
   } finally { release(); board.protocolSignInLost = original; }
 });
+
+test('protocol worker fences late writes and journals the accepted delivery id', async () => {
+  const card = 'delivery-fence'; workers.push(card);
+  assert.equal((await api('/api/sessions', 'POST', { name: card, agent: 'claude', model: 'fake-claude', account: 'claude-1', task: 'context', transport: 'protocol' })).status, 201);
+  await until(async () => (await protocolStatus(store, card))?.state === 'idle');
+  const { nativeId, worker } = (await protocolStatus(store, card))!;
+  const probe = (deliveryId: string) => protocolRequest(store, card, { cmd: 'delivery', worker, deliveryId });
+  const send = (deliveryId: string) => protocolRequest(store, card, { cmd: 'send', worker, nativeId, deliveryId, text: 'Once' });
+  assert.equal((await probe('late')).refused, true);
+  await assert.rejects(send('late'), /stale delivery/);
+  assert.deepEqual(await send('fresh'), { queued: false });
+  await assert.rejects(send('fresh'), /stale delivery/);
+  assert.equal((await probe('fresh')).queued, false);
+  const receipts = async () => (await readFile(join(protocolDir(store, card), 'events.jsonl'), 'utf8')).split('\n').filter(line => line.includes('"deliveryId"'));
+  await until(async () => (await receipts()).length > 0);
+  assert.deepEqual((await receipts()).map(line => JSON.parse(line).deliveryId), ['fresh']);
+});
