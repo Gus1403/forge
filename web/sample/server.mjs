@@ -868,7 +868,6 @@ const server = http.createServer(async (req, res) => {
       // the published server before the switch-anytime work: no preflight route; a switch or a setting refused for the
       // session's state with the old reasons
       if ('oldServer' in body) db.oldServer = !!body.oldServer;
-      if ('nudgeClearMs' in body) db.nudgeClearMs = body.nudgeClearMs;
       if (body.dictation) Object.assign(db.dictation, body.dictation);
       // every terminal upgrade answered 503, like the server at its terminal limit
       if ('refuseTerminals' in body) db.refuseTerminals = !!body.refuseTerminals;
@@ -1483,9 +1482,6 @@ const server = http.createServer(async (req, res) => {
       }
       if (action === 'send') {
         if (!c.session) return send(res, 409, { error: 'no session' });
-        // owner 2026-11-13: "Avisarle" on a stuck mark sends its message with `nudge: <code>`; the server clears the
-        // mark once the session moves (here a moment later)
-        if (body.nudge && c.stuck && typeof c.stuck === 'object') setTimeout(() => { c.stuck = null; touch(c); emit(); }, Number(db.nudgeClearMs ?? 1500));
         // like the server: /model <x> and /effort <x> are never typed (they rewrite the home's default)
         if (/^\s*\/(?:model|effort)\s+\S/.test(String(body.text || ''))) return send(res, 400, { error: 'use the model control' });
         // a conversation client's send goes only into the input box, idle or running; any other screen is refused

@@ -212,17 +212,17 @@ async function say(session, text) { await tmux('send-keys', '-t', session, '-l',
 const openCount = (s, id) => s.cards.filter(c => c.board === id && s.boards.find(b => b.id === id).groups[c.column] !== 'archived' && !c.closedAt).length;
 // Forge (iteración 15, web/src/format.ts statusOf): the one glyph a row shows, from the server's facts. An archived
 // thread only shows its time.
-// (the 10 points, 9: the ring only in a turn, from the card's `activity` when the server sends it; a clock or a warning
-// while it only waits on its own background job)
+// (the 10 points, 9: the ring only in a turn, from the card's `activity` when the server sends it; a clock while it only
+// waits on its own background job)
 const glyphOf = (s, c) => {
   const board = s.boards.find(b => b.id === c.board);
   if (board?.groups[c.column] === 'archived' || c.closedAt) return 'rest';
   if ([...(c.questions ?? []), ...(c.waiting ?? [])].some(q => !q.answerPending)) return 'ask';
   if (c.activity ? c.activity.state === 'turn' : c.turn === 'working') return 'work';
-  if (c.activity?.state === 'background') return c.activity.job?.alive === false ? 'lost' : 'wait';
+  if (c.activity?.state === 'background' && c.activity.job?.alive !== false) return 'wait';
   return c.dot ? 'done' : c.asleep ? 'sleep' : 'rest';
 };
-const RANK = { work: 0, done: 1, wait: 1.5, lost: 1.5, ask: 2, sleep: 3, rest: 3 };
+const RANK = { work: 0, done: 1, wait: 1.5, ask: 2, sleep: 3, rest: 3 };
 // a folder's live rows in Forge's order: what works (oldest start first), finished unread, needs the owner, then the
 // rest by when their turn started, newest first (at least 5 resting rows, up to 12 rows in all)
 function expectedRows(s, boardId) {
@@ -241,10 +241,10 @@ function expectedRows(s, boardId) {
 async function expectSignals(page) {
   await until(async () => {
     const s = await state();
-    const dom = await page.evaluate(() => [...document.querySelectorAll('.side .row[data-id]')].map(r => [r.dataset.id, r.dataset.status, !!r.querySelector('.g .fspin'), !!r.querySelector('.g .fq'), !!r.querySelector('.g .fdot'), !!r.querySelector('.g .fmoon'), !!r.querySelector('.ago'), !!r.querySelector('.g .fclock, .g .fwarn')]));
+    const dom = await page.evaluate(() => [...document.querySelectorAll('.side .row[data-id]')].map(r => [r.dataset.id, r.dataset.status, !!r.querySelector('.g .fspin'), !!r.querySelector('.g .fq'), !!r.querySelector('.g .fdot'), !!r.querySelector('.g .fmoon'), !!r.querySelector('.ago'), !!r.querySelector('.g .fclock')]));
     for (const [id, status, spin, ask, dot, moon, ago, clock] of dom) {
       const want = glyphOf(s, s.cards.find(c => c.id === id));
-      if (status !== want || spin !== (want === 'work') || ask !== (want === 'ask') || dot !== (want === 'done') || moon !== (want === 'sleep') || ago !== (want === 'rest') || clock !== (want === 'wait' || want === 'lost')) throw new Error(`${id} shows ${status} (spin ${spin}, ring ${ask}, dot ${dot}, moon ${moon}, time ${ago}, clock ${clock}); the server says ${want}`);
+      if (status !== want || spin !== (want === 'work') || ask !== (want === 'ask') || dot !== (want === 'done') || moon !== (want === 'sleep') || ago !== (want === 'rest') || clock !== (want === 'wait')) throw new Error(`${id} shows ${status} (spin ${spin}, ring ${ask}, dot ${dot}, moon ${moon}, time ${ago}, clock ${clock}); the server says ${want}`);
     }
     return dom.length > 0;
   }, 12000);
@@ -433,7 +433,7 @@ async function run() {
   const framesSent = [];
   d.on('websocket', socket => socket.on('framesent', frame => framesSent.push(String(frame.payload))));
   // Forge (iteración 15): the list's rows; Para ti one decision at a time, every decision under Todas (one row per
-  // question) and today's notices, in the server's order; a card's or a customer's questions in a row fold into one row,
+  // question) and the waiting customers, in the server's order, and what finished folded in Terminado; a card's or a customer's questions in a row fold into one row,
   // opened here
   const rowSel = id => `.side .row[data-id="${id}"]`;
   const folderRows = (page, id) => page.locator(`.fold[data-folder="${id}"] > .row[data-id]`).evaluateAll(rs => rs.map(r => r.dataset.id));
@@ -455,7 +455,7 @@ async function run() {
     if (await page.locator('.ptv .tabs [role="tab"]').count()) await page.locator('.ptv .tabs [role="tab"]', { hasText: tr('Todas') }).click();
     await openGroups(page);
   };
-  const openGroups = page => page.evaluate(() => { for (const g of document.querySelectorAll('.grp[aria-expanded="false"]')) g.click(); });
+  const openGroups = page => page.evaluate(() => { for (const g of document.querySelectorAll('.grp[aria-expanded="false"], .g-done .tg[aria-expanded="false"]')) g.click(); });
   // the rows of Todas as they show, by item (a folded group's items in order)
   const shownItems = page => page.locator('.all [data-unit]').evaluateAll(us => us.flatMap(u => u.dataset.id ? [u.dataset.id] : [...new Set([...u.querySelectorAll('.it[data-id]')].map(r => r.dataset.id))]));
   const qrows = (page, id) => page.locator(`.ptl .it[data-id="${id}"]`);
@@ -669,7 +669,7 @@ async function run() {
       assert.ok((await d.locator('.ntcs .ntc[data-id="c:customer-016"]').count()) === 1, 'the waiting customer is a row');
       assert.equal(await d.locator('.ntcs .ntc[data-id="c:customer-016"] .lvl').getAttribute('data-level'), 'urgent');
       const order = await shownItems(d);
-      assert.deepEqual(order, (await state()).inbox.filter(item => !item.old).map(item => item.id), 'the server order');
+      assert.deepEqual(order, (await state()).inbox.filter(item => !item.old && item.priority !== 'notice').map(item => item.id), 'the server order');
       assert.ok(order.indexOf('c:customer-016') < order.indexOf('c:prog-narrow'), 'the urgent customer before later questions');
       assert.deepEqual(await freshRows(d), (await state()).inbox.filter(item => !item.old).map(item => item.id).sort());
       return true;
@@ -1009,7 +1009,9 @@ async function run() {
     await d.goto(base + '/#/');
     await d.locator(`${rowSel('prog-wide')}[data-status="done"] .g .fdot`).waitFor();
     await d.goto(base + '/#/inbox');
-    const r = d.locator('.ntcs .ntc[data-id="c:prog-wide"]');
+    // what finished waits folded in Terminado
+    await d.locator('.g-done .tg[aria-expanded="false"]').click();
+    const r = d.locator('.g-done .ntc[data-id="c:prog-wide"]');
     await r.waitFor();
     assert.equal(await r.locator('.nb > p').first().innerText(), `${L.why.finished}: ${reason}`);
     await snap(d, 'para-ti-terminada');
@@ -1558,13 +1560,13 @@ async function run() {
         if (open.length ? text !== want : !text.startsWith(PREFIX[item.why])) throw new Error(`${item.id} says "${text}", expected ${open.length ? want : `the prefix ${PREFIX[item.why]}`}`);
       }
       for (const why of ['question', 'finished', 'customer', 'done']) if (!fresh.some(item => item.why === why)) throw new Error(`no ${why} row`);
-      // one count everywhere: each decision (a question, or a decision item without one) plus each notice; the header
-      // names both
+      // one count everywhere: each decision (a question, or a decision item without one); waiting customers and
+      // what finished are not counted
       const decisions = fresh.filter(item => item.priority === 'decision').reduce((n, item) => n + Math.max(1, item.questions.length), 0);
-      const notices = fresh.filter(item => item.priority !== 'decision' && !item.questions.length).length;
-      assert.equal(await d.locator('.nav [data-nav="inbox"] .cnt').innerText(), String(decisions + notices));
-      assert.equal(await d.evaluate(() => document.title), `(${decisions + notices}) ${s.tool.name}`);
-      assert.equal(await d.locator('.ptv .oh .st').innerText(), [decisions ? L.forge.decisionsN(decisions) : '', notices ? L.forge.noticesN(notices) : ''].filter(Boolean).join(' · '));
+      assert.ok(decisions > 0);
+      assert.equal(await d.locator('.nav [data-nav="inbox"] .cnt').innerText(), String(decisions));
+      assert.equal(await d.evaluate(() => document.title), `(${decisions}) ${s.tool.name}`);
+      assert.equal(await d.locator('.ptv .oh .st').innerText(), L.forge.decisionsN(decisions));
       return true;
     }, 15000);
     const ix = id => d.locator(`.ntcs .ntc[data-id="${id}"] .nb > p`).first().innerText();
@@ -1684,18 +1686,14 @@ async function run() {
     await snap(d, 'nota-de-sesion-pendiente');
     d.off('response', onTasks);
     assert.deepEqual(refusedTasks, [], 'no refused tasks request for the session that just started');
-    // the session that owes the note ends: the server marks it atorada and Para ti says so at its top
+    // the session that owes the note ends: the server marks it atorada, and Para ti does not bother the owner with it
     assert.equal(typeof (await state()).stuck, 'number');
     await tmux('kill-session', '-t', `=${started.id}`);
     await until(async () => { const s = await state(); const c = s.cards.find(x => x.id === started.id); return s.stuck >= 1 && ['gone', 'closed'].includes(c?.stuck?.code); }, 30000);
-    const stuck = (await state()).stuck;
     await d.goto(base + '/#/inbox');
-    const line = d.locator('.ps.g-stuck .tg');
-    await line.waitFor();
-    assert.equal(await line.innerText(), L.stuck(stuck));
-    await line.click();
-    await d.locator(`.ps.g-stuck li[data-id="${started.id}"] .s`, { hasText: NOTE_TITLE }).waitFor();
-    await snap(d, 'para-ti-atorados');
+    await d.locator('.ptv').waitFor();
+    assert.equal(await d.locator('.ptv', { hasText: NOTE_TITLE }).count(), 0, 'no stuck work in Para ti');
+    await snap(d, 'para-ti-sin-atorados');
   });
   // round 4: a new session is an empty conversation; Enter starts it as its thread (its name from his first words, the
   // same words again get the next free name: no name field and no "already exists" any more)
@@ -3400,12 +3398,12 @@ async function run() {
     await auto('.ahist li[data-n="1"][data-status="ok"]').waitFor({ timeout: 10000 });
     assert.match(await auto('.ahist li[data-n="1"]').innerText(), byLang(/Bien[\s\S]*Reporte E2E listo/, /OK[\s\S]*Reporte E2E listo/));
     await snap(d, 'automatizacion-historial');
-    // (owner 2026-11-13: a result he has not seen puts it first, under "Te necesitan", whatever its state; once seen, it
-    // goes back to its own section)
+    // (a result he has not seen asks nothing of him: it stays under Activas with a dot, which goes once it is seen)
     await d.goto(base + '/#/automatizaciones');
-    await d.locator('[data-autos="index"] .asec[data-section="need"] a[data-auto="reporte-e2e"][data-why="unseen"]').waitFor();
+    await d.locator('[data-autos="index"] .asec[data-section="active"] a[data-auto="reporte-e2e"] [data-unseen]').waitFor();
+    assert.equal(await d.locator('[data-autos="index"] .asec[data-section="need"] a[data-auto="reporte-e2e"]').count(), 0);
     assert.equal((await api('/api/cards/routine-reporte-e2e/seen', 'POST', {})).status, 200);
-    await d.locator('[data-autos="index"] .asec[data-section="need"] a[data-auto="reporte-e2e"]').waitFor({ state: 'detached' });
+    await d.locator('[data-autos="index"] a[data-auto="reporte-e2e"] [data-unseen]').waitFor({ state: 'detached' });
     await d.locator('[data-autos="index"] a[data-auto="reporte-e2e"]').click();
     // Activa / Pausada
     await auto('.aswitch').click();

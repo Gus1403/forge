@@ -204,7 +204,7 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
             {[m.forge.harness.switching(switching.label), switching.phase ? m.forge.harness.phases[switching.phase] : ''].filter(Boolean).join(' · ')}
           </span>
         ) : (
-          (status === 'wait' || status === 'lost' || (status === 'work' && !!sideJob(c))) && <WaitHead card={c} />
+          (status === 'wait' || (status === 'work' && !!sideJob(c))) && <WaitHead card={c} />
         )}
         {resultLink ? (
           <a className="chipb p" data-chip="result" {...linkAttrs(resultLink)}>

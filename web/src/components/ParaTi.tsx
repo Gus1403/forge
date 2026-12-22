@@ -1,12 +1,13 @@
 // Forge: Para ti. One decision at a time (who asks, the question, the recommendation, the context, its page), answered
 // with S / N, skipped with →, or all of them in "Todas"; answering shows the next. Everything is in the server's order:
-// urgent, important, today's notices (a delivery to look at, a routine's result), later, with what the owner moved where
-// he put it: question by question one by one, item by item in Todas (docs/ref-api.md, "Para ti computed priority").
+// urgent, important, later, a waiting customer in its place, with what the owner moved where he put it: question by
+// question one by one, item by item in Todas (docs/ref-api.md, "Para ti computed priority"). Only what waits for his
+// answer counts; what finished is folded at the end, without a number.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, ArrowUpToLine, Check, ChevronDown, ChevronRight, ExternalLink, FileText, Pin, RotateCcw, TriangleAlert } from 'lucide-react';
+import { ArrowRight, ArrowUpToLine, CheckCheck, ChevronDown, ChevronRight, ExternalLink, FileText, Pin, RotateCcw } from 'lucide-react';
 import { api, ApiError, linkHref } from '../api';
 import { linkAttrs, linkLabel } from '../links';
-import { cardName, cx, since, stuckLine, stuckMark, stuckShown, whyText } from '../format';
+import { cardName, cx, since, whyText } from '../format';
 import { m } from '../messages';
 import { automationOf, useAutomations } from '../automations';
 import { docs, hide, href, inboxKey, openedFromInbox, useNow } from '../store';
@@ -23,8 +24,6 @@ interface Props {
   questionOrder?: string[];
   cards: Card[];
   boards: Board[];
-  /** Iteration 11: `State.stuck`, the atoradas the server counts. */
-  stuck: number;
   touch: boolean;
   /** `#/inbox/<item id>`: open on that item's first decision. */
   item: string | null;
@@ -42,17 +41,20 @@ export function itemName(item: InboxItem, card: Card | undefined): string {
 
 const typing = (el: EventTarget | null) => el instanceof Element && !!el.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), .xterm, [role="dialog"], [role="menu"], iframe');
 
-export function ParaTi({ inbox, questionOrder, cards, boards, stuck, touch, item, toast, upsert, setInbox }: Props) {
+export function ParaTi({ inbox, questionOrder, cards, boards, touch, item, toast, upsert, setInbox }: Props) {
   const acts = useMemo(() => makeActs(toast, upsert), [toast, upsert]);
   const byId = useMemo(() => new Map(cards.map((c) => [c.id, c])), [cards]);
   const fresh = inbox.filter((i) => !i.old);
   const old = inbox.filter((i) => i.old);
   const rows = oneByOne(decisionRows(fresh), questionOrder);
-  const notices = fresh.filter(isNotice);
+  // a delivery or a routine's result asks nothing of him; a waiting customer does not wait in there
+  const finished = fresh.filter((i) => isNotice(i) && i.priority !== 'customer');
+  const asking = fresh.filter((i) => !finished.includes(i));
+  const customers = asking.filter(isNotice);
   // one by one, what the server put before the first decision (a customer waiting now) stays above it
-  const firstDecision = fresh.findIndex((i) => i.priority === 'decision');
-  const ahead = firstDecision < 0 ? [] : fresh.slice(0, firstDecision).filter(isNotice);
-  const below = notices.filter((i) => !ahead.includes(i));
+  const firstDecision = asking.findIndex((i) => i.priority === 'decision');
+  const ahead = firstDecision < 0 ? [] : asking.slice(0, firstDecision).filter(isNotice);
+  const below = customers.filter((i) => !ahead.includes(i));
   const [mode, setMode] = useState<'one' | 'all'>('one');
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   // The decision shown is followed by its id: the order is the server's and changes on its own, and the question under
@@ -140,8 +142,8 @@ export function ParaTi({ inbox, questionOrder, cards, boards, stuck, touch, item
       <div className="oh">
         <div className="tt">
           <h1>{m.forge.paraTi}</h1>
-          {/* the badge counts both: the decisions (shown one by one, "1 de N") and the notices under them */}
-          <div className="st">{[rows.length ? m.forge.decisionsN(rows.length) : '', notices.length ? m.forge.noticesN(notices.length) : ''].filter(Boolean).join(' · ') || m.inboxEmpty}</div>
+          {/* the badge counts the decisions, shown one by one ("1 de N") */}
+          {asking.length > 0 && <div className="st">{rows.length ? m.forge.decisionsN(rows.length) : m.forge.customersN(customers.length)}</div>}
         </div>
         {rows.length > 0 && (
           <div className="tabs" role="tablist" aria-label={m.forge.paraTi}>
@@ -156,15 +158,21 @@ export function ParaTi({ inbox, questionOrder, cards, boards, stuck, touch, item
       </div>
       <div className="ptb">
         <div className="pt">
-          {stuck > 0 && <Stuck count={stuck} cards={cards} toast={toast} />}
-          {!rows.length && !notices.length && <p className="empty">{m.forge.nothingForYou}</p>}
+          {!asking.length && (
+            <div className="ptnone">
+              <CheckCheck size={22} aria-hidden="true" />
+              <h2>{m.inboxEmpty}</h2>
+              <p>{m.forge.nothingForYou}</p>
+            </div>
+          )}
           {mode === 'one' && <Notices items={ahead} byId={byId} acts={acts} />}
           {row && subject && mode === 'one' && (
             <Decision key={q?.id ?? row.item.id} row={row} card={card} folder={folder(card)} index={index} total={rows.length} acts={acts} toast={toast} touch={touch} yesNo={yesNo} onSkip={skip} />
           )}
           {rows.length > 0 && mode === 'all' && (
             <All
-              items={fresh}
+              items={asking}
+              shown={fresh}
               byId={byId}
               acts={acts}
               touch={touch}
@@ -179,6 +187,7 @@ export function ParaTi({ inbox, questionOrder, cards, boards, stuck, touch, item
             />
           )}
           {(mode === 'one' || !rows.length) && <Notices items={below} byId={byId} acts={acts} head />}
+          {finished.length > 0 && <Finished items={finished} byId={byId} acts={acts} item={item} />}
           {mode === 'all' && old.length > 0 && <OldItems items={old} byId={byId} acts={acts} toast={toast} />}
           {mode === 'all' && <ClosedWithoutYou open={fresh} toast={toast} />}
         </div>
@@ -187,12 +196,12 @@ export function ParaTi({ inbox, questionOrder, cards, boards, stuck, touch, item
   );
 }
 
-/** Today's notices together; `head` names them (what is ahead of the decisions speaks for itself). */
+/** The customers who wait for a reply; `head` names them (what is ahead of the decisions speaks for itself). */
 function Notices({ items, byId, acts, head = false }: { items: InboxItem[]; byId: Map<string, Card>; acts: Acts; head?: boolean }) {
   if (!items.length) return null;
   return (
-    <section className={cx('ntcs', !head && 'ahead')} aria-label={m.forge.notices}>
-      {head && <h3>{m.forge.notices}</h3>}
+    <section className={cx('ntcs', !head && 'ahead')} aria-label={m.forge.customers}>
+      {head && <h3>{m.forge.customers}</h3>}
       <ul>
         {items.map((i) => (
           <Notice key={inboxKey(i)} item={i} card={i.cardId ? byId.get(i.cardId) : undefined} acts={acts} />
@@ -202,19 +211,43 @@ function Notices({ items, byId, acts, head = false }: { items: InboxItem[]; byId
   );
 }
 
+/** What ended and he has not opened: one quiet line at the end, folded; opening one of them or "Visto" takes it away. */
+function Finished({ items, byId, acts, item }: { items: InboxItem[]; byId: Map<string, Card>; acts: Acts; /** `#/inbox/<item id>`: a link to one of them opens the group. */ item: string | null }) {
+  const [open, setOpen] = useState(false);
+  const linked = !!item && items.some((i) => i.id === item);
+  useEffect(() => {
+    if (linked) setOpen(true);
+  }, [linked]);
+  return (
+    <section className="ntcs g-done" aria-label={m.forge.finished}>
+      <button className="tg" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        {open ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+        {m.forge.finished}
+      </button>
+      {open && (
+        <ul>
+          {items.map((i) => (
+            <Notice key={inboxKey(i)} item={i} card={i.cardId ? byId.get(i.cardId) : undefined} acts={acts} quiet />
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 /**
- * Todas: everything in the server's order, notices among the decisions. Each row says how important it is and why;
+ * Todas: every decision in the server's order, a waiting customer among them. Each row says how important it is and why;
  * questions of the same customer (or card) in a row fold into one. A row moves by dragging it (a desk), with Alt+↑ / ↓
  * on it, or with "Subir arriba"; what the owner put somewhere says so and can go back to the automatic order.
  */
-function All({ items, byId, acts, touch, toast, setInbox, open, setOpen, onOpen }: { items: InboxItem[]; byId: Map<string, Card>; acts: Acts; touch: boolean; toast: Toast; setInbox: Props['setInbox']; /** The groups opened, kept while he looks at one question and comes back. */ open: Set<string>; setOpen: React.Dispatch<React.SetStateAction<Set<string>>>; onOpen: (r: DecisionRowItem) => void }) {
+function All({ items, shown, byId, acts, touch, toast, setInbox, open, setOpen, onOpen }: { items: InboxItem[]; /** Everything in Para ti, for the server to place among. */ shown: InboxItem[]; byId: Map<string, Card>; acts: Acts; touch: boolean; toast: Toast; setInbox: Props['setInbox']; /** The groups opened, kept while he looks at one question and comes back. */ open: Set<string>; setOpen: React.Dispatch<React.SetStateAction<Set<string>>>; onOpen: (r: DecisionRowItem) => void }) {
   const list = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const units = unitsOf(items);
   const move = async (u: Unit, to: { before?: string; after?: string; position?: 'top' | 'bottom' | 'auto' }, done?: string) => {
     if (busy) return;
     setBusy(u.key);
-    const ok = await placeInbox({ ids: u.ids, ...to }, items.map((i) => i.id), setInbox, toast);
+    const ok = await placeInbox({ ids: u.ids, ...to }, shown.map((i) => i.id), setInbox, toast);
     setBusy(null);
     if (ok && done) toast(done);
   };
@@ -332,7 +365,7 @@ function All({ items, byId, acts, touch, toast, setInbox, open, setOpen, onOpen 
     <div className={cx('all', drag && 'dragging')} ref={list}>
       {runs.map((run) =>
         run.notices ? (
-          <section key={run.units[0].key} className="ntcs in" aria-label={m.forge.notices}>
+          <section key={run.units[0].key} className="ntcs in" aria-label={m.forge.customers}>
             <ul>{run.units.map((u, k) => row(u, run.from + k))}</ul>
           </section>
         ) : (
@@ -515,8 +548,8 @@ function Decision({ row, card, folder, index, total, acts, toast, touch, yesNo, 
   );
 }
 
-/** A delivery, a waiting customer or a routine's result in today's inbox: what it says, and what to do with it. */
-function Notice({ item, card, acts, unit, tools, placed }: { item: InboxItem; card: Card | undefined; acts: Acts; /** In Todas it is a row like the others: it moves. */ unit?: React.LiHTMLAttributes<HTMLLIElement>; tools?: React.ReactNode; placed?: boolean }) {
+/** A delivery, a waiting customer or a routine's result: what it says, and what to do with it. */
+function Notice({ item, card, acts, unit, tools, placed, quiet }: { item: InboxItem; card: Card | undefined; acts: Acts; /** In Terminado: gray, with no dot and no blue button. */ quiet?: boolean; /** In Todas it is a row like the others: it moves. */ unit?: React.LiHTMLAttributes<HTMLLIElement>; tools?: React.ReactNode; placed?: boolean }) {
   const now = useNow();
   useAutomations();
   const name = itemName(item, card);
@@ -526,7 +559,7 @@ function Notice({ item, card, acts, unit, tools, placed }: { item: InboxItem; ca
   const link = result && item.cardId ? linkHref(card ?? item.cardId, result) : null;
   return (
     <li {...unit} className={cx('ntc', unit?.className)} data-id={item.id}>
-      <span className="g">{s.dot ? <span className="fdot" /> : null}</span>
+      {!quiet && <span className="g">{s.dot ? <span className="fdot" /> : null}</span>}
       <div className="nb">
         <div className="nh">
           {card ? <a href={href.card(card.id)}>{name}</a> : <span>{name}</span>}
@@ -539,7 +572,7 @@ function Notice({ item, card, acts, unit, tools, placed }: { item: InboxItem; ca
         {said.quote && <p className="q">{m.quote(said.quote)}</p>}
         <div className="btns">
           {link && (
-            <a className="b sm p" {...linkAttrs(link)}>
+            <a className={cx('b sm', !quiet && 'p')} data-result="" {...linkAttrs(link)}>
               {linkLabel(link, card?.kind === 'routine' ? m.viewResult : m.openDelivery)}
               {!link.problem && <ExternalLink size={13} aria-hidden="true" />}
             </a>
@@ -569,7 +602,7 @@ function OldItems({ items, byId, acts, toast }: { items: InboxItem[]; byId: Map<
   return (
     <section className="ps g-old" aria-label={m.oldGroup(items.length)}>
       <div className="oldh">
-        <button className="tg" aria-expanded={open} title={m.stuckExplain} onClick={() => setOpen((o) => !o)}>
+        <button className="tg" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
           {open ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
           {m.oldGroup(items.length)}
         </button>
@@ -609,88 +642,6 @@ function OldItems({ items, byId, acts, toast }: { items: InboxItem[]; byId: Map<
                       {m.notApplicable}
                     </button>
                   )}
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </section>
-  );
-}
-
-/**
- * Iteration 11: "Atorados: N", one line at the top of Para ti only while the server counts any; opened, the cards the
- * server marks atoradas (`card.stuck`), each with the approved work it still owes, opening its card.
- */
-function Stuck({ count, cards, toast }: { count: number; cards: Card[]; toast: (text: string) => void }) {
-  const [open, setOpen] = useState(false);
-  const now = useNow();
-  // owner 2026-11-13: "Avisada" the moment he clicks; the row leaves when the server clears the mark
-  const [nudged, setNudged] = useState<Set<string>>(() => new Set());
-  const list = open ? cards.filter((c) => stuckShown(c, now)) : [];
-  const nudge = async (c: Card) => {
-    const s = stuckMark(c);
-    if (!s) return;
-    const quietMin = Math.max(1, Math.round((now - Date.parse(s.since ?? '')) / 60000) || 0);
-    setNudged((x) => new Set(x).add(c.id));
-    try {
-      await api.nudge(c.id, m.nudgeText[s.code](s.label ?? '', quietMin), s.code);
-    } catch (err) {
-      setNudged((x) => {
-        const y = new Set(x);
-        y.delete(c.id);
-        return y;
-      });
-      if (!(err instanceof ApiError && err.status === 401)) toast(m.messageFailed);
-    }
-  };
-  return (
-    <section className="ps g-stuck" aria-label={m.stuck(count)}>
-      <button className="tg" aria-expanded={open} title={m.stuckExplain} onClick={() => setOpen((o) => !o)}>
-        {open ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-        {m.stuck(count)}
-      </button>
-      {open && (
-        <ul className="stl">
-          {list.map((c) => {
-            const s = stuckMark(c);
-            if (!s) {
-              // approved work that does not move: the server's reason first, then what it still owes
-              const code = c.stuck && typeof c.stuck === 'object' ? c.stuck.code : '';
-              return (
-                <li key={c.id} data-id={c.id} data-code={code || undefined}>
-                  <a href={href.card(c.id)}>
-                    <span className="t">{cardName(c)}</span>
-                    <span className="s">{[m.pendingSays[code], ...(c.pending ?? []).map((p) => p.title)].filter(Boolean).join(' · ')}</span>
-                  </a>
-                </li>
-              );
-            }
-            const done = nudged.has(c.id);
-            return (
-              <li key={c.id} data-id={c.id} data-code={s.code} className="stm">
-                <div className="stx">
-                  <span className="t">{cardName(c)}</span>
-                  <span className="s">
-                    <TriangleAlert size={13} className="fwarn" aria-hidden="true" />
-                    {stuckLine(c, now)}
-                  </span>
-                </div>
-                <div className="sta">
-                  {done ? (
-                    <span className="ok" data-state="nudged">
-                      <Check size={14} aria-hidden="true" />
-                      {m.nudged}
-                    </span>
-                  ) : (
-                    <button className="b p sm" data-act="nudge" onClick={() => void nudge(c)}>
-                      {m.nudge}
-                    </button>
-                  )}
-                  <a className="b sm" href={href.card(c.id)} data-act="open">
-                    {m.open}
-                  </a>
                 </div>
               </li>
             );

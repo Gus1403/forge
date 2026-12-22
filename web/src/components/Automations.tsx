@@ -3,7 +3,7 @@
 // (Cuándo, Instrucciones, Sesión, its notes and its Historial; a draft of the same page creates one), and a run's result
 // in the document panel. Every write is optimistic and rolls back with a toast; a service identity sees them disabled.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { CalendarClock, Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, ExternalLink, FileText, Minus, MessageSquareText, Pause, Play, Plus, Trash2 } from 'lucide-react';
+import { CalendarClock, Check, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, FileText, Minus, MessageSquareText, Pause, Play, Plus, Trash2 } from 'lucide-react';
 import { ApiError, linkHref } from '../api';
 import { boardRoute, linkAttrs, linkLabel } from '../links';
 import { cx } from '../format';
@@ -74,34 +74,29 @@ export function useAutomationSync(cards: Card[]) {
   }, []);
 }
 
-/** The one fact a row (or a list line) shows: running, paused, failed last time, else the next run in words. */
-function Fact({ item, card, words }: { item: Automation; card?: Card; words?: boolean }) {
+/** The one fact a row shows: running, paused (Forge looks into the one that kept failing), else the next run in words, with
+ * a gray word when the last one failed. */
+function Fact({ item, card }: { item: Automation; card?: Card }) {
   const now = useNow();
   if (card?.waitingSince || item.lastRun?.status === 'waiting') return <span className="afact" data-fact="waiting">{a.waiting}</span>;
   if (isRunning(item, card))
     return (
       <span className="afact" data-fact="running">
         <Spinner size={13} label={a.running} />
-        {words && <span>{a.running}</span>}
+        <span>{a.running}</span>
       </span>
     );
   if (!item.enabled)
     return (
-      <span className={cx('afact', pausedByFailures(item) && 'bad')} data-fact="paused" title={pausedByFailures(item) ? a.pausedFailures : a.paused}>
+      <span className={cx('afact', pausedByFailures(item) && 'say')} data-fact="paused" title={pausedByFailures(item) ? a.pausedFailures : a.paused}>
         <Pause size={12} aria-label={pausedByFailures(item) ? a.pausedFailures : a.paused} role="img" />
-        {words && <span>{pausedByFailures(item) ? a.pausedFailures : a.paused}</span>}
-      </span>
-    );
-  if (lastFailed(item))
-    return (
-      <span className="afact bad" data-fact="failed" title={a.failed}>
-        <i className="adot" role="img" aria-label={a.failed} />
-        {words && <span>{a.failed}</span>}
+        <span>{pausedByFailures(item) ? a.pausedFailures : a.paused}</span>
       </span>
     );
   const next = item.nextRunAt ? whenWords(item.nextRunAt, zoneOf(item.schedule), now) : null;
   return (
     <span className="afact" data-fact={next ? 'next' : 'manual'}>
+      {lastFailed(item) && <span className="afail">{a.failed} ·</span>}
       {next ?? a.manualRow}
     </span>
   );
@@ -114,13 +109,39 @@ export function AutomationsIndex({ cards, phone }: { cards: Card[]; phone: boole
   const { list, loaded, failed, readOnly } = useAutomations();
   useEffect(() => void refreshAutomations(), []);
   const rows = [...list].sort((x, y) => x.name.localeCompare(y.name, m.locale));
-  // owner 2026-11-13: what needs him first, each with its reason (and then not again under Activas / En pausa)
+  // the ones with an open question first (and then not again under Activas / En pausa)
   const need = needingYou(rows, cards, isHiddenQuestion);
-  const needs = new Set(need.map((x) => x.item.id));
+  const needs = new Set(need.map((x) => x.id));
   const sections = [
+    { id: 'need', label: a.needSection, items: need },
     { id: 'active', label: a.activeSection, items: rows.filter((x) => x.enabled && !needs.has(x.id)) },
     { id: 'paused', label: a.pausedSection, items: rows.filter((x) => !x.enabled && !needs.has(x.id)) },
   ].filter((x) => x.items.length);
+  const row = (item: Automation) => {
+    const card = cardOfAutomation(cards, item.id);
+    const asks = needs.has(item.id);
+    const unseen = !asks && !!card && !card.closedAt && !!card.dot;
+    return (
+      <li key={item.id}>
+        {/* a question or an unseen result is read in its thread (which clears its dot); any other opens its page */}
+        <a href={card && (asks || unseen) ? href.card(card.id) : href.automation(item.id)} data-auto={item.id}>
+          <span className="an">
+            <b>{item.name}</b>
+          </span>
+          {unseen && <i className="adot" role="img" aria-label={a.unseen} title={a.unseen} data-unseen="" />}
+          {asks ? (
+            <span className="afact say" data-fact="question">
+              <i className="adot" aria-hidden="true" />
+              <span>{a.question}</span>
+            </span>
+          ) : (
+            <Fact item={item} card={card} />
+          )}
+          <ChevronRight size={15} className="chev" aria-hidden="true" />
+        </a>
+      </li>
+    );
+  };
   return (
     <div className="autov" data-autos="index">
       <div className="oh">
@@ -153,47 +174,13 @@ export function AutomationsIndex({ cards, phone }: { cards: Card[]; phone: boole
               )}
             </div>
           )}
-          {need.length > 0 && (
-            <section className="asec" data-section="need" aria-label={a.needSection}>
-              <h2 className="ash">
-                {a.needSection} <span>· {need.length}</span>
-              </h2>
-              <ul className="alist">
-                {need.map(({ item, why, card }) => (
-                  <li key={item.id}>
-                    {/* a question or an unseen result is read in its thread; a failure on its page */}
-                    <a href={card && (why === 'question' || why === 'unseen') ? href.card(card.id) : href.automation(item.id)} data-auto={item.id} data-why={why}>
-                      <span className="an">
-                        <b>{item.name}</b>
-                      </span>
-                      <span className={cx('afact', (why === 'failed' || why === 'paused') && 'bad')} data-fact={why}>
-                        <i className="adot" aria-hidden="true" />
-                        <span>{a.why[why]}</span>
-                      </span>
-                      <ChevronRight size={15} className="chev" aria-hidden="true" />
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
           {sections.map((sec) => (
             <section key={sec.id} className="asec" data-section={sec.id} aria-label={sec.label}>
               <h2 className="ash">
                 {sec.label} <span>· {sec.items.length}</span>
               </h2>
               <ul className="alist">
-                {sec.items.map((item) => (
-                  <li key={item.id}>
-                    <a href={href.automation(item.id)} data-auto={item.id}>
-                      <span className="an">
-                        <b>{item.name}</b>
-                      </span>
-                      <Fact item={item} card={cardOfAutomation(cards, item.id)} words />
-                      <ChevronRight size={15} className="chev" aria-hidden="true" />
-                    </a>
-                  </li>
-                ))}
+                {sec.items.map(row)}
               </ul>
             </section>
           ))}
@@ -376,7 +363,7 @@ function Existing({ id, cards, options, reloadOptions, phone, toast }: PageProps
           {readOnly && <p className="aro">{a.readOnly}</p>}
           {pausedByFailures(detail) && (
             <div className="abanner" role="status">
-              <CircleAlert size={16} aria-hidden="true" />
+              <Pause size={15} aria-hidden="true" />
               <p>{a.banner}</p>
               <button className="b" disabled={readOnly} onClick={() => setEnabled(true)}>
                 {a.resume}

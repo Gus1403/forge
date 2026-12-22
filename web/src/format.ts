@@ -1,5 +1,5 @@
 import { m } from './messages';
-import type { AgentOption, Board, Card, Group, Question, StuckMark, Why } from './types';
+import type { AgentOption, Board, Card, Group, Question, Why } from './types';
 
 /** "claude-opus-5-5" -> "Opus 5.5", "gpt-6-sol" -> "GPT-6 Sol". Labels that are already readable pass through. */
 export function modelName(model: string | null): string {
@@ -171,68 +171,45 @@ export const cardSlug = (c: Card) =>
  * Forge: the one glyph a thread row carries. `ask` an open question (the blue ? ring), `work` the spinner, `done` the
  * blue dot (finished, or a customer waiting, and not seen), `sleep` the moon, `rest` only the time.
  */
-export type ThreadStatus = 'work' | 'wait' | 'lost' | 'ask' | 'done' | 'sleep' | 'rest';
+export type ThreadStatus = 'work' | 'wait' | 'ask' | 'done' | 'sleep' | 'rest';
 /** Every open question the owner has not just answered (old ones too: they still wait for him). */
 export const openQuestions = (c: Pick<Card, 'questions'>, hidden: (id: string) => boolean = () => false) => (c.questions ?? []).filter((q) => !hidden(q.id) && !q.answerPending);
 /** The agent is in a turn now (the ring): `activity` says so; an older server without it, its `turn`. */
 export const inTurn = (c: Pick<Card, 'activity' | 'turn'>) => (c.activity ? c.activity.state === 'turn' : c.turn === 'working');
-/** Owner 2026-11-13: the server's job marks (a job died, or finished with the session idle). 2026-12-07: a job that is
- * only quiet is waiting, never stuck; Forge tells the session itself and the warning waits for the mark's `showAt`. */
-const STUCK_CODES = new Set(['job-died', 'job-finished-idle']);
-/** The job mark whether or not its warning shows yet (the clock explains a held one). */
-export const jobMark = (c: Pick<Card, 'stuck'>): StuckMark | null => (c.stuck && typeof c.stuck === 'object' && STUCK_CODES.has(c.stuck.code) ? c.stuck : null);
-/** The job mark only once its warning shows: no `showAt`, or its moment passed without the session moving. */
-export const stuckMark = (c: Pick<Card, 'stuck'>, now = Date.now()): StuckMark | null => {
-  const s = jobMark(c);
-  return s && (!s.showAt || Date.parse(s.showAt) <= now) ? s : null;
-};
-/** Whether a card counts in "Atorados" now: any server mark, a job mark only once it shows (the server counts the same). */
-export const stuckShown = (c: Pick<Card, 'stuck'>, now = Date.now()) => !!c.stuck && (typeof c.stuck !== 'object' || !c.stuck.showAt || Date.parse(c.stuck.showAt) <= now);
-/** "Se cayó npm test hace 20 min · Forge le avisó hace 3 min", "npm test terminó hace 12 min y la sesión no siguió". */
-export function stuckLine(c: Pick<Card, 'stuck'>, now: number): string {
-  const s = jobMark(c);
-  if (!s) return '';
-  const what = m.stuckSays[s.code](s.label ?? '', relative(s.since, now) || m.ago.now);
-  const told = s.nudgedAt ? (s.nudgedBy === 'auto' ? m.nudgedAuto : m.nudgedOwner)(relative(s.nudgedAt, now) || m.ago.now) : s.showAt ? m.nudgeSoon : '';
-  return [what, told].filter(Boolean).join(' · ');
-}
 /** WORKING (the ring in its row, its header and its folder's count): its turn, its own agents, or its command. */
 export const isWorking = (c: Pick<Card, 'activity' | 'turn'>) => inTurn(c) || c.activity?.state === 'agents' || c.activity?.state === 'command';
 /** What a session works or waits on besides a turn (agents, a command, a background job), when it says so. */
 export const sideJob = (c: Pick<Card, 'activity'>) => (c.activity && c.activity.state !== 'turn' && c.activity.state !== 'none' ? c.activity.job : undefined);
 /**
  * The 10 points, 9: the ring only while a turn runs; a session that only waits on its own background job shows a
- * clock (`wait`), or a warning when that job is gone without a result (`lost`); what needs the owner outranks all.
+ * clock (`wait`); what needs the owner outranks all. A job that is gone is nothing to wait for: the server deals with
+ * it, and here the thread shows only what is left (finished, asleep or its time).
  */
 export function statusOf(c: Card, hidden?: (id: string) => boolean): ThreadStatus {
   // its own open questions, or those of the cards it asked for work (pinned in its thread too)
   const waiting = (c.waiting ?? []).some((q) => !q.answerPending && !hidden?.(q.id));
   if (!c.closedAt && (openQuestions(c, hidden).length || waiting)) return 'ask';
   if (c.closedAt) return c.dot ? 'done' : c.asleep ? 'sleep' : 'rest';
-  // a stuck mark (amber warning) outranks the clock and the ring, never "Te necesita"; a held one (Forge told the
-  // session and it may still move) is the clock, saying so
-  if (stuckMark(c) || (sideJob(c)?.alive === false && !jobMark(c))) return 'lost';
-  if (isWorking(c)) return 'work';
-  if (c.activity?.state === 'background' || jobMark(c)) return 'wait';
+  if (sideJob(c)?.alive !== false) {
+    if (isWorking(c)) return 'work';
+    if (c.activity?.state === 'background') return 'wait';
+  }
   if (c.dot) return 'done';
   if (c.asleep) return 'sleep';
   return 'rest';
 }
 /** The order inside a folder: what works, then what finished unread, then what waits on its own background work, then
  * what needs the owner, then the rest. */
-export const STATUS_RANK: Record<ThreadStatus, number> = { work: 0, done: 1, wait: 1.5, lost: 1.5, ask: 2, sleep: 3, rest: 3 };
+export const STATUS_RANK: Record<ThreadStatus, number> = { work: 0, done: 1, wait: 1.5, ask: 2, sleep: 3, rest: 3 };
 
 /** What a session does besides a turn, always with how long (live): "Sus agentes trabajan · revisar (y 2 más) · 5 min",
- * "Corriendo · npm test · 4 h", "Esperando a npm run dev · 3 h", "Se cayó npm test"; a command or a background job
- * quiet for 30 minutes or more adds "· sin salida hace 40 min". "" for a turn or nothing. */
-export function waitLine(c: Pick<Card, 'activity' | 'stuck'>, now: number): string {
-  const stuck = stuckLine(c, now);
-  if (stuck) return stuck;
+ * "Corriendo · npm test · 4 h", "Esperando a npm run dev · 3 h"; a command or a background job quiet for 30 minutes or
+ * more adds "· sin salida hace 40 min". "" for a turn, a job that is gone, or nothing. */
+export function waitLine(c: Pick<Card, 'activity'>, now: number): string {
   const job = sideJob(c);
-  if (!job) return '';
+  if (!job || job.alive === false) return '';
   const w = m.forge.wait;
   const st = c.activity!.state;
-  if (job.alive === false) return w.lost(job.label);
   const what = st === 'agents' ? w.agents(job.label, Math.max(0, (c.activity!.count ?? 1) - 1)) : st === 'command' ? w.command(job.label) : w.on(job.label);
   const quiet = st !== 'agents' && job.quietMs != null && job.quietMs >= 30 * 60000 ? w.quiet(job.quietMs < 3600000 ? m.dur.min(Math.round(job.quietMs / 60000)) : m.dur.h(Math.round(job.quietMs / 3600000))) : '';
   return [what, shortAgo(job.since, now), quiet].filter(Boolean).join(' · ');
@@ -410,7 +387,7 @@ export function framable(url: string): boolean {
 /** What a thread's glyph means, in words, for its hover and its tap (owner 2026-12-07: every mark explains itself). */
 export function statusReason(c: Card, status: ThreadStatus, now: number, hidden?: (id: string) => boolean): string {
   const g = m.forge.glyph;
-  if (status === 'lost' || status === 'wait') return waitLine(c, now) || (status === 'lost' ? g.lost : g.wait);
+  if (status === 'wait') return waitLine(c, now) || g.wait;
   if (status === 'work') {
     const side = waitLine(c, now);
     if (side && !inTurn(c)) return side;

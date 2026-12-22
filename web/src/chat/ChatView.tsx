@@ -8,7 +8,7 @@ import { attach, Composer, draft, nextKey, type Attachment, type SendOpts } from
 import { useThreads } from './mention';
 import { useFileDrop } from './drop';
 import { useSaveNote } from '../components/saveNote';
-import { Activity as ActivityIcon, ArrowDown, ArrowUp, Bell, Brain, TriangleAlert, Check, ChevronDown, ChevronRight, CircleAlert, Clock, Copy, FileText, Globe, Moon, Pencil, Search, SquareTerminal, Wrench, X } from 'lucide-react';
+import { Activity as ActivityIcon, ArrowDown, ArrowUp, Bell, Brain, Check, ChevronDown, ChevronRight, CircleAlert, Clock, Copy, FileText, Globe, Moon, Pencil, Search, SquareTerminal, Wrench, X } from 'lucide-react';
 import { SentFiles } from './Attachments';
 import { api, ApiError } from '../api';
 import { agentLabel, chatTime, cx, modelName, waitLine } from '../format';
@@ -935,17 +935,16 @@ function AliveLine({ task, state, onEnd }: { task: Task; state: 'ending' | 'ok' 
 }
 
 /** One calm line under the last turn (owner 2026-11-13): the ring and "Sus agentes trabajan …" / "Corriendo …", or the
- * clock and "Esperando a …" ("Se cayó …" with a warning when the job is gone), and Terminarlo while Forge can end it. */
+ * clock and "Esperando a …", and Terminarlo while Forge can end it. */
 function WaitBodyLine({ card, task, state, onEnd }: { card: Card; task: Task | null; state: 'ending' | 'ok' | 'gone' | null; onEnd: (task: Task) => void }) {
   const now = useNow();
-  const lost = card.activity?.job?.alive === false;
   const busy = card.activity?.state === 'agents' || card.activity?.state === 'command';
   return (
-    <div className="cbk k-wait" data-alive={lost ? '0' : '1'} data-state={card.activity?.state}>
+    <div className="cbk k-wait" data-state={card.activity?.state}>
       <div className="calive cwait">
-        {lost ? <TriangleAlert size={14} className="fwarn" aria-hidden="true" /> : busy ? <Spinner size={14} /> : <Clock size={14} aria-hidden="true" />}
+        {busy ? <Spinner size={14} /> : <Clock size={14} aria-hidden="true" />}
         <span className="l">{waitLine(card, now)}</span>
-        {!lost && task && (state === 'ok' ? <span className="r">{t.ended}</span> : state === 'gone' ? <span className="r">{t.alreadyEnded}</span> : (
+        {task && (state === 'ok' ? <span className="r">{t.ended}</span> : state === 'gone' ? <span className="r">{t.alreadyEnded}</span> : (
           <button className="lnk" data-act="end-task" disabled={state === 'ending'} onClick={() => onEnd(task)}>
             {state === 'ending' ? t.ending : t.endIt}
           </button>
@@ -1959,7 +1958,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
             })}
             {/* the 10 points, 9: no turn runs, but the session waits on its own background job: one calm line, never a
                 spinner head or Detener (its last turn reads as ended) */}
-            {!working && !!card.activity && ['agents', 'command', 'background'].includes(card.activity.state) && card.activity.job && (
+            {!working && !!card.activity && ['agents', 'command', 'background'].includes(card.activity.state) && card.activity.job && card.activity.job.alive !== false && (
               <WaitBodyLine
                 card={card}
                 task={tasks?.find((x) => (x.status === 'running' || ended.has(x.id)) && x.label === card.activity?.job?.label) ?? null}

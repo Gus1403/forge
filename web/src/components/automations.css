@@ -1,7 +1,8 @@
 /* Automatizaciones (owner's GO 2026-11-12): the list's rows, the list page, an automation's page and a run's result.
    Only the existing tokens, radii and type scale; one calm column. */
 
-.adot { flex: none; display: block; width: 7px; height: 7px; border-radius: 50%; background: var(--red); }
+.adot { flex: none; display: block; width: 7px; height: 7px; border-radius: 50%; background: var(--pri); }
+.ahist .adot { background: var(--red); }
 .touch .fold .newf { opacity: 1; }
 /* their own screen (the 10 points, 8): Activas, En pausa */
 .asec + .asec { margin-top: 22px; }
@@ -36,8 +37,8 @@
 .b.arun .fspin { color: var(--tx2); }
 
 .aro { margin: 14px 0 0; padding: 9px 12px; border-radius: 10px; background: var(--bg2); color: var(--tx2); font-size: 13px; }
-.abanner { margin: 16px 0 0; display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 14px; border: 1px solid color-mix(in srgb, var(--red) 35%, var(--bd)); border-radius: 12px; background: color-mix(in srgb, var(--red) 6%, var(--bg)); }
-.abanner > svg { flex: none; color: var(--red); }
+.abanner { margin: 16px 0 0; display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 14px; border: 1px solid var(--bd); border-radius: 12px; background: var(--bg2); }
+.abanner > svg { flex: none; color: var(--tx3); }
 .abanner p { flex: 1; min-width: 0; margin: 0; font-size: 13.5px; color: var(--tx); }
 .abanner .b { flex: none; }
 .phone .abanner .b { height: 40px; }
@@ -155,9 +156,10 @@ button.awhen:hover:not(:disabled) { background: var(--bg2); }
 .alist .an b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .alist .an small { color: var(--tx3); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .alist .afact { flex: none; display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--tx2); white-space: nowrap; }
-.alist .afact.bad { color: var(--red); }
+.alist .afail { color: var(--tx3); }
 .alist .chev { flex: none; color: var(--tx3); }
-.phone .alist .afact > span { display: none; }
+.phone .alist .afact:not(.say) > span { display: none; }
+.phone .alist .afact.say > span { overflow: hidden; text-overflow: ellipsis; max-width: 46vw; }
 .aempty { margin: 64px auto 0; max-width: 360px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 12px; color: var(--tx3); }
 .aempty p { margin: 0; color: var(--tx2); }
 
@@ -180,6 +182,3 @@ button.awhen:hover:not(:disabled) { background: var(--bg2); }
 
 .phone .autob { padding: 0 calc(16px + var(--sar)) calc(64px + var(--sab)) calc(16px + var(--sal)); }
 .phone .asec { margin-top: 24px; }
-/* owner 2026-11-13: "Te necesitan", the screen's first group: each row says why (a blue dot, red when it failed) */
-.alist .afact:not(.bad) .adot { background: var(--pri); }
-.phone .alist [data-why] .afact > span { display: inline; overflow: hidden; text-overflow: ellipsis; max-width: 46vw; }

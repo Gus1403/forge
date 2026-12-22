@@ -2,7 +2,7 @@
 // a preview of the production build, then walks the thread list (folders, glyphs, order, children, archived, pinned,
 // rename, ⋯, FLIP under the pointer, ↑/↓, the hover preview, ⌘K), the thread (its status sentence, the pinned question
 // that the composer answers, folded turns, Conversación and Terminal, waking, the document panel), Para ti one decision
-// at a time (S / N / →, Todas, notices, Antiguas, Cerradas sin ti, Atorados), pages, notes given to a session,
+// at a time (S / N / →, Todas, Terminado, Antiguas, Cerradas sin ti), pages, notes given to a session,
 // Configuración (Cuentas, Salud, Apariencia), uploads, hidden tabs and a 200-thread list, at desktop and phone size in
 // light and dark. It writes PNGs to verify/ and fails on any console error, failed request (except the 4xx it provokes
 // on purpose and asserts) or phone overflow. Run: npm run verify
@@ -74,6 +74,12 @@ const modelNameOf = (id) => ({ 'claude-opus-5-5': 'Opus 5.5', 'claude-sonnet-5-5
 
 /** Para ti → Todas with every folded group opened (a card's or a customer's questions in a row are one row). */
 const openGroups = (page) => page.evaluate(() => { for (const g of document.querySelectorAll('.grp[aria-expanded="false"]')) g.click(); });
+/** Terminado (what ended and he has not opened) starts folded, with no number; this opens it. */
+const openFinished = async (page) => {
+  const head = page.locator('.g-done .tg');
+  await head.waitFor();
+  if ((await head.getAttribute('aria-expanded')) === 'false') await head.click();
+};
 const problems = { console: [], requests: [], asserts: [] };
 /** The composer's send (owner's GO 2026-11-12): Enter on a desk; on a touch screen Enter is a new line and the round
  * button sends. */
@@ -232,14 +238,15 @@ async function toList(page) {
 // What the list shows for a card, from the server's facts (the web's own rules, web/src/format.ts statusOf/compareThreads).
 const boardOfCard = (st, c) => st.boards.find((b) => b.id === c.board) ?? st.boards[0];
 const archivedCard = (st, c) => boardOfCard(st, c).groups[c.column] === 'archived' || !!c.closedAt;
-// (the 10 points, 9: the ring only in a turn, from `activity`; a clock or a warning while it only waits on its own job)
+// (the 10 points, 9: the ring only in a turn, from `activity`; a clock while it only waits on its own job; a job that is
+// gone is nothing to wait for)
 const statusOfCard = (c) =>
   [...(c.questions ?? []), ...(c.waiting ?? [])].some((q) => !q.answerPending) && !c.closedAt ? 'ask'
   : c.closedAt ? (c.dot ? 'done' : c.asleep ? 'sleep' : 'rest')
   : (c.activity ? c.activity.state === 'turn' : c.turn === 'working') ? 'work'
-  : c.activity?.state === 'background' ? (c.activity.job?.alive === false ? 'lost' : 'wait')
+  : c.activity?.state === 'background' && c.activity.job?.alive !== false ? 'wait'
   : c.dot ? 'done' : c.asleep ? 'sleep' : 'rest';
-const RANK = { work: 0, done: 1, wait: 1.5, lost: 1.5, ask: 2, sleep: 3, rest: 3 };
+const RANK = { work: 0, done: 1, wait: 1.5, ask: 2, sleep: 3, rest: 3 };
 const at = (iso) => (iso ? Date.parse(iso) || 0 : 0);
 const turnAt = (c) => at(c.since ?? c.customer?.lastAt ?? c.activityAt);
 const byThread = (a, b) => RANK[statusOfCard(a)] - RANK[statusOfCard(b)] || (statusOfCard(a) === 'work' ? at(a.workingSince ?? a.since) - at(b.workingSince ?? b.since) : turnAt(b) - turnAt(a)) || a.id.localeCompare(b.id);
@@ -341,7 +348,16 @@ async function forgeList(view, scheme) {
   check(rowsById['customer-015']?.ask && !rowsById['routine-changes'] && !rowsById['routine-releases'], `${tag} a page question rings; an automation's thread is never a row (owner 2026-11-13: it needs him from the Automatizaciones screen)`);
   check(!rowsById['routine-builds'], `${tag} a missed routine at rest is not a row`);
   check(dom.find((f) => f.id === 'pin')?.rows.map((r) => r.id).join() === 'prog-metrics,orchestrator' && !dom.find((f) => f.id === 'programas')?.rows.some((r) => r.id === 'prog-metrics'), `${tag} pinned threads live in Fijados only`);
-  check(dom.find((f) => f.id === 'programas')?.counts === '2 3', `${tag} Programas counts 2 working and 3 for the owner: ${dom.find((f) => f.id === 'programas')?.counts}`);
+  // the blue number is the sessions with an open question (what only finished keeps its dot and is not counted)
+  for (const w of want) {
+    const own = state.cards.filter((c) => !archivedCard(state, c) && c.kind !== 'note' && c.kind !== 'routine' && !boardOfCard(state, c).routines && (w.id === 'pin' ? c.pinned : !c.pinned && boardOfCard(state, c).id === w.id));
+    const asks = own.filter((c) => (c.questions ?? []).some((q) => !q.answerPending)).length;
+    const works = own.filter((c) => statusOfCard(c) === 'work').length;
+    check(dom.find((f) => f.id === w.id)?.counts === [works || '', asks || ''].filter(Boolean).join(' '), `${tag} «${w.id}» counts ${works} working and ${asks} that ask: ${dom.find((f) => f.id === w.id)?.counts}`);
+    const says = await page.locator(`.fold[data-folder="${w.id}"] .sec .ny`).getAttribute('title', { timeout: 500 }).catch(() => null);
+    check(says === (asks ? L.forge.folderYours(asks) : null), `${tag} «${w.id}» its number says how many need him: ${says}`);
+  }
+  check(rowsById['prog-reporte']?.dot && dom.find((f) => f.id === 'programas')?.counts === '2 2', `${tag} Programas counts 2 working and 2 that ask, not the finished one: ${dom.find((f) => f.id === 'programas')?.counts}`);
   await noOverflow('list');
   // rows sit one step in from their folder's title (owner 2026-11-13): every folder, Fijados and Automatizaciones too;
   // the glyph column stays aligned on the right
@@ -502,12 +518,13 @@ async function forgeList(view, scheme) {
   const fresh = st2.inbox.filter((i) => !i.old);
   const counts = await page.evaluate(() => ({ nav: document.querySelector('.nav [data-nav="inbox"] .cnt')?.textContent ?? document.querySelector('.tabbar .cnt')?.textContent ?? '0', title: document.title, sub: document.querySelector('.ptv .oh .st')?.textContent }));
   const expected = fresh.filter((i) => i.priority === 'decision').flatMap((i) => (i.questions.length ? i.questions : [{ id: null }])).map((q) => q.id);
-  const noticeCount = fresh.filter((i) => i.priority !== 'decision' && !i.questions.length).length;
-  // one count everywhere: the badge and the title are the decisions shown one by one ("1 de N") plus the notices
-  // under them, and the header names both
-  const total = expected.length + noticeCount;
-  check(noticeCount > 0 && counts.nav === String(total) && counts.title === `(${total}) Forge`, `${tag} Para ti's badge and the tab title count ${expected.length} decisions + ${noticeCount} notices: ${JSON.stringify(counts)}`);
-  check(counts.sub === tr(`${expected.length} decisiones que solo tú puedes tomar · ${noticeCount} avisos`), `${tag} the header names the decisions and the notices: ${counts.sub}`);
+  const finished = fresh.filter((i) => i.priority === 'notice' && !i.questions.length).map((i) => i.id);
+  const customers = fresh.filter((i) => i.priority === 'customer').map((i) => i.id);
+  // one count everywhere: the badge and the title are the decisions shown one by one ("1 de N"); a waiting customer is
+  // shown and what finished is folded, neither is counted
+  const total = expected.length;
+  check(finished.length > 0 && customers.length > 0 && counts.nav === String(total) && counts.title === `(${total}) Forge`, `${tag} Para ti's badge and the tab title count the ${total} decisions only: ${JSON.stringify(counts)}`);
+  check(counts.sub === L.forge.decisionsN(total), `${tag} the header says the same count: ${counts.sub}`);
   const first = await page.evaluate(() => ({ q: document.querySelector('.dec')?.dataset.q, prog: document.querySelector('.dec .prog span')?.textContent, from: document.querySelector('.dec .from')?.innerText.replace(/\s+/g, ' ').trim(), h2: document.querySelector('.dec h2')?.textContent, button: document.querySelector('.dec .btns [data-page]')?.textContent }));
   check(first.q === expected[0] && first.prog === tr(`1 de ${expected.length}`) && first.h2 === tr('Página para decidir: gama temas') && first.button === tr('Ver página') && first.from === `? Módulo Gamma ${tr('Clientes y leads')}`, `${tag} the first decision: ${JSON.stringify(first)}`);
   await noOverflow('Para ti');
@@ -579,11 +596,19 @@ async function forgeList(view, scheme) {
   await page.locator('.dec .qbox textarea').fill('Sí, ofrécelo una vez.');
   await page.locator('.dec .qsend').click();
   await until(async () => (await log()).some((e) => e.path === '/api/questions/x:ext-1/answer' && e.body.text === tr('Sí, ofrécelo una vez.')), `${tag} an outside question answered through /api/questions/:id/answer`);
-  // today's notices keep their place: Visto clears a delivery without opening it
+  // Terminado: folded at the end, without a number or a dot; Visto clears a delivery without opening it
   await page.goto(`${WEB}/#/inbox`);
+  await page.waitForSelector('.g-done .tg');
+  check((await page.locator('.g-done').innerText()).trim() === L.forge.finished && !(await page.locator('.ntc[data-id="c:prog-reporte"]').count()), `${tag} Terminado starts folded, only its name: ${await page.locator('.g-done').innerText()}`);
+  const waitingNow = await page.evaluate(() => [...document.querySelectorAll('.ntcs:not(.g-done) .ntc')].map((n) => n.dataset.id));
+  check(sameSet(waitingNow, customers), `${tag} the waiting customers stay in view: ${waitingNow}`);
+  await openFinished(page);
   await page.waitForSelector('.ntc[data-id="c:prog-reporte"]');
-  const notices = await page.evaluate(() => [...document.querySelectorAll('.ntcs .ntc')].map((n) => n.dataset.id));
-  check(sameSet(notices, st2.inbox.filter((i) => !i.old && i.priority !== 'decision' && !i.questions.length).map((i) => i.id)), `${tag} Avisos de hoy holds the deliveries, results and waiting customers: ${notices}`);
+  const done = await page.evaluate(() => ({ ids: [...document.querySelectorAll('.g-done .ntc')].map((n) => n.dataset.id), loud: document.querySelectorAll('.g-done .fdot, .g-done .b.p').length }));
+  check(sameSet(done.ids, finished) && done.loud === 0, `${tag} Terminado holds the deliveries and results, all quiet: ${JSON.stringify(done)}`);
+  await page.locator('.g-done').scrollIntoViewIfNeeded();
+  await noOverflow('Terminado');
+  await shot('11b-terminado');
   await page.locator('.ntc[data-id="c:prog-reporte"] button', { hasText: tr('Visto') }).click();
   await until(async () => (await log()).some((e) => e.path === '/api/cards/prog-reporte/seen'), `${tag} Visto posts /seen`);
   await page.waitForSelector('.ntc[data-id="c:prog-reporte"]', { state: 'detached' });
@@ -1198,29 +1223,12 @@ async function iteration11(view, scheme) {
   await page.unroute('**/api/cards/prog-build/wake');
   page.expectedStatus = undefined;
 
-  // §3: Para ti says "Atorados: N" only while the server counts any; opened, it lists them
+  // §3: approved work that does not move is Forge's to solve: Para ti says nothing of it
+  check((await apiState()).stuck === 2, `${tag} the server counts two that do not move`);
   await page.goto(`${WEB}/#/inbox`);
-  await page.waitForSelector('.pt .g-stuck .tg');
-  check((await page.locator('.pt .g-stuck .tg').textContent()) === tr('Atorados: 2'), `${tag} Para ti says Atorados: 2`);
-  check(!(await page.locator('.pt .stl').count()), `${tag} Atorados starts closed`);
-  await page.locator('.pt .g-stuck .tg').click();
-  await page.waitForSelector('.pt .stl li');
-  const stuck = await page.evaluate(() => [...document.querySelectorAll('.pt .stl li')].map((li) => ({ id: li.dataset.id, t: li.querySelector('.t')?.textContent, s: li.querySelector('.s')?.textContent, h: Math.round(li.querySelector('a').getBoundingClientRect().height) })));
-  check(sameSet(stuck.map((x) => x.id), ['prog-build', 'prog-almacenamiento']) && stuck.every((x) => x.h >= 40), `${tag} Atorados lists the two atoradas: ${JSON.stringify(stuck)}`);
-  check(stuck.find((x) => x.id === 'prog-build')?.s === tr('Ejecutar las compilaciones de octubre que faltan · Avisar a equipo de pruebas cuando queden'), `${tag} each atorada says what it still owes: ${JSON.stringify(stuck)}`);
-  await page.locator('.pt .g-stuck').scrollIntoViewIfNeeded();
-  await noOverflow('Atorados');
-  await shot('05-atorados');
-  await page.locator('.pt .stl li[data-id="prog-build"] a').click();
-  await page.waitForURL(/#\/card\/prog-build$/).catch(() => check(false, `${tag} an atorada opens its card (${page.url()})`));
-  // nothing atorado: the line is gone
-  await page.goto(`${WEB}/#/inbox`);
-  await page.waitForSelector('.pt .g-stuck');
-  await mock('/__mock/scenario', { patch: { id: 'prog-build', pending: [] } });
-  await mock('/__mock/scenario', { patch: { id: 'prog-almacenamiento', pending: [] } });
-  check((await apiState()).stuck === 0, `${tag} the mock counts no atoradas`);
-  await page.waitForSelector('.pt .g-stuck', { state: 'detached', timeout: 4000 }).catch(() => check(false, `${tag} with stuck 0 the Atorados line is absent`));
-  await shot('06-sin-atorados');
+  await page.waitForSelector('.ptv .dec');
+  check(!(await page.locator('.pt').innerText()).includes(tr('Ejecutar las compilaciones de octubre que faltan')) && !(await page.locator('.g-stuck, [data-act="nudge"]').count()), `${tag} no Atorados and no Avisarle in Para ti`);
+  await shot('05-sin-atorados');
   await s.close();
 }
 
@@ -3249,6 +3257,7 @@ async function messageBox(view) {
   check(!(await page.locator('.ptv form.say').count()) && (await page.locator('.dec .yn').count()) === 2, `${tag} Para ti shows the routine's question with Sí / No and no text box`);
   await s.shot('mensaje-para-ti');
   // Automatizaciones (2026-11-12): a notice's Abrir leads to the automation's page; its session is one link away
+  await openFinished(page);
   await page.locator('.ntc[data-id="c:routine-changes"] a.b', { hasText: tr('Abrir') }).click();
   await page.waitForSelector('[data-auto-page="changes"] [data-act="open-session"]');
   await page.locator('[data-act="open-session"]').click();
@@ -4328,32 +4337,30 @@ async function automationsUi(view, scheme) {
   await page.goto(`${WEB}/${desk ? '#/inbox' : '#/'}`);
   await page.waitForSelector('.side .navrow[data-nav="automations"]');
   check(!(await page.locator('.fold[data-folder="rutinas"]').count()) && !(await page.locator('.side .row.arow').count()), `${tag} no Automatizaciones folder in the list`);
-  // owner 2026-11-13: ONE badge, the size of the screen's first group "Te necesitan" (each automation once: its thread
-  // asks him, its result waits unseen, it failed last time, or it paused itself after failures); red only when one of
-  // them failed, else the blue of Para ti
+  // ONE badge, the size of the screen's first group "Te necesitan": the automations with an open question, nothing else
+  // (a result to read, a failed run and a pause after failures ask nothing of him); never red
   const autosNow = (await autoApi('')).automations;
   const stNow = await apiState();
-  const whyOf = (x) => {
-    const c = stNow.cards.find((k) => k.id === `routine-${x.id}`);
-    const sc = c && !c.closedAt ? statusOfCard(c) : null;
-    return sc === 'ask' ? 'question' : !x.enabled && x.consecutiveFailures >= 3 ? 'paused' : x.enabled && ['failed', 'timeout'].includes(x.lastRun?.status) ? 'failed' : sc === 'done' ? 'unseen' : null;
-  };
-  const needAuto = autosNow.filter(whyOf);
+  const cardOf = (x) => stNow.cards.find((k) => k.id === `routine-${x.id}` && !k.closedAt);
+  const asksHim = (x) => (cardOf(x)?.questions ?? []).some((q) => !q.answerPending);
+  const needAuto = autosNow.filter(asksHim);
   const badge = page.locator('.navrow[data-nav="automations"] .cnt');
-  check(needAuto.length > 0 && (await badge.textContent()) === String(needAuto.length) && (await badge.evaluate((b) => b.classList.contains('bad'))) === needAuto.some((x) => ['failed', 'paused'].includes(whyOf(x))) && (await page.locator('.navrow[data-nav="automations"] .cnt').count()) === 1, `${tag} one badge: the automations that need him (${needAuto.length}), red when one failed`);
+  check(needAuto.length > 0 && (await badge.textContent()) === String(needAuto.length) && !(await badge.evaluate((b) => b.classList.contains('bad'))) && (await badge.count()) === 1, `${tag} one badge: the automations that ask him (${needAuto.length}), never red`);
   check(!(await page.locator('.side .fold[data-folder="autos"]').count()) && !(await page.locator('.side .row[data-id^="routine-"]').count()), `${tag} no "Automatizaciones que te necesitan" section and no automation thread in the list`);
   if (desk) check(await page.evaluate(() => { const n = [...document.querySelectorAll('.side .nav > *')].map((x) => x.dataset.nav); return n.indexOf('automations') === n.indexOf('inbox') + 1; }), `${tag} the entry sits under Para ti`);
   await noOverflow('automatizaciones entry');
   await shot('01-lista');
   await page.locator('.navrow[data-nav="automations"]').click();
   await page.waitForSelector('[data-autos="index"] .alist li');
-  const rows = await page.locator('[data-autos="index"] .alist a[data-auto]').evaluateAll((rs) => rs.map((r) => ({ id: r.dataset.auto, section: r.closest('.asec')?.dataset.section, why: r.dataset.why, name: r.querySelector('.an b')?.textContent, fact: r.querySelector('.afact')?.dataset.fact, text: r.querySelector('.afact')?.textContent?.trim(), bad: !!r.querySelector('.afact.bad'), spin: !!r.querySelector('.afact .spin, .afact svg.fspin, .afact [role="img"]'), dot: !!r.querySelector('.afact .adot') })));
+  const rows = await page.locator('[data-autos="index"] .alist a[data-auto]').evaluateAll((rs) => rs.map((r) => ({ id: r.dataset.auto, section: r.closest('.asec')?.dataset.section, unseen: !!r.querySelector('[data-unseen]'), name: r.querySelector('.an b')?.textContent, fact: r.querySelector('.afact')?.dataset.fact, text: r.querySelector('.afact')?.textContent?.trim(), bad: !!r.querySelector('.afact.bad'), spin: !!r.querySelector('.afact .spin, .afact svg.fspin, .afact [role="img"]'), dot: !!r.querySelector('.afact .adot') })));
   const byAuto = Object.fromEntries(rows.map((r) => [r.id, r]));
   check(sameSet(rows.map((r) => r.id), AUTO_IDS), `${tag} one row per automation: ${rows.map((r) => r.id)}`);
   const inSec = (id) => rows.filter((r) => r.section === id).length;
   check((await page.locator('[data-autos="index"] .ash').allTextContents()).join('|') === [`${tr('Te necesitan')} · ${inSec('need')}`, `${tr('Activas')} · ${inSec('active')}`, ...(inSec('paused') ? [`${tr('En pausa')} · ${inSec('paused')}`] : [])].join('|'), `${tag} Te necesitan first, then Activas and En pausa: ${await page.locator('[data-autos="index"] .ash').allTextContents()}`);
-  check(sameSet(rows.filter((r) => r.section === 'need').map((r) => r.id), needAuto.map((x) => x.id)) && needAuto.every((x) => byAuto[x.id].why === whyOf(x) && byAuto[x.id].text === L.auto.why[whyOf(x)] && byAuto[x.id].bad === ['failed', 'paused'].includes(whyOf(x))), `${tag} each one that needs him says why: ${JSON.stringify(rows.filter((r) => r.section === 'need'))}`);
-  check(byAuto.review?.why === 'question' && byAuto.changes?.why === 'unseen' && byAuto.checks?.why === 'failed' && byAuto.cleanup?.why === 'paused', `${tag} a question, an unseen result, a failed run, a pause after failures`);
+  check(sameSet(rows.filter((r) => r.section === 'need').map((r) => r.id), needAuto.map((x) => x.id)) && needAuto.every((x) => byAuto[x.id].fact === 'question' && byAuto[x.id].text === L.auto.question), `${tag} each one that needs him has a question: ${JSON.stringify(rows.filter((r) => r.section === 'need'))}`);
+  check(autosNow.filter((x) => !asksHim(x)).every((x) => byAuto[x.id].section === (x.enabled ? 'active' : 'paused') && byAuto[x.id].unseen === !!cardOf(x)?.dot) && !rows.some((r) => r.bad), `${tag} every other one is in its own section, a dot when its result waits unseen, nothing red: ${JSON.stringify(rows)}`);
+  check(byAuto.review?.section === 'need' && byAuto.changes?.section === 'active' && byAuto.changes.unseen && byAuto.changes.fact === 'next' && byAuto.checks?.section === 'active' && (!desk || byAuto.checks.text.startsWith(L.auto.failed)), `${tag} an unseen result keeps its next run; a failed run says so in gray: ${JSON.stringify([byAuto.changes, byAuto.checks])}`);
+  check(byAuto.cleanup?.section === 'paused' && byAuto.cleanup.text === L.auto.pausedFailures, `${tag} paused after failures: under En pausa, Forge is on it: ${JSON.stringify(byAuto.cleanup)}`);
   check(needAuto.length === inSec('need') && (await badge.textContent()) === String(inSec('need')), `${tag} the badge is the group's size`);
   check(byAuto.artifacts?.fact === 'manual', `${tag} a manual one says Manual: ${JSON.stringify(byAuto.artifacts)}`);
   check((await page.locator('[data-autos="index"] .oh a[data-act="new-automation"]').count()) === 1, `${tag} + Nueva`);
@@ -4368,7 +4375,7 @@ async function automationsUi(view, scheme) {
 
   // ---- 2. an automation's page
   await page.goto(`${WEB}/#/automatizaciones`);
-  // a row of "Te necesitan" whose result waits unseen opens its thread; a failed one its page
+  // a row whose result waits unseen opens its thread; a failed one its page
   check((await page.locator('[data-autos="index"] a[data-auto="changes"]').getAttribute('href')).startsWith('#/card/') && (await page.locator('[data-autos="index"] a[data-auto="checks"]').getAttribute('href')) === '#/automatizacion/checks', `${tag} an unseen result opens its thread, a failure its page`);
   await page.goto(`${WEB}/#/automatizacion/changes`);
   await page.waitForSelector('[data-auto-page="changes"] .ahist li');
@@ -4479,7 +4486,7 @@ async function automationsUi(view, scheme) {
   // ---- paused by three failures: the banner and Reanudar; a schedule no preset reads is Personalizado
   await page.goto(`${WEB}/#/automatizacion/cleanup`);
   await page.waitForSelector('.abanner');
-  check((await page.locator('.abanner p').textContent()) === tr('Se pausó sola tras 3 fallos seguidos'), `${tag} the banner`);
+  check((await page.locator('.abanner p').textContent()) === tr('En pausa tras 3 fallos seguidos. Forge lo está revisando.'), `${tag} the banner`);
   check(byLang(/^Personalizado · /, /^Custom · /).test((await page.locator('.awhen .ws').textContent()) ?? ''), `${tag} a schedule no preset reads: Personalizado`);
   await page.locator('[data-act="when"]').click();
   check((await page.locator('.aed .aadv .acron').inputValue()) === '15 */6 * * *', `${tag} its cron under Avanzado`);
@@ -4544,6 +4551,7 @@ async function automationsUi(view, scheme) {
   // ---- 4. Para ti: an automation's result keeps its notice, named as the automation; Abrir goes to its page
   await mock('/__mock/scenario', { patch: { id: 'routine-changes', seenAt: null } });
   await page.goto(`${WEB}/#/inbox`);
+  await openFinished(page);
   await page.waitForSelector('.ntc[data-id="c:routine-changes"]');
   check((await page.locator('.ntc[data-id="c:routine-changes"] .nh a').textContent()) === ((await apiState()).cards.find((c) => c.id === 'routine-changes').title), `${tag} the notice carries the automation's name`);
   check((await page.locator('.ntc[data-id="c:routine-changes"] a.b', { hasText: tr('Abrir') }).getAttribute('href')) === '#/automatizacion/changes', `${tag} Abrir goes to the automation's page`);
@@ -4594,7 +4602,7 @@ async function automationsUi(view, scheme) {
 // ---- the 10 points (owner's GO 2026-11-13, the Codex comparison page) ----
 // 9: what the spinner means. The ring only while a turn runs (`activity.state === 'turn'`); a session that only waits on
 // its own background job shows a clock, and its row's title and the thread's header say "Esperando a <label> · 3 h"
-// ("· sin salida hace N min" past 30 quiet minutes); a job gone without a result is a warning, "Se cayó <label>"; what
+// ("· sin salida hace N min" past 30 quiet minutes); a job gone without a result is Forge's to solve: no mark; what
 // needs him outranks all; a folder's counter counts turns only; Detener only in a turn.
 async function tenActivity(view, scheme) {
   await mock('/__mock/reset');
@@ -4613,8 +4621,12 @@ async function tenActivity(view, scheme) {
   const marks = async (id) => row(id).evaluate((r) => ({ clock: !!r.querySelector('.g .fclock'), warn: !!r.querySelector('.g .fwarn'), ring: !!r.querySelector('.g .fspin'), ask: !!r.querySelector('.g .fq'), status: r.dataset.status }));
   const waiting = await marks('prog-compare');
   check(waiting.clock && !waiting.ring && waiting.status === 'wait', `${tag} waiting on its own job: a clock, no ring: ${JSON.stringify(waiting)}`);
+  // (at rest, it may be behind "Mostrar N más")
+  const more = page.locator('.fold[data-folder="programas"] .more:not([data-archived])');
+  if (!(await row('prog-limite').count()) && (await more.count())) await more.click();
   const lost = await marks('prog-limite');
-  check(lost.warn && !lost.ring && lost.status === 'lost', `${tag} its job gone: a warning, no ring: ${JSON.stringify(lost)}`);
+  const limite = statusOfCard((await apiState()).cards.find((c) => c.id === 'prog-limite'));
+  check(!lost.warn && !lost.clock && !lost.ring && ['rest', 'done', 'sleep'].includes(limite) && lost.status === limite, `${tag} its job gone: no warning, no clock, no ring: ${JSON.stringify(lost)}`);
   const asks = await marks('prog-theme');
   check(asks.ask && !asks.clock && asks.status === 'ask', `${tag} needs him outranks waiting: ${JSON.stringify(asks)}`);
   const turn = await marks('prog-tablero');
@@ -4629,10 +4641,6 @@ async function tenActivity(view, scheme) {
     const title = await row('prog-compare').locator('a.t').getAttribute('title');
     const n1 = await row('prog-compare').locator('.tn').textContent();
     check(title === tr(`${n1} · Esperando a npm test -- compilaciones · 3 h · sin salida hace 45 min`), `${tag} the row's title says on what and for how long: ${title}`);
-    await row('prog-limite').locator('a.t').hover();
-    const t2 = await row('prog-limite').locator('a.t').getAttribute('title');
-    const n2 = await row('prog-limite').locator('.tn').textContent();
-    check(t2 === tr(`${n2} · Se cayó compare-results`), `${tag} a dead job says so: ${t2}`);
   }
   await s.shot(`${scheme}-ten-9-lista`);
   // the thread's header says it, and there is no Detener
@@ -4645,8 +4653,8 @@ async function tenActivity(view, scheme) {
   await noOverflow('a waiting thread');
   await s.shot(`${scheme}-ten-9-hilo-esperando`);
   await page.goto(`${WEB}/#/card/prog-limite`);
-  await page.waitForSelector('.thead .hst');
-  check((await page.locator('.thead .hst').textContent()) === tr('Se cayó compare-results') && !!(await page.locator('.thead .hg .fwarn').count()), `${tag} the header of a dead job`);
+  await page.waitForSelector('.thead[data-id="prog-limite"]');
+  check(!(await page.locator('.thead .hst, .thead .hg .fclock, .thead .hg .fspin, .k-wait').count()), `${tag} a dead job: nothing in the header nor under the last turn`);
   await s.shot(`${scheme}-ten-9-hilo-se-cayo`);
   await s.close();
 }
@@ -5130,12 +5138,9 @@ async function anytimeSettings(view) {
 }
 
 
-// ---- (owner 2026-11-13) "Atorados" in Para ti: each stuck mark says why in one sentence (a job died, or finished
-// with the session idle), with "Avisarle" (the catalogue's message through the normal send, `nudge: <code>`; "Avisada"
-// at once; the row leaves when the server clears the mark) and "Abrir"; the same sentence warns in the thread's header
-// and row (never above "Te necesita"); Salud → Atorados. 2026-12-07: a job that is only quiet is never a mark; Forge
-// tells the session itself and a held mark (its `showAt` ahead) is the clock saying so, not a warning nor a count; every
-// glyph says why on hover (its title) and on a tap (a toast).
+// ---- a server mark that a session does not go on (a job died, or finished with the session idle) is Forge's to solve: no
+// warning, count or button in Para ti, the list or the thread; the row keeps the mark it would have without it, and
+// every row's mark says why on hover (its title) and on a tap (a toast). Salud → Atorados keeps the numbers.
 // Reading above while the agent streams (owner 2026-11-18): at the end and untouched, the view follows the stream; the
 // moment he scrolls up (wheel, trackpad, a touch drag) it stops following and what he reads does not move a pixel while
 // text keeps streaming below, the streamed block included; following resumes only when he brings the view back to the
@@ -5308,65 +5313,52 @@ async function stuckMarks(view) {
   const { page } = s;
   const ago = (min) => new Date(Date.now() - min * 60000).toISOString();
   const marks = {
-    // told by Forge 8 min ago and nothing moved: it warns, saying so
+    // told by Forge 8 min ago and nothing moved
     'prog-reporte': { code: 'job-died', label: 'npm test', since: ago(20), nudgedAt: ago(8), nudgedBy: 'auto', showAt: ago(3) },
     'prog-queue': { code: 'job-finished-idle', label: 'vite build', since: ago(12) },
-    // told a minute ago: held, the clock says so; not counted
+    // told a minute ago: held, not counted
     'prog-export': { code: 'job-died', label: 'npm run e2e', since: ago(3), nudgedAt: ago(1), nudgedBy: 'auto', showAt: ago(-4) },
     'prog-theme': { code: 'job-died', label: 'npm run lint', since: ago(40) },
   };
   for (const [id, stuck] of Object.entries(marks)) await mock('/__mock/scenario', { patch: { id, stuck } });
-  await mock('/__mock/scenario', { nudgeClearMs: 1500 });
-  const said = {
-    'prog-reporte': `${L.stuckSays['job-died']('npm test', L.ago.min(20))} · ${L.nudgedAuto(L.ago.min(8))}`,
-    'prog-queue': L.stuckSays['job-finished-idle']('vite build', L.ago.min(12)),
-    'prog-theme': L.stuckSays['job-died']('npm run lint', L.ago.min(40)),
-  };
-  const held = `${L.stuckSays['job-died']('npm run e2e', L.ago.min(3))} · ${L.nudgedAuto(L.ago.min(1))}`;
   const counted = await apiState();
   check(counted.stuck === counted.cards.filter((c) => c.stuck).length - 1, `${tag} a held mark is not counted: ${counted.stuck}`);
   await page.goto(`${WEB}/#/inbox`);
-  check((await page.locator('.g-stuck .tg').getAttribute('title')) === L.stuckExplain, `${tag} Atorados says what it counts`);
-  await page.locator('.g-stuck .tg').click();
-  await page.waitForSelector('.g-stuck li.stm');
-  const rows = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('.g-stuck li.stm')].map((li) => [li.dataset.id, { code: li.dataset.code, s: li.querySelector('.s')?.textContent, acts: [...li.querySelectorAll('[data-act]')].map((b) => b.dataset.act).join() }])));
-  for (const [id, text] of Object.entries(said)) check(rows[id]?.s === text && rows[id].acts === 'nudge,open', `${tag} ${marks[id].code}: its sentence and its actions: ${JSON.stringify(rows[id])}`);
-  check(!rows['prog-export'], `${tag} the held mark is not listed`);
-  await s.shot('07-atorados');
-  // Avisarle: "Avisada" at once, the message of its code through the normal send, and the row leaves when cleared
-  const row = page.locator('.g-stuck li.stm[data-id="prog-queue"]');
-  await row.locator('[data-act="nudge"]').click();
-  check((await row.locator('[data-state="nudged"]').textContent().catch(() => '')) === tr('Avisada'), `${tag} Avisada at once`);
-  await until(async () => (await log()).some((e) => e.path === '/api/cards/prog-queue/send' && e.body.nudge === 'job-finished-idle' && e.body.text === L.nudgeText['job-finished-idle']('vite build', 12)), `${tag} the nudge goes through the normal send with its code and the catalogue's message`);
-  await row.waitFor({ state: 'detached', timeout: 8000 });
-  check(true, `${tag} the row leaves when the server clears the mark`);
-  await s.shot('07-atorados-avisada');
-  // the thread: the same sentence warns in its header and its row; a question still wins
+  await page.waitForSelector('.ptv .dec');
+  check(!(await page.locator('.g-stuck, [data-act="nudge"], .fwarn').count()), `${tag} Para ti shows no stuck session and nothing to nudge`);
+  await s.shot('07-sin-atorados');
   await page.goto(`${WEB}/#/card/prog-reporte`);
-  await page.waitForSelector('.thead .hst');
-  const head = await page.evaluate(() => ({ text: document.querySelector('.thead .hst')?.textContent, warn: !!document.querySelector('.thead .hg .fwarn'), reason: document.querySelector('.thead .hg')?.getAttribute('title') }));
-  check(head.text === said['prog-reporte'] && head.warn && head.reason === said['prog-reporte'], `${tag} the header warns with the same sentence: ${JSON.stringify(head)}`);
+  await page.waitForSelector('.thead[data-id="prog-reporte"]');
+  check(!(await page.locator('.thead .hst, .fwarn').count()), `${tag} the thread's header does not warn`);
   if (view === 'phone') await page.goto(`${WEB}/#/`);
   await page.waitForSelector('.side .row[data-id="prog-export"]');
-  const glyphs = await page.evaluate(() => {
-    const g = (id) => document.querySelector(`.side .row[data-id="${id}"]`);
-    return {
-      warn: !!g('prog-reporte')?.querySelector('.g .fwarn'), warnWhy: g('prog-reporte')?.querySelector('.g')?.dataset.reason,
-      held: g('prog-export')?.dataset.status, clock: !!g('prog-export')?.querySelector('.g .fclock'), heldWhy: g('prog-export')?.querySelector('.g')?.dataset.reason,
-      ask: g('prog-theme')?.dataset.status, askWarn: !!g('prog-theme')?.querySelector('.g .fwarn'),
-      every: [...document.querySelectorAll('.side .row[data-id] > .g, .side .row[data-id] > .ago')].filter((el) => el.textContent?.trim() !== '' || el.querySelector('svg, span')).every((el) => !!el.getAttribute('title')),
-    };
-  });
-  check(glyphs.warn && glyphs.warnWhy === said['prog-reporte'], `${tag} the row warns with the same sentence: ${JSON.stringify(glyphs)}`);
-  check(glyphs.held === 'wait' && glyphs.clock && glyphs.heldWhy === held, `${tag} a held mark is the clock saying Forge told it: ${JSON.stringify(glyphs)}`);
-  check(glyphs.ask === 'ask' && !glyphs.askWarn, `${tag} "Te necesita" still wins over a warning`);
+  const now = await apiState();
+  const glyphs = await page.evaluate(() => ({
+    status: Object.fromEntries([...document.querySelectorAll('.side .row[data-id]')].map((r) => [r.dataset.id, r.dataset.status])),
+    warn: document.querySelectorAll('.side .fwarn').length,
+    every: [...document.querySelectorAll('.side .row[data-id] > .g, .side .row[data-id] > .ago')].filter((el) => el.textContent?.trim() !== '' || el.querySelector('svg, span')).every((el) => !!el.getAttribute('title')),
+  }));
+  check(!glyphs.warn && Object.keys(marks).every((id) => glyphs.status[id] === statusOfCard(now.cards.find((c) => c.id === id))), `${tag} each row keeps its own mark: ${JSON.stringify(Object.keys(marks).map((id) => [id, glyphs.status[id]]))}`);
+  check(glyphs.status['prog-theme'] === 'ask', `${tag} a question still says "Te necesita"`);
   check(glyphs.every, `${tag} every row's mark says why on hover`);
   if (view === 'phone') {
-    await page.locator('.side .row[data-id="prog-export"] .g').tap();
-    await until(async () => (await page.locator('.toast.show').textContent().catch(() => '')) === held, `${tag} a tap on the clock says why`);
+    const mark = page.locator('.side .row[data-id="prog-theme"] > .g');
+    const why = await mark.getAttribute('title');
+    await mark.tap();
+    await until(async () => !!why && (await page.locator('.toast.show').textContent().catch(() => '')) === why, `${tag} a tap on the mark says why: ${why}`);
     check(page.url().endsWith('#/'), `${tag} the tap did not open the thread: ${page.url()}`);
   }
-  await s.shot('07-hilo-atorado');
+  await s.shot('07-lista-sin-avisos');
+  // nothing to decide: no number anywhere and a calm line; what finished stays folded under it
+  const all = (await apiState()).inbox;
+  for (const i of all.filter((x) => x.cardId && x.priority !== 'notice')) await mock('/__mock/scenario', { patch: { id: i.cardId, questions: [], ...(i.priority === 'customer' ? { closedAt: new Date().toISOString() } : {}) } });
+  for (const i of all.filter((x) => !x.cardId)) await fetch(`${MOCK}/api/inbox/${i.id}/dismiss`, { method: 'POST' });
+  await page.goto('about:blank');
+  await page.goto(`${WEB}/#/inbox`);
+  await page.waitForSelector('.ptnone');
+  const left = (await apiState()).inbox.filter((i) => i.priority !== 'notice').map((i) => i.id);
+  check(!left.length && (await page.locator('.ptnone').innerText()).replace(/\s+/g, ' ') === `${L.inboxEmpty} ${L.forge.nothingForYou}` && !(await page.locator('.nav [data-nav="inbox"] .cnt, .tabbar .cnt, .ptv .oh .st').count()) && (await page.title()) === 'Forge', `${tag} nothing pending, no number: ${left} ${await page.title()}`);
+  await s.shot('07-nada-pendiente');
   // Salud → Atorados: today's numbers (Forge's own nudges apart), the last 7 days; and the empty day
   await mock('/__mock/scenario', { healthStuck: { today: { entered: 3, cleared: 2, nudges: 1, autoNudges: 2, autoCleared: 1, medianDetectMs: 95000 }, last7: Array.from({ length: 7 }, (_, i) => ({ day: new Date(Date.now() - (6 - i) * 86400000).toISOString().slice(0, 10), entered: [1, 0, 2, 4, 1, 0, 3][i], nudges: [1, 0, 1, 3, 0, 0, 2][i] })) } });
   await page.goto(`${WEB}/#/config/salud`);
@@ -6626,9 +6618,10 @@ async function paraTiPriority(view, scheme) {
   await mock('/__mock/scenario', { patch: { id: 'prog-export', questions: [] } });
   await until(async () => (await page.locator('.dec .prog span').textContent()) === was, `${tag} and it leaves`);
 
-  // Todas: the server's order exactly, a notice between important and later, the customer's three questions as one row
+  // Todas: the server's order exactly, the customer's three questions as one row, what finished apart in Terminado
   await todas();
-  check((await order()).join() === units(sent).join(), `${tag} the order is the one the server sent: ${await order()} / ${units(sent)}`);
+  const asked0 = sent.filter((i) => i.priority !== 'notice');
+  check((await order()).join() === units(asked0).join(), `${tag} the order is the one the server sent: ${await order()} / ${units(asked0)}`);
   check(units(sent).join() === 'c:prog-sync,customer:acme,c:prog-login,c:prog-docs,c:prog-agenda,c:prog-reporte,c:prog-build-notes', `${tag} the scenario has every level, a group, a notice and a placed row: ${units(sent)}`);
   const want = {
     pu1: ['urgent', P.production],
@@ -6654,7 +6647,8 @@ async function paraTiPriority(view, scheme) {
   });
   check(contrast.length > 5 && contrast.every((c) => c.r >= 4.5), `${tag} every badge is readable (AA): ${JSON.stringify(contrast.filter((c) => c.r < 4.5))}`);
   // a delivery is not a decision: no level on it
-  check((await page.locator('.ntc[data-id="c:prog-reporte"] .lvl').count()) === 0, `${tag} a delivery has no level`);
+  await openFinished(page);
+  check((await page.locator('.g-done .ntc[data-id="c:prog-reporte"]').count()) === 1 && (await page.locator('.ntc[data-id="c:prog-reporte"] .lvl').count()) === 0, `${tag} a delivery has no level`);
 
   // the group: its name, how many, the level and reason of its first; it opens and closes
   const grp = page.locator('[data-group="customer:acme"] > .unh > .grp');
@@ -6711,7 +6705,7 @@ async function paraTiPriority(view, scheme) {
   await page.locator('[data-unit]', { has: page.locator('.it[data-q="pp1"]') }).locator('[data-act="auto"]').click();
   await page.waitForSelector('.plc', { state: 'detached' });
   await page.waitForSelector('.toast.show', { state: 'detached' });
-  check((await order()).join() === 'customer:acme,card:prog-login,c:prog-docs,card:prog-build-notes,c:prog-agenda,c:prog-reporte,c:prog-sync', `${tag} Todas keeps each card's questions in one row: ${await order()}`);
+  check((await order()).join() === 'customer:acme,card:prog-login,c:prog-docs,card:prog-build-notes,c:prog-agenda,c:prog-sync', `${tag} Todas keeps each card's questions in one row: ${await order()}`);
   await page.goto('about:blank');
   await page.goto(`${WEB}/#/inbox`);
   await page.waitForSelector('.dec[data-q="pu2"]');
@@ -7226,8 +7220,9 @@ async function fileProblems(view) {
   };
   // Para ti: today's notice
   await page.goto(`${WEB}/#/inbox`);
+  await openFinished(page);
   await page.waitForSelector('.ntc[data-id="c:prog-reporte"]');
-  await disabled(page.locator('.ntc[data-id="c:prog-reporte"] .btns a.b.p'), tr('El archivo ya no existe'), `${tag} Para ti notice`);
+  await disabled(page.locator('.ntc[data-id="c:prog-reporte"] .btns a.b[data-result]'), tr('El archivo ya no existe'), `${tag} Para ti notice`);
   check((await page.locator('.ntc[data-id="c:prog-reporte"] .btns a.b', { hasText: tr('Abrir') }).count()) === 1 && (await page.locator('.ntc[data-id="c:prog-reporte"] .btns button', { hasText: tr('Visto') }).count()) === 1, `${tag} Abrir and Visto are still there`);
   await page.locator('.ntc[data-id="c:prog-reporte"]').scrollIntoViewIfNeeded();
   await noOverflow('Para ti notice with a missing file');

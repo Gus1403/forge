@@ -198,7 +198,6 @@ export interface Card {
   pending?: PendingWork[];
   /** Iteration 11: the server's reason this card is atorada (`closed`, `asleep`, `gone`, `idle`), else null; owner
    * 2026-11-13: also `{code, label, since}`, with the new codes `job-died`, `job-finished-idle` and `silent`. */
-  stuck?: string | StuckMark | null;
   /** Iteration 11, notes: why a note was closed without a message. */
   closeReason?: string;
   customer?: Customer | null;
@@ -426,16 +425,4 @@ export interface SwitchPreflight {
   interrupts: boolean;
   jobs: { label: string; kind: string; survives: boolean }[];
   queued: number;
-}
-
-/** Owner 2026-11-13: why a card is stuck, from the server: its code, the job it is about, since when. */
-export interface StuckMark {
-  code: string;
-  label: string | null;
-  since: string | null;
-  /** When the session was last told about it (by Forge itself or by the owner's "Avisarle"). */
-  nudgedAt?: string;
-  nudgedBy?: 'auto' | 'owner';
-  /** The warning shows from this moment if the session has not moved; absent = shows now. */
-  showAt?: string;
 }

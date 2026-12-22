@@ -6,7 +6,7 @@
 // the pointer is over the list; rows are memoized, so a state frame re-renders only the rows whose card changed.
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Archive, Bot, CalendarClock, Check, ChevronRight, CircleAlert, Cpu, Folder, FolderOpen, Inbox, MoreHorizontal, Pin, PinOff, Radio, Search, Settings, SquarePen, SquareTerminal } from 'lucide-react';
-import { cardName, compareThreads, cx, isArchived, shortAgo, statusOf, statusReason, STATUS_RANK, type ThreadStatus } from '../format';
+import { cardName, compareThreads, cx, isArchived, openQuestions, shortAgo, STATUS_RANK, statusOf, statusReason, type ThreadStatus } from '../format';
 import { m } from '../messages';
 import { docs, folderAskDone, go, href, IS_MAC, isHiddenQuestion, rename, stored, useFolderAsk, useHiddenVersion, useNow, useRenaming, useSidebarClosed, type ToastAction } from '../store';
 import type { AgentOption, Board, Card, ListMode, Lists, State } from '../types';
@@ -19,7 +19,7 @@ import { endCard, isArchiving, isGone, patchCard, useMoves, withPatch } from './
 import { shownTasks, useCardTasks, useTaskPoller } from './tasks';
 import { openPalette } from './Palette';
 import { useAutomationSync } from './Automations';
-import { needBad, needingYou, useAutomations } from '../automations';
+import { needingYou, useAutomations } from '../automations';
 import { dropThread, listShown, modeOverride, moveThread, noteFolderModes, orderOverride, rowPlaces, setFolderMode, settleOverrides, useListOverrides } from './listOrder';
 
 interface Props {
@@ -62,6 +62,7 @@ interface FolderView {
   /** Every live row in its order (the ones behind "Mostrar N más" too). */
   all: string[];
   working: number;
+  /** Sessions with an open question of their own; what only finished keeps its dot and is not counted. */
   yours: number;
 }
 
@@ -118,7 +119,7 @@ function buildFolders(cards: Card[], boards: Board[], selected: string | null, m
         archived: archived.map(({ card, status }) => ({ card, status })),
         all: live.map((x) => x.card.id),
         working: live.filter((x) => x.status === 'work').length,
-        yours: live.filter((x) => x.status === 'ask' || x.status === 'done').length,
+        yours: live.filter((x) => openQuestions(x.card, isHiddenQuestion).length > 0).length,
       };
     });
 }
@@ -271,8 +272,7 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
   useHiddenVersion();
   const autos = useAutomations();
   useAutomationSync(cards);
-  // owner 2026-11-13: one badge, the size of the screen's "Te necesitan" group (each automation once); red only when
-  // one of them failed
+  // one badge, the size of the screen's "Te necesitan" group: the automations with an open question
   const need = needingYou(autos.list, cards, isHiddenQuestion);
   useMoves();
   useListOverrides();
@@ -453,7 +453,7 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
           <CalendarClock size={15} aria-hidden="true" />
           {m.auto.title}
           {need.length > 0 && (
-            <span className={cx('cnt', needBad(need) && 'bad')} title={m.auto.needN(need.length)} aria-label={m.auto.needN(need.length)}>
+            <span className="cnt" title={m.auto.needN(need.length)} aria-label={m.auto.needN(need.length)}>
               {need.length}
             </span>
           )}

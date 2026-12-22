@@ -104,7 +104,7 @@ const es = {
   keyFailed: 'No se pudo enviar la tecla.',
 
   // Para ti (docs/ref-api.md, "Iteration 7")
-  inboxEmpty: 'Nada pendiente.',
+  inboxEmpty: 'Nada pendiente',
   // Iteration 8: Para ti grouped by session, the open card's "Te toca" block
   you: 'Tú',
   thinking: 'Pensando…',
@@ -165,30 +165,6 @@ const es = {
   noteNewSession: 'Sesión nueva',
   // Iteration 11: a note is started when it is written; approved work a card still owes; the atoradas
   giveTitle: '¿Quién la hace?',
-  stuck: (n: number) => `Atorados: ${n}`,
-  // owner 2026-11-13: what a stuck mark says, and the message "Avisarle" sends (only on his click)
-  stuckSays: {
-    'job-died': (label: string, ago: string) => `Se cayó ${label} ${ago}`,
-    'job-finished-idle': (label: string, ago: string) => `${label} terminó ${ago} y la sesión no siguió`,
-  } as Record<string, (label: string, when: string) => string>,
-  // owner 2026-12-07: Forge tells the session itself; the warning waits to see whether it moves
-  nudgedAuto: (ago: string) => `Forge le avisó ${ago}`,
-  nudgedOwner: (ago: string) => `le avisaste ${ago}`,
-  nudgeSoon: 'Forge le avisa en un momento',
-  stuckExplain: 'Trabajo aprobado que no avanza, o un trabajo de fondo que se cayó o terminó y la sesión no siguió aunque Forge le avisó.',
-  // why a card with approved work counts in "Atorados" (the server's reason)
-  pendingSays: {
-    closed: 'Cerrada con trabajo aprobado pendiente',
-    asleep: 'Dormida con trabajo aprobado pendiente',
-    gone: 'Su sesión ya no corre; tiene trabajo aprobado pendiente',
-    idle: 'Dos días sin actividad con trabajo aprobado pendiente',
-  } as Record<string, string>,
-  nudgeText: {
-    'job-died': (label: string) => `Tu trabajo «${label}» se cayó sin terminar. Revisa qué pasó y continúa.`,
-    'job-finished-idle': (label: string) => `Tu trabajo «${label}» terminó. Revisa su resultado y continúa.`,
-  } as Record<string, (label: string, n: number) => string>,
-  nudge: 'Avisarle',
-  nudged: 'Avisada',
   maqueta: 'Maqueta · datos de ejemplo de hoy, nada se envía',
   oldGroup: (n: number) => `Antiguas (${n})`,
   dismissAll: 'Descartar todas',
@@ -574,7 +550,7 @@ const es = {
       rest: (ago: string) => `En reposo · ${ago}`,
       restNow: 'En reposo',
     },
-    glyph: { ask: 'Te necesita', work: 'Trabajando', done: 'Terminó, sin leer', sleep: 'Dormida', wait: 'Esperando su trabajo de fondo', lost: 'Su trabajo de fondo no siguió' },
+    glyph: { ask: 'Te necesita', work: 'Trabajando', done: 'Terminó, sin leer', sleep: 'Dormida', wait: 'Esperando su trabajo de fondo' },
     // owner 2026-12-07: each mark says why on hover and on tap
     reason: {
       workingFor: (d: string) => `Trabajando · desde hace ${d}`,
@@ -588,7 +564,6 @@ const es = {
       on: (label: string) => `Esperando a ${label}`,
       agents: (label: string, more: number) => `Sus agentes trabajan · ${label}${more ? ` y ${more} más` : ''}`,
       command: (label: string) => `Corriendo · ${label}`,
-      lost: (label: string) => `Se cayó ${label}`,
       quiet: (d: string) => `sin salida hace ${d}`,
     },
     pin: 'Fijar arriba',
@@ -804,7 +779,6 @@ const es = {
     askedFor: (name: string) => `Pregunta de ${name} para esta tarea`,
     paraTi: 'Para ti',
     decisionsN: (n: number) => (n === 1 ? '1 decisión que solo tú puedes tomar' : `${n} decisiones que solo tú puedes tomar`),
-    noticesN: (n: number) => (n === 1 ? '1 aviso' : `${n} avisos`),
     /** Para ti by importance (2026-12-01): each question's level, why, its group and the owner's own order. */
     prio: {
       // (a function: a session's own "Después" is data, and the tests' dictionary reads every plain string here)
@@ -833,8 +807,11 @@ const es = {
     context: 'Contexto',
     answerInThread: 'Responder en el hilo',
     skip: 'Saltar',
-    nothingForYou: 'Nada pendiente de ti. Todo lo demás lo deciden las sesiones.',
-    notices: 'Avisos de hoy',
+    nothingForYou: 'Las sesiones se encargan de todo lo demás.',
+    customersN: (n: number) => (n === 1 ? '1 cliente espera' : `${n} clientes esperan`),
+    customers: 'Clientes esperando',
+    /** What ended and he has not opened: folded, never counted. */
+    finished: 'Terminado',
     palette: 'Buscar una sesión o una acción…',
     paletteLabel: 'Buscar o ir a',
     action: 'Acción',
@@ -930,16 +907,17 @@ const es = {
     // the 10 points, 8: their own screen, its sections, and the list's small section of their threads that need him
     activeSection: 'Activas',
     pausedSection: 'En pausa',
-    // owner 2026-11-13: what needs him lives only here, as the screen's first group; the entry's one badge counts it
+    // the automations with an open question, the screen's first group; the entry's one badge counts them
     needSection: 'Te necesitan',
+    question: 'Tiene una pregunta para ti',
+    unseen: 'Tiene un resultado sin ver',
     needN: (n: number) => (n === 1 ? '1 automatización te necesita' : `${n} automatizaciones te necesitan`),
-    why: { question: 'Tiene una pregunta para ti', unseen: 'Tiene un resultado sin ver', failed: 'Falló la última vez', paused: 'Pausada tras 3 fallos' } as Record<string, string>,
     // the row's one fact
     running: 'Ejecutándose',
     waiting: 'Esperando a que la sesión esté libre',
     failed: 'Falló la última vez',
     paused: 'Pausada',
-    pausedFailures: 'Pausada tras 3 fallos',
+    pausedFailures: 'En pausa · Forge lo está revisando',
     manualRow: 'Manual',
     // header
     rename: 'Cambiar nombre',
@@ -950,7 +928,7 @@ const es = {
     runNow: 'Ejecutar ahora',
     runningNow: 'Ejecutándose…',
     started: 'Ejecución iniciada',
-    banner: 'Se pausó sola tras 3 fallos seguidos',
+    banner: 'En pausa tras 3 fallos seguidos. Forge lo está revisando.',
     resume: 'Reanudar',
     resumed: 'Reanudada',
     pausedToast: 'Pausada',
@@ -1151,7 +1129,7 @@ const en: Messages = {
   cancel: 'Cancel',
   keyFailed: "Couldn't send the key.",
 
-  inboxEmpty: 'All caught up.',
+  inboxEmpty: 'Nothing pending',
   you: 'You',
   thinking: 'Thinking…',
   writeTo: (name: string) => `Message ${name}…`,
@@ -1208,27 +1186,6 @@ const en: Messages = {
   given: (name: string) => `Given to ${name}.`,
   noteNewSession: 'New session',
   giveTitle: 'Who does it?',
-  stuck: (n: number) => `Stuck: ${n}`,
-  stuckSays: {
-    'job-died': (label: string, ago: string) => `${label} died ${ago}`,
-    'job-finished-idle': (label: string, ago: string) => `${label} finished ${ago} and the session didn’t continue`,
-  } as Record<string, (label: string, when: string) => string>,
-  nudgedAuto: (ago: string) => `Forge told it ${ago}`,
-  nudgedOwner: (ago: string) => `you told it ${ago}`,
-  nudgeSoon: 'Forge tells it in a moment',
-  stuckExplain: 'Approved work that isn’t moving, or a background job that died or finished and the session didn’t continue even after Forge told it.',
-  pendingSays: {
-    closed: 'Closed with approved work pending',
-    asleep: 'Asleep with approved work pending',
-    gone: 'Its session no longer runs; it has approved work pending',
-    idle: 'Two days without activity, with approved work pending',
-  } as Record<string, string>,
-  nudgeText: {
-    'job-died': (label: string) => `Your job “${label}” died before finishing. Check what happened and continue.`,
-    'job-finished-idle': (label: string) => `Your job “${label}” finished. Check its result and continue.`,
-  } as Record<string, (label: string, n: number) => string>,
-  nudge: 'Nudge it',
-  nudged: 'Nudged',
   maqueta: "Mockup · today's sample data, nothing is sent",
   oldGroup: (n: number) => `Older (${n})`,
   dismissAll: 'Dismiss all',
@@ -1594,7 +1551,7 @@ const en: Messages = {
       rest: (ago: string) => `Idle · ${ago}`,
       restNow: 'Idle',
     },
-    glyph: { ask: 'Needs you', work: 'Working', done: 'Done, unread', sleep: 'Asleep', wait: 'Waiting on its background job', lost: 'Its background job didn’t go on' },
+    glyph: { ask: 'Needs you', work: 'Working', done: 'Done, unread', sleep: 'Asleep', wait: 'Waiting on its background job' },
     reason: {
       workingFor: (d: string) => `Working · for ${d}`,
       asks: (n: number) => `Needs you: ${n} questions`,
@@ -1606,7 +1563,6 @@ const en: Messages = {
       on: (label: string) => `Waiting on ${label}`,
       agents: (label: string, more: number) => `Its agents are working · ${label}${more ? ` and ${more} more` : ''}`,
       command: (label: string) => `Running · ${label}`,
-      lost: (label: string) => `${label} died`,
       quiet: (d: string) => `no output for ${d}`,
     },
     pin: 'Pin to top',
@@ -1815,7 +1771,6 @@ const en: Messages = {
     askedFor: (name: string) => `Question from ${name} for this task`,
     paraTi: 'For you',
     decisionsN: (n: number) => (n === 1 ? '1 decision only you can make' : `${n} decisions only you can make`),
-    noticesN: (n: number) => (n === 1 ? '1 notice' : `${n} notices`),
     prio: {
       level: (l: 'urgent' | 'important' | 'later') => ({ urgent: 'Urgent', important: 'Important', later: 'Later' })[l],
       production: 'Production affected',
@@ -1842,8 +1797,10 @@ const en: Messages = {
     context: 'Context',
     answerInThread: 'Reply in the thread',
     skip: 'Skip',
-    nothingForYou: 'Nothing waiting on you. The sessions decide everything else.',
-    notices: "Today's notices",
+    nothingForYou: 'The sessions take care of everything else.',
+    customersN: (n: number) => (n === 1 ? '1 customer waiting' : `${n} customers waiting`),
+    customers: 'Customers waiting',
+    finished: 'Finished',
     palette: 'Search sessions or actions…',
     paletteLabel: 'Search or jump to',
     action: 'Action',
@@ -1937,13 +1894,14 @@ const en: Messages = {
     activeSection: 'Active',
     pausedSection: 'Paused',
     needSection: 'Need you',
+    question: 'Has a question for you',
+    unseen: 'Has a result you haven’t seen',
     needN: (n: number) => (n === 1 ? '1 automation needs you' : `${n} automations need you`),
-    why: { question: 'Has a question for you', unseen: 'Has a result you haven’t seen', failed: 'Failed last time', paused: 'Paused after 3 failures' } as Record<string, string>,
     running: 'Running',
     waiting: 'Waiting for the session to be free',
     failed: 'Failed last time',
     paused: 'Paused',
-    pausedFailures: 'Paused after 3 failures',
+    pausedFailures: 'Paused · Forge is on it',
     manualRow: 'Manual',
     rename: 'Rename',
     nameLabel: 'Automation name',
@@ -1953,7 +1911,7 @@ const en: Messages = {
     runNow: 'Run now',
     runningNow: 'Running…',
     started: 'Run started',
-    banner: 'Paused itself after 3 failures in a row',
+    banner: 'Paused after 3 failures in a row. Forge is on it.',
     resume: 'Resume',
     resumed: 'Resumed',
     pausedToast: 'Paused',

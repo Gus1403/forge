@@ -92,11 +92,11 @@ export function App({ forja }: { forja: ReturnType<typeof useForja> }) {
   // a document belongs to the thread (or Para ti) that opened it: going elsewhere closes it (only a move does: a child
   // row opens its thread and its document together)
   const openId = openCard?.id ?? null;
-  const needsCount = paraTiCount(inbox).total;
+  const waiting = paraTiCount(inbox);
   useEffect(() => {
     const handler = (window as Window & { webkit?: { messageHandlers?: { forge?: { postMessage: (value: unknown) => void } } } }).webkit?.messageHandlers?.forge;
-    handler?.postMessage({ type: 'needs', count: needsCount });
-  }, [needsCount]);
+    handler?.postMessage({ type: 'needs', count: waiting });
+  }, [waiting]);
   useEffect(() => {
     const handler = (window as Window & { webkit?: { messageHandlers?: { forge?: { postMessage: (value: unknown) => void } } } }).webkit?.messageHandlers?.forge;
     handler?.postMessage(openCard ? { type: 'thread', id: openCard.id, title: openCard.title } : { type: 'thread', id: null });
@@ -122,7 +122,6 @@ export function App({ forja }: { forja: ReturnType<typeof useForja> }) {
     if (d.kind === 'page' ? !paraTi && d.cardId !== openId : d.cardId !== openId) docs.close();
   }, [route, openId, phone]);
 
-  const waiting = useMemo(() => paraTiCount(inbox).total, [inbox]);
   const toolName = state?.tool.name || m.forge.brand;
   useEffect(() => {
     document.title = waiting ? `(${waiting}) ${toolName}` : toolName;
@@ -239,7 +238,7 @@ export function App({ forja }: { forja: ReturnType<typeof useForja> }) {
     else if (route.name === 'automation') main = <AutomationPage id={route.id} cards={cards} boards={state.boards} options={options} reloadOptions={forja.reloadOptions} phone={phone} toast={show} />;
     else if (route.name === 'automations') main = <AutomationsIndex cards={cards} phone={phone} />;
     else if (route.name === 'config') main = <Settings section={route.section} state={state} cards={cards} accounts={accounts} toast={show} />;
-    else if (!listScreen) main = <ParaTi inbox={inbox} questionOrder={state.inboxQuestionOrder} cards={cards} boards={state.boards} stuck={state.stuck ?? 0} touch={touch} item={route.name === 'inbox' ? route.item : null} toast={show} upsert={forja.upsert} setInbox={forja.setInbox} />;
+    else if (!listScreen) main = <ParaTi inbox={inbox} questionOrder={state.inboxQuestionOrder} cards={cards} boards={state.boards} touch={touch} item={route.name === 'inbox' ? route.item : null} toast={show} upsert={forja.upsert} setInbox={forja.setInbox} />;
     const tabbar = phone && (home || route.name === 'inbox' || route.name === 'config');
     body = (
       <div className={cx('shell', listScreen && 'listing', !!doc && 'doc', tabbar && 'withbar', sideClosed && 'noside', sideMoving && 'sidemove')}>
