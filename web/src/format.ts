@@ -117,6 +117,13 @@ export const groupOf = (board: Board | undefined, column: number): Group | null 
 /** Archived: the server placed it in the archived column, or the owner archived it. */
 export const isArchived = (c: Card, board: Board | undefined) => groupOf(board, c.column) === 'archived' || !!c.closedAt;
 
+/** Why nothing can start this stopped session now, in plain words: its name is taken by another tmux session, or its
+ * conversation file is missing. "" when it can, or while it runs. */
+export function cannotStart(c: Pick<Card, 'session' | 'sessionConflict' | 'conversationKept'>): string {
+  if (c.session) return '';
+  return c.sessionConflict ? m.forge.sessionConflict : c.conversationKept === false ? m.forge.conversationLost : '';
+}
+
 /**
  * What the owner calls a session: what it works on, or the title its agent gave the terminal. ""
  * when nobody said; then the session name is all there is. Notes and routines already carry a

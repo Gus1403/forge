@@ -13,6 +13,7 @@ import { normalizeName, proposeName } from '../format';
 import { m } from '../messages';
 import { go, href } from '../store';
 import type { Board, Card } from '../types';
+import { newKey } from '../chat/sendKey';
 import { ownerNamed } from './actions';
 import { refreshHosts } from '../hosts';
 
@@ -234,7 +235,7 @@ export async function startSession(s: Start): Promise<void> {
     for (const q of left?.queued ?? []) {
       const ids: string[] = [];
       for (const a of q.files) ids.push((await api.upload(card.id, a.file, { composeOnly: true })).uploadId);
-      await api.compose(card.id, q.text, ids);
+      await api.compose(card.id, q.text, ids, newKey());
     }
   } catch (err) {
     if (!(err instanceof ApiError && err.status === 401)) s.toast(m.forge.start.followFailed);

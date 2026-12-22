@@ -3262,7 +3262,7 @@ async function refusedSend(view) {
   const { page, noOverflow } = s;
   const CARD = 'prog-tablero';
   const TEXT = 'Prueba de un envío rechazado';
-  await mock('/__mock/conversation', { card: CARD, finish: true });
+  await mock('/__mock/conversation', { card: CARD, status: { working: null, phase: 'idle', screen: { kind: 'composer' } } });
   await page.goto(`${WEB}/#/card/${CARD}`);
   const box = page.locator('.ccb textarea');
   await box.waitFor();
@@ -3352,6 +3352,121 @@ async function refusedSend(view) {
   await box.fill('');
   await page.unroute(`**/api/cards/${CARD}/send`);
   page.expectedStatus = undefined;
+  await s.close();
+}
+
+// ---- an answer that gets lost: the message may have arrived. It comes back to the composer with its own key, also after
+// a reload; sent again unchanged it arrives once, edited it is a new message, and so are the same words sent later
+async function lostAnswer(view) {
+  await mock('/__mock/reset');
+  const tag = `[${view} ${LANG} respuesta perdida]`;
+  // (the cut answers are this check's own; every other failed request still counts)
+  const s = await session(view, { ignoreConsole: /ERR_FAILED/, context: { colorScheme: view === 'desk' ? 'light' : 'dark' } });
+  const { page, noOverflow } = s;
+  const CARD = 'prog-tablero';
+  const sends = async () => (await log()).filter((e) => e.path === `/api/cards/${CARD}/send`).map((e) => ({ text: e.body.text, key: e.body.idempotencyKey }));
+  const box = page.locator('.ccb textarea');
+  const line = page.locator('.cc .cnosent');
+  const mine = (text) => page.evaluate((t) => [...document.querySelectorAll('.ccol .cbk.k-user .cut')].filter((x) => x.textContent.trim() === t).length, text);
+  const idle = () => page.waitForSelector('.ccol .cbk.k-work[data-running="1"]', { state: 'detached', timeout: 15000 });
+  const quiet = async () => {
+    await until(async () => !(await page.locator('.ccol .cbk.pend').count()), `${tag} no bubble is left waiting`, 15000);
+    await idle();
+  };
+  let mode = 'pass';
+  let arrived = () => {};
+  const cut = [];
+  await page.route(`**/api/cards/${CARD}/send`, async (route) => {
+    const how = mode;
+    if (how === 'pass') return route.continue();
+    cut.push(how);
+    // `lose`: the server takes it and its answer never comes back; `hang`: it never reaches the server; `taken`: the
+    // server takes it and the page leaves before the answer
+    if (how !== 'hang') await route.fetch();
+    arrived();
+    if (how === 'lose') await route.abort('failed');
+  });
+  await mock('/__mock/conversation', { card: CARD, status: { working: null, phase: 'idle', screen: { kind: 'composer' } } });
+  await page.goto(`${WEB}/#/card/${CARD}`);
+  await box.waitFor();
+  await page.waitForSelector('.ccol .cbk.k-text');
+  await idle();
+
+  // delivered, its answer lost: it says so, and Intentar de nuevo after a reload sends the same key
+  const ONE = 'Mensaje cuya respuesta se pierde';
+  mode = 'lose';
+  await box.fill(ONE);
+  await submit(page, box);
+  await line.waitFor();
+  check((await line.locator('p').textContent()) === L.chat.sendUnknown && (await box.inputValue()) === ONE, `${tag} it says it may have arrived, with the text in the box: ${await line.innerText()}`);
+  await noOverflow('a lost answer');
+  await s.shot('envio-04-respuesta-perdida');
+  mode = 'pass';
+  await page.reload();
+  await line.waitFor();
+  check((await line.locator('p').textContent()) === L.chat.sendUnknown && (await box.inputValue()) === ONE, `${tag} a reload keeps the text and the line`);
+  await until(async () => (await mine(ONE)) === 1, `${tag} it had arrived`);
+  await line.locator('[data-act="resend"]').click();
+  await until(async () => (await sends()).length === 2, `${tag} it is sent again`);
+  await quiet();
+  const one = await sends();
+  check(one[0].key && one[0].key === one[1].key && (await mine(ONE)) === 1 && !(await line.count()) && (await box.inputValue()) === '', `${tag} the same key, one message: ${JSON.stringify(one)} ${await mine(ONE)}`);
+  // the same words sent again on purpose are another message
+  await box.fill(ONE);
+  await submit(page, box);
+  await until(async () => (await mine(ONE)) === 2, `${tag} the same words later are a second message`, 15000);
+  await quiet();
+  check((await sends())[2].key !== one[0].key, `${tag} with its own key`);
+
+  // edited before sending it again: a new message
+  const TWO = 'Otro mensaje sin respuesta';
+  mode = 'lose';
+  await box.fill(TWO);
+  await submit(page, box);
+  await line.waitFor();
+  mode = 'pass';
+  await idle();
+  await box.press('End');
+  await box.pressSequentially(' ya');
+  await line.waitFor({ state: 'detached' });
+  await submit(page, box);
+  await until(async () => (await mine(`${TWO} ya`)) === 1, `${tag} the edited one arrives`, 15000);
+  await quiet();
+  const two = (await sends()).slice(3);
+  check(two.length === 2 && two[0].key !== two[1].key && (await mine(TWO)) === 1, `${tag} an edit is a new message with a new key: ${JSON.stringify(two)}`);
+
+  // the page goes while it is on its way: not taken, it comes back with its key; taken, the transcript has it and the box is empty
+  const THREE = 'La página se cierra a medio envío';
+  const leave = async (how, text) => {
+    mode = how;
+    const there = new Promise((r) => (arrived = r));
+    await box.fill(text);
+    await submit(page, box);
+    await there;
+    const held = await page.evaluate((id) => JSON.parse(sessionStorage.getItem(`forge.send.${id}`)).key, CARD);
+    mode = 'pass';
+    await page.reload();
+    await box.waitFor();
+    return held;
+  };
+  const held = await leave('hang', THREE);
+  await line.waitFor();
+  check((await box.inputValue()) === THREE && (await line.locator('p').textContent()) === L.chat.sendUnknown, `${tag} a message the page left behind comes back`);
+  await box.press('End');
+  if (view === 'desk') await box.press('Enter');
+  else await line.locator('[data-act="resend"]').click();
+  await until(async () => (await mine(THREE)) === 1, `${tag} and arrives once`, 15000);
+  await quiet();
+  check((await sends()).at(-1).key === held, `${tag} with the key it left with`);
+  const FOUR = 'Llegó justo antes de cerrar';
+  await leave('taken', FOUR);
+  await until(async () => (await mine(FOUR)) === 1, `${tag} the transcript has the one that was taken`, 15000);
+  await page.waitForTimeout(500);
+  check((await box.inputValue()) === '' && !(await line.count()) && (await mine(FOUR)) === 1, `${tag} nothing asks to send it again`);
+  await page.unroute(`**/api/cards/${CARD}/send`);
+  const own = problems.requests.filter((x) => x.includes(`/api/cards/${CARD}/send`));
+  check(own.length === cut.length, `${tag} only the answers it cut failed: ${own.length} of ${cut.length}`);
+  for (const x of own) problems.requests.splice(problems.requests.indexOf(x), 1);
   await s.close();
 }
 
@@ -3706,6 +3821,30 @@ async function threadLife(view, scheme) {
     await closeMenu();
   }
   check((await writes()) === 0, `${tag} opening them woke nothing`);
+  // restored while another tmux session has its name: it says what to do, offers no Despertar nor Reabrir, and wakes
+  // again once the name is free
+  const conflict = 'A session with this name is running. Rename the other tmux session to free the name. Nothing was stopped.';
+  await mock('/__mock/scenario', { patch: { id: 'prog-build', conversationKept: true, sessionConflict: conflict, line: conflict, canWake: false } });
+  await toHome();
+  await thread('prog-build');
+  await page.waitForTimeout(500);
+  const said = await page.locator('.thread').innerText();
+  check(said.split(F.sessionConflict).length === 2 && ![L.wake, L.reopen, L.chat.asleepLine].some((x) => said.includes(x)), `${tag} a taken name is said once, in his language, with nothing to press: ${said.slice(0, 300)}`);
+  check((await page.locator('.thread textarea:not([disabled]):not(.xterm-helper-textarea)').count()) === 0, `${tag} and nowhere to write`);
+  await noOverflow('a taken name');
+  await shot('14-nombre-ocupado');
+  await openThreadMenu(page);
+  check(!/\b(wake|reopen|terminal|switch|move-host)\b/.test(await acts()) && (await page.locator('.cmpop .mnote').textContent()).trim() === F.sessionConflict, `${tag} its menu says it too: ${await acts()}`);
+  await shot('15-menu-nombre-ocupado');
+  // deleted and restored with the name still taken: the toast says it instead of a plain Restaurada
+  await pick('delete');
+  await page.locator('.cdlg .btn.danger').click();
+  check(await toast(`${L.deleted}${F.restore}`), `${tag} it can be deleted`);
+  await page.locator('.toast .tact').click();
+  check(await toast(F.sessionConflict), `${tag} restoring it says the name is taken`);
+  await mock('/__mock/scenario', { patch: { id: 'prog-build', sessionConflict: null, line: '', canWake: true } });
+  await thread('prog-build');
+  await until(async () => (await logged((e) => e.path === '/api/cards/prog-build/wake')).length === 1, `${tag} with the name free it wakes as always`);
   await s.close();
 }
 
@@ -7837,6 +7976,7 @@ try {
   for (const view of ['desk', 'phone']) if (want('round4') || want('new') || want('live')) await liveTextDefault(view);
   for (const view of ['desk', 'phone']) if (want('message')) await messageBox(view);
   for (const view of ['desk', 'phone']) if (want('message') || want('send')) await refusedSend(view);
+  for (const view of ['desk', 'phone']) if (want('message') || want('send')) await lostAnswer(view);
   for (const view of ['desk', 'phone']) for (const scheme of ['light', 'dark']) if (want('life')) await threadLife(view, scheme);
   for (const view of ['desk', 'phone']) if (want('life')) await unreadIsQuiet(view);
   for (const view of ['desk', 'phone']) if (want('upload')) await bigUpload(view);

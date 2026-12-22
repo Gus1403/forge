@@ -260,6 +260,7 @@ function boot() {
   d.dictation = { configured: true, fail: 0, delayMs: 500, text: 'Oye, revisa también el diseño y dime si el contraste se ve claro en el teléfono.', log: [] };
   d.engine = createEngine({ boards: BOARDS, agents: AGENTS, cards: d.cards, external: d.external, closed: d.closed, conversation: true, replyMs: REPLY_MS, later: (fn, ms) => setTimeout(fn, ms).unref(), onChange: () => emit() });
   Object.defineProperty(d, 'cards', { get: () => d.engine.cards, set: (v) => { d.engine.cards = v; } });
+  d.sentKeys = new Set();
   d.autos = createAutomations({ cards: () => d.engine.cards, emit: () => emit() });
   return d;
 }
@@ -1430,6 +1431,7 @@ const server = http.createServer(async (req, res) => {
       }
       if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
       // its conversation file is missing: nothing can start it again
+      if (c.sessionConflict && !c.session && ['wake', 'reopen', 'send', 'message'].includes(action)) return send(res, 409, { error: 'session name in use' });
       if (c.conversationKept === false && !c.session && ['wake', 'reopen', 'send', 'message'].includes(action)) return send(res, 409, { error: 'conversation gone' });
       if (action === 'unread') {
         db.engine.unread(c.id);
@@ -1491,6 +1493,10 @@ const server = http.createServer(async (req, res) => {
         resume(c);
         return reply(res, c);
       }
+      // like the server: a key is delivered once; its first result is answered again
+      const sentKey = action === 'send' && body.idempotencyKey !== undefined ? `${c.id}\n${body.idempotencyKey}` : null;
+      if (sentKey && !/^[A-Za-z0-9._:-]{8,100}$/.test(body.idempotencyKey)) return send(res, 400, { error: 'invalid idempotencyKey' });
+      if (sentKey && db.sentKeys.has(sentKey)) return send(res, 200, { ok: true });
       if (action === 'send') {
         if (!c.session) return send(res, 409, { error: 'no session' });
         // like the server: /model <x> and /effort <x> are never typed (they rewrite the home's default)
@@ -1515,6 +1521,7 @@ const server = http.createServer(async (req, res) => {
         termWrite(c, `${String(body.text || '').replace(/\r?\n/g, '\r\n')}\r\n${ESC}[1;97m● Recibido.${ESC}[0m\r\n\r\n${PROMPT}`);
         takeWindow(c);
         if (db.engine.hasConversation(c)) conv.said(c, String(body.text || ''), sentFiles.map((f) => ({ kind: /\.(png|jpe?g|gif|webp)$/i.test(f.name) ? 'image' : 'file', name: f.name, bytes: f.bytes })));
+        if (sentKey) db.sentKeys.add(sentKey);
         return send(res, 200, { ok: true });
       }
       if (action === 'key') {

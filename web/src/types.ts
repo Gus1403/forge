@@ -236,6 +236,8 @@ export interface Card {
   asleep?: boolean;
   /** False only when its agent's conversation file is known to be missing: nothing can bring it back. */
   conversationKept?: boolean;
+  /** Restored while another tmux session uses its name: it cannot be started until that one is renamed. */
+  sessionConflict?: string;
   /** No running session, and the board knows how to start it again (POST /wake). */
   canWake?: boolean;
   /** Something receives a message written to it (POST /message): without it the board offers no text box. */

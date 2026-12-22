@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { api, events, setUnauthorizedHandler } from './api';
 import type { Card, InboxItem, Options, State } from './types';
-import { cardName, cardSlug, openQuestions } from './format';
+import { cannotStart, cardName, cardSlug, openQuestions } from './format';
 
 export type Phase = 'loading' | 'ready' | 'unauthorized' | 'error';
 
@@ -22,8 +22,9 @@ export function cardKeys(cards: Card[]): Map<string, string> {
 // The keys of the cards on screen; useForja refreshes it before anything renders a link.
 let keys = new Map<string, string>();
 
-/** A stopped session whose conversation file is missing cannot wake or take a message: no surface offers either. */
-const unreachable = (c: Card): Card => (c.conversationKept === false && !c.session && (c.canWake || c.canMessage) ? { ...c, canWake: false, canMessage: false } : c);
+/** A stopped session that nothing can start (`cannotStart`) neither wakes nor takes a message: no surface offers either,
+ * and its one line is said in his language, not the server's. */
+const unreachable = (c: Card): Card => (cannotStart(c) ? { ...c, canWake: false, canMessage: false, ...(c.line && c.line === c.sessionConflict ? { line: '' } : {}) } : c);
 
 /** Keeps the previous object for every card that did not change (address included), so memoized tiles skip the event. */
 // What the configured add-on shows (docs/ref-addons.md): owner label and tag, event tag labels. Refreshed with

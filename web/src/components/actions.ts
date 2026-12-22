@@ -3,7 +3,7 @@
 // saying why, only if the server refused it.
 import { useSyncExternalStore } from 'react';
 import { api, ApiError } from '../api';
-import { cardName } from '../format';
+import { cannotStart, cardName } from '../format';
 import { m } from '../messages';
 import { go, href, type ToastAction } from '../store';
 import type { Card, DeletedThread } from '../types';
@@ -116,7 +116,7 @@ export async function endCard(c: Card, toast: Toast, upsert: Upsert, force = fal
   try {
     const out = await endCall(c, force);
     if (out && typeof out === 'object' && 'id' in out) upsert(out);
-    toast(c.conversationKept === false ? m.forge.archivedOnly : m.forge.archived);
+    toast(cannotStart({ ...c, session: null }) ? m.forge.archivedOnly : m.forge.archived);
     window.setTimeout(() => archiving.delete(c.id) && bump(), HOLD_MS);
   } catch (err) {
     archiving.delete(c.id);
@@ -206,7 +206,8 @@ export async function restoreCard(x: DeletedThread, toast: Toast, upsert: Upsert
     listed = listed.filter((y) => y.id !== x.id);
     added.delete(x.id);
     if (out && typeof out === 'object' && 'id' in out) upsert(out);
-    toast(m.forge.restored);
+    // (it is back either way; when another session has its name, it says what to do about it)
+    toast((out && cannotStart(out)) || m.forge.restored);
     window.setTimeout(() => restoring.delete(x.id) && bump(), HOLD_MS);
   } catch (err) {
     restoring.delete(x.id);

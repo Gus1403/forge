@@ -325,10 +325,11 @@ const es = {
     sentToSession: 'Escrito en la sesión',
     asleepLine: 'Dormida. Si le escribes, despierta y lo recibe.',
     endedLine: 'La sesión terminó. Aquí está lo que se habló.',
-    lostBox: 'Ya no se puede escribir aquí',
+    lostBox: 'No se puede escribir aquí',
     archivedLine: 'Archivada. Si le escribes, vuelve y lo recibe.',
     wakeFailed: 'No se pudo despertar la sesión. Tu mensaje sigue en la caja.',
     resend: 'Intentar de nuevo',
+    sendUnknown: 'Se cortó la conexión y no se sabe si llegó. Tu mensaje sigue en la caja; si lo intentas de nuevo, no se manda dos veces.',
     sendFailed: 'No se pudo enviar. Revisa la terminal.',
     sendRefused: 'No se envió: la terminal no estaba lista para recibirlo. Tu mensaje sigue en la caja.',
     sendUnconfirmed: 'No se envió: la terminal no mostró tu texto tal cual, así que no se mandó nada. Tu mensaje sigue en la caja; vuelve a enviarlo.',
@@ -545,6 +546,8 @@ const es = {
     restored: 'Restaurada.',
     /** Its agent's file is missing: nothing can wake it or bring it back. */
     conversationLost: 'Esta conversación ya no está disponible.',
+    /** Restored while another tmux session has its name (the server's `sessionConflict`). */
+    sessionConflict: 'Hay otra sesión abierta con este nombre. Cambia el nombre de la otra en tmux para liberarlo. No se detuvo nada.',
     /** What did not happen, and why, when the server refused what was already shown. */
     notDone: {
       pin: (name: string) => `No se fijó «${name}»`,
@@ -1363,10 +1366,11 @@ const en: Messages = {
     sentToSession: 'Typed into the session',
     asleepLine: "Asleep. Message it and it wakes up to read it.",
     endedLine: 'The session ended. Here is what was said.',
-    lostBox: "You can't write here any more",
+    lostBox: "You can't write here",
     archivedLine: 'Archived. Message it and it comes back to read it.',
     wakeFailed: "Couldn't wake the session. Your message is still in the box.",
     resend: 'Try again',
+    sendUnknown: "The connection dropped, so it may or may not have arrived. Your message is still in the box; trying again won't send it twice.",
     sendFailed: "Couldn't send. Check the terminal.",
     sendRefused: "Not sent: the terminal wasn't ready for it. Your message is still in the box.",
     sendUnconfirmed: "Not sent: the terminal didn't show your text exactly, so nothing went out. Your message is still in the box; send it again.",
@@ -1569,6 +1573,7 @@ const en: Messages = {
     restoreOf: (name: string) => `Restore ${name}`,
     restored: 'Restored.',
     conversationLost: 'This conversation is no longer available.',
+    sessionConflict: 'A session with this name is running. Rename the other tmux session to free the name. Nothing was stopped.',
     notDone: {
       pin: (name: string) => `“${name}” wasn't pinned`,
       unpin: (name: string) => `“${name}” wasn't unpinned`,

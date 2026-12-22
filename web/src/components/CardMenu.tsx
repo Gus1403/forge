@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Archive, ArrowRightLeft, ArrowUpToLine, ChevronDown, ChevronRight, CircleDot, Copy, FileText, History, Info, ListChecks, MonitorUp, MoreHorizontal, Pencil, Pin, PinOff, RotateCcw, SquareTerminal, Sunrise, Trash2 } from 'lucide-react';
-import { agentLine, cardName, cx, isArchived, openQuestions } from '../format';
+import { agentLine, cannotStart, cardName, cx, isArchived, openQuestions } from '../format';
 import { m } from '../messages';
 import { docs, go, href, isHiddenQuestion, rename, type ToastAction } from '../store';
 import { writeClipboard } from '../clipboard';
@@ -25,15 +25,15 @@ const GAP = 4;
 export function lifecycle(c: Card, board: Board | undefined) {
   const archived = isArchived(c, board);
   const program = c.kind === 'session' && !!board && !board.customers && !board.routines;
-  // its conversation file is missing and nothing runs: there is nothing to bring back
-  const lost = c.conversationKept === false && !c.session;
+  // (what nothing can start is not offered to start; the menu says why)
+  const blocked = cannotStart(c);
   return {
-    lost,
+    blocked,
     archived,
     canEnd: !archived && program,
     canDelete: program,
     // (a thread that moved continues on the other machine: bringing back the copy it left here would split it in two)
-    canReopen: archived && c.kind === 'session' && !c.movedTo && !lost,
+    canReopen: archived && c.kind === 'session' && !c.movedTo && !blocked,
     canWake: !!c.canWake && !c.session && !c.movedTo,
     hasTerminal: !!c.session || !!c.canWake,
   };
@@ -256,7 +256,7 @@ export function CardMenu({ card: c, board, toast, upsert, facts, where, title, o
     [place && item('top', ArrowUpToLine, m.forge.order.moveTop, () => moveThread(c, 'top', toast, upsert), { disabled: place.index === 0 })],
     [
       // Increment 5: "Cambiar a …" opens the thread's composer model menu (the thread opens first)
-      ...(c.conversation && !life.lost ? (c.harness?.targets ?? []) : []).map((tg) => (
+      ...(c.conversation && !life.blocked ? (c.harness?.targets ?? []) : []).map((tg) => (
         <Fragment key={tg.agent}>
           {item('switch', ArrowRightLeft, <span className="ml">{m.forge.harness.switchToMenu(tg.label)}</span>, () => {
             go(href.card(c.id));
@@ -266,7 +266,7 @@ export function CardMenu({ card: c, board, toast, upsert, facts, where, title, o
         </Fragment>
       )),
       // Multiple hosts: one line per other machine; a thread that cannot move now says why
-      ...(life.lost ? [] : targets).map((h) => {
+      ...(life.blocked ? [] : targets).map((h) => {
         const why = moving ? m.forge.hosts.moving(moving.label) : busy ? m.forge.hosts.why[busy] : !h.online || hosts.some((x) => x.id === hostOf(c) && !x.online) ? m.forge.hosts.offline : '';
         const label = (
           <span className="ml">
@@ -291,9 +291,9 @@ export function CardMenu({ card: c, board, toast, upsert, facts, where, title, o
       details && factsBody,
     ],
     [
-      life.lost && (
-        <p key="lost" className="mnote">
-          {m.forge.conversationLost}
+      !!life.blocked && (
+        <p key="blocked" className="mnote">
+          {life.blocked}
         </p>
       ),
       life.canEnd && item('archive', Archive, m.forge.archive, () => archiveCard(c, toast, upsert, btn.current)),

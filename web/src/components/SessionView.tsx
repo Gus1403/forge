@@ -4,7 +4,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Spinner } from './Glyph';
 import { api, ApiError } from '../api';
-import { relative, whyText } from '../format';
+import { cannotStart, relative, whyText } from '../format';
 import { m } from '../messages';
 import { href, parseRoute, useNow } from '../store';
 import { useMoving } from './move';
@@ -206,6 +206,7 @@ export function wakeFailure(err: unknown) {
 
 /** What a card with nothing for SessionView says, in one line (the open card and Para ti alike). */
 export function noSessionText(c: Card) {
-  if (c.conversationKept === false) return m.forge.conversationLost;
+  const blocked = cannotStart(c);
+  if (blocked) return blocked;
   return c.agentState === 'gone' || c.why === 'closed' ? m.sessionEnded : m.noSession;
 }
