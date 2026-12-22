@@ -2382,11 +2382,13 @@ async function harnessSwitch(view) {
   }
 
   // ---- a long name truncates with an ellipsis in the list, at every width
-  await mock('/__mock/scenario', { patch: { id: 'prog-export', name: tr('Project vuelve sola a platicas personales con los revisores de siempre y les recuerda lo que quedó pendiente de la semana pasada') } });
+  const longName = tr('Project vuelve sola a platicas personales con los revisores de siempre y les recuerda lo que quedó pendiente de la semana pasada');
+  await mock('/__mock/scenario', { patch: { id: 'prog-export', name: longName } });
   for (const width of desk ? [1500, 900] : [320, 390, 700]) {
     await page.setViewportSize({ width, height: desk ? 900 : 844 });
     await page.goto(`${WEB}/#/`);
-    await page.waitForSelector('.side .row[data-id="prog-export"] .tn');
+    // The new name arrives over the event stream: measure only once the row shows it.
+    await page.locator('.side .row[data-id="prog-export"] .tn').filter({ hasText: longName }).waitFor();
     const n = await page.locator('.side .row[data-id="prog-export"] .tn').evaluate((el) => {
       const cs = getComputedStyle(el);
       const row = el.closest('.row').getBoundingClientRect();
