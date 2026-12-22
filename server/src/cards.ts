@@ -1796,7 +1796,10 @@ export class BoardService {
     const group = (card: Card | undefined, id: string, label: string) => card?.customer?.name ? { key: `customer:${card.customer.name.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()}`, label: card.customer.name } : { key: `card:${id}`, label };
     for (const card of cards) {
       if (card.kind === 'note') continue;
-      const inYou = card.column === column(this.config.boards.find(board => board.id === card.board)!, 'you');
+      // A folder may have been removed since the last full board pass.
+      const board = this.config.boards.find(item => item.id === card.board);
+      if (!board) continue;
+      const inYou = card.column === column(board, 'you');
       const questions = card.questions.filter(q => !this.heldOff(q.id));
       for (const q of questions) q.priority = questionPriority(q, this.clock());
       // Inside one card the newest equally ranked question shows first (owner's rule 2026-10-17); between items the
@@ -2795,6 +2798,20 @@ export class BoardService {
           agent.kind === 'codex' && await openCodexTurn(agent.pid) || await ownedLaneActive(agent.pid, all, new Map(), this.config, agent.home))) throw new Error('working');
       }
       await this.stopSession(card);
+      if (pane) {
+        void this.keepScreen(id);
+        // The last line may have arrived during exit, after the last poll.
+        const { resumeHome, resumeId } = this.store.cards[id];
+        if (resumeHome && resumeId) {
+          const last = card.agent === 'codex' ? await codexTranscriptFacts(resumeHome, undefined, resumeId)
+            : await transcriptById(this.config, resumeHome, resumeId);
+          const latest = this.store.cards[id];
+          if (last.lastText && latest?.resumeId === resumeId && !latest.deletedAt) {
+            latest.lastSaid = last.lastText;
+            latest.replyKey = last.lastMessageKey || latest.replyKey;
+          }
+        }
+      }
     }
     const current = this.card(id);
     if (!current || current.sessionId !== card.sessionId || current.sessionCreated !== card.sessionCreated || current.transport !== card.transport) throw new Error('stale session');
