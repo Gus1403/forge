@@ -112,31 +112,34 @@ async function session(view, { expect401 = false, expectOffline = false, initScr
   // The app's startup reads (/api/me, /api/accounts, /api/automations, /api/hosts, /api/deleted) can take seconds on a loaded machine: a reload or a full navigation
   // while one is in flight cuts it (net::ERR_ABORTED; reproduced with a 3 s delay on them). A step that reloads or
   // leaves the document waits for them first, so it never cuts what the page is still reading.
-  // A slow page may not have asked yet: every document of the app reads /api/me and /api/automations once it runs, so
-  // both must have been asked and answered. Opening a thread also posts its /seen, which a reload would cut the same way.
+  // Opening a thread also posts its /seen, which a reload would cut the same way.
   const startup = new Set();
-  let owed = new Set();
-  page.on('request', (r) => {
-    if (r.isNavigationRequest() && r.frame() === page.mainFrame()) owed = new Set(r.url().startsWith(WEB) ? ['me', 'automations'] : []);
-    const read = /\/api\/(?:(me|accounts|automations|hosts|deleted)|cards\/[^/]+\/seen)$/.exec(r.url());
-    if (!read) return;
-    startup.add(r);
-    owed.delete(read[1]);
-  });
+  page.on('request', (r) => /\/api\/(?:(?:me|accounts|automations|hosts|deleted)|cards\/[^/]+\/seen)$/.test(r.url()) && startup.add(r));
+  // A slow page can start a read after the step began to leave it, before the new document takes over: the step cuts
+  // that one, so it is not a failure. Anything asked earlier still counts.
+  let leaving = false;
+  const late = new WeakSet();
+  page.on('request', (r) => leaving && !r.isNavigationRequest() && late.add(r));
+  page.on('framenavigated', (f) => { if (f === page.mainFrame()) leaving = false; });
+  const leave = async (go) => {
+    await settled();
+    leaving = true;
+    try { return await go(); } finally { leaving = false; }
+  };
   const settle = (r) => startup.delete(r);
   page.on('requestfinished', settle);
   page.on('requestfailed', settle);
   const settled = async () => {
-    for (let end = Date.now() + 15000; (startup.size || owed.size) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 50));
+    for (let end = Date.now() + 15000; startup.size && Date.now() < end; ) await new Promise((r) => setTimeout(r, 50));
   };
   const reload = page.reload.bind(page);
-  page.reload = async (o) => (await settled(), reload(o));
+  page.reload = (o) => leave(() => reload(o));
   const goto = page.goto.bind(page);
   page.goto = async (url, o) => {
     const here = new URL(page.url() === 'about:blank' ? 'about:blank' : page.url());
     const there = new URL(url, page.url() === 'about:blank' ? undefined : page.url());
     // (a goto to the very URL it is on reloads the document too)
-    if (here.href !== 'about:blank' && (there.origin !== here.origin || there.pathname !== here.pathname || there.href === here.href)) await settled();
+    if (here.href !== 'about:blank' && (there.origin !== here.origin || there.pathname !== here.pathname || there.href === here.href)) return leave(() => goto(url, o));
     return goto(url, o);
   };
   let closing = false;
@@ -151,6 +154,7 @@ async function session(view, { expect401 = false, expectOffline = false, initScr
   page.on('pageerror', (err) => problems.console.push(`[${view}] pageerror: ${err.message}`));
   page.on('requestfailed', async (req) => {
     if (closing || expectOffline) return;
+    if (late.has(req) && req.failure()?.errorText === 'net::ERR_ABORTED') return;
     // Leaving a page aborts its open event stream; that is not a failure.
     if (/\/api\/events(\?conversation=[^&]+(&only=conversation)?(&task=[^&]+)?)?$/.test(req.url()) && req.failure()?.errorText === 'net::ERR_ABORTED') return;
     // Opening or closing a task's drawer reopens the conversation stream with `&task=`; the feed cancels the reads it
@@ -934,7 +938,8 @@ async function forgeActions(view, scheme) {
   // ---- Borrar a working session: the same one question (it says it stops), and force
   await mock('/__mock/reset');
   await page.goto(`${WEB}/${home}`);
-  await page.waitForSelector(rowSel('prog-sync'));
+  // (the page opens with the list it saved, where this thread is still archived: its row moves when the fresh one comes)
+  await page.waitForSelector(`${rowSel('prog-sync')}:not(.arch)`);
   await menuOf('prog-sync');
   await item(tr('Borrar')).click();
   await page.waitForSelector('.cdlg');
