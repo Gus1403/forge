@@ -406,12 +406,18 @@ export function useDocSlot(): HTMLElement | null {
 // ---------- renaming (Forge) ----------
 // Renombrar edits the name where it was asked for: the row (a double click, its ⋯) or the thread's title (a double
 // click there, the thread's ⋯).
-let renaming: { id: string; where: 'row' | 'head' } | null = null;
+/** `typed`: what the name box held when its row was drawn anew somewhere else, and where its cursor was. */
+type Typed = { text: string; from: number | null; to: number | null };
+let renaming: { id: string; where: 'row' | 'head'; typed?: Typed } | null = null;
 const renameListeners = new Set<() => void>();
 export const rename = {
   start: (cardId: string, where: 'row' | 'head') => {
     renaming = { id: cardId, where };
     for (const fn of renameListeners) fn();
+  },
+  typed: () => renaming?.typed,
+  keep: (cardId: string, where: 'row' | 'head', typed: Typed) => {
+    if (renaming?.id === cardId && renaming.where === where) renaming.typed = typed;
   },
   stop: () => {
     renaming = null;

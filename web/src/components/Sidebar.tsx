@@ -9,11 +9,11 @@ import { Archive, Bot, CalendarClock, Check, ChevronRight, CircleAlert, Cpu, Fol
 import { cardName, compareThreads, cx, isArchived, openQuestions, relative, shortAgo, STATUS_RANK, statusOf, statusReason, type ThreadStatus } from '../format';
 import { m } from '../messages';
 import { docs, folderAskDone, go, href, IS_MAC, isHiddenQuestion, rename, stored, useFolderAsk, useHiddenVersion, useNow, useRenaming, useSidebarClosed, type ToastAction } from '../store';
-import type { AgentOption, Board, Card, DeletedThread, ListMode, Lists, State } from '../types';
+import type { Board, Card, DeletedThread, ListMode, Lists, State } from '../types';
 import type { Task } from '../chat/types';
 import { taskTitle } from '../chat/Controls';
 import { Splitter } from './Splitter';
-import { CardMenu, lifecycle } from './CardMenu';
+import { CardMenu, focusThread, lifecycle, openMenuAt } from './CardMenu';
 import { CrossFade, Glyph, Logo, Spinner } from './Glyph';
 import { archiveCard, deletedThreads, isArchiving, isGone, patchCard, restoreCard, useMoves, withPatch } from './actions';
 import { shownTasks, useCardTasks, useTaskPoller } from './tasks';
@@ -34,8 +34,6 @@ interface Props {
   owner: { name: string; warn: boolean };
   toast: (text: string, action?: ToastAction) => void;
   upsert: (card: Card) => void;
-  /** The fleet's agents: the row's ⋯ names a thread's agent and model under Detalles. */
-  agents: AgentOption[];
 }
 
 /** The order the list shows its rows in, for ↑/↓ outside text fields (App reads it). */
@@ -270,7 +268,7 @@ function useRowDrag(list: React.RefObject<HTMLDivElement | null>, byId: Map<stri
   return { drag, begin };
 }
 
-export function Sidebar({ state, cards, waiting, selected, current, phone, touch, owner, toast, upsert, agents }: Props) {
+export function Sidebar({ state, cards, waiting, selected, current, phone, touch, owner, toast, upsert }: Props) {
   // closed on a desk (the toggle): out of the tab order and the reading order while it slides away
   const closed2 = useSidebarClosed() && !phone;
   useHiddenVersion();
@@ -293,11 +291,6 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
   const boards = useMemo(() => state.boards, [boardsKey]);
   const boardById = useMemo(() => new Map(boards.map((b) => [b.id, b])), [boards]);
   const byId = useMemo(() => new Map(cards.map((c) => [c.id, withPatch(c)])), [cards]);
-  // the ⋯ menu reads the technical facts when it opens: one object that always holds the latest ones, so a state frame
-  // does not re-render every row
-  const facts = useMemo(() => ({ agents, cards }), []);
-  facts.agents = agents;
-  facts.cards = cards;
   const onDrop = useCallback(
     (c: Card, t: Target) => {
       const { y: _y, ...place } = t;
@@ -521,7 +514,6 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
                       touch={touch}
                       toast={toast}
                       upsert={upsert}
-                      facts={facts}
                       onDragStart={begin}
                       dragging={drag?.id === card.id}
                     />
@@ -543,7 +535,7 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
                   )}
                   {archOpen.has(f.id) &&
                     f.archived.map(({ card, status }) => (
-                      <ThreadRow key={card.id} card={card} status={status} board={boardById.get(card.board)} selected={card.id === selected} kidsOpen={false} onKids={toggleKids} touch={touch} toast={toast} upsert={upsert} facts={facts} archived />
+                      <ThreadRow key={card.id} card={card} status={status} board={boardById.get(card.board)} selected={card.id === selected} kidsOpen={false} onKids={toggleKids} touch={touch} toast={toast} upsert={upsert} archived />
                     ))}
                   {f.deleted.length > 0 && (
                     <button className="more" aria-expanded={delOpen.has(f.id)} data-deleted={f.id} onClick={() => setDelOpen((s) => flip(s, f.id))}>
@@ -664,8 +656,6 @@ interface RowProps {
   touch: boolean;
   toast: (text: string, action?: ToastAction) => void;
   upsert: (card: Card) => void;
-  /** The thread's ⋯ lists its technical facts (agent, model, account, what it touches, who asked). */
-  facts: { agents: AgentOption[]; cards: Card[] };
   /** Pointer down on the row: it may become a drag (archived rows are not dragged). */
   onDragStart?: (e: React.PointerEvent, id: string) => void;
   dragging?: boolean;
@@ -673,7 +663,7 @@ interface RowProps {
 }
 
 /** One thread: its name, one glyph (or its time at rest), and on hover Fijar, Archivar and ⋯. Memoized by its card. */
-const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, kidsOpen, onKids, touch, toast, upsert, facts, onDragStart, dragging, archived }: RowProps) {
+const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, kidsOpen, onKids, touch, toast, upsert, onDragStart, dragging, archived }: RowProps) {
   // Render counter for verify.mjs (only counts when the check asks for it).
   const perf = (window as { __forjaPerf?: { tiles: number } }).__forjaPerf;
   if (perf) perf.tiles++;
@@ -683,7 +673,6 @@ const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, ki
   const name = cardName(c);
   const life = lifecycle(c, board);
   // the 10 points, 7: a right-click opens the row's ⋯ menu at the pointer (a desk; a long press on touch is the drag)
-  const [menuAt, setMenuAt] = useState<{ x: number; y: number; n: number } | null>(null);
   const strong = status === 'work' || status === 'ask' || status === 'done';
   return (
     <>
@@ -701,7 +690,7 @@ const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, ki
           !touch && !renaming
             ? (e) => {
                 e.preventDefault();
-                setMenuAt((p) => ({ x: e.clientX, y: e.clientY, n: (p?.n ?? 0) + 1 }));
+                openMenuAt(c.id, e.clientX, e.clientY);
               }
             : undefined
         }
@@ -714,7 +703,7 @@ const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, ki
           <span className="tw" />
         )}
         {renaming ? (
-          <RenameBox card={c} toast={toast} upsert={upsert} />
+          <RenameBox card={c} where="row" toast={toast} upsert={upsert} />
         ) : (
           <a
             className="t"
@@ -737,11 +726,11 @@ const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, ki
               {c.pinned ? <PinOff size={13} /> : <Pin size={13} />}
             </button>
             {life.canEnd && (
-              <button className="ib" title={m.forge.archive} aria-label={m.forge.archive} data-act="archive" onClick={(e) => archiveCard(c, toast, upsert, e.currentTarget)}>
+              <button className="ib" title={m.forge.archive} aria-label={m.forge.archive} data-act="archive" onClick={() => archiveCard(c, toast, upsert, () => focusThread(c.id, 'row', 'archive'))}>
                 <Archive size={13} />
               </button>
             )}
-            <CardMenu card={c} board={board} toast={toast} upsert={upsert} where="row" facts={facts} openAt={menuAt} />
+            <CardMenu card={c} where="row" />
           </span>
         )}
         {!renaming && <RowMark card={c} status={status} touch={touch} toast={toast} />}
@@ -832,16 +821,22 @@ function KidRows({ cardId, kids }: { cardId: string; kids: Task[] }) {
 }
 
 /** Renaming in place (double click, or Renombrar in a menu): Enter or leaving saves, Esc cancels, empty clears it. */
-export function RenameBox({ card: c, toast, upsert, className }: { card: Card; toast: (t: string) => void; upsert: (c: Card) => void; className?: string }) {
-  const [value, setValue] = useState(() => cardName(c));
+export function RenameBox({ card: c, where, toast, upsert, className }: { card: Card; where: 'row' | 'head'; toast: (t: string) => void; upsert: (c: Card) => void; className?: string }) {
+  // (the list moves by itself: a row drawn anew in another place goes on with what he was typing)
+  const [typed] = useState(rename.typed);
+  const [value, setValue] = useState(() => typed?.text ?? cardName(c));
   const box = useRef<HTMLInputElement>(null);
   const done = useRef(false);
   useEffect(() => {
-    box.current?.focus();
-    box.current?.select();
+    const el = box.current;
+    if (!el) return;
+    el.focus({ preventScroll: !!typed });
+    if (typed) el.setSelectionRange(typed.from, typed.to);
+    else el.select();
   }, []);
+  const keep = (el: HTMLInputElement) => rename.keep(c.id, where, { text: el.value, from: el.selectionStart, to: el.selectionEnd });
   const save = () => {
-    if (done.current) return;
+    if (done.current || !box.current?.isConnected) return;
     done.current = true;
     rename.stop();
     const next = value.trim();
@@ -855,7 +850,11 @@ export function RenameBox({ card: c, toast, upsert, className }: { card: Card; t
       value={value}
       maxLength={80}
       aria-label={m.forge.renameLabel}
-      onChange={(e) => setValue(e.target.value)}
+      onChange={(e) => {
+        setValue(e.target.value);
+        keep(e.target);
+      }}
+      onSelect={(e) => keep(e.currentTarget)}
       onBlur={save}
       onClick={(e) => e.stopPropagation()}
       onKeyDown={(e) => {

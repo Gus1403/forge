@@ -938,8 +938,7 @@ async function forgeActions(view, scheme) {
   // ---- Borrar a working session: the same one question (it says it stops), and force
   await mock('/__mock/reset');
   await page.goto(`${WEB}/${home}`);
-  // (the page opens with the list it saved, where this thread is still archived: its row moves when the fresh one comes)
-  await page.waitForSelector(`${rowSel('prog-sync')}:not(.arch)`);
+  await page.waitForSelector(rowSel('prog-sync'));
   await menuOf('prog-sync');
   await item(tr('Borrar')).click();
   await page.waitForSelector('.cdlg');
@@ -3630,6 +3629,141 @@ async function lostAnswer(view, scheme) {
   const failed = problems.requests.filter((x) => x.includes(URL_));
   check(failed.length === cut.length + own409.length, `${tag} only the answers it cut or refused failed: ${failed.length} of ${cut.length} + ${own409.length}`);
   for (const x of failed) problems.requests.splice(problems.requests.indexOf(x), 1);
+  await s.close();
+}
+
+// ---- the list moves by itself (its order, its folders, a pin or an archive from another device, a scroll, a whole new
+// list after a cut) while he has a thread's menu, its Detalles, its Borrar question or its name open: it stays the same
+// one, in its place, with its focus, until he closes it or the thread is gone; and it only ever acts on its thread
+async function movesUnderHim(view, scheme) {
+  const desk = view === 'desk';
+  const tag = `[${view} ${scheme} ${LANG} la lista se mueve]`;
+  const ID = 'prog-queue';
+  const NAME = 'Queue';
+  const s = await session(view, { expectOffline: true, ignoreConsole: /ERR_INTERNET_DISCONNECTED/, context: { colorScheme: scheme } });
+  const { page } = s;
+  const row = page.locator(`.side .row[data-id="${ID}"]`);
+  const state = (patch, id = ID) => mock('/__mock/scenario', { patch: { id, ...patch } });
+  const card = async () => (await apiState()).cards.find((c) => c.id === ID);
+  const elsewhere = (method, path, body) => fetch(`${MOCK}/api/cards/${path}`, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const folderOf = () => page.evaluate((id) => document.querySelector(`.side .row[data-id="${id}"]`)?.closest('.fold')?.dataset.folder ?? null, ID);
+  const placeOf = () => page.evaluate((id) => [...document.querySelectorAll('.side .row[data-id]')].findIndex((r) => r.dataset.id === id), ID);
+  const goes = (what, fn) => until(async () => !desk || (await fn()), `${tag} (its row really moved: ${what})`);
+  const MOVES = {
+    order: async () => {
+      const was = await placeOf();
+      await state({ agentState: 'busy', turn: 'working', why: null, workingSince: new Date().toISOString(), activity: { state: 'turn' } });
+      await goes('order', async () => (await placeOf()) !== was);
+    },
+    scroll: async () => {
+      if (!desk) return;
+      const to = await page.evaluate(() => { const l = document.querySelector('.side .list'); l.scrollTop = l.scrollTop > 40 ? 0 : l.scrollHeight; return l.scrollTop; });
+      await page.waitForTimeout(100);
+      check((await page.evaluate(() => document.querySelector('.side .list').scrollTop)) === to, `${tag} the list stays where he scrolled it`);
+    },
+    folder: async () => { await state({ board: 'clientes' }); await goes('folder', async () => (await folderOf()) === 'clientes'); },
+    pin: async () => { await elsewhere('PATCH', ID, { pinned: true }); await goes('pinned elsewhere', async () => (await folderOf()) === 'pin'); },
+    fresh: async () => {
+      await page.context().setOffline(true);
+      await page.locator('.offline').waitFor({ timeout: 20000 });
+      await state({ pinned: false, board: 'programas', name: 'Otra cola' });
+      for (const id of ['prog-reporte', 'prog-login', 'prog-sync']) await state({ closedAt: new Date().toISOString() }, id);
+      await page.context().setOffline(false);
+      await page.locator('.offline').waitFor({ state: 'detached', timeout: 20000 });
+      await goes('a whole new list', async () => (await folderOf()) === 'programas' && !(await page.locator('.side .row[data-id="prog-reporte"]').count()));
+    },
+    archive: async () => { await state({ closedAt: new Date().toISOString() }); await goes('archived elsewhere', async () => (await placeOf()) === -1); },
+  };
+  const OPEN = {
+    menu: { sel: '.cmpop', open: async () => {} },
+    details: { sel: '.cmpop', open: async () => openDetails(page) },
+    delete: { sel: '.cdlg', open: async () => { await page.locator('.cmpop [data-act="delete"]').click(); await page.waitForSelector('.cdlg'); } },
+    rename: { sel: desk ? '.side input.rename' : '.thead input.rename', open: async () => { await page.locator('.cmpop [data-act="rename"]').click(); await page.keyboard.type('Nom'); } },
+  };
+  const start = async (what) => {
+    await mock('/__mock/reset');
+    await page.goto('about:blank');
+    await page.goto(`${WEB}/${desk ? '#/inbox' : `#/card/${ID}`}`);
+    if (desk) {
+      await row.scrollIntoViewIfNeeded();
+      await row.hover();
+      await row.locator('.cmenu').click();
+      await page.locator('.cmpop').waitFor();
+    } else {
+      await page.waitForSelector(`.thead[data-id="${ID}"]`);
+      await openThreadMenu(page);
+    }
+    await page.locator('.cmpop').waitFor();
+    await OPEN[what].open();
+    // (while the pointer is over the list nothing in it moves by itself)
+    await page.mouse.move(900, 20);
+    await page.waitForTimeout(150);
+    await page.evaluate((sel) => { window.__mine = document.querySelector(sel); window.__focus = document.activeElement; }, OPEN[what].sel);
+  };
+  const now = (what) => page.evaluate((sel) => {
+    const el = document.querySelector(sel);
+    if (!el) return { same: false };
+    const r = el.getBoundingClientRect();
+    return { same: el === window.__mine, focus: document.activeElement === window.__focus && document.activeElement !== document.body, at: [r.left, r.right, r.top].map(Math.round).join(), says: el.matches('.cdlg') ? el.querySelector('h2').textContent : el.getAttribute('aria-label'), items: [...el.querySelectorAll('[role="menuitem"]')].map((b) => b.dataset.act).join(), value: el.value };
+  }, OPEN[what].sel);
+  const mine = async () => (await log()).filter((e) => ['PATCH', 'DELETE', 'POST'].includes(e.method) && /^\/api\/cards\/[^/]+($|\/(end|unread|place|reopen|wake))/.test(e.path)).map((e) => `${e.method} ${e.path} ${JSON.stringify(e.body.pinned ?? e.body.name ?? '')}`);
+
+  for (const what of ['menu', 'details', 'delete', 'rename']) {
+    await start(what);
+    const first = await now(what);
+    for (const [name, move] of Object.entries(MOVES)) {
+      // (a name is edited in its row: with the row out of the list there is nothing to edit)
+      if (what === 'rename' && (name === 'archive' || name === 'fresh')) continue;
+      await move();
+      await page.waitForTimeout(350);
+      const at = await now(what);
+      if (what === 'rename') {
+        check(at.value === 'Nom' && (await page.evaluate((sel) => document.activeElement?.matches(sel), OPEN.rename.sel)), `${tag} rename, ${name}: what he typed and his cursor stay: ${JSON.stringify(at)}`);
+        continue;
+      }
+      check(at.same && at.focus && at.at === first.at && at.items === first.items, `${tag} ${what}, ${name}: the same one, in its place, with its focus: ${JSON.stringify(first)} → ${JSON.stringify(at)}`);
+      if (name === 'folder') await s.shot(`${scheme}-se-mueve-${what}`);
+    }
+    // what he chooses goes to that thread and nowhere else
+    if (what === 'menu') {
+      check((await now(what)).says === L.forge.moreOf('Otra cola'), `${tag} the menu is still that thread's: ${(await now(what)).says}`);
+      // (pinned and unpinned elsewhere meanwhile: it does what it said when he opened it)
+      await page.locator('.cmpop [data-act="pin"]').click();
+      await until(async () => (await mine()).at(-1) === `PATCH /api/cards/${ID} true`, `${tag} Fijar pins that thread`);
+    } else if (what === 'details') {
+      check((await page.locator('.cmpop .mfacts').count()) === 1, `${tag} Detalles stays open`);
+      await page.keyboard.press('Escape');
+      await page.locator('.cmpop').waitFor({ state: 'detached' });
+    } else if (what === 'delete') {
+      check((await now(what)).says === L.confirmDelete('Otra cola'), `${tag} the question is still about that thread: ${(await now(what)).says}`);
+      await page.locator('.cdlg .btn.danger').click();
+      await until(async () => (await mine()).some((x) => x.startsWith(`DELETE /api/cards/${ID} `)), `${tag} Borrar deletes that thread`);
+    } else {
+      await page.keyboard.type('bre');
+      await page.keyboard.press('Enter');
+      await until(async () => (await mine()).at(-1) === `PATCH /api/cards/${ID} "Nombre"`, `${tag} the name he finished typing is saved once: ${await mine()}`);
+    }
+    const others = (await mine()).filter((x) => !x.includes(`/api/cards/${ID} `));
+    check(!others.length && (await mine()).filter((x) => x.startsWith('PATCH') && x.includes('"Nom"')).length === 0, `${tag} ${what}: nothing went to another thread, nothing half typed was saved: ${JSON.stringify(await mine())}`);
+  }
+
+  // Esc gives the focus back to its thread, wherever its row is now
+  for (const what of ['menu', 'delete']) {
+    await start(what);
+    await MOVES.folder();
+    await page.waitForTimeout(300);
+    await page.keyboard.press('Escape');
+    await page.locator(OPEN[what].sel).waitFor({ state: 'detached' });
+    const on = await page.evaluate(() => { const a = document.activeElement; return { more: !!a?.matches('.cmenu'), id: a?.closest('[data-id]')?.dataset.id, seen: !!a?.offsetParent }; });
+    check(on.more && on.id === ID && on.seen, `${tag} ${what}: Esc gives the focus back to its thread: ${JSON.stringify(on)}`);
+    // the thread itself is deleted from another device: what was open about it goes, and nothing is sent
+    await start(what);
+    const before = await mine();
+    const c = await card();
+    await elsewhere('DELETE', ID, { sessionId: c.sessionId, sessionCreated: c.sessionCreated, force: true });
+    await page.locator(OPEN[what].sel).waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
+    check(!(await page.locator(OPEN[what].sel).count()) && (await mine()).length === before.length + 1, `${tag} ${what}: it closes when its thread is gone`);
+  }
   await s.close();
 }
 
@@ -8141,6 +8275,7 @@ try {
   for (const view of ['desk', 'phone']) if (want('message') || want('send')) await refusedSend(view);
   for (const view of ['desk', 'phone']) for (const scheme of ['light', 'dark']) if (want('message') || want('send')) await lostAnswer(view, scheme);
   for (const view of ['desk', 'phone']) for (const scheme of ['light', 'dark']) if (want('life')) await threadLife(view, scheme);
+  for (const [view, scheme] of [['desk', 'light'], ['phone', 'dark']]) if (want('moves')) await movesUnderHim(view, scheme);
   for (const view of ['desk', 'phone']) if (want('life')) await unreadIsQuiet(view);
   for (const view of ['desk', 'phone']) if (want('upload')) await bigUpload(view);
   for (const view of ['desk', 'phone']) if (want('hidden')) await hiddenTabs(view);

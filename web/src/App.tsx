@@ -24,7 +24,7 @@ import { noteLastBoard, startingCards, startingOf, useStarting } from './compone
 import { InstallHint } from './components/InstallHint';
 import { AutomationPage, AutomationsIndex } from './components/Automations';
 import { makeActs, PageScreen } from './components/TeToca';
-import { SwitchConfirm, ThreadConfirm } from './components/CardMenu';
+import { SwitchConfirm, ThreadConfirm, ThreadMenu } from './components/CardMenu';
 import { isGone, noteThreads, useMoves, withRestoring } from './components/actions';
 import { MoveDialogs } from './components/Hosts';
 import { noteCards, onMoved } from './components/move';
@@ -227,7 +227,7 @@ export function App({ forja }: { forja: ReturnType<typeof useForja> }) {
       main = <StartingThread key={openCard.id} card={openCard} phone={phone} touch={touch} />;
     else if (route.name === 'card')
       main = openCard ? (
-        <Thread key={openCard.id} card={openCard} cards={cards} agents={options?.agents ?? []} boards={state.boards} phone={phone} touch={touch} toast={show} upsert={forja.upsert} conversations={state.features?.conversation !== false} />
+        <Thread key={openCard.id} card={openCard} cards={cards} agents={options?.agents ?? []} phone={phone} touch={touch} toast={show} upsert={forja.upsert} conversations={state.features?.conversation !== false} />
       ) : (
         <div className="empty">
           <p>{m.cardMissing}</p>
@@ -263,7 +263,7 @@ export function App({ forja }: { forja: ReturnType<typeof useForja> }) {
             </span>
           </button>
         )}
-        <Sidebar state={state} cards={cards} waiting={waiting} selected={openId} current={route.name === 'inbox' || (home && !phone) ? 'inbox' : route.name === 'automations' || route.name === 'automation' ? 'automations' : route.name === 'config' ? 'config' : route.name === 'new' ? 'new' : null} phone={phone} touch={touch} owner={owner} toast={show} upsert={forja.upsert} agents={options?.agents ?? []} />
+        <Sidebar state={state} cards={cards} waiting={waiting} selected={openId} current={route.name === 'inbox' || (home && !phone) ? 'inbox' : route.name === 'automations' || route.name === 'automation' ? 'automations' : route.name === 'config' ? 'config' : route.name === 'new' ? 'new' : null} phone={phone} touch={touch} owner={owner} toast={show} upsert={forja.upsert} />
         {main && <main className="main">{main}</main>}
         <DocPanel cards={cards} inbox={inbox} acts={pageActs} phone={phone} />
         {tabbar && (
@@ -306,6 +306,7 @@ export function App({ forja }: { forja: ReturnType<typeof useForja> }) {
         </div>
       )}
       <ThreadsContext.Provider value={threads}>{body}</ThreadsContext.Provider>
+      <ThreadMenu cards={cards} boards={state?.boards ?? []} agents={options?.agents ?? []} toast={show} upsert={forja.upsert} />
       <ThreadConfirm cards={cards} toast={show} upsert={forja.upsert} />
       <SwitchConfirm toast={show} upsert={forja.upsert} />
       <MoveDialogs openId={openId} toast={show} upsert={forja.upsert} />

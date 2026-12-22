@@ -9,7 +9,7 @@ import { linkAttrs, linkLabel } from '../links';
 import { agentLabel, backAt, cardName, cx, openQuestions, sideJob, statusOf, statusReason, waitLine, type ThreadStatus } from '../format';
 import { m } from '../messages';
 import { docs, href, isHiddenQuestion, openedFromInbox, rename, stored, useHiddenVersion, useNow, useRenaming } from '../store';
-import type { AgentOption, Board, Card, KeyName, Question } from '../types';
+import type { AgentOption, Card, KeyName, Question } from '../types';
 import { useConvTab } from '../chat/Conversation';
 import { QuestionCard, type Toast } from './QuestionCard';
 import { answerable, makeActs, resultOf, SayBox, subjectFromCard, Thinking, Thread as Entries, type Acts, type Subject } from './TeToca';
@@ -30,7 +30,6 @@ interface Props {
   card: Card;
   cards: Card[];
   agents: AgentOption[];
-  boards: Board[];
   phone: boolean;
   touch: boolean;
   toast: Toast;
@@ -40,7 +39,7 @@ interface Props {
 }
 
 
-export function Thread({ card: c, cards, agents, boards, phone, touch, toast, upsert, conversations = true }: Props) {
+export function Thread({ card: c, cards, agents, phone, touch, toast, upsert, conversations = true }: Props) {
   useHiddenVersion();
   const acts = useRef<Acts>(makeActs(toast, upsert)).current;
   // Iteration 7: opening a thread is what "seen" means (its dot goes, unless a question or a customer waits); something
@@ -172,7 +171,6 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
   const moving = useMoving(c.id);
   const status = switching || moving ? 'work' : statusOf(named, isHiddenQuestion);
   const wall = c.movedTo ? <MovedNotice card={c} /> : <LimitWall card={c} agents={agents} />;
-  const board = boards.find((b) => b.id === c.board);
   const renaming = useRenaming(c.id, 'head');
   const result = resultOf(c);
   const resultLink = result ? linkHref(c, result) : null;
@@ -190,11 +188,11 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
         <HeadMark card={named} status={status} touch={touch} toast={toast} />
         <div className="tt">
           {renaming ? (
-            <RenameBox card={c} toast={toast} upsert={upsert} className="h1" />
+            <RenameBox card={c} where="head" toast={toast} upsert={upsert} className="h1" />
           ) : phone || c.kind === 'note' ? (
             <CrossFade as="h1" title={name} text={name} fade={named.nameSource === 'auto'} onDoubleClick={() => rename.start(c.id, 'head')} />
           ) : (
-            <CardMenu card={named} board={board} toast={toast} upsert={upsert} facts={{ agents, cards }} where="head" title={<CrossFade as="h1" title={name} text={name} fade={named.nameSource === 'auto'} />} />
+            <CardMenu card={named} where="head" title={<CrossFade as="h1" title={name} text={name} fade={named.nameSource === 'auto'} />} />
           )}
         </div>
         {/* (while it moves, the words beside it already name the machines) */}
@@ -234,7 +232,7 @@ export function Thread({ card: c, cards, agents, boards, phone, touch, toast, up
             </button>
           </div>
         )}
-        {phone && <CardMenu card={named} board={board} toast={toast} upsert={upsert} facts={{ agents, cards }} where="head" />}
+        {phone && <CardMenu card={named} where="head" />}
       </div>
       <div ref={bodyRef} className={cx('tbody', termQ && wide && 'qside')}>
         {view ? (

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { Archive, ArrowRightLeft, ArrowUpToLine, ChevronDown, ChevronRight, CircleDot, Copy, FileText, History, Info, ListChecks, MonitorUp, MoreHorizontal, Pencil, Pin, PinOff, RotateCcw, SquareTerminal, Sunrise, Trash2 } from 'lucide-react';
 import { agentLine, cannotStart, cardName, cx, isArchived, openQuestions } from '../format';
@@ -10,7 +10,7 @@ import { setConvTab } from '../chat/Conversation';
 import { nextModel } from '../chat/Controls';
 import type { ConversationStatus } from '../chat/types';
 import type { AgentOption, Board, Card } from '../types';
-import { archiveCard, askThread, deleteCard, endCard, markUnread, patchCard, reopenCard, useThreadAsk, wakeCard } from './actions';
+import { archiveCard, askThread, deleteCard, endCard, isGone, markUnread, patchCard, reopenCard, useThreadAsk, wakeCard, withPatch } from './actions';
 import { cancelSwitch, confirmSwitch, openModelMenu, targetName, useSwitchAsk } from './harness';
 import { moveThread, rowPlaces } from './listOrder';
 import { hostLabel, hostOf, refreshHosts, useHosts } from '../hosts';
@@ -39,71 +39,136 @@ export function lifecycle(c: Card, board: Board | undefined) {
   };
 }
 
-interface Props {
+interface MenuAt {
+  id: string;
+  /** Where Renombrar edits the name, and where the focus goes back: the thread's row or its header. */
+  where: 'row' | 'head';
+  /** What it opened from: ⋯ (its right edge), the title (its left edge) or the pointer. */
+  from: 'button' | 'title' | 'point';
+  rect: { top: number; bottom: number; left: number; right: number };
+  /** Which opening this is. */
+  n: number;
+}
+/**
+ * The open menu belongs to a thread, not to its row: the list moves by itself (its order, its folders, a pin from
+ * another device, the fresh list over the saved one) and may even draw the row anew. The menu is drawn once, from App,
+ * and stays where he opened it, on its thread, until he closes it or the thread is gone.
+ */
+let menuAt: MenuAt | null = null;
+let opened = 0;
+const listeners = new Set<() => void>();
+const subscribe = (fn: () => void) => {
+  listeners.add(fn);
+  return () => void listeners.delete(fn);
+};
+function setMenu(next: Omit<MenuAt, 'n'> | null) {
+  if (!next && !menuAt) return;
+  menuAt = next && { ...next, n: ++opened };
+  for (const fn of listeners) fn();
+}
+const boxOf = (el: Element) => {
+  const { top, bottom, left, right } = el.getBoundingClientRect();
+  return { top, bottom, left, right };
+};
+/** The 10 points, 7: a right-click on a row opens its menu at the pointer. */
+export const openMenuAt = (id: string, x: number, y: number) => setMenu({ id, where: 'row', from: 'point', rect: { top: y, bottom: y, left: x, right: x } });
+
+const buttonOf = (id: string, where: 'row' | 'head') => document.querySelector<HTMLElement>(`.cmenu[data-menu="${CSS.escape(id)}"][data-where="${where}"]`);
+/** Gives the focus back to the thread's own button, wherever its row is now (a row shows its buttons while it has the
+ * focus, so its name takes it first). */
+export function focusThread(id: string, where: 'row' | 'head', act?: string) {
+  const btn = buttonOf(id, where);
+  const row = btn?.closest('.row');
+  row?.querySelector<HTMLElement>('a.t')?.focus({ preventScroll: true });
+  ((act && row?.querySelector<HTMLElement>(`[data-act="${act}"]`)) || btn)?.focus({ preventScroll: true });
+}
+
+/** A thread's ⋯ (its row's, or its header's on a phone), or its title on a desk: they open its one menu. */
+export function CardMenu({ card: c, where, title }: {
   card: Card;
-  board: Board | undefined;
-  toast: (text: string, action?: ToastAction) => void;
-  upsert: (card: Card) => void;
-  /** What Detalles reads (agent, model, account, context, what it touches). */
-  facts: { agents: AgentOption[]; cards: Card[] };
-  /** Where Renombrar edits the name: the row the menu hangs from, or the thread's title. */
   where: 'row' | 'head';
   /** The thread's title on a desk: the whole of it, and a small chevron beside it, opens the menu (instead of ⋯). */
   title?: React.ReactNode;
-  /** The 10 points, 7: a right-click on the row opens this same menu at the pointer. */
-  openAt?: { x: number; y: number; n: number } | null;
+}) {
+  const open = useSyncExternalStore(subscribe, () => menuAt?.id === c.id && menuAt.where === where);
+  const toggle = (e: React.MouseEvent<HTMLElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setMenu(open ? null : { id: c.id, where, from: title ? 'title' : 'button', rect: boxOf(e.currentTarget.closest('.ttm') ?? e.currentTarget) });
+  };
+  const button = (
+    <button type="button" className={cx('ib cmenu', open && 'on')} data-menu={c.id} data-where={where} aria-haspopup="menu" aria-expanded={open} title={m.forge.more} aria-label={m.forge.moreOf(cardName(c))} onClick={toggle} onDoubleClick={(e) => e.stopPropagation()}>
+      {title ? <ChevronDown size={14} /> : <MoreHorizontal size={16} />}
+    </button>
+  );
+  if (!title) return button;
+  // a click on the title is a click on its button; a double click renames
+  return (
+    <div className={cx('ttm', open && 'on')} onClick={toggle} onDoubleClick={() => (setMenu(null), rename.start(c.id, 'head'))}>
+      {title}
+      {button}
+    </div>
+  );
+}
+
+interface HostProps {
+  cards: Card[];
+  boards: Board[];
+  agents: AgentOption[];
+  toast: (text: string, action?: ToastAction) => void;
+  upsert: (card: Card) => void;
+}
+/** The open menu, drawn from App. */
+export function ThreadMenu(p: HostProps) {
+  const at = useSyncExternalStore(subscribe, () => menuAt);
+  const raw = at && !isGone(at.id) ? p.cards.find((x) => x.id === at.id) : undefined;
+  const lost = !!at && !raw;
+  useEffect(() => {
+    if (lost) setMenu(null);
+  }, [lost]);
+  return at && raw ? <MenuPop key={at.n} {...p} at={at} card={withPatch(raw)} /> : null;
 }
 
 /**
  * Forge: a thread's one menu, the same from its row's ⋯, a right-click on the row, its title on a desk and the ⋯ of its
  * header on a phone. Detalles opens the technical facts in place; Borrar always asks once.
  */
-export function CardMenu({ card: c, board, toast, upsert, facts, where, title, openAt }: Props) {
-  const [open, setOpen] = useState(false);
+function MenuPop({ at: anchor, card: c, cards, boards, agents, toast, upsert }: HostProps & { at: MenuAt; card: Card }) {
+  const { where } = anchor;
+  const board = boards.find((b) => b.id === c.board);
   const [current, setCurrent] = useState<ConversationStatus | null>(null);
   const [details, setDetails] = useState(false);
   const [at, setAt] = useState<{ top: number; right: number; maxHeight: number } | null>(null);
-  const btn = useRef<HTMLButtonElement>(null);
-  const head = useRef<HTMLDivElement>(null);
   const pop = useRef<HTMLDivElement>(null);
   const name = cardName(c);
-  const life = lifecycle(c, board);
+  // What it offers is what he opened: nothing appears, goes or changes its meaning under his pointer while the thread
+  // changes (it is pinned elsewhere, it finishes); each action still goes to the thread as it is now.
+  const [seen] = useState(c);
+  const [place] = useState(() => (isArchived(c, board) ? undefined : rowPlaces.get(c.id)));
+  const [life] = useState(() => lifecycle(c, board));
   // "Mover a …": the other machines a thread can go to (none with one machine, archived, or already moved)
   const hosts = useHosts();
   const moving = useMoving(c.id);
-  const targets = life.archived || !movable(c) ? [] : hosts.filter((h) => h.id !== hostOf(c));
+  const targets = life.archived || !movable(seen) ? [] : hosts.filter((h) => h.id !== hostOf(seen));
   const busy = notIdle(c);
   useEffect(() => {
-    if (open && hosts.length) void refreshHosts();
-  }, [open, hosts.length]);
-
-  // The menu sits on top of everything (the list scrolls and would cut it): fixed, under its button, or above it when
-  // there is more room there; always inside the screen with 8 px to spare, and scrolling when taller than the screen.
-  // where a right-click opened it (a point, not the button), until it closes
-  const point = useRef<{ x: number; y: number } | null>(null);
+    if (hosts.length) void refreshHosts();
+  }, [hosts.length]);
   useEffect(() => {
-    if (!openAt) return;
-    point.current = { x: openAt.x, y: openAt.y };
-    setOpen(true);
-  }, [openAt]);
-  useEffect(() => {
-    if (open) return;
-    point.current = null;
-    setDetails(false);
-  }, [open]);
-  useEffect(() => {
-    if (!open || !c.conversation) { setCurrent(null); return; }
+    if (!c.conversation) { setCurrent(null); return; }
     let active = true;
     const read = () => void api.conversationStatus(c.id).then(value => { if (active) setCurrent(value); }).catch(() => {});
     read();
     const timer = window.setInterval(read, 1000);
     return () => { active = false; window.clearInterval(timer); };
-  }, [open, c.id, c.conversation]);
+  }, [c.id, c.conversation]);
+
+  // The menu sits on top of everything (the list scrolls and would cut it): fixed, under what opened it, or above it
+  // when there is more room there; always inside the screen with 8 px to spare, and scrolling when taller than it.
   const placeMenu = () => {
-    const b = (head.current ?? btn.current)?.getBoundingClientRect();
-    const p = point.current;
-    const r = p ? { top: p.y, bottom: p.y, right: p.x, left: p.x } : b;
-    if (!r) return false;
+    // (the header stays put, so a resized window finds it again; a row may be anywhere by now)
+    const head = where === 'head' ? buttonOf(c.id, where) : null;
+    const r = head ? boxOf(head.closest('.ttm') ?? head) : anchor.rect;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const el = pop.current;
@@ -115,33 +180,30 @@ export function CardMenu({ card: c, board, toast, upsert, facts, where, title, o
     const top = h <= below || below >= above ? r.bottom + GAP : r.top - GAP - h;
     // at a pointer the menu opens to its right, like a desktop context menu (to its left near the screen's edge)
     // (under a title it starts where the title does)
-    const right = p ? (p.x + w + EDGE <= vw ? vw - p.x - w : vw - p.x) : head.current ? vw - r.left - w : vw - r.right;
+    const right = anchor.from === 'point' ? (r.left + w + EDGE <= vw ? vw - r.left - w : vw - r.left) : anchor.from === 'title' ? vw - r.left - w : vw - r.right;
     setAt({ top: Math.max(EDGE, Math.min(top, vh - EDGE - h)), right: Math.max(EDGE, Math.min(right, vw - EDGE - w)), maxHeight });
-    return p ? true : r.bottom > 0 && r.top < vh;
   };
-  useLayoutEffect(() => {
-    if (!open) return setAt(null);
-    placeMenu();
-  }, [open, details, current?.model?.configured, current?.effort]);
+  useLayoutEffect(placeMenu, [details, current?.model?.configured, current?.effort]);
   // the first item takes the focus once the menu is in place (a hidden element cannot)
   useEffect(() => {
-    if (open && at) pop.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
-  }, [open, !!at]);
+    if (at) pop.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
+  }, [!!at]);
   useEffect(() => {
-    if (!open) return;
     const close = (e: Event) => {
-      if (e.type === 'pointerdown' && (pop.current?.contains(e.target as Node) || (head.current ?? btn.current)?.contains(e.target as Node))) return;
-      setOpen(false);
+      const own = buttonOf(c.id, where);
+      if (pop.current?.contains(e.target as Node) || (own?.closest('.ttm') ?? own)?.contains(e.target as Node)) return;
+      setMenu(null);
     };
-    const follow = () => {
-      if (!placeMenu()) setOpen(false);
+    // the header's menu goes with its thread's screen
+    const left = () => {
+      if (where === 'head' && window.location.hash !== href.card(c.id)) setMenu(null);
     };
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        setOpen(false);
-        btn.current?.focus();
+        focusThread(c.id, where);
+        setMenu(null);
         return;
       }
       if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
@@ -152,21 +214,21 @@ export function CardMenu({ card: c, board, toast, upsert, facts, where, title, o
       items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
     };
     document.addEventListener('pointerdown', close);
-    window.addEventListener('resize', close);
-    document.addEventListener('scroll', follow, true);
+    window.addEventListener('resize', placeMenu);
+    window.addEventListener('hashchange', left);
     window.addEventListener('keydown', key, true);
     return () => {
       document.removeEventListener('pointerdown', close);
-      window.removeEventListener('resize', close);
-      document.removeEventListener('scroll', follow, true);
+      window.removeEventListener('resize', placeMenu);
+      window.removeEventListener('hashchange', left);
       window.removeEventListener('keydown', key, true);
     };
-  }, [open]);
+  }, []);
 
   // chosen with the keyboard, the focus goes back to where the menu was opened (a dialog or the name box takes it on)
   const run = (fn: () => void) => (e: React.MouseEvent) => {
-    setOpen(false);
-    if (e.detail === 0) btn.current?.focus();
+    if (e.detail === 0) focusThread(c.id, where);
+    setMenu(null);
     fn();
   };
   const terminal = () => {
@@ -174,10 +236,9 @@ export function CardMenu({ card: c, board, toast, upsert, facts, where, title, o
     if (c.conversation) setConvTab(c.id, 'term');
     else void api.terminalOpen(c.id).catch(() => undefined);
   };
-  const requester = c.requestedBy ? facts.cards.find((x) => x.id === c.requestedBy) : undefined;
-  // where the row is in its list (only threads the list shows have a place); its files and links
-  const place = !life.archived ? rowPlaces.get(c.id) : undefined;
-  const links = (c.links ?? []).filter((l) => linkHref(c, l.url)).length;
+  const requester = c.requestedBy ? cards.find((x) => x.id === c.requestedBy) : undefined;
+  // its files and links
+  const links = (seen.links ?? []).filter((l) => linkHref(seen, l.url)).length;
   const openDoc = (kind: 'links' | 'pending' | 'history', title: string) => {
     go(href.card(c.id));
     docs.open({ kind, cardId: c.id, title });
@@ -185,19 +246,9 @@ export function CardMenu({ card: c, board, toast, upsert, facts, where, title, o
   const touches = c.touches.filter((t) => t && !/^(none|ninguno|-)$/i.test(t.trim()));
   const pct = typeof c.contextPct === 'number' ? Math.max(0, Math.min(100, Math.round(c.contextPct))) : null;
   const shownCurrent = current?.cardId === c.id ? current : null;
-  const line = agentLine({ ...c, model: nextModel(shownCurrent, c.model) }, facts.agents);
+  const line = agentLine({ ...c, model: nextModel(shownCurrent, c.model) }, agents);
   const effort = shownCurrent?.effort ?? c.effort;
 
-  const toggle = (e: React.MouseEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setOpen((o) => !o);
-  };
-  const button = (
-    <button ref={btn} type="button" className={cx('ib cmenu', open && 'on')} aria-haspopup="menu" aria-expanded={open} title={m.forge.more} aria-label={m.forge.moreOf(name)} onClick={toggle} onDoubleClick={(e) => e.stopPropagation()}>
-      {title ? <ChevronDown size={14} /> : <MoreHorizontal size={16} />}
-    </button>
-  );
   const item = (act: string, Icon: typeof Pin, label: React.ReactNode, fn: () => void, extra?: React.ButtonHTMLAttributes<HTMLButtonElement> & { 'data-host'?: string }) => (
     <button key={extra?.['data-host'] ?? act} role="menuitem" data-act={act} onClick={run(fn)} {...extra} aria-disabled={extra?.disabled || undefined}>
       <Icon size={14} aria-hidden="true" />
@@ -215,12 +266,12 @@ export function CardMenu({ card: c, board, toast, upsert, facts, where, title, o
         <p>
           {`${m.crosses}: `}
           {c.crosses.map((t, i) => {
-            const other = facts.cards.find((x) => x.title === t);
+            const other = cards.find((x) => x.title === t);
             return (
               <span key={t}>
                 {i > 0 && ', '}
                 {other ? (
-                  <a href={href.card(other.id)} onClick={() => setOpen(false)}>
+                  <a href={href.card(other.id)} onClick={() => setMenu(null)}>
                     {t}
                   </a>
                 ) : (
@@ -235,7 +286,7 @@ export function CardMenu({ card: c, board, toast, upsert, facts, where, title, o
         <p>
           {`${m.requestedBy}: `}
           {requester ? (
-            <a href={href.card(requester.id)} onClick={() => setOpen(false)}>
+            <a href={href.card(requester.id)} onClick={() => setMenu(null)}>
               {cardName(requester)}
             </a>
           ) : (
@@ -248,15 +299,15 @@ export function CardMenu({ card: c, board, toast, upsert, facts, where, title, o
   // the menu's groups, a line between them; what does not apply to this thread is not there
   const groups: React.ReactNode[][] = [
     [
-      item('pin', c.pinned ? PinOff : Pin, c.pinned ? m.forge.unpin : m.forge.pin, () => void patchCard(c, { pinned: !c.pinned }, toast, upsert, c.pinned ? m.forge.unpinned : m.forge.pinned1)),
+      item('pin', seen.pinned ? PinOff : Pin, seen.pinned ? m.forge.unpin : m.forge.pin, () => void patchCard(c, { pinned: !seen.pinned }, toast, upsert, seen.pinned ? m.forge.unpinned : m.forge.pinned1)),
       item('rename', Pencil, m.forge.rename, () => rename.start(c.id, where)),
-      !c.dot && !life.archived && item('unread', CircleDot, m.forge.markUnread, () => void markUnread(c, toast)),
+      !seen.dot && !life.archived && item('unread', CircleDot, m.forge.markUnread, () => void markUnread(c, toast)),
     ],
     // (one place up or down is Alt+↑ / Alt+↓ on the row, or dragging it)
     [place && item('top', ArrowUpToLine, m.forge.order.moveTop, () => moveThread(c, 'top', toast, upsert), { disabled: place.index === 0 })],
     [
       // Increment 5: "Cambiar a …" opens the thread's composer model menu (the thread opens first)
-      ...(c.conversation && !life.blocked ? (c.harness?.targets ?? []) : []).map((tg) => (
+      ...(seen.conversation && !life.blocked ? (seen.harness?.targets ?? []) : []).map((tg) => (
         <Fragment key={tg.agent}>
           {item('switch', ArrowRightLeft, <span className="ml">{m.forge.harness.switchToMenu(tg.label)}</span>, () => {
             go(href.card(c.id));
@@ -274,13 +325,13 @@ export function CardMenu({ card: c, board, toast, upsert, facts, where, title, o
             {why && <small>{why}</small>}
           </span>
         );
-        return item('move-host', MonitorUp, label, () => askMove({ card: c, to: h, back: btn.current }), { disabled: !!why, 'data-host': h.id });
+        return item('move-host', MonitorUp, label, () => askMove({ card: c, to: h, back: () => focusThread(c.id, where) }), { disabled: !!why, 'data-host': h.id });
       }),
     ],
     // what the thread header no longer shows: its files and links, the approved work it owes, a routine's history
     [
       links > 0 && item('links', FileText, <>{m.forge.linksMenu}<span className="r">{links}</span></>, () => openDoc('links', m.forge.linksTitle)),
-      !!c.pending?.length && item('pending', ListChecks, <>{m.forge.pendingMenu}<span className="r">{c.pending.length}</span></>, () => openDoc('pending', m.forge.pendingTitle(c.pending!.length))),
+      !!seen.pending?.length && item('pending', ListChecks, <>{m.forge.pendingMenu}<span className="r">{seen.pending.length}</span></>, () => openDoc('pending', m.forge.pendingTitle(c.pending?.length ?? 0))),
       c.kind === 'routine' && item('history', History, m.forge.historyMenu, () => openDoc('history', m.forge.historyTitle)),
     ],
     [
@@ -296,39 +347,24 @@ export function CardMenu({ card: c, board, toast, upsert, facts, where, title, o
           {life.blocked}
         </p>
       ),
-      life.canEnd && item('archive', Archive, m.forge.archive, () => archiveCard(c, toast, upsert, btn.current)),
+      life.canEnd && item('archive', Archive, m.forge.archive, () => archiveCard(c, toast, upsert, () => focusThread(c.id, where))),
       life.canReopen && item('reopen', RotateCcw, m.forge.reopen, () => void reopenCard(c, toast, upsert)),
-      life.canDelete && item('delete', Trash2, m.forge.remove, () => askThread({ card: c, action: 'delete', back: btn.current }), { className: 'danger' }),
+      life.canDelete && item('delete', Trash2, m.forge.remove, () => askThread({ card: c, action: 'delete', back: () => focusThread(c.id, where) }), { className: 'danger' }),
     ],
   ];
 
   return (
-    <>
-      {title ? (
-        // a click on the title is a click on its button; a double click renames
-        <div ref={head} className={cx('ttm', open && 'on')} onClick={toggle} onDoubleClick={() => (setOpen(false), rename.start(c.id, 'head'))}>
-          {title}
-          {button}
-        </div>
-      ) : (
-        button
-      )}
-      {open &&
-        createPortal(
-          <div ref={pop} className="cmpop" role="menu" aria-label={m.forge.moreOf(name)} style={at ? { top: at.top, right: at.right, maxHeight: at.maxHeight } : { visibility: 'hidden' }} onClick={(e) => e.stopPropagation()}>
-            {groups
-              .map((g) => g.filter(Boolean))
-              .filter((g) => g.length)
-              .map((g, i) => (
-                <Fragment key={i}>
-                  {i > 0 && <hr />}
-                  {g}
-                </Fragment>
-              ))}
-          </div>,
-          document.body,
-        )}
-    </>
+    <div ref={pop} className="cmpop" role="menu" data-menu={c.id} aria-label={m.forge.moreOf(name)} style={at ? { top: at.top, right: at.right, maxHeight: at.maxHeight } : { visibility: 'hidden' }}>
+      {groups
+        .map((g) => g.filter(Boolean))
+        .filter((g) => g.length)
+        .map((g, i) => (
+          <Fragment key={i}>
+            {i > 0 && <hr />}
+            {g}
+          </Fragment>
+        ))}
+    </div>
   );
 }
 
@@ -338,8 +374,13 @@ export function CardMenu({ card: c, board, toast, upsert, facts, where, title, o
  */
 export function ThreadConfirm({ cards, toast, upsert }: { cards: Card[]; toast: (text: string, action?: ToastAction) => void; upsert: (card: Card) => void }) {
   const ask = useThreadAsk();
-  if (!ask) return null;
-  const c = cards.find((x) => x.id === ask.card.id) ?? ask.card;
+  // the thread as it is now; the question goes when the thread is gone (deleted from another device)
+  const c = ask && !isGone(ask.card.id) ? cards.find((x) => x.id === ask.card.id) : undefined;
+  const lost = !!ask && !c;
+  useEffect(() => {
+    if (lost) askThread(null);
+  }, [lost]);
+  if (!ask || !c) return null;
   const name = cardName(c);
   const del = ask.action === 'delete';
   const asks = openQuestions(c, isHiddenQuestion).length;
@@ -353,7 +394,7 @@ export function ThreadConfirm({ cards, toast, upsert }: { cards: Card[]; toast: 
       danger={del}
       onCancel={() => {
         askThread(null);
-        ask.back?.focus();
+        ask.back?.();
       }}
       onConfirm={() => {
         askThread(null);

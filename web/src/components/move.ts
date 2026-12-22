@@ -37,7 +37,7 @@ export interface Move {
 export interface MoveAsk {
   card: Card;
   to: Host;
-  back?: HTMLElement | null;
+  back?: () => void;
 }
 export interface BulkRow {
   id: string;
@@ -109,7 +109,7 @@ export function askMove(next: MoveAsk | null) {
   const back = next ? null : ask?.back;
   ask = next;
   bump();
-  back?.focus();
+  back?.();
 }
 export function useMoveAsk(): MoveAsk | null {
   useMoveVersion();

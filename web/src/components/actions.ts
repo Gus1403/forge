@@ -103,7 +103,7 @@ async function endCall(c: Card, force: boolean) {
 }
 
 /** Archivar: one that works asks first (it stops the session). */
-export function archiveCard(c: Card, toast: Toast, upsert: Upsert, back?: HTMLElement | null) {
+export function archiveCard(c: Card, toast: Toast, upsert: Upsert, back?: () => void) {
   if (c.workActive) askThread({ card: c, action: 'end', back });
   else void endCard(c, toast, upsert);
 }
@@ -262,8 +262,8 @@ export async function markUnread(c: Card, toast: Toast): Promise<void> {
 export interface ThreadAsk {
   card: Card;
   action: 'delete' | 'end';
-  /** Where the focus goes back on Cancelar. */
-  back?: HTMLElement | null;
+  /** Gives the focus back on Cancelar. */
+  back?: () => void;
 }
 let threadAsk: ThreadAsk | null = null;
 export function askThread(ask: ThreadAsk | null) {
