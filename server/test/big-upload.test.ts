@@ -238,3 +238,51 @@ test('a 96 MB upload streams to disk: exact bytes, and server memory does not gr
   assert.ok(growth < size / 2, `server RSS grew ${growth} bytes for a ${size}-byte file`);
   await rm(source); await rm(result.path);
 });
+
+test('a send with an idempotency key is delivered once, also after a restart and with its upload already used', async () => {
+  const marker = `una-vez-${Date.now()}`;
+  const data = randomBytes(10);
+  const done = await chunkedUpload(base, 'big-agent', 'foto.png', data, { composeOnly: true });
+  const post = (address: string, body: object) => fetch(`${address}/api/cards/big-agent/send`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const send = { text: marker, uploadIds: [done.data.uploadId], idempotencyKey: 'mensaje-uno' };
+  const [first, second] = await Promise.all([post(base, send), post(base, send)]);
+  assert.equal(first.status, 200); assert.equal(second.status, 200);
+  assert.ok(await echoed(marker));
+  const typed = async () => ((await paneText(config, board.pane('big-agent')!.id)).replace(/\n/g, '').match(new RegExp(`ECHO:[^E]*${marker}`, 'g')) || []).length;
+  assert.equal(await typed(), 1, 'two tries at once deliver once');
+  // a restart: a new server over the same state file forgets the upload, and the retry still gets the first answer
+  const restarted = new Store(join(dir, 'state.json')); await restarted.load();
+  const again = createHttp(new BoardService(config, restarted, () => new Date(now)));
+  await new Promise<void>(resolve => again.listen(0, '127.0.0.1', resolve));
+  try {
+    const after = await post(`http://127.0.0.1:${(again.address() as import('node:net').AddressInfo).port}`, send);
+    assert.equal(after.status, 200); assert.deepEqual(await after.json(), { ok: true });
+  } finally { await new Promise<void>(resolve => again.close(() => resolve())); }
+  await sleep(300);
+  assert.equal(await typed(), 1, 'the retry after the restart typed nothing');
+  // without the key, the used upload is refused by name, so a client knows to upload again
+  const stale = await post(base, { text: marker, uploadIds: [done.data.uploadId] });
+  assert.equal(stale.status, 409); assert.deepEqual(await stale.json(), { error: 'stale upload' });
+  // a different key is a different message; a malformed key is refused
+  assert.equal((await post(base, { text: `${marker}-b`, idempotencyKey: 'mensaje-dos' })).status, 200);
+  assert.ok(await echoed(`${marker}-b`));
+  assert.equal((await post(base, { text: 'x', idempotencyKey: 'bad key' })).status, 400);
+});
+
+test('idempotency keys last a day per card and a rejection leaves the key free', async () => {
+  const key = 'day-long-send';
+  const post = (id: string, text: unknown) => fetch(`${base}/api/cards/${id}/send`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, idempotencyKey: key }),
+  });
+  assert.equal((await post('big-agent', null)).status, 400);
+  assert.equal((await post('big-agent', 'accepted')).status, 200);
+  assert.equal((await post('big-agent', null)).status, 200);
+  await tmux(config, ['new-session', '-d', '-s', 'second-agent', '-c', dir, agent]);
+  await board.refresh();
+  assert.equal((await post('second-agent', 'another')).status, 200);
+  assert.ok((await paneText(config, board.pane('second-agent')!.id)).includes('ECHO:another'));
+  assert.equal((await post('keeper', null)).status, 404);
+  const disk = new Store(board.store.path); await disk.load();
+  const saved = disk.sendKeys['big-agent\u0000' + key];
+  assert.deepEqual(disk.sentWith('big-agent\u0000' + key, saved.at + 86400000 - 1)?.result, { ok: true });
+});

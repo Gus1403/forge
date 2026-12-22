@@ -12,8 +12,11 @@ export type ProtocolEvent = { seq: number; type: string; [key: string]: unknown 
 const workerFile = fileURLToPath(new URL('./worker.ts', import.meta.url));
 const socketOf = (store: Store, card: string) => join(dirname(store.path), 'protocol', card, 'control.sock');
 export const protocolDir = (store: Store, card: string) => dirname(socketOf(store, card));
-export async function protocolLaunchKind(store: Store, card: string): Promise<'claude' | 'codex' | null> {
-  try { const value = JSON.parse(await readFile(join(protocolDir(store, card), 'launch.json'), 'utf8')); return value.kind === 'claude' || value.kind === 'codex' ? value.kind : null; }
+export async function protocolLaunchKind(store: Store, card: string) {
+  return (await protocolBinding(store, card))?.kind ?? null;
+}
+export async function protocolBinding(store: Store, card: string): Promise<Pick<Launch, 'kind' | 'home'> | null> {
+  try { const value = JSON.parse(await readFile(join(protocolDir(store, card), 'launch.json'), 'utf8')); return value.kind === 'claude' || value.kind === 'codex' ? { kind: value.kind, home: value.home } : null; }
   catch { return null; }
 }
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));

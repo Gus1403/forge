@@ -351,3 +351,130 @@ test('the primary lists and restores a remote deletion after it has left the boa
   assert.equal(remote.card('away')?.asleep, true);
   assert.deepEqual(await board.deletedCards(), []);
 });
+
+test('customer wake delegates even with a missing conversation', async t => {
+  const { config, board, store, file } = await fixture(t, { sleptAt: start });
+  const dir = store.cards.sample.resumeHome!;
+  await rm(file);
+  config.boards[0].customers = true;
+  const hook = join(dir, 'wake');
+  await writeFile(hook, `#!/bin/sh\necho "$1" > '${dir}/called'\ntmux -L "$FORJA_TMUX_SOCKET" new-session -d -s "$1" 'sleep 60'\n`, { mode: 0o700 });
+  config.hooks = { wakeCustomer: hook };
+  await board.refresh();
+  assert.equal(board.card('sample')?.canWake, true);
+  assert.equal(board.card('sample')?.conversationKept, true);
+  await board.wake('sample');
+  assert.equal((await readFile(join(dir, 'called'), 'utf8')).trim(), 'sample');
+  await board.refresh();
+});
+
+test('protocol inventory follows launch agent and home over a stale saved binding', async t => {
+  const { board, store, protocol } = await fixture(t, { transport: 'protocol', agent: 'codex' });
+  const home = join(protocol, 'account');
+  await mkdir(join(home, 'projects', 'test'), { recursive: true });
+  await writeFile(join(protocol, 'launch.json'), JSON.stringify({ kind: 'claude', home }));
+  await board.refresh();
+  assert.equal(board.card('sample')?.conversationKept, false);
+  assert.equal(store.cards.sample.resumeHome, home);
+  await writeFile(join(home, 'projects', 'test', 'example.jsonl'), '{}');
+  await board.refresh();
+  assert.equal(board.card('sample')?.conversationKept, true);
+});
+
+test('reused name stays visible and separate through CLI restore and rename', async t => {
+  const { board, store, config } = await fixture(t);
+  config.agentSocket = join(store.cards.sample.resumeHome!, 'agent.sock');
+  const socket = await startAgentSocket(board);
+  t.after(() => new Promise<void>(resolve => socket.close(() => resolve())));
+  await board.deleteCard('sample');
+  await tmux(config, ['new-session', '-d', '-s', 'sample', 'sleep 60']);
+  const pane = (await panes(config))[0];
+  const cli = (inside: boolean, ...args: string[]) => promisify(execFile)(process.execPath, [join(import.meta.dirname, '../../cli/forge'), ...args],
+    { env: { ...process.env, FORJA_AGENT_SOCKET: config.agentSocket, TMUX: inside ? `private,1,${pane.sessionId.slice(1)}` : '', TMUX_PANE: inside ? pane.id : '' } });
+  await board.refresh();
+  assert.deepEqual(board.state.others, [{ session: 'sample' }]);
+  assert.equal(board.card('sample'), undefined);
+  const update = () => cli(true, 'card', 'note', '--work', 'Wrong thread');
+  await assert.rejects(update(), /reserved.*rename/i);
+  const result = await cli(false, 'thread', 'restore', 'sample');
+  assert.match(result.stdout, /session.*running.*rename/i);
+  await board.refresh();
+  assert.deepEqual(board.state.others, [{ session: 'sample' }]);
+  assert.equal(board.pane('sample'), undefined);
+  assert.equal(board.card('sample')?.canWake, false);
+  assert.equal(board.card('sample')?.canMessage, false);
+  await assert.rejects(board.wake('sample'), /session running.*rename/);
+  await assert.rejects(update(), /reserved.*rename/i);
+  assert.equal(board.card('sample')?.work, 'Notes');
+  assert.equal((await panes(config))[0].pid, pane.pid);
+  await tmux(config, ['rename-session', '-t', 'sample', 'separate']);
+  await board.refresh();
+  assert.equal(board.card('sample')?.canWake, true);
+  assert.equal(board.card('sample')?.work, 'Notes');
+});
+
+test('seen while reading a working pane survives the same refresh', async t => {
+  const { board, store, config } = await fixture(t);
+  await tmux(config, ['new-session', '-d', '-s', 'sample', 'sleep 60']);
+  await board.refresh();
+  await board.unread('sample');
+  board.card('sample')!.turn = 'working';
+  let entered = false;
+  (board as any).readScreen = async () => {
+    entered = true;
+    await board.seen('sample');
+    return { working: true, captured: true };
+  };
+  store.cards.sample.lastSeenAt = undefined;
+  await board.refresh();
+  assert.ok(entered);
+  assert.equal(store.cards.sample.unreadReason, undefined);
+  assert.equal(board.card('sample')?.dot, false);
+});
+
+test('terminal inventory uses the agent owning the resume home', async t => {
+  const { board, store, config, file } = await fixture(t);
+  const id = '10000000-0000-4000-8000-000000000001';
+  const home = store.cards.sample.resumeHome!;
+  await mkdir(join(home, 'sessions'));
+  await writeFile(join(home, 'projects', 'sample', id + '.jsonl'), '{}');
+  config.agents.codex = { ...config.agents.claude, homesGlob: join(home, 'other') };
+  store.cards.sample = { ...store.cards.sample, resumeId: id, agent: 'codex' };
+  await board.refresh();
+  assert.equal(board.card('sample')?.conversationKept, true);
+  await rm(file);
+  await rm(join(home, 'projects', 'sample', id + '.jsonl'));
+  await board.refresh();
+  assert.equal(board.card('sample')?.conversationKept, false);
+});
+
+test('customer messages use the delivery hook even with a missing conversation', async t => {
+  const { config, board, store, file } = await fixture(t, { sleptAt: start });
+  const dir = store.cards.sample.resumeHome!;
+  await rm(file);
+  config.boards[0].customers = true;
+  const hook = join(dir, 'message');
+  await writeFile(hook, `#!/bin/sh\necho "$1 $2" >> '${dir}/delivered'\n`, { mode: 0o700 });
+  config.hooks = { messageSession: hook };
+  await board.refresh();
+  await board.message('sample', 'hello');
+  assert.match(await readFile(join(dir, 'delivered'), 'utf8'), /^sample .*hello\n$/);
+});
+
+test('pane inventory rechecks a tmux shutdown race before deciding a name is free', async t => {
+  const { config, store } = await fixture(t);
+  const dir = store.cards.sample.resumeHome!;
+  await tmux(config, ['new-session', '-d', '-s', 'sample', 'sleep 60']);
+  const path = process.env.PATH;
+  await writeFile(join(dir, 'tmux'), `#!/bin/sh
+if [ ! -e '${dir}/attempt' ]; then
+  touch '${dir}/attempt'
+  echo 'server exited unexpectedly' >&2
+  exit 1
+fi
+PATH='${path}' exec tmux "$@"
+`, { mode: 0o700 });
+  process.env.PATH = dir + ':' + path;
+  try { assert.equal((await panes(config))[0].session, 'sample'); }
+  finally { process.env.PATH = path; }
+});

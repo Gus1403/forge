@@ -22,10 +22,14 @@ export function tmuxTarget(raw: string, pane?: unknown): string | null {
 }
 async function sessionName(board: BoardService, raw: unknown, pane?: unknown): Promise<string> {
   if (typeof raw !== 'string' || !raw) throw new Error('session required');
-  if (!raw.includes(',')) return raw;
+  const checked = (name: string) => {
+    if (board.reservedSession(name)) throw new Error('Session name reserved for another thread. Rename this tmux session before using forge.');
+    return name;
+  };
+  if (!raw.includes(',')) return checked(raw);
   const target = tmuxTarget(raw, pane);
   if (!target) throw new Error('invalid session');
-  return (await tmux(board.config, ['display-message', '-p', '-t', target, '#{session_name}'])).trim();
+  return checked((await tmux(board.config, ['display-message', '-p', '-t', target, '#{session_name}'])).trim());
 }
 const starting = new WeakMap<BoardService, Set<string>>();
 async function missingConversation(board: BoardService, id: string, agent?: string | null) {
@@ -54,10 +58,11 @@ export async function runRoutine(board: BoardService, id: unknown, context: unkn
     const prompt = `${routine.prompt ?? 'Corre tu rutina de hoy.'}${context ? `\n${context}` : ''}`;
     let pane = board.pane(card.id);
     // Its session is gone or its pane is at a shell, and its conversation is known: resume it (iteration 12).
-    if ((!pane || card.agentState === 'gone') && card.canWake) {
-      if (board.automations.has(routine.id) && await missingConversation(board, card.id, card.agent || routine.agent)) {
+    if (!pane || pane.dead || card.agentState === 'gone' || !card.agent) {
+      if (board.automations.has(routine.id) && (!card.conversationKept || await missingConversation(board, card.id, card.agent || routine.agent))) {
         if (pane) {
-          // As on wake, a remaining shell needs an agent before it can take a prompt.
+          // Never type the launch command into an undetected program.
+          if (!pane.dead && !['sh', 'bash', 'zsh', 'fish', 'dash', 'ksh'].includes(pane.command)) throw new Error('screen blocked');
           const item = board.automations.get(routine.id), agent = board.config.agents[item.agent];
           const home = await pickHome(board.config, item.agent);
           if (!home) throw new Error('no account home');
@@ -69,10 +74,10 @@ export async function runRoutine(board: BoardService, id: unknown, context: unkn
         board.automations.clearConversation(routine.id);
         await board.store.save();
         if (pane) await waitForSessionReady(board, card.id, routine.agent!, routine.session);
-      } else {
+      } else if (card.canWake) {
         await board.wakeReady(card.id, 'routine run');
         pane = board.pane(card.id);
-      }
+      } else if (pane && board.automations.has(routine.id)) throw new Error('screen blocked');
     }
     if (pane) {
       if (card.agent === 'claude' || (routine.agent ?? Object.keys(board.config.agents)[0]) === 'claude') await automaticSend(board.config, pane.id, prompt, board.conversationSource(card.id), draftWaitMs);
@@ -306,7 +311,7 @@ export async function startAgentSocket(board: BoardService): Promise<NetServer> 
       Promise.resolve().then(async () => {
         const request = JSON.parse(line);
         const card = typeof request.session === 'string' ? board.store.cards[request.session] : null;
-        if (card?.deletedAt) throw new Error('card not found');
+        if (card?.deletedAt) throw new Error('Session name reserved for a deleted thread. Rename this tmux session before using forge.');
         if (card?.transport === 'protocol') {
           const saved = JSON.parse(await readFile(join(dirname(board.store.path), 'protocol', request.session, 'launch.json'), 'utf8'));
           const expected = Buffer.from(String(saved.token || '')), supplied = Buffer.from(String(request.token || ''));

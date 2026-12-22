@@ -19,14 +19,14 @@ import type { Activity, Card, DeletedCard, ClosedQuestion, HarnessSegment, Lists
 import type { AskFormat } from './ask-format.js';
 import { parseQuestionOptions } from './question-options.js';
 import type { ExternalAsk, CustomerStatus, InboxItem, HistoryEntry } from './types.js';
-import { conversationCheck, purgeAt } from './thread-life.js';
+import { conversationCheck, purgeAt, resumeAgent, SESSION_CONFLICT } from './thread-life.js';
 import { Store } from './store.js';
 import { runHook } from './hooks.js';
 import { addLink, conversationFiles, lastSentence, linkTitle as defaultLinkTitle, ownerSaid, ownerTyped, sessionId as claudeSessionId, transcriptActivity, transcriptById, transcriptFacts, codexTranscriptFacts, validManualLink } from './links.js';
 import { isSubswitchHandoff, isUsageLimitError } from '../../shared/transcript.mjs';
 import { currentSetting } from './session-setting.js';
 import { column, place, type Facts } from './turns.js';
-import { protocolStatus, protocolRequest, wakeProtocol, protocolDir, waitProtocolStopped, protocolLaunchKind } from './protocol/client.js';
+import { protocolStatus, protocolRequest, wakeProtocol, protocolDir, waitProtocolStopped, protocolBinding } from './protocol/client.js';
 import { handoffContinuation, handoffPrompt, switchProtocolToProtocol, switchProtocolToTerminal, switchTerminalToProtocol, verifyTerminalHandoff } from './protocol/switch.js';
 import { codexPrompt, createSession, waitForSessionReady } from './sessions.js';
 import { codexRollout } from './rollouts.js';
@@ -260,6 +260,15 @@ export class BoardService {
     this.state = { boards: config.boards.map(board => { const { id, name, columns, groups, routines, customers } = board; return { id, name, columns, groups, namePrefix: boardNamePrefix(board), ...(routines ? { routines } : {}), ...(customers ? { customers } : {}) }; }), addon: addonDisplay(config), cards: [], inbox: [], inboxQuestionOrder: [], others: [], tool: { name: config.toolName || 'Forge' }, features: { conversation: !!config.conversation?.enabled }, stuck: 0, sleepy: 0, now: this.clock().toISOString() };
 
     this.automations = new Automations(this);
+  }
+  reservedSession(id: string) {
+    const saved = this.store.cards[id];
+    return !!(saved?.deletedAt || saved?.restoredAt && saved.restoredAt === saved.sleptAt);
+  }
+  private flagSessionConflict(card: Card) {
+    card.sessionConflict = 'A session with this name is running. Rename the other tmux session to free the name. Nothing was stopped.';
+    card.line = card.sessionConflict;
+    card.canWake = card.canMessage = false;
   }
   pane(id: string) { return this.store.cards[id]?.deletedAt ? undefined : this.paneByCard.get(id); }
   now() { return this.clock(); }
@@ -772,7 +781,7 @@ export class BoardService {
     mark('outputOwners');
     const checkedUnits = new Map<string, Promise<number | null>>();
     const active = [...new Set(allPanes.map(pane => pane.session))].map(session => allPanes.find(pane => pane.session === session && pane.windowActive && pane.paneActive) || allPanes.find(pane => pane.session === session && pane.windowActive) || allPanes.find(pane => pane.session === session)!);
-    this.livePanes = new Map(active.map(pane => [pane.session, pane]));
+    this.livePanes = new Map(active.filter(pane => !this.reservedSession(pane.session)).map(pane => [pane.session, pane]));
     const cards: Card[] = []; const others: { session: string }[] = [];
     let capturesRemaining = Math.max(1, Math.ceil(active.length / 12));
     // Built aside and swapped in whole: an open terminal polls pane() and must never see a half-built pass.
@@ -781,11 +790,13 @@ export class BoardService {
     const liveAgents = new Map<string, Detected>();
     let dirty = false;
     for (const pane of active) {
-      if (this.removedDuringRefresh.has(pane.session) || this.store.cards[pane.session]?.deletedAt) continue;
+      if (this.removedDuringRefresh.has(pane.session)) continue;
       // A pane opened outside Forge while this name was reserved does not
       // belong to the restored conversation. Only a wake can bind it again.
-      const prior = this.store.cards[pane.session];
-      if (prior?.sleptAt && prior.sleptAt === prior.restoredAt) continue;
+      if (this.reservedSession(pane.session)) {
+        others.push({ session: pane.session });
+        continue;
+      }
       const stopped = this.store.tombstones[pane.session];
       if (stopped && stopped.sessionId === pane.sessionId && stopped.sessionCreated === pane.sessionCreated && stopped.panePid === pane.pid) continue;
       if (this.config.routines?.some(routine => routine.session === pane.session)) continue;
@@ -793,7 +804,7 @@ export class BoardService {
       let saved: StoredCard | undefined = this.store.cards[pane.session];
       {
         // A renamed tmux session keeps its id: the card follows it instead of turning into a closed card plus a blank one.
-        const oldName = Object.keys(this.store.cards).find(key => { const c = this.store.cards[key]; return !c.deletedAt && key !== pane.session && c.kind === 'session' && c.sessionId === pane.sessionId && c.sessionCreated === pane.sessionCreated && !active.some(p => p.session === key); });
+        const oldName = Object.keys(this.store.cards).find(key => { const c = this.store.cards[key]; return !this.reservedSession(key) && key !== pane.session && c.kind === 'session' && c.sessionId === pane.sessionId && c.sessionCreated === pane.sessionCreated && !active.some(p => p.session === key); });
         if (oldName) {
           const fresh = saved?.sessionId === pane.sessionId && saved.work ? { work: saved.work, column: saved.column, touches: saved.touches } : {};
           saved = { ...this.store.cards[oldName], ...fresh, id: pane.session, session: pane.session };
@@ -827,7 +838,7 @@ export class BoardService {
       if (!agent && saved?.kind !== 'session') { others.push({ session: pane.session }); continue; }
       const { lastSeenAt: _lastSeenAt, resumeId: _resumeId, resumeHome: _resumeHome, resumeCwd: _resumeCwd, sleptAt: _sleptAt, ...publicSaved } = saved || {};
       const board = boardFor(this.config, pane.session, this.customerMembers);
-      const card: Card = { ...baseCard(pane.session, 'session', board, pane.session), ...publicSaved, id: pane.session, kind: 'session', board: board.id, session: pane.session, sessionId: pane.sessionId, sessionCreated: pane.sessionCreated, agent: agent?.kind || saved?.agent || null, model: saved?.model || agent?.model || null, account: agent?.account || saved?.account || null, size: { cols: pane.cols, rows: pane.rows } };
+      const card: Card = { ...baseCard(pane.session, 'session', board, pane.session), ...publicSaved, id: pane.session, kind: 'session', board: board.id, session: pane.session, sessionId: pane.sessionId, sessionCreated: pane.sessionCreated, agent: agent?.kind || (saved && resumeAgent(saved, this.config.agents)) || null, model: saved?.model || agent?.model || null, account: agent?.account || saved?.account || null, size: { cols: pane.cols, rows: pane.rows } };
       const currentCodex = agent?.kind === 'codex' && agent.home ? await codexRollout(agent.home, agent.pid, saved?.resumeId) : null;
       if (agent?.kind === 'claude' && agent.home || currentCodex && agent?.home) conversationAgents.set(card.id, { home: agent.home!, pid: agent.pid });
       if (currentCodex && agent?.home) this.resume.set(card.id, { id: currentCodex.id, home: agent.home, cwd: pane.path });
@@ -906,7 +917,7 @@ export class BoardService {
       this.placeCard(card, live);
       const resume = this.resume.get(card.id);
       // Exited but its pane is still open: Despertar resumes it in that same pane.
-      card.canWake = agentGone && !!(resume?.id || saved?.resumeId) && !!(card.agent && this.config.agents[card.agent]?.resume);
+      card.canWake = agentGone && (board.customers ? !!this.config.hooks?.wakeCustomer : !!(resume?.id || saved?.resumeId) && !!(card.agent && this.config.agents[card.agent]?.resume));
       // Asleep: the sleeper stopped it (iteration 12); it runs again when woken.
       card.asleep = agentGone && !!saved?.sleptAt;
       const persisted = { ...card, thread: threadHistory, crosses: [], lastSeenAt: saved?.lastSeenAt, resumeId: resume?.id || saved?.resumeId, resumeHome: resume?.home || saved?.resumeHome, resumeCwd: resume?.cwd || saved?.resumeCwd, goneSince, sleptAt: agentGone || !saved?.sleptAt || snapshotAt <= Date.parse(saved.sleptAt) ? saved?.sleptAt : undefined };
@@ -1009,7 +1020,9 @@ export class BoardService {
       if (saved.kind === 'session' && saved.transport === 'protocol' && !discovered.has(saved.id)) {
         const board = boardFor(this.config, saved.id, this.customerMembers);
         const status = await protocolStatus(this.store, saved.id);
-        const kind = await protocolLaunchKind(this.store, saved.id);
+        const binding = await protocolBinding(this.store, saved.id);
+        const kind = binding?.kind;
+        if (binding?.home && saved.resumeHome !== binding.home) { saved.resumeHome = binding.home; dirty = true; }
         if (this.removedDuringRefresh.has(saved.id)) continue;
         const card = { ...baseCard(saved.id, 'session', board, saved.id), ...saved, board: board.id, session: saved.id, sessionId: status?.nativeId || saved.resumeId, agent: kind || saved.agent, agentState: status?.state || 'gone', model: status?.model || saved.model, effort: status?.effort || saved.effort || null, lastSaid: status?.lastSaid || saved.lastSaid || '', background: status?.background || 0, limit: status?.limit && typeof (status.limit as any).agent === 'string' ? status.limit : null, size: null, transport: 'protocol' } as Card;
         if (kind && saved.agent !== kind) { saved.agent = kind; dirty = true; }
@@ -1036,7 +1049,7 @@ export class BoardService {
       if (saved.kind === 'session' && saved.transport !== 'protocol' && !this.hiddenSessions.has(saved.id) && !this.config.routines?.some(routine => routine.session === saved.id) && !discovered.has(saved.id)) {
         const board = boardFor(this.config, saved.id, this.customerMembers);
         const { lastSeenAt: _lastSeenAt, resumeId, resumeHome: _resumeHome, resumeCwd: _resumeCwd, sleptAt, ...publicSaved } = saved;
-        const card = { ...baseCard(saved.id, 'session', board, saved.id), ...publicSaved, board: board.id, session: null, agentState: 'gone' as const, size: null } as Card;
+        const card = { ...baseCard(saved.id, 'session', board, saved.id), ...publicSaved, board: board.id, session: null, agent: resumeAgent(saved, this.config.agents) || null, agentState: 'gone' as const, size: null } as Card;
         const goneSince = saved.goneSince || this.clock().toISOString();
         // The pass that notices the program is gone reads its conversation one last time: its final sentence may have
         // come after the last periodic read.
@@ -1124,10 +1137,13 @@ export class BoardService {
     this.paneByCard = paneByCard;
     this.conversationAgents = conversationAgents;
     this.liveAgents = liveAgents;
-    const kept = conversationCheck();
+    const kept = conversationCheck(this.config);
     const harnessFacts = new Map(await Promise.all(cards.map(async card => {
-      card.conversationKept = await kept(this.store.cards[card.id]);
+      const saved = this.store.cards[card.id];
+      card.conversationKept = await kept(saved && { ...saved, board: card.board }, liveAgents.get(card.id));
       if (!card.conversationKept) card.canWake = false;
+      delete card.sessionConflict;
+      if (this.reservedSession(card.id) && others.some(other => other.session === card.id)) this.flagSessionConflict(card);
       return [card.id, await this.harnessFacts(card)] as const;
     })));
     mark('cards+harness');
@@ -1177,7 +1193,7 @@ export class BoardService {
       card.questionsOpen = card.questions.filter(question => !question.answerPending).length;
       if (card.waiting) card.waiting = card.waiting.filter(question => !this.store.questions[question.id]?.closedAt);
     }
-    this.state = { ...this.state, cards: ordered.cards.map(card => { const { unreadReason: _unread, restoredAt: _restored, resumeId: _resumeId, resumeHome: _home, resumeCwd: _cwd, sleptAt: _sleep, pendingBriefs: _private, noteAt: _noteAt, pendingHarnessSetting: _pendingSetting, pendingWakeSwitch: _pendingWake, namingAttempted: _namingAttempted, activityJob: _activityJob, stoppedNotices: _stoppedNotices, stoppedLatched: _stoppedLatched, fileProblems: _fileProblems, ...publicCard } = card as StoredCard & Card; const desired = this.store.cards[card.id]?.pendingWakeSwitch; return { ...publicCard, ...harnessFacts.get(card.id), ...(desired ? { agent: desired.agent, model: desired.model, ...(desired.effort ? { effort: desired.effort } : {}), transport: desired.transport } : {}), ...(this.store.cards[card.id]?.lines ? { lines: this.store.cards[card.id].lines } : {}), stuck: legacyStuck(this.stuckReason(card), card), conversation: card.transport === 'protocol' ? this.hasConversation(card) && !!card.sessionId : this.hasConversation(card) && (card.agent === 'codex' ? !!this.conversationSource(card.id) : !!card.session || !!this.conversationSource(card.id)), canMessage: card.conversationKept && card.transport === 'protocol' || !!this.messageRoute(card), ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}), ...this.fileProblemsOf(card) }; }), ...this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString(), lists: lists.view };
+    this.state = { ...this.state, cards: ordered.cards.map(card => { const { unreadReason: _unread, restoredAt: _restored, resumeId: _resumeId, resumeHome: _home, resumeCwd: _cwd, sleptAt: _sleep, pendingBriefs: _private, noteAt: _noteAt, pendingHarnessSetting: _pendingSetting, pendingWakeSwitch: _pendingWake, namingAttempted: _namingAttempted, activityJob: _activityJob, stoppedNotices: _stoppedNotices, stoppedLatched: _stoppedLatched, fileProblems: _fileProblems, ...publicCard } = card as StoredCard & Card; const desired = this.store.cards[card.id]?.pendingWakeSwitch; return { ...publicCard, ...harnessFacts.get(card.id), ...(desired ? { agent: desired.agent, model: desired.model, ...(desired.effort ? { effort: desired.effort } : {}), transport: desired.transport } : {}), ...(this.store.cards[card.id]?.lines ? { lines: this.store.cards[card.id].lines } : {}), stuck: legacyStuck(this.stuckReason(card), card), conversation: card.transport === 'protocol' ? this.hasConversation(card) && !!card.sessionId : this.hasConversation(card) && (card.agent === 'codex' ? !!this.conversationSource(card.id) : !!card.session || !!this.conversationSource(card.id)), canMessage: !card.sessionConflict && (card.conversationKept && card.transport === 'protocol' || !!this.messageRoute(card)), ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}), ...this.fileProblemsOf(card) }; }), ...this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString(), lists: lists.view };
     const inboxIds = this.state.inbox.filter(item => item.cardId && !item.old).map(item => item.cardId!);
     inboxIds.forEach((id, index) => this.followers.set(id, inboxIds.slice(index + 1)));
     if (dirty || ordered.changed || lists.changed) await this.store.save();
@@ -1961,7 +1977,10 @@ export class BoardService {
       }
       for (const pane of await panes(this.config).catch(() => [])) {
         const id = this.cardForSession(pane.session);
-        if (this.store.cards[pane.session]?.deletedAt) continue;
+        if (this.reservedSession(pane.session)) {
+          if (!this.state.others.some(other => other.session === pane.session)) found.push({ cardId: pane.session, expected: 'other session', actual: 'none', detail: 'reserved name' });
+          continue;
+        }
         const deleted = this.store.tombstones[pane.session];
         if (deleted?.sessionId === pane.sessionId && deleted.sessionCreated === pane.sessionCreated && deleted.panePid === pane.pid) continue;
         if (!this.hiddenSessions.has(pane.session) && !this.state.cards.some(card => card.id === id) && !this.state.others.some(other => other.session === pane.session)) found.push({ cardId: pane.session, expected: 'a card or other session', actual: 'none', detail: 'live tmux session' });
@@ -2035,7 +2054,7 @@ export class BoardService {
     const saved = this.store.cards[id];
     if (card.turn === 'working') {
       if (!saved?.unreadReason) return card;
-      delete saved.unreadReason;
+      this.store.cards[id] = { ...saved, unreadReason: undefined };
       return this.publishRow({ ...card, dot: false, markedUnread: undefined });
     }
     const at = this.clock().toISOString();
@@ -2140,6 +2159,9 @@ export class BoardService {
     catch { console.error('sleeper log failed'); }
   }
   private async startWake(id: string): Promise<Card> {
+    if (this.store.cards[id]?.restoredAt && this.reservedSession(id) && (await panes(this.config)).some(pane => pane.session === id)) {
+      throw new Error(SESSION_CONFLICT);
+    }
     await this.requireConversation(id);
     const deferred = this.store.cards[id]?.pendingWakeSwitch;
     if (deferred) {
@@ -2218,15 +2240,18 @@ export class BoardService {
       if (pane) { if (!pane.dead) await send(this.config, pane.id, `cd ${quote(cwd)} && exec env ${agent.homeEnv}=${quote(home)} ${command}`); this.resume.set(id, { id: saved.resumeId, home, cwd }); await this.store.set({ ...saved, resumeHome: home, closedAt: null, goneSince: undefined, sleptAt: undefined, wokeAt: this.clock().toISOString() }); return this.showWoken(id, name); }
       // The new tmux session has a new identity; the card keeps its history and follows it. The old identity goes first:
       // a board pass that sees the new pane before this write would take it for another conversation and drop the card.
-      if (saved.restoredAt && (await panes(this.config)).some(item => item.session === name)) throw new Error('session running');
-      if (!routine) await this.store.set({ ...saved, sessionId: undefined, sessionCreated: undefined, restoredAt: undefined });
+      // A restored thread must retain its reservation if external creation wins the race.
+      if (!routine && !this.reservedSession(id)) await this.store.set({ ...saved, sessionId: undefined, sessionCreated: undefined, restoredAt: undefined });
       let created = '';
       try { created = await tmux(this.config, ['new-session', '-d', '-P', '-F', '#{session_id}\t#{session_created}', '-s', name, '-c', cwd, `exec env ${agent.homeEnv}=${quote(home)} ${command}`]); }
-      catch (error) { throw new Error(/duplicate session|already exists/i.test(String(error)) ? 'session running' : 'agent did not start'); }
+      catch (error) {
+        if (!/duplicate session|already exists/i.test(String(error))) throw new Error('agent did not start');
+        throw new Error(this.reservedSession(id) ? SESSION_CONFLICT : 'session running');
+      }
       this.resume.set(id, { id: saved.resumeId, home, cwd });
       // A routine card takes the new identity at once, so its open questions are not read as another conversation's.
       const [sessionId, sessionCreated] = created.trim().split('\t');
-      await this.store.set({ ...this.store.cards[id], resumeHome: home, sessionId: routine ? sessionId || undefined : undefined, sessionCreated: routine ? sessionCreated || undefined : undefined, closedAt: null, goneSince: undefined, sleptAt: undefined, wokeAt: this.clock().toISOString() });
+      await this.store.set({ ...this.store.cards[id], resumeHome: home, restoredAt: undefined, sessionId: routine ? sessionId || undefined : undefined, sessionCreated: routine ? sessionCreated || undefined : undefined, closedAt: null, goneSince: undefined, sleptAt: undefined, wokeAt: this.clock().toISOString() });
     }
     return this.showWoken(id, card.kind === 'routine' ? this.config.routines?.find(item => `routine-${item.id}` === id)?.session || id : id);
   }
@@ -2774,7 +2799,8 @@ export class BoardService {
   private async requireConversation(id: string) {
     const saved = this.store.cards[id];
     if (saved?.deletedAt) throw new Error('card not found');
-    const kept = await conversationCheck()(saved);
+    const card = this.card(id);
+    const kept = await conversationCheck(this.config)(saved && { ...saved, board: card?.board ?? saved.board }, this.liveAgents.get(id));
     if (this.store.cards[id]?.deletedAt) throw new Error('card not found');
     if (!kept) throw new Error('conversation gone');
   }
@@ -2828,7 +2854,7 @@ export class BoardService {
       pendingWakeSwitch, namingAttempted, activityJob, stoppedNotices, stoppedLatched, noteAt, ...fields } = saved;
     const board = this.config.boards.find(item => item.id === saved.board) || boardFor(this.config, saved.id, this.customerMembers);
     const protocol = saved.transport === 'protocol';
-    const canWake = conversationKept && !!resumeId && (protocol || !!(saved.agent && this.config.agents[saved.agent]?.resume));
+    const canWake = board.customers ? !!this.config.hooks?.wakeCustomer : conversationKept && !!resumeId && (protocol || !!(saved.agent && this.config.agents[saved.agent]?.resume));
     const card: Card = { ...baseCard(saved.id, 'session', board, saved.id), ...fields, board: board.id, session: protocol ? saved.id : null,
       sessionId: protocol ? resumeId : saved.sessionId, agentState: 'gone', size: null, activity: { state: 'none' }, workingSince: null,
       asleep: !!sleptAt, canWake, canMessage: canWake, conversationKept, conversation: this.hasConversation({ kind: saved.kind, agent: saved.agent || null, segments: saved.segments }) && !!resumeId };
@@ -2910,7 +2936,7 @@ export class BoardService {
     return [...hosts.deleted].flatMap(([host, items]) => items.map(item => ({ host, item })));
   }
   async deletedCards(): Promise<DeletedCard[]> {
-    const kept = conversationCheck();
+    const kept = conversationCheck(this.config);
     const hidden = Object.values(this.store.cards).filter(card => card.deletedAt && purgeAt(card.deletedAt) > this.clock().toISOString());
     const local = await Promise.all(hidden.map(async card => ({
       id: card.id, name: card.name || card.title || card.id, board: card.board!, agent: card.agent ?? null, deletedAt: card.deletedAt!,
@@ -2935,14 +2961,20 @@ export class BoardService {
       if (!visible) throw new Error('card not found');
       return visible;
     }
-    const kept = await conversationCheck()(saved);
+    const kept = await conversationCheck(this.config)(saved);
+    const occupied = (await panes(this.config)).some(pane => pane.session === id);
     if (this.store.cards[id] !== saved) return this.restoreCard(id);
     const at = this.clock().toISOString();
     if (purgeAt(saved.deletedAt) <= at) throw new Error('card not found');
     if (this.refreshPromise) this.removedDuringRefresh.add(id);
     const { deletedAt, ...record } = saved;
     const restored = this.store.cards[id] = { ...record, restoredAt: at, sleptAt: at, seenAt: at, repliedAt: undefined, reopenedAt: saved.closedAt ? saved.reopenedAt : at };
-    return this.publishRow(this.restingCard(restored, kept));
+    const card = this.restingCard(restored, kept);
+    if (occupied) {
+      this.flagSessionConflict(card);
+      if (!this.state.others.some(other => other.session === id)) this.state = { ...this.state, others: [...this.state.others, { session: id }] };
+    }
+    return this.publishRow(card);
   }
   private async purgeDeleted() {
     const now = this.clock().toISOString();
@@ -3253,7 +3285,7 @@ export class BoardService {
     if (pane && card.agentState !== 'gone') return 'pane';
     const customers = !!this.config.boards.find(board => board.id === card.board)?.customers;
     if (customers && this.config.hooks?.messageSession) return 'hook';
-    if (!customers && card.canWake && (card.kind === 'session' || card.kind === 'routine')) return 'wake';
+    if (card.canWake && (card.kind === 'session' || card.kind === 'routine')) return 'wake';
     if (card.kind === 'routine' && !pane && this.config.routines?.some(routine => `routine-${routine.id}` === card.id && routine.session)) return 'routine';
     return null;
   }
@@ -3308,8 +3340,11 @@ export class BoardService {
       if (card.agentState === 'gone' || await this.protocolSignInLost(id)) await this.wakeReady(id, `mensaje: ${line.slice(0, 80)}`);
       await protocolRequest(this.store, id, { cmd: 'send', text: line }); return;
     }
-    if (card.agent === 'claude' || card.agent === 'codex') await this.ensureLiveTerminal(id, `mensaje: ${line.slice(0, 80)}`);
-    const route = this.messageRoute(card);
+    let route = this.messageRoute(card);
+    if (route !== 'hook' && (card.agent === 'claude' || card.agent === 'codex')) {
+      await this.ensureLiveTerminal(id, `mensaje: ${line.slice(0, 80)}`);
+      route = 'pane';
+    }
     if (route === 'pane') { await this.sendMessageToPane(id, line, waitMs, replace); return; }
     if (route === 'hook') { await runHook(this.config.hooks!.messageSession!, [card.session || card.id, line], 20000); return; }
     if (route === 'wake') { await this.wakeReady(id, `mensaje: ${line.slice(0, 80)}`); await this.sendMessageToPane(id, line, waitMs, replace); return; }
@@ -3909,6 +3944,9 @@ export class BoardService {
           const saved = this.store.cards[card.id];
           // stamped after it stopped: a board pass that looked at the processes before this moment cannot clear it
           const sleptAt = this.clock().toISOString();
+          // A slow stop can cross the poll boundary. Space batches from the
+          // actual stop so the next refresh cannot immediately drain another.
+          this.sleeperAt = Date.parse(sleptAt);
           if (saved) await this.store.set({ ...saved, sleptAt });
           await appendFile(file, JSON.stringify({ at: sleptAt, card: card.id, action: 'slept' }) + '\n', { mode: 0o600 });
         } catch { console.error(`sleep ${card.id} failed`); }

@@ -75,6 +75,7 @@ export interface Card {
   lines?: CardLine[];
   republishRequestedWalks?: string[];
   activityAt: string | null; size: { cols: number; rows: number } | null; updatedAt: string;
+  sessionConflict?: string;
   turn: Turn; dot: boolean; markedUnread?: boolean; why: Why; line: string; since: string | null; lastSaid: string; asleep: boolean; canWake: boolean; canMessage: boolean; seenAt: string | null;
   workedAt?: string | null; createdBy?: string; createdAt?: string; brief?: string; givenTo?: string; repliedAt?: string; replyWorkSeen?: boolean; replyBaselineHash?: string; replyKey?: string; replyBaselineKey?: string; replyEchoText?: string;
 }

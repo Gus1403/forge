@@ -7,7 +7,11 @@ import type { PushSubscriptionRecord } from './push.js';
 import type { Automation, AutomationRun } from './automations.js';
 import type { DeviceRecord, PairCode } from './devices.js';
 
+export const SEND_KEY_MS = 24 * 60 * 60 * 1000;
+
 export class Store {
+  sendKeys: Record<string, { at: number; result: unknown }> = Object.create(null);
+  private sendsInFlight = new Map<string, Promise<unknown>>();
   cards: Record<string, StoredCard> = Object.create(null);
   questions: Record<string, StoredQuestion> = Object.create(null);
   walkPages: Record<string, StoredWalkPage> = Object.create(null);
@@ -31,7 +35,7 @@ export class Store {
   readonly path: string;
   private pending: Promise<void> = Promise.resolve();
   constructor(path = statePath()) { this.path = path; }
-  async load() { try { const data = JSON.parse(await readFile(this.path, 'utf8')); this.cards = Object.assign(Object.create(null), data.cards || {}); this.questions = Object.assign(Object.create(null), data.questions || {}); this.walkPages = Object.assign(Object.create(null), data.walkPages || {}); this.answers = data.answers || []; this.subscriptions = Array.isArray(data.subscriptions) ? data.subscriptions.slice(-20) : []; this.devices = Array.isArray(data.devices) ? data.devices : []; this.pairCodes = Array.isArray(data.pairCodes) ? data.pairCodes : []; this.routineDay = data.routineDay || ''; this.dismissed = Array.isArray(data.dismissed) ? data.dismissed : []; this.sessionAliases = Object.assign(Object.create(null), data.sessionAliases || {}); this.order = Object.assign(Object.create(null), data.order || {}); this.recheckEvents = Array.isArray(data.recheckEvents) ? data.recheckEvents : []; this.listModes = Object.assign(Object.create(null), data.listModes || {}); this.tombstones = Object.assign(Object.create(null), data.tombstones || {}); this.customerDismissed = Object.assign(Object.create(null), data.customerDismissed || {}); this.automations = Object.assign(Object.create(null), data.automations || {}); this.automationRuns = Object.assign(Object.create(null), data.automationRuns || {}); this.deletedAutomations = Array.isArray(data.deletedAutomations) ? data.deletedAutomations : []; this.lastHost = typeof data.lastHost === 'string' ? data.lastHost : 'local'; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } }
+  async load() { try { const data = JSON.parse(await readFile(this.path, 'utf8')); this.cards = Object.assign(Object.create(null), data.cards || {}); this.questions = Object.assign(Object.create(null), data.questions || {}); this.walkPages = Object.assign(Object.create(null), data.walkPages || {}); this.answers = data.answers || []; this.subscriptions = Array.isArray(data.subscriptions) ? data.subscriptions.slice(-20) : []; this.devices = Array.isArray(data.devices) ? data.devices : []; this.pairCodes = Array.isArray(data.pairCodes) ? data.pairCodes : []; this.routineDay = data.routineDay || ''; this.dismissed = Array.isArray(data.dismissed) ? data.dismissed : []; this.sessionAliases = Object.assign(Object.create(null), data.sessionAliases || {}); this.order = Object.assign(Object.create(null), data.order || {}); this.recheckEvents = Array.isArray(data.recheckEvents) ? data.recheckEvents : []; this.listModes = Object.assign(Object.create(null), data.listModes || {}); this.tombstones = Object.assign(Object.create(null), data.tombstones || {}); this.customerDismissed = Object.assign(Object.create(null), data.customerDismissed || {}); this.automations = Object.assign(Object.create(null), data.automations || {}); this.automationRuns = Object.assign(Object.create(null), data.automationRuns || {}); this.deletedAutomations = Array.isArray(data.deletedAutomations) ? data.deletedAutomations : []; this.sendKeys = Object.assign(Object.create(null), data.sendKeys || {}); this.lastHost = typeof data.lastHost === 'string' ? data.lastHost : 'local'; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } }
   save() {
     // Stringify synchronously for a consistent snapshot. Most rows already
     // lack the derived collections and need no copy on every single edit.
@@ -40,7 +44,7 @@ export class Store {
       cards[id] = card.questions || card.waiting || card.tasks
         ? { ...card, questions: undefined, waiting: undefined, tasks: undefined } : card;
     }
-    const data = JSON.stringify({ cards, questions: this.questions, walkPages: this.walkPages, answers: this.answers, subscriptions: this.subscriptions, devices: this.devices, pairCodes: this.pairCodes, routineDay: this.routineDay, dismissed: this.dismissed, sessionAliases: this.sessionAliases, order: this.order, recheckEvents: this.recheckEvents, listModes: this.listModes, tombstones: this.tombstones, customerDismissed: this.customerDismissed, automations: this.automations, automationRuns: this.automationRuns, deletedAutomations: this.deletedAutomations, lastHost: this.lastHost });
+    const data = JSON.stringify({ cards, questions: this.questions, walkPages: this.walkPages, answers: this.answers, subscriptions: this.subscriptions, devices: this.devices, pairCodes: this.pairCodes, routineDay: this.routineDay, dismissed: this.dismissed, sessionAliases: this.sessionAliases, order: this.order, recheckEvents: this.recheckEvents, listModes: this.listModes, tombstones: this.tombstones, customerDismissed: this.customerDismissed, automations: this.automations, automationRuns: this.automationRuns, deletedAutomations: this.deletedAutomations, lastHost: this.lastHost, sendKeys: this.sendKeys });
 
     this.pending = this.pending.catch(() => {}).then(async () => {
       await mkdir(dirname(this.path), { recursive: true });
@@ -62,5 +66,28 @@ export class Store {
     this.cards[card.id] = { ...saved, ...kept }; return this.save();
   }
   delete(id: string) { delete this.cards[id]; return this.save(); }
+  sentWith(key: string, now = Date.now()) {
+    const seen = this.sendKeys[key];
+    return seen && now - seen.at < SEND_KEY_MS ? seen : undefined;
+  }
+  async sendOnce(card: string, clientKey: unknown, deliver: () => Promise<unknown>) {
+    if (clientKey === undefined) return deliver();
+    if (typeof clientKey !== 'string' || !/^[A-Za-z0-9._:-]{8,100}$/.test(clientKey)) throw new Error('invalid idempotencyKey');
+    const key = card + '\u0000' + clientKey;
+    // The operation owns the lock, even if its HTTP connection has already closed.
+    const running = this.sendsInFlight.get(key);
+    if (running) return running;
+    const seen = this.sentWith(key);
+    if (seen) return seen.result;
+    const send = deliver().then(async result => {
+      const at = Date.now();
+      for (const [old, entry] of Object.entries(this.sendKeys)) if (at - entry.at >= SEND_KEY_MS) delete this.sendKeys[old];
+      this.sendKeys[key] = { at, result };
+      await this.save();
+      return result;
+    });
+    this.sendsInFlight.set(key, send);
+    try { return await send; } finally { this.sendsInFlight.delete(key); }
+  }
   recordAnswer(card: string, questionId: string, value: string, routed?: { questionId: string; ok: boolean; reason?: string }[], relayedBy?: string) { this.answers.push({ card, questionId, text: value, answeredAt: new Date().toISOString(), ...(routed ? { routed } : {}), ...(relayedBy ? { relayedBy } : {}) }); this.answers = this.answers.slice(-500); return this.save(); }
 }

@@ -5,15 +5,14 @@ import type { BoardService } from './cards.js';
 import { expand, normalizeSessionName } from './config.js';
 import { automationPresets, nextRunAt, validateSchedule, type Schedule } from './automation-schedule.js';
 import { runRoutine } from './agent-socket.js';
-import { exactSessionTarget, tmux } from './tmux.js';
-import { paneText } from './tmux.js';
+import { exactSessionTarget, panes, paneText, tmux } from './tmux.js';
 import { parseClaudeScreen } from './conversation-parity.js';
 import { ownerMoveKey, signedOutScreen } from './claude-screen.js';
 import { pickHome } from './agents.js';
 import { liveChildren } from './work-active.js';
 import { waitForSessionReady } from './sessions.js';
 
-export interface AutomationRun { n: number; trigger: 'schedule' | 'manual' | 'agent'; scheduledAt: string | null; startedAt: string; finishedAt: string | null; status: 'waiting' | 'running' | 'ok' | 'needs' | 'failed' | 'timeout' | 'skipped'; summary: string; result: string; threadId: string | null; retryContext?: string; prepared?: string; retryAt?: string; retryOf?: number; lastAttemptAt?: string; lastAttemptError?: string; leftHomes?: string[] }
+export interface AutomationRun { n: number; trigger: 'schedule' | 'manual' | 'agent'; scheduledAt: string | null; startedAt: string; finishedAt: string | null; status: 'waiting' | 'running' | 'ok' | 'needs' | 'failed' | 'timeout' | 'skipped'; summary: string; result: string; threadId: string | null; retryContext?: string; prepared?: string; retryAt?: string; retryOf?: number; lastAttemptAt?: string; lastAttemptError?: string; leftHomes?: string[]; overdueAt?: string; sessionId?: string; sessionCreated?: string }
 export interface Automation { id: string; name: string; enabled: boolean; schedule: Schedule; agent: string; model: string; threadMode: 'same' | 'new'; session: string; dir: string; createdBy: string; createdAt: string; nextRunAt: string | null; lastRun: AutomationRun | null; consecutiveFailures: number; escalated?: boolean; pausedReason?: string; maxRunMinutes: number }
 
 const editable = new Set(['name', 'enabled', 'schedule', 'agent', 'model', 'threadMode', 'session', 'instructions', 'maxRunMinutes']);
@@ -141,8 +140,8 @@ export class Automations {
   async edit(id: string, input: Record<string, unknown>) {
     const old = this.get(id), values = this.validate(input, old);
     if ((this.running(old) || this.waiting(old)) && (values.session !== old.session || values.threadMode !== old.threadMode)) throw new Error('automation running');
-    const newSession = values.session && values.session !== old.session;
-    if (newSession && (this.board.state.cards.some(c => c.id === values.session || c.session === values.session) ||
+    const newSession = values.session !== old.session && values.session;
+    if (newSession && (this.board.availableName(newSession) !== newSession || this.board.state.cards.some(c => c.id === values.session || c.session === values.session) ||
         this.board.state.others.some(c => c.session === values.session))) throw new Error('session exists');
     if (input.instructions !== undefined) await writeFile(join(old.dir, 'instructions.md'), input.instructions as string, { mode: 0o600 });
     const changedSchedule = input.schedule !== undefined || input.enabled !== undefined;
@@ -198,7 +197,7 @@ export class Automations {
     delete run.prepared; delete run.lastAttemptAt; delete run.lastAttemptError; delete run.leftHomes;
     if (status === 'ok' || status === 'needs') { item.consecutiveFailures = 0; delete item.escalated; }
     if (status === 'failed' || status === 'timeout') {
-      if (countFailure || this.board.config.automations?.escalateTo) item.consecutiveFailures++;
+      if ((countFailure && !run.retryOf) || this.board.config.automations?.escalateTo) item.consecutiveFailures++;
       if (!this.board.config.automations?.escalateTo && item.consecutiveFailures >= 3) {
         item.enabled = false; item.pausedReason = 'Tres ejecuciones fallidas seguidas'; item.nextRunAt = null;
       }
@@ -211,10 +210,11 @@ export class Automations {
   }
   private async saveResult(item: Automation, run: AutomationRun) {
     const target = this.board.config.automations?.escalateTo;
-    if (target && item.enabled && !item.escalated && item.consecutiveFailures >= 2 && !run.retryAt) {
+    const overdue = run.status === 'running' && run.overdueAt;
+    if (target && item.enabled && !item.escalated && (overdue || item.consecutiveFailures >= 2 && !run.retryAt)) {
       // addCardLine saves the card and the streak marker in the same store snapshot.
       item.escalated = true;
-      const line = `${item.name} · ejecución ${run.n} fallida: ${run.summary || run.status}`.replace(/[\r\n\u2028\u2029]/g, ' ');
+      const line = `${item.name} · ejecución ${run.n} ${overdue ? 'demorada' : 'fallida'}: ${run.summary || run.status}`.replace(/[\r\n\u2028\u2029]/g, ' ');
       try { await this.board.addCardLine(target, line, item.session); }
       catch { delete item.escalated; console.error('automation escalation failed'); }
     }
@@ -348,6 +348,8 @@ export class Automations {
       if (run.finishedAt) return this.detail(id);
       run.status = 'running'; run.summary = ''; run.startedAt = this.board.now().toISOString();
       delete run.lastAttemptAt; delete run.lastAttemptError;
+      run.sessionId = card.sessionId;
+      run.sessionCreated = card.sessionCreated;
       run.threadId = this.store.cards[card.id]?.resumeId || card.sessionId || null;
       await this.store.save();
       return this.detail(id);
@@ -374,6 +376,9 @@ export class Automations {
     if (this.running(item) || this.waiting(item)) throw new Error('automation already running');
     const n = (this.store.automationRuns[id]?.at(-1)?.n || 0) + 1;
     const run: AutomationRun = { n, trigger, scheduledAt: null, startedAt: this.board.now().toISOString(), finishedAt: null, status: 'running', summary: '', result: '', threadId: this.board.card(`routine-${id}`)?.sessionId || null };
+    const pane = this.board.pane(`routine-${id}`);
+    run.sessionId = pane?.sessionId;
+    run.sessionCreated = pane?.sessionCreated;
     this.clearRetry(item); this.append(item, run); await this.store.save();
     await this.board.routine('start', id, undefined, undefined, undefined);
     return this.detail(id);
@@ -411,9 +416,25 @@ export class Automations {
         const current = this.running(item);
         if (current && (this.reporting.has(current) || this.preparing.has(item.id))) continue;
         if (current?.status === 'running' && now.getTime() > Date.parse(current.startedAt) + item.maxRunMinutes * 60000) {
-          this.finished(item, current, 'timeout', 'Empezó y no terminó', '');
-          await this.saveResult(item, current);
-          await this.board.routine('done', item.id, 'failed', 'Empezó y no terminó', '');
+          // Keep the reservation until the original session exits or reports. A
+          // skipped slot can be the latest row, so keep this on the run itself.
+          const live = (await panes(this.board.config)).some(pane => !pane.dead && (current.sessionId
+            ? pane.sessionId === current.sessionId && pane.sessionCreated === current.sessionCreated
+            : pane.session === item.session));
+          if (current.finishedAt || this.reporting.has(current)) continue;
+          if (live) {
+            if (!current.overdueAt) {
+              current.overdueAt = now.toISOString();
+              current.summary = 'Se pasó del tiempo límite y la sesión sigue activa';
+              await this.saveResult(item, current);
+            } else if (item.enabled && this.board.config.automations?.escalateTo && !item.escalated) {
+              await this.saveResult(item, current);
+            }
+          } else {
+            this.finished(item, current, 'timeout', 'Empezó y no terminó', '');
+            await this.saveResult(item, current);
+            await this.board.routine('done', item.id, 'failed', 'Empezó y no terminó', '');
+          }
         } else if (item.enabled && current && !current.lastAttemptAt && await this.leaveSignedOut(item, current, true).catch(() => false)) {
           // Its login ended during the run (Claude only finds out when it answers): the same run is handed over again.
           await this.run(item.id, current.trigger, current.scheduledAt, current.retryContext, current, 0).catch(() => {});

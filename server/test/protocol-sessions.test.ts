@@ -491,6 +491,8 @@ test('N02: a terminal send across an unnoticed exit is delivered once or fails v
   assert.equal((await api('/api/sessions', 'POST', { name: card, agent: 'codex', model: 'fake-codex', account: 'codex-1', task: 'context', transport: 'terminal' })).status, 201);
   await until(() => !!board.pane(card) && board.card(card)?.agentState === 'idle');
   const pane = board.pane(card)!, source = board.conversationSource(card)!;
+  // This fixture respawns the same pane after the agent exits, even with a stock tmux config.
+  await tmux(config, ['set-window-option', '-t', pane.id, 'remain-on-exit', 'on']);
   // End the exact fake process immediately; a terminal command can wait behind a busy event loop.
   if (source.pid == null) throw new Error('fake terminal PID missing');
   process.kill(source.pid, 'SIGKILL');
@@ -1107,4 +1109,28 @@ test('new session defaults follow the folder for CLI threads and notes and respe
   assert.deepEqual(await start('thread', 'new', 'Account sample', '--folder', 'Accounts'), ['claude', 'claude-sonnet-5-6']);
   assert.deepEqual(await start('thread', 'new', 'Custom review', '--agent', 'claude'), ['claude', 'fake-claude']);
   assert.deepEqual(await start('thread', 'new', 'Custom model', '--model', 'fake-codex'), ['codex', 'fake-codex']);
+});
+
+test('protocol idempotency key returns the actual acceptance after a disconnect', async () => {
+  const card = 'send-once'; workers.push(card);
+  assert.equal((await api('/api/sessions', 'POST', { name: card, agent: 'claude', model: 'fake-claude', account: 'claude-1', task: 'context', transport: 'protocol' })).status, 201);
+  await until(async () => (await protocolStatus(store, card))?.state === 'idle');
+  const path = `/api/cards/${card}/send`;
+  const input = { text: 'only once', idempotencyKey: 'protocol-once' };
+  const controller = new AbortController();
+  const original = board.protocolSignInLost.bind(board);
+  let release!: () => void, entered = 0;
+  const gate = new Promise<void>(resolve => release = resolve);
+  board.protocolSignInLost = async id => { entered++; await gate; return original(id); };
+  try {
+    const first = fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input), signal: controller.signal }).catch(() => null);
+    await until(() => entered === 1);
+    controller.abort(); await first;
+    const second = api(path, 'POST', input);
+    await wait(100);
+    release();
+    assert.deepEqual(await second, { status: 200, value: { queued: false } });
+    assert.equal(entered, 1);
+    assert.deepEqual(await api(path, 'POST', { ...input, sessionId: 'stale' }), { status: 200, value: { queued: false } });
+  } finally { release(); board.protocolSignInLost = original; }
 });

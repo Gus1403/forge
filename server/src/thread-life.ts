@@ -1,7 +1,9 @@
 import { readdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join, matchesGlob } from 'node:path';
+import { expand, type Config } from './config.js';
 import type { StoredCard } from './types.js';
 
+export const SESSION_CONFLICT = 'session running under reserved name, rename the other tmux session first';
 export const purgeAt = (deletedAt: string) => new Date(Date.parse(deletedAt) + 30 * 86400000).toISOString();
 
 // One filename inventory per account per pass. Do not read transcripts, trust a
@@ -23,11 +25,31 @@ async function inventory(home: string, agent: string) {
   return ids;
 }
 
-export function conversationCheck() {
+// A terminal can retain a previous agent label after changing harnesses.
+// Prefer a unique account owner. A shared home cannot disambiguate agents.
+export function resumeAgent(card: StoredCard, agents?: Config['agents']) {
+  const home = card.resumeHome;
+  if (!home || card.transport === 'protocol' || card.agent !== 'claude' && card.agent !== 'codex') return card.agent;
+  if (agents?.claude && agents.codex) {
+    const matches = ['claude', 'codex'].filter(kind => {
+      const agent = agents[kind];
+      return agent.defaultHome && expand(agent.defaultHome) === home || matchesGlob(home, expand(agent.homesGlob));
+    });
+    if (matches.length === 1) return matches[0];
+    if (matches.length) return card.agent;
+  }
+  return /^\.(claude|codex)(?:-\d+)?$/.exec(basename(home))?.[1] || card.agent;
+}
+
+export function conversationCheck(config?: Pick<Config, 'agents' | 'boards'>) {
   const homes = new Map<string, Promise<Set<string> | null>>();
-  return async (card?: StoredCard) => {
-    if (!card?.resumeHome || !card.resumeId || card.host && card.host !== 'local') return true;
-    const { agent, resumeHome, resumeId } = card;
+  return async (card?: StoredCard, live?: { kind: string; home: string | null }) => {
+    if (config?.boards.some(board => board.customers && board.id === card?.board)) return true;
+    if (!card?.resumeId || card.host && card.host !== 'local') return true;
+    const resumeHome = live?.home || card.resumeHome;
+    if (!resumeHome) return true;
+    const agent = live?.kind || resumeAgent(card, config?.agents);
+    const { resumeId } = card;
     if (agent !== 'claude' && agent !== 'codex') return true;
     if (!(agent === 'claude' ? /^[\w-]+$/ : /^[a-f0-9-]{36}$/i).test(resumeId)) return true;
     const key = agent + ':' + resumeHome;

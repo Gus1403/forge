@@ -920,3 +920,95 @@ test('life: pause cancels a durable retry and resume does not resurrect it', asy
   f.set(atMinute('31')); await f.board.automations.tick();
   assert.equal(prompts.length, 0);
 });
+
+for (const state of ['missing', 'dead', 'shell']) test(`fresh automation after lost rollout with ${state} pane`, async () => {
+  const { config, board, dir } = await fixture('fresh-' + state);
+  config.agents.codex = { ...config.agents.fake, readyPattern: 'READY', resume: 'false {id}' };
+  config.agents.fake.process = 'different';
+  const { id, session } = await board.automations.create({ ...input('Fresh ' + state), agent: 'codex' });
+  const card = 'routine-' + id;
+  if (state !== 'missing') {
+    await tmux(config, ['new-session', '-d', '-s', session, 'sh']);
+    if (state === 'dead') {
+      await tmux(config, ['set-option', '-t', session, 'remain-on-exit', 'on']);
+      await tmux(config, ['send-keys', '-t', session, 'exit', 'Enter']);
+      await wait(async () => (await tmux(config, ['display-message', '-p', '-t', session, '#{pane_dead}'])).trim() === '1');
+    }
+    await board.refresh();
+  }
+  await mkdir(join(dir, 'sessions'));
+  await board.store.set({ ...board.store.cards[card], agent: 'codex', resumeHome: dir, resumeId: '00000000-0000-0000-0000-000000000001' });
+  await board.automations.run(id);
+  assert.equal(board.store.cards[card].resumeId, undefined);
+  assert.match(await tmux(config, ['capture-pane', '-p', '-t', session]), /ECHO:Automatización/);
+});
+
+test('fixed automation binding survives a deleted display name', async () => {
+  const { board } = await fixture('fixed-binding');
+  const item = await board.automations.create({ ...input('Fixed'), session: 'fixed-review' });
+  board.store.cards.past = { id: 'past', kind: 'session', name: 'Fixed review', updatedAt: atMinute('00'), deletedAt: atMinute('00') };
+  await board.automations.run(item.id);
+  assert.equal(board.pane('routine-' + item.id)?.session, item.session);
+});
+
+test('automation edit refuses a deleted thread id and preserves restore', async () => {
+  const { board } = await fixture('reserved');
+  const item = await board.automations.create(input('Reserved'));
+  board.store.cards.reserved = { id: 'reserved', kind: 'session', updatedAt: atMinute('00'), deletedAt: atMinute('00') };
+  await assert.rejects(board.automations.edit(item.id, { session: 'reserved' }), /session exists/);
+  await board.restoreCard('reserved');
+  await board.refresh();
+  assert.equal(board.card('reserved')?.kind, 'session');
+});
+
+test('retry does not advance the three-slot pause counter', async () => {
+  const f = await fixture('three-slots', 'on');
+  const { id } = await f.board.automations.create(input('Three slots', daily));
+  captureStart(f.board, []);
+  for (let day = 1; day <= 3; day++) {
+    for (const minute of day === 3 ? ['01'] : ['01', '31']) {
+      f.set(`2026-11-${11 + day}T12:${minute}:00Z`);
+      await f.board.automations.tick();
+      await f.board.automations.done(id, 'failed');
+      assert.equal(f.board.automations.get(id).consecutiveFailures, day);
+      assert.equal(f.board.automations.get(id).enabled, day < 3);
+    }
+  }
+});
+
+test('overdue live run escalates once, survives restart and accepts late done', async () => {
+  const f = await fixture('overdue', 'on');
+  const target = await f.board.automations.create(input('Monitor'));
+  const card = 'routine-' + target.id;
+  f.config.automations!.escalateTo = card;
+  const { id } = await f.board.automations.create({ ...input('Late', daily), maxRunMinutes: 1 });
+  f.set(atMinute('01')); await f.board.automations.tick();
+  f.set(atMinute('03')); await f.board.automations.tick();
+  const store = new Store(f.board.store.path); await store.load();
+  const board = new BoardService(f.config, store, () => f.board.now());
+  await board.refresh();
+  // refresh starts a background tick that may still be checking tmux.
+  await wait(() => !board.automations['passing']);
+  f.set(atMinute('34')); await board.automations.tick();
+  assert.equal(board.automations.runs(id).length, 1);
+  assert.equal(board.card(card)?.lines?.length, 1);
+  f.set('2026-11-13T12:01:00Z'); await board.automations.tick();
+  assert.equal(board.automations.runs(id)[0].status, 'skipped');
+  await board.automations.done(id, 'ok', 'Late result');
+  assert.equal(board.automations.runs(id).find(run => run.n === 1)?.status, 'ok');
+  assert.equal(board.card(card)?.lines?.length, 1);
+  assert.equal(board.automations.get(id).consecutiveFailures, 0);
+});
+
+test('overdue run becomes retryable only once the session disappears', async () => {
+  const f = await fixture('gone-late', 'on');
+  const { id, session } = await f.board.automations.create({ ...input('Gone late', daily), maxRunMinutes: 1 });
+  f.set(atMinute('01')); await f.board.automations.tick();
+  f.set(atMinute('03')); await f.board.automations.tick();
+  assert.equal(f.board.automations.runs(id)[0].retryAt, undefined);
+  await tmux(f.config, ['kill-session', '-t', session]);
+  f.set(atMinute('04')); await f.board.automations.tick();
+  assert.equal(f.board.automations.runs(id)[0].retryAt, atMinute('34'));
+  f.set(atMinute('34')); await f.board.automations.tick();
+  assert.equal(f.board.automations.runs(id)[0].retryOf, 1);
+});

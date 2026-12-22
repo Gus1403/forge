@@ -23,7 +23,15 @@ export async function tmux(config: Config, args: string[], input?: string | Buff
 }
 export async function panes(config: Config): Promise<Pane[]> {
   let raw: string;
-  try { raw = await tmux(config, ['list-panes', '-a', '-F', '#{session_name}\t#{session_id}\t#{session_created}\t#{pane_id}\t#{pane_pid}\t#{pane_current_command}\t#{pane_title}\t#{window_width}\t#{window_height}\t#{window_activity}\t#{window_active}\t#{pane_active}\t#{pane_current_path}\t#{pane_dead}']); }
+  const list = () => tmux(config, ['list-panes', '-a', '-F', '#{session_name}\t#{session_id}\t#{session_created}\t#{pane_id}\t#{pane_pid}\t#{pane_current_command}\t#{pane_title}\t#{window_width}\t#{window_height}\t#{window_activity}\t#{window_active}\t#{pane_active}\t#{pane_current_path}\t#{pane_dead}']);
+  try {
+    // When the last pane exits, the socket can close mid-inventory. Check
+    // again before deciding whether a reserved name is occupied.
+    raw = await list().catch(error => {
+      if (!String(error).includes('server exited unexpectedly')) throw error;
+      return list();
+    });
+  }
   catch (error) { if (String(error).includes('no server running') || String(error).includes('error connecting')) return []; throw error; }
   return raw.trim().split('\n').filter(Boolean).map(row => { const [session, sessionId, sessionCreated, id, pid, command, title, cols, rows, activity, windowActive, paneActive, path, dead] = row.split('\t'); return { session, sessionId, sessionCreated, id, pid: Number(pid), command, title, cols: Number(cols), rows: Number(rows), activity: Number(activity), windowActive: windowActive === '1', paneActive: paneActive === '1', path: path || '', dead: dead === '1' }; });
 }

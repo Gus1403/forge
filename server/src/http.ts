@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { JWTVerifyGetKey } from 'jose';
 import type { BoardService } from './cards.js';
+import { SESSION_CONFLICT } from './thread-life.js';
 import { Auth } from './auth.js';
 import { bridge } from './term.js';
 import { createSessionPromptly, options } from './sessions.js';
@@ -847,7 +848,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         // A full pass costs hundreds of ms with many sessions; the poll keeps the snapshot current and sends target the exact pane id.
         if (!board.card(id)) await board.refresh();
         if (!board.card(id)) { if (req.method === 'DELETE' && !match[2]) { res.writeHead(204); res.end(); return; } json(res, 404, { error: 'card not found' }); return; }
-        sessionMatches(board, id, req.headers['x-forja-session-id']);
+        if (req.method !== 'POST' || match[2] !== 'send') sessionMatches(board, id, req.headers['x-forja-session-id']);
         if (req.method === 'GET' && match[2] === 'conversation') {
           const query = new URL(req.url || '/', 'http://localhost').searchParams;
           const limit = query.has('limit') ? Number(query.get('limit')) : 60;
@@ -881,23 +882,59 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           const raw = (await body(req)).toString();
           const input = raw.trim() ? JSON.parse(raw) : {};
           if ((match[2] === 'send' || match[2] === 'message') && input.nudge !== undefined && (typeof input.nudge !== 'string' || !['closed', 'asleep', 'gone', 'idle', 'job-died', 'job-finished-idle'].includes(input.nudge))) throw new Error('invalid nudge');
+          if (match[2] === 'send' || match[2] === 'message' && board.card(id)?.transport === 'protocol') {
+            let delivered = false;
+            const result = await board.store.sendOnce(id, match[2] === 'send' ? input.idempotencyKey : undefined, async () => {
+              delivered = true;
+              sessionMatches(board, id, req.headers['x-forja-session-id']);
+              sessionMatches(board, id, input.sessionId);
+              if (board.card(id)?.transport === 'protocol') {
+                if (board.card(id)?.agentState === 'gone' || await board.protocolSignInLost(id)) await board.wakeReady(id, `mensaje: ${String(input.text || '').slice(0, 80)}`);
+                if (input.uploadIds !== undefined && (!Array.isArray(input.uploadIds) || input.uploadIds.length > 20 || input.uploadIds.some((value: unknown) => typeof value !== 'string'))) throw new Error('invalid uploadIds');
+                if (input.files !== undefined && (!Array.isArray(input.files) || input.files.length > 20 || input.files.some((value: unknown) => typeof value !== 'string'))) throw new Error('invalid files');
+                const nativeId = (await protocolStatus(board.store, id))?.nativeId || board.store.cards[id]?.resumeId || id;
+                const paths = (input.uploadIds || []).map((uploadId: string) => {
+                  const item = pendingUploads.get(uploadId);
+                  if (!item || item.composed || item.cardId !== id || item.sessionId !== nativeId || Date.now() - item.at > 3600000) throw new Error('stale upload');
+                  return item.path;
+                });
+                return protocolRequest(board.store, id, { cmd: 'send', text: input.text, files: [...(input.files || []), ...paths] });
+              }
+              if (board.card(id)?.agent === 'claude' || board.card(id)?.agent === 'codex') await board.ensureLiveTerminal(id, 'conversación');
+              const pane = board.pane(id); if (!pane) throw new Error('session not running');
+              if (typeof input.text !== 'string') throw new Error('text required');
+              // `/model <name>` and `/effort <level>` rewrite the default of every new session of that Claude home; the
+              // conversation control route changes them for this session only (the picker's `s`). Bare /model opens the picker.
+              if (/^\s*\/(?:model|effort)\s+\S/.test(input.text)) throw new Error('use the model control');
+              let composed = input.text;
+              if (input.uploadIds !== undefined) {
+                if (!Array.isArray(input.uploadIds) || input.uploadIds.length > 20 || input.uploadIds.some((value: unknown) => typeof value !== 'string')) throw new Error('invalid uploadIds');
+                const paths = input.uploadIds.map((uploadId: string) => {
+                  const item = pendingUploads.get(uploadId);
+                  if (!item || item.composed || item.cardId !== id || item.sessionId !== pane.sessionId || Date.now() - item.at > 3600000) throw new Error('stale upload');
+                  return item.path;
+                });
+                // images first: Claude Code 2.1.282 drops an image chip typed after another line (a file path); 2.1.337 keeps it
+                const ordered: string[] = [...paths.filter(isImagePath), ...paths.filter((path: string) => !isImagePath(path))];
+                composed = `${ordered.join('\n')}${ordered.length && input.text ? '\n' : ''}${input.text}`;
+              }
+              // a conversation client asks for a guard: nothing is typed while the pane shows a dialog (Enter would pick)
+              const kind = board.card(id)?.agent;
+              const guard = kind === 'claude' || kind === 'codex' ? sendGuard(board.config, pane.id, input, composed, board.conversationSource(id), kind) : null;
+              if (guard) await guardedSend(board.config, pane.id, composed, guard);
+              else if (kind === 'claude' || kind === 'codex') await automaticSend(board.config, pane.id, composed, board.conversationSource(id), 0, false, kind);
+              else await send(board.config, pane.id, composed);
+              if (kind === 'claude' || kind === 'codex') await board.assertLiveTerminal(id);
+              return { ok: true };
+            });
+            if (delivered) {
+              for (const uploadId of input.uploadIds || []) pendingUploads.delete(uploadId);
+              if (input.nudge !== undefined) await board.nudgeStuck(id, input.nudge);
+            }
+            json(res, 200, result); return;
+          }
           sessionMatches(board, id, input.sessionId);
           if (board.card(id)?.transport === 'protocol') {
-            if (match[2] === 'send' || match[2] === 'message') {
-              if (board.card(id)?.agentState === 'gone' || await board.protocolSignInLost(id)) await board.wakeReady(id, `mensaje: ${String(input.text || '').slice(0, 80)}`);
-              if (input.uploadIds !== undefined && (!Array.isArray(input.uploadIds) || input.uploadIds.length > 20 || input.uploadIds.some((value: unknown) => typeof value !== 'string'))) throw new Error('invalid uploadIds');
-              if (input.files !== undefined && (!Array.isArray(input.files) || input.files.length > 20 || input.files.some((value: unknown) => typeof value !== 'string'))) throw new Error('invalid files');
-              const nativeId = (await protocolStatus(board.store, id))?.nativeId || board.store.cards[id]?.resumeId || id;
-              const paths = (input.uploadIds || []).map((uploadId: string) => {
-                const item = pendingUploads.get(uploadId);
-                if (!item || item.composed || item.cardId !== id || item.sessionId !== nativeId || Date.now() - item.at > 3600000) throw new Error('stale upload');
-                return item.path;
-              });
-              const result = await protocolRequest(board.store, id, { cmd: 'send', text: input.text, files: [...(input.files || []), ...paths] });
-              if (input.nudge !== undefined) await board.nudgeStuck(id, input.nudge);
-              for (const uploadId of input.uploadIds || []) pendingUploads.delete(uploadId);
-              json(res, 200, result); return;
-            }
             if (match[2] === 'answer') {
               // Forge board questions and native worker requests share this URL, but have different ids and owners.
               if (typeof input.questionId === 'string' && board.store.questions[input.questionId]) {
@@ -938,38 +975,9 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           if (match[2] === 'close') { const expected = destructiveMatches(board, id, input); json(res, 200, await board.closeCard(id, input.force === true, expected)); return; }
           if (match[2] === 'reopen') { json(res, 200, await board.reopenCard(id)); return; }
           if (match[2] === 'missing') { json(res, 200, await board.missingCard(id, input.text)); return; }
-          // only send and key type into the pane; any other POST (the removed conversation switch among them) is unknown
-          if (match[2] !== 'send' && match[2] !== 'key') { json(res, 404, { error: 'not found' }); return; }
-          if (match[2] === 'send' && (board.card(id)?.agent === 'claude' || board.card(id)?.agent === 'codex')) await board.ensureLiveTerminal(id, 'conversación');
+          if (match[2] !== 'key') { json(res, 404, { error: 'not found' }); return; }
           const pane = board.pane(id); if (!pane) throw new Error('session not running');
-          if (match[2] === 'send') {
-            if (typeof input.text !== 'string') throw new Error('text required');
-            // `/model <name>` and `/effort <level>` rewrite the default of every new session of that Claude home; the
-            // conversation control route changes them for this session only (the picker's `s`). Bare /model opens the picker.
-            if (/^\s*\/(?:model|effort)\s+\S/.test(input.text)) throw new Error('use the model control');
-            let composed = input.text;
-            if (input.uploadIds !== undefined) {
-              if (!Array.isArray(input.uploadIds) || input.uploadIds.length > 20 || input.uploadIds.some((value: unknown) => typeof value !== 'string')) throw new Error('invalid uploadIds');
-              const paths = input.uploadIds.map((uploadId: string) => {
-                const item = pendingUploads.get(uploadId);
-                if (!item || item.composed || item.cardId !== id || item.sessionId !== pane.sessionId || Date.now() - item.at > 3600000) throw new Error('stale upload');
-                return item.path;
-              });
-              // images first: Claude Code 2.1.282 drops an image chip typed after another line (a file path); 2.1.337 keeps it
-              const ordered: string[] = [...paths.filter(isImagePath), ...paths.filter((path: string) => !isImagePath(path))];
-              composed = `${ordered.join('\n')}${ordered.length && input.text ? '\n' : ''}${input.text}`;
-            }
-            // a conversation client asks for a guard: nothing is typed while the pane shows a dialog (Enter would pick)
-            const kind = board.card(id)?.agent;
-            const guard = kind === 'claude' || kind === 'codex' ? sendGuard(board.config, pane.id, input, composed, board.conversationSource(id), kind) : null;
-            if (guard) await guardedSend(board.config, pane.id, composed, guard);
-            else if (kind === 'claude' || kind === 'codex') await automaticSend(board.config, pane.id, composed, board.conversationSource(id), 0, false, kind);
-            else await send(board.config, pane.id, composed);
-            if (kind === 'claude' || kind === 'codex') await board.assertLiveTerminal(id);
-            if (input.nudge !== undefined) await board.nudgeStuck(id, input.nudge);
-            if (input.uploadIds) for (const uploadId of input.uploadIds) pendingUploads.delete(uploadId);
-          }
-          else { if (typeof input.key !== 'string') throw new Error('key required'); const wasTurn = board.card(id)?.activity.state === 'turn'; await key(board.config, pane.id, input.key); if (input.key === 'Escape' && wasTurn && input.sendNow !== true) await board.recordStopped(id); }
+          if (typeof input.key !== 'string') throw new Error('key required'); const wasTurn = board.card(id)?.activity.state === 'turn'; await key(board.config, pane.id, input.key); if (input.key === 'Escape' && wasTurn && input.sendNow !== true) await board.recordStopped(id);
           json(res, 200, { ok: true }); return;
         }
       }
@@ -990,7 +998,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       catch { file = resolve(dist, 'index.html'); }
       try { const content = await readFile(file); res.writeHead(200, { 'Content-Type': mime[extname(file)] || 'application/octet-stream', 'Cache-Control': /[\\/]assets[\\/]/.test(file) ? 'public, max-age=31536000, immutable' : 'no-cache', 'X-Content-Type-Options': 'nosniff' }); res.end(req.method === 'HEAD' ? undefined : content); }
       catch { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(req.method === 'HEAD' ? undefined : 'Forge server running'); }
-    } catch (error) { if (!res.headersSent) { const reason = error instanceof Error ? error.message : ''; if (systemError(error) || path === '/api/events') console.error(`${req.method} ${path} failed: ${reason}`); else if (path.endsWith('/send') && badRequest(error) === 409) console.error(`${req.method} ${path} refused: ${reason}${typeof (error as { screen?: unknown })?.screen === 'string' ? ` (${(error as { screen?: string }).screen})` : ''}`); json(res, badRequest(error), { error: path.endsWith('/harness') || path.endsWith('/wake') && ['cannot wake', 'agent did not start', 'worker did not start', 'session running', 'no account home'].includes(reason) || reason === 'page not found' || reason.startsWith('invalid uploads:') || reason.startsWith('agent startup blocked:') || reason.startsWith('first message not delivered:') || ['conversation gone', 'derived board', 'working', 'agent working', 'no account home', 'target path exists with different content', 'already on host', 'invalid host', 'has open questions', 'different column', 'invalid column', 'invalid move', 'only the session decides it is working', 'cannot archive', 'cannot delete', 'stale session', 'draft in composer', 'text not confirmed', 'screen blocked', 'different folder'].includes(reason) ? reason : 'request failed', ...(reason === 'draft in composer' && typeof (error as { draft?: unknown }).draft === 'string' ? { draft: (error as { draft: string }).draft } : {}) }); } else res.end(); }
+    } catch (error) { if (!res.headersSent) { const reason = error instanceof Error ? error.message : ''; if (systemError(error) || path === '/api/events') console.error(`${req.method} ${path} failed: ${reason}`); else if (path.endsWith('/send') && badRequest(error) === 409) console.error(`${req.method} ${path} refused: ${reason}${typeof (error as { screen?: unknown })?.screen === 'string' ? ` (${(error as { screen?: string }).screen})` : ''}`); json(res, badRequest(error), { error: path.endsWith('/harness') || path.endsWith('/wake') && ['cannot wake', 'agent did not start', 'worker did not start', 'session running', 'no account home'].includes(reason) || reason === 'page not found' || reason.startsWith('invalid uploads:') || reason.startsWith('agent startup blocked:') || reason.startsWith('first message not delivered:') || [SESSION_CONFLICT, 'conversation gone', 'derived board', 'working', 'agent working', 'no account home', 'target path exists with different content', 'already on host', 'invalid host', 'has open questions', 'different column', 'invalid column', 'invalid move', 'only the session decides it is working', 'cannot archive', 'cannot delete', 'stale session', 'stale upload', 'draft in composer', 'text not confirmed', 'screen blocked', 'different folder'].includes(reason) ? reason : 'request failed', ...(reason === 'draft in composer' && typeof (error as { draft?: unknown }).draft === 'string' ? { draft: (error as { draft: string }).draft } : {}) }); } else res.end(); }
   });
   server.on('upgrade', async (req, socket, head) => {
     try {

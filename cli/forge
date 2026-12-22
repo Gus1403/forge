@@ -239,6 +239,7 @@ socket.on('end', () => {
       else if (action === 'send') console.log(`delivered to ${data.id}`);
       else if (action === 'rename') console.log(JSON.stringify(response.card));
       else if (action === 'delete') console.log(`deleted ${data.deletedId}, can be restored for 30 days with forge thread restore ${data.deletedId}`);
+      else if (action === 'restore' && data.sessionConflict) console.log(`Restored ${data.name} (${data.id}). ${data.sessionConflict}`);
       else if (action === 'move' && data.newId) console.log(`${data.id} → ${data.newId} (${data.to})`);
       else console.log(`${data.name} (${data.id}): ${data.state}`);
     }

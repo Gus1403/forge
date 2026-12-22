@@ -420,3 +420,28 @@ test('item 4: forge routine run resumes the routine conversation when its pane i
     await until(async () => times(await resumedLog('conv-rt'), 'RUN-ZZ segunda vuelta') === 1 || times(await resumedLog('conv-rt'), 'RUN-ZZ') === 2, 20000, 'run delivered after resume');
   } finally { await kill('rutina-zz'); }
 });
+
+test('a stop spanning a poll boundary keeps the next sleep batch apart', async () => {
+  let now = Date.now();
+  const board = await makeBoard('batch-spacing', { sleeper: { mode: 'on', maxPerPass: 1 } }, () => new Date(now));
+  const stop = board['stopSession'].bind(board);
+  let stops = 0;
+  board['stopSession'] = async card => {
+    if (++stops === 1) now += 300000;
+    await stop(card);
+  };
+  try {
+    await launch('batch-first', 'conv-zz-on');
+    await launch('batch-next', 'conv-zz-on-2');
+    await board.refresh();
+    await until(async () => !board['sleeperRunning']);
+    assert.equal(stops, 1);
+    await board.refresh();
+    await until(async () => !board['sleeperRunning']);
+    assert.equal(stops, 1);
+    now += 300000;
+    await board.refresh();
+    await until(async () => !board['sleeperRunning']);
+    assert.equal(stops, 2);
+  } finally { await kill('batch-first'); await kill('batch-next'); }
+});
