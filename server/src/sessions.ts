@@ -138,7 +138,7 @@ async function initialDelivery(board: BoardService, cardId: string, task: string
 /** `files`: saved uploads that go with the first message, in order, exactly as a thread's composer sends them (a
  * terminal gets their paths typed before the task, a protocol worker gets them as the send's files). */
 export async function createSession(board: BoardService, input: Record<string, unknown>, routineCardId?: string, startedBy?: string, onStarted?: (card: Card) => void, files: string[] = []) {
-  const name = normalizeSessionName(String(input.name || '')), kind = String(input.agent || ''), model = String(input.model || '');
+  const name = board.availableName(normalizeSessionName(String(input.name || ''))), kind = String(input.agent || ''), model = String(input.model || '');
   const sourceNote = input.fromNote === undefined ? null : board.card(String(input.fromNote));
   if (input.fromNote !== undefined && (!sourceNote || sourceNote.kind !== 'note')) throw new Error('invalid source note');
   // A session started from a note receives the whole note unless the owner wrote the task himself.

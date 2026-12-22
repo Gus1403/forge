@@ -21,13 +21,13 @@ async function questionDescription() {
 const hints = { 'no account home': 'No logged-in account home for this agent. Log in once in a terminal (claude, or codex login), then try again.', 'agent startup blocked: not logged in': 'The agent is not logged in on this machine. Log in once in a terminal (claude, or codex login), then try again.' };
 function fail(message, code = 1) { const text = String(message).replace(/\s+/g, ' ').trim(); console.error(hints[text] ? `${text}: ${hints[text]}` : text); process.exitCode = code; }
 const commands = {
-  thread: ['list', 'find', 'show', 'read', 'send', 'new', 'rename', 'pin', 'move', 'archive', 'reopen', 'delete', 'switch', 'wake', 'note', 'done'],
+  thread: ['list', 'find', 'show', 'read', 'send', 'new', 'rename', 'pin', 'move', 'archive', 'reopen', 'delete', 'restore', 'switch', 'wake', 'note', 'done'],
   folder: ['list', 'mode'],
   automation: ['list', 'show', 'create', 'edit', 'pause', 'resume', 'run', 'runs', 'delete', 'start', 'done', 'dir'],
   ask: ['<question> [--option "label::consequence" (repeat 2–4)] [--recommended N] [--multi] [--due ISO|YYYY-MM-DD[THH:MM]] [--amount "N [CUR]"] [--impact customer|money|production|internal]', '<question> --to <who gets it> --channel whatsapp|email|… --message "<exact text>" (repeat per bubble, or --message-file <path>) [--send-at "<when it goes out>"] [--theirs "<their last message>" --theirs-at YYYY-MM-DD[THH:MM]] [--ours "<our last message>" --ours-at …] [--attach "<file name>" (repeat)] [--recommended 1|2]', '--facts <id> [--due ...] [--amount ...] [--impact ...] (empty value clears)', '--mine', '--close <id>'], questions: ['(list)', '--close-stale <id>'], answer: ['<text>', '--relay <words>'],
   page: ['publish', 'answers', 'close'], account: ['list'],
 };
-const notes = { ask: '--due: a date alone lasts until that day ends, and a time without an offset is local, both in the owner\'s time zone (config ownerTimeZone, default UTC). An offset or Z is kept.' };
+const notes = { thread: 'forge thread delete <ref> --yes can be restored for 30 days.\nforge thread list --deleted\nforge thread restore <ref>', ask: '--due: a date alone lasts until that day ends, and a time without an offset is local, both in the owner\'s time zone (config ownerTimeZone, default UTC). An offset or Z is kept.' };
 function help(noun) {
   if (noun && commands[noun]) console.log(`forge ${noun} ${['ask', 'questions', 'answer'].includes(noun) ? '[options]' : '<verb>'}\n${['ask', 'questions', 'answer'].includes(noun) ? 'Forms' : 'Verbs'}: ${commands[noun].join(', ')}\nRead verbs accept --json.${notes[noun] ? `\n${notes[noun]}` : ''}`);
   else console.log(`forge <noun> <verb>\nNouns: ${Object.keys(commands).join(', ')}\nAlso: whoami, board\nUse forge <noun> --help for verbs.`);
@@ -39,7 +39,7 @@ const positionals = [];
 for (let i = 0; i < argv.length; i++) {
   if (argv[i].startsWith('--')) {
     const name = argv[i].slice(2);
-    if (name === 'mine' || name === 'json' || name === 'start' || name === 'keep' || name === 'off' || name === 'yes' || name === 'full' || name === 'wake' || name === 'top' || name === 'bottom' || name === 'multi') { flags[name] = true; continue; }
+    if (name === 'deleted' || name === 'mine' || name === 'json' || name === 'start' || name === 'keep' || name === 'off' || name === 'yes' || name === 'full' || name === 'wake' || name === 'top' || name === 'bottom' || name === 'multi') { flags[name] = true; continue; }
     if (!name || i + 1 >= argv.length || argv[i + 1].startsWith('--')) { fail(`missing value for --${name}`); process.exit(); }
     if (name === 'option') { (flags.option ||= []).push(argv[++i]); continue; }
     if (name === 'message' || name === 'attach') { (flags[name] ||= []).push(argv[++i]); continue; }
@@ -80,6 +80,7 @@ if (head === 'thread') {
   }
   else if (action === 'move' && values.length === 2) { args.ref = values[0]; args.host = values[1]; }
   else { if (values.length > 1) { fail(`thread ${action} takes at most one reference`); process.exit(); } args.ref = values[0]; }
+  if (action === 'restore' && !args.ref) { fail('thread restore needs a reference'); process.exit(); }
   if (action === 'delete' && !flags.yes) { fail('thread delete needs --yes'); process.exit(); }
   if (action === 'done' && !flags.reason) { fail('thread done needs --reason'); process.exit(); }
   if (action === 'note' && !flags.work && !flags.touches) { fail('thread note needs --work or --touches'); process.exit(); }
@@ -226,13 +227,14 @@ socket.on('end', () => {
     if (cmd === 'forge-thread') {
       const data = response.data;
       if (flags.json) console.log(JSON.stringify(data));
+      else if (action === 'list' && flags.deleted) for (const item of data) console.log([item.name, item.id, item.board, item.deletedAt, item.purgeAt].join('\t'));
       else if (action === 'list') for (const item of data) console.log([item.name, item.id, item.folder, item.state, [item.agent, item.model, item.effort].filter(Boolean).join('·'), item.lastActivity || '-', item.work].join('\t'));
       else if (action === 'find') for (const item of data) console.log([item.id, item.name, item.why].join('\t'));
       else if (action === 'read') { if (data.text) console.log(data.text); if (data.notice) console.error(data.notice); }
       else if (action === 'show') console.log([`${data.name} (${data.id})`, `${data.state} · ${data.folder} · ${data.host || 'local'} · ${[data.agent, data.model, data.effort].filter(Boolean).join('·')}`, data.work && `Work: ${data.work}`, data.lastSaid && `Last: ${data.lastSaid}`, ...(data.questions || []).map(q => `Question: ${q.text}`), ...(data.links || []).map(link => `Link: ${link.title} ${link.url}`), data.delivery && `Delivery: ${JSON.stringify(data.delivery)}`, ...(data.segments || []).map(segment => `Segment: ${segment.agent} ${segment.id}`), data.automation && `Automation: ${data.automation}`].filter(Boolean).join('\n'));
       else if (action === 'send') console.log(`delivered to ${data.id}`);
       else if (action === 'rename') console.log(JSON.stringify(response.card));
-      else if (action === 'delete') console.log(`deleted ${data.deletedId}`);
+      else if (action === 'delete') console.log(`deleted ${data.deletedId}, can be restored for 30 days with forge thread restore ${data.deletedId}`);
       else if (action === 'move' && data.newId) console.log(`${data.id} → ${data.newId} (${data.to})`);
       else console.log(`${data.name} (${data.id}): ${data.state}`);
     }

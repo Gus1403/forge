@@ -33,7 +33,13 @@ export class Store {
   constructor(path = statePath()) { this.path = path; }
   async load() { try { const data = JSON.parse(await readFile(this.path, 'utf8')); this.cards = Object.assign(Object.create(null), data.cards || {}); this.questions = Object.assign(Object.create(null), data.questions || {}); this.walkPages = Object.assign(Object.create(null), data.walkPages || {}); this.answers = data.answers || []; this.subscriptions = Array.isArray(data.subscriptions) ? data.subscriptions.slice(-20) : []; this.devices = Array.isArray(data.devices) ? data.devices : []; this.pairCodes = Array.isArray(data.pairCodes) ? data.pairCodes : []; this.routineDay = data.routineDay || ''; this.dismissed = Array.isArray(data.dismissed) ? data.dismissed : []; this.sessionAliases = Object.assign(Object.create(null), data.sessionAliases || {}); this.order = Object.assign(Object.create(null), data.order || {}); this.recheckEvents = Array.isArray(data.recheckEvents) ? data.recheckEvents : []; this.listModes = Object.assign(Object.create(null), data.listModes || {}); this.tombstones = Object.assign(Object.create(null), data.tombstones || {}); this.customerDismissed = Object.assign(Object.create(null), data.customerDismissed || {}); this.automations = Object.assign(Object.create(null), data.automations || {}); this.automationRuns = Object.assign(Object.create(null), data.automationRuns || {}); this.deletedAutomations = Array.isArray(data.deletedAutomations) ? data.deletedAutomations : []; this.lastHost = typeof data.lastHost === 'string' ? data.lastHost : 'local'; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } }
   save() {
-    const cards = Object.fromEntries(Object.entries(this.cards).map(([id, card]) => { const { questions: _derived, waiting: _waiting, tasks: _tasks, ...saved } = card; return [id, saved]; }));
+    // Stringify synchronously for a consistent snapshot. Most rows already
+    // lack the derived collections and need no copy on every single edit.
+    const cards: Record<string, StoredCard> = Object.create(null);
+    for (const [id, card] of Object.entries(this.cards)) {
+      cards[id] = card.questions || card.waiting || card.tasks
+        ? { ...card, questions: undefined, waiting: undefined, tasks: undefined } : card;
+    }
     const data = JSON.stringify({ cards, questions: this.questions, walkPages: this.walkPages, answers: this.answers, subscriptions: this.subscriptions, devices: this.devices, pairCodes: this.pairCodes, routineDay: this.routineDay, dismissed: this.dismissed, sessionAliases: this.sessionAliases, order: this.order, recheckEvents: this.recheckEvents, listModes: this.listModes, tombstones: this.tombstones, customerDismissed: this.customerDismissed, automations: this.automations, automationRuns: this.automationRuns, deletedAutomations: this.deletedAutomations, lastHost: this.lastHost });
 
     this.pending = this.pending.catch(() => {}).then(async () => {
@@ -48,7 +54,10 @@ export class Store {
   // went away) are not on it, so a card that leaves them out keeps the stored ones instead of losing them.
   set(card: StoredCard) {
     const previous = this.cards[card.id];
-    const kept = previous ? Object.fromEntries((['lastStartedAt', 'lastSeenAt', 'goneSince'] as const).filter(key => !(key in card) && previous[key] !== undefined).map(key => [key, previous[key]])) : {};
+    // An outstanding task may finish with the snapshot it took before deletion.
+    // Only restoreCard may clear the marker. Pending reassignment keeps it.
+    if (previous?.deletedAt && previous.deletedAt !== card.deletedAt) throw new Error('card not found');
+    const kept = previous ? Object.fromEntries((['lastStartedAt', 'lastSeenAt', 'goneSince', 'unreadReason', 'restoredAt'] as const).filter(key => !(key in card) && previous[key] !== undefined).map(key => [key, previous[key]])) : {};
     const { questions: _derived, waiting: _waiting, tasks: _tasks, ...saved } = card;
     this.cards[card.id] = { ...saved, ...kept }; return this.save();
   }

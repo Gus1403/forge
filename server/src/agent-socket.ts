@@ -275,6 +275,7 @@ export async function startAgentSocket(board: BoardService): Promise<NetServer> 
       Promise.resolve().then(async () => {
         const request = JSON.parse(line);
         const card = typeof request.session === 'string' ? board.store.cards[request.session] : null;
+        if (card?.deletedAt) throw new Error('card not found');
         if (card?.transport === 'protocol') {
           const saved = JSON.parse(await readFile(join(dirname(board.store.path), 'protocol', request.session, 'launch.json'), 'utf8'));
           const expected = Buffer.from(String(saved.token || '')), supplied = Buffer.from(String(request.token || ''));

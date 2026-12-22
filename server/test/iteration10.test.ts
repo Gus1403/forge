@@ -113,13 +113,22 @@ test('Cerrar exits a cooperative CLI, kills a stubborn one, and Despertar uses t
   assert.ok(cooperative.sessionId && stubborn.sessionId);
 });
 
-test('Borrar closes questions, persists a tombstone, and a new tmux identity may reuse the name', async () => {
+test('Borrar closes questions, persists a tombstone, and reserves the name against a new tmux identity', async () => {
   const first = await launch('delete-me');
   const firstPid = board.pane('delete-me')!.pid;
   store.questions.delete = { id: 'delete', cardId: 'delete-me', session: 'delete-me', text: 'Answer?', askedAt: at(1), via: 'board', notifyError: 'silent migration' }; await store.save(); await board.refresh();
   await board.deleteCard('delete-me', true, identity('delete-me')); await board.deleteCard('delete-me');
   assert.equal(board.card('delete-me'), undefined); assert.equal(store.questions.delete.closeReason, 'deleted'); assert.equal(store.tombstones['delete-me']?.sessionId, first.sessionId);
-  await launch('delete-me');
+  await tmux(config, ['new-session', '-d', '-s', 'delete-me', '-c', dir, `exec '${script}'`]);
+  await board.refresh();
+  assert.notEqual((await panes(config)).find(pane => pane.session === 'delete-me')!.pid, firstPid);
+  assert.equal(board.pane('delete-me'), undefined);
+  assert.equal(board.card('delete-me'), undefined);
+  assert.equal(store.tombstones['delete-me']?.sessionId, first.sessionId);
+  assert.equal(board.availableName('delete-me'), 'delete-me-2');
+  store.cards['delete-me'].deletedAt = at(31 * 24 * 60);
+  await board.refresh();
+  assert.ok(board.pane('delete-me'));
   assert.notEqual(board.pane('delete-me')?.pid, firstPid);
   assert.equal(store.tombstones['delete-me'], undefined);
 });

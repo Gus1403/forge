@@ -36,6 +36,7 @@ async function launch(name: string) {
   await tmux(config, ['new-session', '-d', '-s', name, '-x', '120', '-y', '40', '-c', dir, `exec env CLAUDE_CONFIG_DIR=${quote(home)} FAKE_SESSION_ID=${quote(id)} ${quote(fake)} --work ${workMs}`]);
   await until(async () => { await board.refresh(); return !!board.card(name)?.sessionId; }, `${name} seen`);
   // This fixture does not always write a transcript before the first board read; seed its known test conversation.
+  await writeFile(join(home, 'projects', 'p', id + '.jsonl'), '{}\n', { flag: 'a' });
   await board.store.set({ ...board.store.cards[name], resumeId: id, resumeHome: home, resumeCwd: dir });
 }
 async function cli(from: string, ...args: string[]) {

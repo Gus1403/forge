@@ -77,6 +77,8 @@ before(async () => {
   });
   // written before any board reads them (a transcript index is cached for up to 2 minutes)
   const at = Date.now() - 13 * HOUR;
+  // Registry-only fakes need the native files a real resume would open.
+  for (const id of ['conv-msg', 'conv-retry', 'conv-cli', 'conv-dead', 'conv-rt']) await transcript(id, [user('test', at)]);
   await transcript('conv-zz-on', [user('termina', at), said('Terminado.', at + 1000)]);
   await transcript('conv-zz-on-2', [user('termina', at), said('Terminado.', at + 1000)]);
   await transcript('conv-zz-on-busy', [user('termina', at)]);

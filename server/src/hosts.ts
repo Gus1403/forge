@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import type { BoardService } from './cards.js';
 import { expand, type HostConfig } from './config.js';
-import type { State } from './types.js';
+import type { DeletedCard, State } from './types.js';
 import { prepareMove, rollbackMove, importMove, commitMove, abortImportedMove, type MoveExport } from './move.js';
 import { protocolDir } from './protocol/client.js';
 const run = promisify(execFile);
@@ -15,6 +15,7 @@ const SSH = '--rsh=ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChe
 
 /** Host connections are kept on the primary. A host never trusts a browser credential. */
 export class Hosts {
+  readonly deleted = new Map<string, DeletedCard[]>();
   private controllers = new Map<string, AbortController>();
   private timers = new Map<string, NodeJS.Timeout>();
   private online = new Set<string>();
@@ -35,10 +36,14 @@ export class Hosts {
   }
   async call(hostId: string, method: string, path: string, input?: unknown) {
     const host = this.host(hostId), token = await this.token(host);
-    const response = await fetch(new URL(path, host.url), { method, headers: { authorization: `Bearer ${token}`, ...(method === 'GET' ? {} : { 'content-type': 'application/json' }) }, ...(method === 'GET' ? {} : { body: JSON.stringify(input ?? {}) }), signal: AbortSignal.timeout(120000) });
+    const response = await fetch(new URL(path, host.url), { method, headers: { authorization: `Bearer ${token}`, ...(method === 'GET' ? {} : { 'content-type': 'application/json' }) }, ...(method === 'GET' ? {} : { body: JSON.stringify(input ?? {}) }), signal: AbortSignal.timeout(path === '/api/deleted' ? 2000 : 120000) });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(typeof data.error === 'string' ? data.error : `host returned ${response.status}`);
     return data;
+  }
+  async readDeleted(hostId: string) {
+    const { items } = await this.call(hostId, 'GET', '/api/deleted');
+    if (Array.isArray(items)) this.deleted.set(hostId, items);
   }
   async proxy(hostId: string, req: IncomingMessage, res: ServerResponse) {
     const host = this.host(hostId), token = await this.token(host), target = new URL(req.url || '/', host.url);
@@ -94,7 +99,8 @@ export class Hosts {
     if (source === to) throw new Error('already on host');
     let prepared: MoveExport | null = null;
     let created: string | null = null;
-    const targetId = `${id}-on-${to}`;
+    const targetId = this.board.availableName(`${id}-on-${to}`);
+    if (to === 'local' && this.board.store.cards[targetId]) throw new Error('session exists');
     try {
       prepared = source === 'local' ? await prepareMove(this.board, id) : await this.call(source, 'POST', `/api/host/prepare/${encodeURIComponent(id)}`) as MoveExport;
       const cwd = source === 'local' ? prepared.cwd : this.primaryPath(prepared.cwd, source);
@@ -166,7 +172,12 @@ export class Hosts {
           while ((end = buffer.indexOf('\n\n')) >= 0) {
             const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
             if (!frame.startsWith('event: state\n')) continue;
-            try { const state = JSON.parse(frame.slice(frame.indexOf('data: ') + 6)) as State; this.board.setRemoteState(host.id, state); } catch { /* malformed event */ }
+            try {
+              const state = JSON.parse(frame.slice(frame.indexOf('data: ') + 6)) as State;
+              const previous = this.board.remoteCards.get(host.id);
+              this.board.setRemoteState(host.id, state);
+              if (!previous || previous.length !== state.cards.length) void this.readDeleted(host.id).catch(() => {});
+            } catch { /* malformed event */ }
           }
           if (buffer.length > 8 * 1024 * 1024) throw new Error('host frame too large');
         }

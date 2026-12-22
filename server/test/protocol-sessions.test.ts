@@ -1054,7 +1054,7 @@ test('automatic sleeper skips scheduled protocol work, stops idle worker, and wa
   assert.equal((await protocolStatus(store, 'sleep-ready'))?.nativeId, nativeId);
 });
 
-test('deleting a protocol card removes private files after its worker stops', async () => {
+test('deleting a protocol card retains private files after its worker stops', async () => {
   const id = 'proto-codex';
   await until(async () => { await board.refresh(); return !board.card(id)?.workActive; });
   const path = join(dir, 'protocol', id);
@@ -1062,8 +1062,12 @@ test('deleting a protocol card removes private files after its worker stops', as
   await privateProtocolFiles(id);
   const response = await fetch(`${base}/api/cards/${id}`, { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId: board.card(id)?.sessionId, sessionCreated: board.card(id)?.sessionCreated }) });
   assert.equal(response.status, 204, await response.text());
-  await assert.rejects(stat(path), { code: 'ENOENT' });
+  assert.ok((await stat(path)).isDirectory());
+  assert.ok(store.cards[id].deletedAt);
   if (status?.pid) assert.throws(() => process.kill(status.pid!, 0), { code: 'ESRCH' });
+  store.cards[id].deletedAt = new Date(Date.now() - 31 * 86400000).toISOString();
+  await board.refresh();
+  await assert.rejects(stat(path), { code: 'ENOENT' });
 });
 
 // Owner GO 2026-11-30: a new Claude or Codex thread from `forge thread new` uses Texto en vivo (protocol) unless the caller
