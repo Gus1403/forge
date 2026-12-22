@@ -420,6 +420,10 @@ test('Claude wake follows the account chooser and persists the home actually use
       if (kind === 'codex') await writeFile(chooser, `#!/bin/sh\nprintf '%s\\n' '${codexOther}'\n`);
       await tmux(config, ['new-session', '-d', '-s', name, '-c', dir, `exec env FAKE_KIND=${kind} ${config.agents[kind].homeEnv}='${savedHome}' '${join(dir, `fake${kind}`)}' --model ${kind}-test`]);
       assert.ok(await until(async () => { await board.refresh(); return board.card(name)?.agent === kind; }));
+      if (kind === 'claude') {
+        await mkdir(join(savedHome, 'projects', 'sample'), { recursive: true });
+        await writeFile(join(savedHome, 'projects', 'sample', 'wake-claude.jsonl'), '{}\n');
+      }
       await board.store.set({ ...board.store.cards[name], resumeId: `wake-${kind}`, resumeHome: savedHome, resumeCwd: dir });
       await tmux(config, ['kill-session', '-t', `=${name}:`]);
       assert.ok(await until(async () => { await board.refresh(); return board.card(name)?.canWake === true; }));

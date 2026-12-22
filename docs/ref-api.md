@@ -36,7 +36,9 @@ A state snapshot contains `boards`, `cards`, `inbox`, `others`, `tool`, `feature
 | --- | --- | --- |
 | `POST` | `/api/cards` | Create a note card. |
 | `POST` | `/api/sessions` | Create a session. |
-| `PATCH`, `DELETE` | `/api/cards/:id` | Update or remove a card. |
+| `PATCH`, `DELETE` | `/api/cards/:id` | Update a card or delete a thread for 30 days. |
+| `GET` | `/api/deleted` | List recoverable threads, newest deletion first. |
+| `POST` | `/api/cards/:id/restore`, `/unread` | Restore without waking, or mark unread. |
 | `GET` | `/api/cards/:id/conversation` | A page of normalized conversation events. A live protocol (Texto en vivo) Claude or Codex thread whose agent has not reported its native session yet answers its newest page with `200 {events:[],before:null,after:null,live:null,pending:true}`; ask again. `409` means the thread has no conversation view. |
 | `GET` | `/api/cards/:id/attachments/:eventId/:index` | Read a sent image or file (`?thumb=1` currently serves the same image). Owner or paired device only. |
 | `GET` | `/api/cards/:id/history`, `/screen`, `/file`, `/give-options` | Card history, terminal screen, linked file, or handoff choices. |
@@ -44,6 +46,20 @@ A state snapshot contains `boards`, `cards`, `inbox`, `others`, `tool`, `feature
 | `POST` | `/api/cards/:id/move`, `/order`, `/place`, `/close`, `/reopen`, `/seen` | Board placement and lifecycle. |
 | `GET`, `POST` | `/api/cards/:id/switch/preflight`, `/api/cards/:id/harness` | Check and apply an agent switch. |
 | `GET`, `POST` | `/api/cards/:id/conversation/status`, `/tasks`, `/control` | Read or control a conversation. Task detail and stop routes live under `/tasks/:task-id`. |
+
+### Thread lifecycle
+
+`DELETE /api/cards/:id` returns 204, including on repeat. Send the current `sessionId` for protocol threads and both `sessionId` and `sessionCreated` for identified terminal sessions. An unidentified thread with no pane needs neither. A stale identity or active work returns 409. Only `force: true` permits stopping active work. The same guards protect archive. Customer and routine cards remain protected. Deleting a note still removes it immediately.
+
+Deletion stops the thread and closes its open questions. Other threads it started keep running. Forge sets `deletedAt` and hides the thread from the board, inbox, search and background work. Its folder, name, pin, order, notes, links and approved work remain reserved. A new session with a reserved name gets the next free suffix.
+
+`GET /api/deleted` returns `{items:[{id,name,board,agent,deletedAt,purgeAt,wasArchived,conversationKept}]}`. Timestamps are ISO 8601 UTC. `POST /api/cards/:id/restore` returns the card with 200, including on repeat. It stays archived if previously archived and otherwise rests asleep. Restore starts no agent and leaves questions closed. Unknown and expired ids return 404. At 30 days recovery expires. The board pass removes the record and Forge's protocol folder. Claude transcripts and Codex rollouts are retained.
+
+Every card has a boolean `conversationKept`. A confirmed missing native conversation sets it and `canWake` to false. An unknown result, including an unchecked host, defaults to true. Reopen, wake and message-triggered wakes check before starting and return 409 with `{"error":"conversation gone"}` if missing.
+
+`POST /api/cards/:id/unread` returns the updated card with 200. It sets `dot: true` and `markedUnread: true` until `/seen` without creating an inbox item, notifying devices or changing whose turn it is. A new turn result clears `markedUnread`, keeps the dot and follows normal notification rules. Pin, rename, unread, archive, delete, restore, place and order publish immediately without waiting for a full board pass.
+
+Use `forge thread delete <ref> --yes`, `forge thread list --deleted [--json]` and `forge thread restore <ref>`. Ordinary lists and search omit deleted threads.
 
 `GET /api/cards/:id/file?path=<absolute path>` opens a local file the card references: one of its links, its result, its delivery or a result in its history. A file is opened wherever it lives (`fileRoots` only limits which paths the transcript scan turns into links). When a file is linked or delivered (`card link`, `card done --result`, `routine done`, `automation done --result`), and on a pass once a minute for older links, Forge keeps a copy under `<state dir>/files/`; the live file is served while it exists and the copy once it is gone, so a result keeps opening from any device. Pages, PDF and images keep their type; any other UTF-8 text is served as plain text; files over 20 MB, folders and binary files are not shown. A secret-shaped file (`.env`, private keys, credentials files, or text containing a private key or an API token) is refused when it is linked, with `file refused: <path> looks like a secret …`, and is never served. A card in the state carries `fileProblems: {<path>: "gone"|"folder"|"too large"|"not viewable"|"secret"}` for the files that cannot be opened; the board shows the reason in place of the link. A request that cannot be served answers a browser (`Accept: text/html`) with a short page that says why, and an API caller with `{"error": "<reason>"}` (`"not found"` for a path the card does not reference). Copies nothing references any more are deleted.
 

@@ -30,13 +30,14 @@ export async function prepareMove(board: BoardService, id: string): Promise<Move
     const status = card.transport === 'protocol' ? await protocolStatus(board.store, id) : null;
     return { id, card: { ...saved }, awake, cwd, home, nativeId, nativeFile, git, ...(card.transport === 'protocol' ? { protocolDir: protocolDir(board.store, id), nativePath: status?.nativePath } : {}) };
   } catch (error) {
-    await board.store.set(saved).catch(() => {});
+    if (!board.store.cards[id]?.deletedAt) await board.store.set(saved).catch(() => {});
     if (awake) await board.wake(id, 'move rollback').catch(() => {});
     throw error;
   }
 }
 
 export async function rollbackMove(board: BoardService, move: MoveExport) {
+  if (board.store.cards[move.id]?.deletedAt) throw new Error('card not found');
   if (board.store.cards[move.id]) await board.store.set({ ...move.card });
   if (move.awake) await board.wake(move.id, 'move rollback');
   await board.refresh();
@@ -75,7 +76,7 @@ export async function importMove(board: BoardService, input: { move: MoveExport;
 }
 
 export async function commitMove(board: BoardService, id: string, to: string, newId: string) {
-  const card = board.store.cards[id]; if (!card) throw new Error('card not found');
+  const card = board.store.cards[id]; if (!card || card.deletedAt) throw new Error('card not found');
   await board.store.set({ ...card, movedTo: { host: to, id: newId }, closedAt: new Date().toISOString(), closeReason: 'moved', links: [...(card.links || []), { title: `Moved to ${to}`, url: `/#/card/${encodeURIComponent(newId)}`, at: new Date().toISOString() }] });
   await board.refresh();
   return board.card(id);

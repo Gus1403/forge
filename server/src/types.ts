@@ -35,7 +35,12 @@ export interface HistoryEntry { date: string; status: 'ok' | 'needs' | 'failed' 
 export interface InboxItem { id: string; cardId: string | null; title: string; priority: 'customer' | 'decision' | 'notice'; computedPriority: ComputedPriority; group: { key: string; label: string }; placed?: true; why: Why; line: string; questions: Question[]; thread: ThreadEntry[]; awaitingReply: boolean; since: string; url?: string; old?: boolean }
 export interface ExternalAsk { id: string; session: string; label: string; text: string; recommendation?: string; context?: string; since: string; url?: string }
 export interface CustomerStatus { name: string; lastFrom: 'customer' | 'us'; lastAt: string; lastText: string; waitingSince?: string }
+export interface DeletedCard {
+  id: string; name: string; board: string; agent: string | null;
+  deletedAt: string; purgeAt: string; wasArchived: boolean; conversationKept: boolean;
+}
 export interface Card {
+  conversationKept: boolean;
   id: string; kind: 'session' | 'note' | 'routine'; session: string | null; board: string; column: number;
   host?: string;
   movedTo?: { host: string; id: string };
@@ -70,7 +75,7 @@ export interface Card {
   lines?: CardLine[];
   republishRequestedWalks?: string[];
   activityAt: string | null; size: { cols: number; rows: number } | null; updatedAt: string;
-  turn: Turn; dot: boolean; why: Why; line: string; since: string | null; lastSaid: string; asleep: boolean; canWake: boolean; canMessage: boolean; seenAt: string | null;
+  turn: Turn; dot: boolean; markedUnread?: boolean; why: Why; line: string; since: string | null; lastSaid: string; asleep: boolean; canWake: boolean; canMessage: boolean; seenAt: string | null;
   workedAt?: string | null; createdBy?: string; createdAt?: string; brief?: string; givenTo?: string; repliedAt?: string; replyWorkSeen?: boolean; replyBaselineHash?: string; replyKey?: string; replyBaselineKey?: string; replyEchoText?: string;
 }
 export interface ActivityCounts { turn: number; agents: number; command: number; background: number }
@@ -83,4 +88,4 @@ export interface AccountWindow { kind: string; usedPercent: number | null; reset
 export interface AccountView { id: string; label: string; email: string | null; active: boolean; usable: boolean; error: string | null; limitObserved: boolean; limitResetsAt: string | null; windows: AccountWindow[]; loginExpiresAt: string | null }
 export interface AccountsView { observedAt: string | null; providers: { id: 'claude' | 'codex'; activeAccountId: string | null; accounts: AccountView[] }[]; autoResumes: number }
 export interface HealthView { state: { checkedAt: string | null; mismatches24h: number }; terminal: { opens7d: number }; stuck: { today: { entered: number; cleared: number; nudges: number; autoNudges: number; autoCleared: number; medianDetectMs: number | null }; last7: { day: string; entered: number; nudges: number }[] } }
-export type StoredCard = Partial<Card> & { id: string; kind: Card['kind']; updatedAt: string; lastSeenAt?: string; lastStartedAt?: string; goneSince?: string; sleptAt?: string; wokeAt?: string; reopenedAt?: string; resumeId?: string; resumeHome?: string; resumeCwd?: string; namingAttempted?: boolean; activityJob?: Activity['job']; lastTurnAt?: string; jobDiedAt?: string; noteAt?: string; stoppedNotices?: { id: string; k: 'notice'; kind: 'stopped'; by: 'owner'; at: string; text: string }[]; stoppedLatched?: boolean; pendingBriefs?: Record<string, string>; pendingHarnessSetting?: { model?: string; effort?: string; permissionMode?: string }; pendingWakeSwitch?: { agent: string; model: string; effort?: string; transport: 'terminal' | 'protocol' }; question?: { id: string; text: string; recommendation?: string; askedAt: string } | null; laterQuestions?: { id: string; text: string; recommendation?: string; askedAt: string }[] };
+export type StoredCard = Partial<Card> & { deletedAt?: string; restoredAt?: string; unreadReason?: 'manual' | 'result'; id: string; kind: Card['kind']; updatedAt: string; lastSeenAt?: string; lastStartedAt?: string; goneSince?: string; sleptAt?: string; wokeAt?: string; reopenedAt?: string; resumeId?: string; resumeHome?: string; resumeCwd?: string; namingAttempted?: boolean; activityJob?: Activity['job']; lastTurnAt?: string; jobDiedAt?: string; noteAt?: string; stoppedNotices?: { id: string; k: 'notice'; kind: 'stopped'; by: 'owner'; at: string; text: string }[]; stoppedLatched?: boolean; pendingBriefs?: Record<string, string>; pendingHarnessSetting?: { model?: string; effort?: string; permissionMode?: string }; pendingWakeSwitch?: { agent: string; model: string; effort?: string; transport: 'terminal' | 'protocol' }; question?: { id: string; text: string; recommendation?: string; askedAt: string } | null; laterQuestions?: { id: string; text: string; recommendation?: string; askedAt: string }[] };

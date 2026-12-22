@@ -90,9 +90,9 @@ export class Automations {
     const values = this.validate(input);
     const base = normalizeSessionName(values.name).slice(0, 36) || 'automation';
     let id = base;
-    for (let n = 2; this.store.automations[id] || this.legacy.some(r => r.id === id); n++) id = `${base}-${n}`;
+    for (let n = 2; this.store.automations[id] || this.store.cards[`routine-${id}`]?.deletedAt || this.legacy.some(r => r.id === id); n++) id = `${base}-${n}`;
     const dir = join(this.root(), id);
-    const session = values.session || normalizeSessionName(`automation-${id}`);
+    const session = this.board.availableName(values.session || normalizeSessionName(`automation-${id}`));
     if (this.board.config.routines?.some(r => r.session === session) || this.board.state.cards.some(c => c.session === session || c.id === session)) throw new Error('session exists');
     const now = this.board.now().toISOString();
     const item: Automation = { id, ...values, session, dir, createdBy, createdAt: now, nextRunAt: values.enabled ? nextRunAt(values.schedule, new Date(now)) : null, lastRun: null, consecutiveFailures: 0 };
@@ -144,7 +144,7 @@ export class Automations {
   private prompt(item: Automation, n: number, at: string) { return `Automatización: ${item.name}\nEjecución ${n} · ${at}\nLee ${join(item.dir, 'instructions.md')} y ${join(item.dir, 'notes.md')}. Haz esta ejecución. Al terminar, usa forge automation done ${item.id} --status ok|needs|failed --summary "<una frase>" [--result <ruta o URL>].`; }
   private async rotate(item: Automation, n: number) {
     if (item.threadMode !== 'new') return;
-    const previous = item.session, next = normalizeSessionName(`automation-${item.id}-${n}`);
+    const previous = item.session, next = this.board.availableName(normalizeSessionName(`automation-${item.id}-${n}`));
     if (previous === next) return; // handed over again: this run already has its own thread
     const card = this.board.card(`routine-${item.id}`);
     if (card?.turn === 'working' && !card.runningSince) throw new Error('agent working');

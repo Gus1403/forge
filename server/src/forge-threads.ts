@@ -6,9 +6,10 @@ import { boardNamePrefix, homeBoard, normalizeSessionName } from './config.js';
 import { AccountsReader } from './accounts.js';
 
 const fold = (value: unknown) => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-const label = (card: Card) => card.name || card.customer?.name || card.title || card.id;
+type ThreadFields = Pick<Card, 'id'> & Partial<Card>;
+const label = (card: ThreadFields) => card.name || card.customer?.name || card.title || card.id;
 const threads = (board: BoardService) => (typeof board.publicState === 'function' ? board.publicState() : board.state).cards.filter(card => card.kind === 'session' || card.kind === 'routine');
-const candidate = (card: Card, ref: string) => {
+const candidate = (card: ThreadFields, ref: string) => {
   const query = fold(ref);
   // what the owner reads in the list when a thread has no name: the id without its prefix, dashes as spaces
   const readable = card.id.replace(/^(prog|cust|routine|rutina|automation)-/, '');
@@ -75,6 +76,19 @@ export function threadShow(board: BoardService, card: Card) {
   return { id: card.id, host: card.host || 'local', name: label(card), nameSource: card.nameSource, activity: card.activity, state: threadState(board, card), folder: board.state.boards.find(item => item.id === card.board)?.name || card.board, agent: card.agent, model: card.model, effort: card.effort ?? null, transport: card.transport || 'terminal', work: card.work, questions: card.questions.filter(q => !q.old), lastSaid: card.lastSaid, links: card.links, delivery: card.delivery, segments: card.segments || [], automation: Object.values(board.store.automations).find(item => item.session === card.session)?.id || null, asleep: card.asleep, canWake: card.canWake, pinned: card.pinned };
 }
 export async function forgeThreadRequest(board: BoardService, action: string, args: Record<string, unknown>, own?: string, sender?: Card) {
+  if (action === 'list' && args.deleted === true) return { ok: true, data: await board.deletedCards() };
+  if (action === 'restore') {
+    if (typeof args.ref !== 'string' || !args.ref.trim()) throw new Error('thread reference required');
+    const ref = fold(args.ref);
+    const matches = (await board.deletedCards()).flatMap(item => candidate(item, ref) || []).sort((a, b) => b.score - a.score);
+    if (!matches.length) {
+      const current = board.card(args.ref);
+      if (current?.kind === 'session') return { ok: true, data: threadShow(board, current) };
+      throw new ThreadReferenceError(4, []);
+    }
+    if (matches.length > 1 && matches[0].score === matches[1].score) throw new ThreadReferenceError(3, matches.slice(0, 10));
+    return { ok: true, data: threadShow(board, await board.restoreCard(matches[0].id)) };
+  }
   if (action === 'list') return { ok: true, data: threadList(board, args.folder, args.state) };
   if (action === 'find') { const matches = findThreads(board, String(args.ref || '')); if (!matches.length) throw new ThreadReferenceError(4, []); if (matches.length > 1 && (matches[0].score - matches[1].score < 100 || matches[0].score - matches[1].score === 100 && matches[1].score >= 850)) throw new ThreadReferenceError(3, matches.slice(0, 10)); return { ok: true, data: matches.slice(0, 10) }; }
   if (action === 'new') {
@@ -82,7 +96,7 @@ export async function forgeThreadRequest(board: BoardService, action: string, ar
     if (typeof message !== 'string' || !message.trim()) throw new Error('first message required');
     const preferred = typeof args.name === 'string' && args.name.trim() ? args.name : message.slice(0, 40);
     const base = `${boardNamePrefix(homeBoard(board.config))}${normalizeSessionName(preferred).slice(0, 38) || 'thread'}`;
-    let id = base; for (let n = 2; board.card(id) || board.state.others.some(item => item.session === id); n++) id = `${base}-${n}`;
+    let id = board.availableName(base); for (let n = 2; board.card(id) || board.state.others.some(item => item.session === id); n++) id = board.availableName(`${base}-${n}`);
     const { agent, model, folder: expectedFolder } = board.newSessionDefaults(id, args);
     if (args.folder !== undefined && ![fold(expectedFolder.id), fold(expectedFolder.name)].includes(fold(args.folder))) throw new Error('folder cannot be selected for this session name');
     // Claude and Codex CLI threads use Texto en vivo unless a transport is given.
@@ -91,7 +105,7 @@ export async function forgeThreadRequest(board: BoardService, action: string, ar
     if (host !== 'local') {
       if (!board.hosts) throw new Error('host registry unavailable');
       let card = await board.hosts.call(host, 'POST', '/api/sessions', { name: id, task: message, agent, model, account: 'auto', transport });
-      if (typeof args.name === 'string' && args.name.trim()) card = await board.hosts.call(host, 'PATCH', `/api/cards/${id}`, { name: args.name });
+      if (typeof args.name === 'string' && args.name.trim()) card = await board.hosts.call(host, 'PATCH', `/api/cards/${card.id}`, { name: args.name });
       board.store.lastHost = host; await board.store.save();
       board.setRemoteCards(host, [...(board.remoteCards.get(host) || []).filter(item => item.id !== id), card as Card]);
       return { ok: true, data: threadShow(board, { ...(card as Card), host }) };

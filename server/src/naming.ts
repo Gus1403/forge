@@ -82,8 +82,8 @@ export class AutoNamer {
       costUsd = typeof result.total_cost_usd === 'number' ? result.total_cost_usd : null;
       const title = validTitle(result.result || '');
       const latest = this.board.store.cards[id];
-      if (title && latest?.nameSource === 'first-words') {
-        latest.name = title; latest.nameSource = 'auto'; latest.updatedAt = this.board.now().toISOString(); await this.board.store.save(); await this.board.refresh(); ok = true;
+      if (title && latest?.nameSource === 'first-words' && !latest.deletedAt) {
+        latest.name = this.board.availableName(title, true); latest.nameSource = 'auto'; latest.updatedAt = this.board.now().toISOString(); await this.board.store.save(); await this.board.refresh(); ok = true;
       }
     } catch { /* The failed attempt is recorded below; names do not retry. */ }
     finally {
