@@ -1,8 +1,7 @@
-// Forge's few marks: the spinner (a turn runs), the clock (it waits on its own background job), the warning (that job
-// is gone), the blue ? ring (it needs a decision), the blue dot (it finished, not seen), the moon (asleep). One accent
+// Forge's few marks: the spinner (a turn runs), the clock (it waits on its own background job), the blue ? ring (it needs a decision), the blue dot (it finished, not seen), the moon (asleep). One accent
 // colour; nothing else carries status.
 import { createElement, useLayoutEffect, useRef, useState } from 'react';
-import { Clock, Moon, TriangleAlert } from 'lucide-react';
+import { Clock, Moon } from 'lucide-react';
 import { m } from '../messages';
 import type { ThreadStatus } from '../format';
 import { ANVIL_D } from '../anvil';
@@ -26,7 +25,6 @@ export function Glyph({ status, label }: { status: ThreadStatus; label?: string 
   const g = m.forge.glyph;
   if (status === 'work') return <Spinner label={label || g.work} />;
   if (status === 'wait') return <Clock className="fclock" size={13} role="img" aria-label={label || g.wait} />;
-  if (status === 'lost') return <TriangleAlert className="fwarn" size={13} role="img" aria-label={label || g.lost} />;
   if (status === 'ask')
     return (
       <span className="fq" role="img" aria-label={label || g.ask} title={label || g.ask}>

@@ -2,7 +2,7 @@
 // a preview of the production build, then walks the thread list (folders, glyphs, order, children, archived, pinned,
 // rename, ⋯, FLIP under the pointer, ↑/↓, the hover preview, ⌘K), the thread (its status sentence, the pinned question
 // that the composer answers, folded turns, Conversación and Terminal, waking, the document panel), Para ti one decision
-// at a time (S / N / →, Todas, notices, Antiguas, Cerradas sin ti, Atorados), pages, notes given to a session,
+// at a time (S / N / →, Todas, Terminado, Antiguas, Cerradas sin ti), pages, notes given to a session,
 // Configuración (Cuentas, Salud, Apariencia), uploads, hidden tabs and a 200-thread list, at desktop and phone size in
 // light and dark. It writes PNGs to verify/ and fails on any console error, failed request (except the 4xx it provokes
 // on purpose and asserts) or phone overflow. Run: npm run verify
@@ -74,6 +74,12 @@ const modelNameOf = (id) => ({ 'claude-opus-5-5': 'Opus 5.5', 'claude-sonnet-5-5
 
 /** Para ti → Todas with every folded group opened (a card's or a customer's questions in a row are one row). */
 const openGroups = (page) => page.evaluate(() => { for (const g of document.querySelectorAll('.grp[aria-expanded="false"]')) g.click(); });
+/** Terminado (what ended and he has not opened) starts folded, with no number; this opens it. */
+const openFinished = async (page) => {
+  const head = page.locator('.g-done .tg');
+  await head.waitFor();
+  if ((await head.getAttribute('aria-expanded')) === 'false') await head.click();
+};
 const problems = { console: [], requests: [], asserts: [] };
 /** The composer's send (owner's GO 2026-11-12): Enter on a desk; on a touch screen Enter is a new line and the round
  * button sends. */
@@ -103,11 +109,11 @@ async function session(view, { expect401 = false, expectOffline = false, initScr
   page.touch = view === 'phone';
   // which section opened this page (a failed request names it)
   const who = (new Error().stack?.split('\n')[2] ?? '').trim().split(' ')[1] ?? '?';
-  // The app's startup reads (/api/me, /api/accounts, /api/automations, /api/hosts) can take seconds on a loaded machine: a reload or a full navigation
+  // The app's startup reads (/api/me, /api/accounts, /api/automations, /api/hosts, /api/deleted) can take seconds on a loaded machine: a reload or a full navigation
   // while one is in flight cuts it (net::ERR_ABORTED; reproduced with a 3 s delay on them). A step that reloads or
   // leaves the document waits for them first, so it never cuts what the page is still reading.
   const startup = new Set();
-  page.on('request', (r) => /\/api\/(me|accounts|automations|hosts)$/.test(r.url()) && startup.add(r));
+  page.on('request', (r) => /\/api\/(me|accounts|automations|hosts|deleted)$/.test(r.url()) && startup.add(r));
   const settle = (r) => startup.delete(r);
   page.on('requestfinished', settle);
   page.on('requestfailed', settle);
@@ -181,15 +187,14 @@ async function session(view, { expect401 = false, expectOffline = false, initScr
   return { page, context, shot, noOverflow, close };
 }
 
-/** Round 4: a thread's ⋯ is its row's in the list on a desk (the header is the name); a phone's header keeps one. */
+/** The open thread's menu: from its title on a desk (the chevron beside it), from the header's ⋯ on a phone. */
 async function openThreadMenu(page) {
-  const head = page.locator('.thead .cmenu');
-  if (await head.count()) return head.click();
-  const id = await page.locator('.thead').getAttribute('data-id');
-  const row = page.locator(`.side .row[data-id="${id}"]`);
-  await row.scrollIntoViewIfNeeded();
-  await row.hover();
-  await row.locator('.cmenu').click();
+  await page.locator('.thead .cmenu').click();
+}
+/** Detalles, in the open menu: the technical facts. */
+async function openDetails(page) {
+  await page.locator('.cmpop [data-act="details"]').click();
+  await page.locator('.cmpop .mfacts').waitFor();
 }
 /** Round 4: what the header no longer shows (files and links, a routine's history, pending work) is in the ⋯. */
 async function fromThreadMenu(page, act) {
@@ -232,14 +237,15 @@ async function toList(page) {
 // What the list shows for a card, from the server's facts (the web's own rules, web/src/format.ts statusOf/compareThreads).
 const boardOfCard = (st, c) => st.boards.find((b) => b.id === c.board) ?? st.boards[0];
 const archivedCard = (st, c) => boardOfCard(st, c).groups[c.column] === 'archived' || !!c.closedAt;
-// (the 10 points, 9: the ring only in a turn, from `activity`; a clock or a warning while it only waits on its own job)
+// (the 10 points, 9: the ring only in a turn, from `activity`; a clock while it only waits on its own job; a job that is
+// gone is nothing to wait for)
 const statusOfCard = (c) =>
   [...(c.questions ?? []), ...(c.waiting ?? [])].some((q) => !q.answerPending) && !c.closedAt ? 'ask'
   : c.closedAt ? (c.dot ? 'done' : c.asleep ? 'sleep' : 'rest')
   : (c.activity ? c.activity.state === 'turn' : c.turn === 'working') ? 'work'
-  : c.activity?.state === 'background' ? (c.activity.job?.alive === false ? 'lost' : 'wait')
+  : c.activity?.state === 'background' && c.activity.job?.alive !== false ? 'wait'
   : c.dot ? 'done' : c.asleep ? 'sleep' : 'rest';
-const RANK = { work: 0, done: 1, wait: 1.5, lost: 1.5, ask: 2, sleep: 3, rest: 3 };
+const RANK = { work: 0, done: 1, wait: 1.5, ask: 2, sleep: 3, rest: 3 };
 const at = (iso) => (iso ? Date.parse(iso) || 0 : 0);
 const turnAt = (c) => at(c.since ?? c.customer?.lastAt ?? c.activityAt);
 const byThread = (a, b) => RANK[statusOfCard(a)] - RANK[statusOfCard(b)] || (statusOfCard(a) === 'work' ? at(a.workingSince ?? a.since) - at(b.workingSince ?? b.since) : turnAt(b) - turnAt(a)) || a.id.localeCompare(b.id);
@@ -341,7 +347,16 @@ async function forgeList(view, scheme) {
   check(rowsById['customer-015']?.ask && !rowsById['routine-changes'] && !rowsById['routine-releases'], `${tag} a page question rings; an automation's thread is never a row (owner 2026-11-13: it needs him from the Automatizaciones screen)`);
   check(!rowsById['routine-builds'], `${tag} a missed routine at rest is not a row`);
   check(dom.find((f) => f.id === 'pin')?.rows.map((r) => r.id).join() === 'prog-metrics,orchestrator' && !dom.find((f) => f.id === 'programas')?.rows.some((r) => r.id === 'prog-metrics'), `${tag} pinned threads live in Fijados only`);
-  check(dom.find((f) => f.id === 'programas')?.counts === '2 3', `${tag} Programas counts 2 working and 3 for the owner: ${dom.find((f) => f.id === 'programas')?.counts}`);
+  // the blue number is the sessions with an open question (what only finished keeps its dot and is not counted)
+  for (const w of want) {
+    const own = state.cards.filter((c) => !archivedCard(state, c) && c.kind !== 'note' && c.kind !== 'routine' && !boardOfCard(state, c).routines && (w.id === 'pin' ? c.pinned : !c.pinned && boardOfCard(state, c).id === w.id));
+    const asks = own.filter((c) => (c.questions ?? []).some((q) => !q.answerPending)).length;
+    const works = own.filter((c) => statusOfCard(c) === 'work').length;
+    check(dom.find((f) => f.id === w.id)?.counts === [works || '', asks || ''].filter(Boolean).join(' '), `${tag} «${w.id}» counts ${works} working and ${asks} that ask: ${dom.find((f) => f.id === w.id)?.counts}`);
+    const says = await page.locator(`.fold[data-folder="${w.id}"] .sec .ny`).getAttribute('title', { timeout: 500 }).catch(() => null);
+    check(says === (asks ? L.forge.folderYours(asks) : null), `${tag} «${w.id}» its number says how many need him: ${says}`);
+  }
+  check(rowsById['prog-reporte']?.dot && dom.find((f) => f.id === 'programas')?.counts === '2 2', `${tag} Programas counts 2 working and 2 that ask, not the finished one: ${dom.find((f) => f.id === 'programas')?.counts}`);
   await noOverflow('list');
   // rows sit one step in from their folder's title (owner 2026-11-13): every folder, Fijados and Automatizaciones too;
   // the glyph column stays aligned on the right
@@ -502,12 +517,13 @@ async function forgeList(view, scheme) {
   const fresh = st2.inbox.filter((i) => !i.old);
   const counts = await page.evaluate(() => ({ nav: document.querySelector('.nav [data-nav="inbox"] .cnt')?.textContent ?? document.querySelector('.tabbar .cnt')?.textContent ?? '0', title: document.title, sub: document.querySelector('.ptv .oh .st')?.textContent }));
   const expected = fresh.filter((i) => i.priority === 'decision').flatMap((i) => (i.questions.length ? i.questions : [{ id: null }])).map((q) => q.id);
-  const noticeCount = fresh.filter((i) => i.priority !== 'decision' && !i.questions.length).length;
-  // one count everywhere: the badge and the title are the decisions shown one by one ("1 de N") plus the notices
-  // under them, and the header names both
-  const total = expected.length + noticeCount;
-  check(noticeCount > 0 && counts.nav === String(total) && counts.title === `(${total}) Forge`, `${tag} Para ti's badge and the tab title count ${expected.length} decisions + ${noticeCount} notices: ${JSON.stringify(counts)}`);
-  check(counts.sub === tr(`${expected.length} decisiones que solo tú puedes tomar · ${noticeCount} avisos`), `${tag} the header names the decisions and the notices: ${counts.sub}`);
+  const finished = fresh.filter((i) => i.priority === 'notice' && !i.questions.length).map((i) => i.id);
+  const customers = fresh.filter((i) => i.priority === 'customer').map((i) => i.id);
+  // one count everywhere: the badge and the title are the decisions shown one by one ("1 de N"); a waiting customer is
+  // shown and what finished is folded, neither is counted
+  const total = expected.length;
+  check(finished.length > 0 && customers.length > 0 && counts.nav === String(total) && counts.title === `(${total}) Forge`, `${tag} Para ti's badge and the tab title count the ${total} decisions only: ${JSON.stringify(counts)}`);
+  check(counts.sub === L.forge.decisionsN(total), `${tag} the header says the same count: ${counts.sub}`);
   const first = await page.evaluate(() => ({ q: document.querySelector('.dec')?.dataset.q, prog: document.querySelector('.dec .prog span')?.textContent, from: document.querySelector('.dec .from')?.innerText.replace(/\s+/g, ' ').trim(), h2: document.querySelector('.dec h2')?.textContent, button: document.querySelector('.dec .btns [data-page]')?.textContent }));
   check(first.q === expected[0] && first.prog === tr(`1 de ${expected.length}`) && first.h2 === tr('Página para decidir: gama temas') && first.button === tr('Ver página') && first.from === `? Módulo Gamma ${tr('Clientes y leads')}`, `${tag} the first decision: ${JSON.stringify(first)}`);
   await noOverflow('Para ti');
@@ -579,11 +595,19 @@ async function forgeList(view, scheme) {
   await page.locator('.dec .qbox textarea').fill('Sí, ofrécelo una vez.');
   await page.locator('.dec .qsend').click();
   await until(async () => (await log()).some((e) => e.path === '/api/questions/x:ext-1/answer' && e.body.text === tr('Sí, ofrécelo una vez.')), `${tag} an outside question answered through /api/questions/:id/answer`);
-  // today's notices keep their place: Visto clears a delivery without opening it
+  // Terminado: folded at the end, without a number or a dot; Visto clears a delivery without opening it
   await page.goto(`${WEB}/#/inbox`);
+  await page.waitForSelector('.g-done .tg');
+  check((await page.locator('.g-done').innerText()).trim() === L.forge.finished && !(await page.locator('.ntc[data-id="c:prog-reporte"]').count()), `${tag} Terminado starts folded, only its name: ${await page.locator('.g-done').innerText()}`);
+  const waitingNow = await page.evaluate(() => [...document.querySelectorAll('.ntcs:not(.g-done) .ntc')].map((n) => n.dataset.id));
+  check(sameSet(waitingNow, customers), `${tag} the waiting customers stay in view: ${waitingNow}`);
+  await openFinished(page);
   await page.waitForSelector('.ntc[data-id="c:prog-reporte"]');
-  const notices = await page.evaluate(() => [...document.querySelectorAll('.ntcs .ntc')].map((n) => n.dataset.id));
-  check(sameSet(notices, st2.inbox.filter((i) => !i.old && i.priority !== 'decision' && !i.questions.length).map((i) => i.id)), `${tag} Avisos de hoy holds the deliveries, results and waiting customers: ${notices}`);
+  const done = await page.evaluate(() => ({ ids: [...document.querySelectorAll('.g-done .ntc')].map((n) => n.dataset.id), loud: document.querySelectorAll('.g-done .fdot, .g-done .b.p').length }));
+  check(sameSet(done.ids, finished) && done.loud === 0, `${tag} Terminado holds the deliveries and results, all quiet: ${JSON.stringify(done)}`);
+  await page.locator('.g-done').scrollIntoViewIfNeeded();
+  await noOverflow('Terminado');
+  await shot('11b-terminado');
   await page.locator('.ntc[data-id="c:prog-reporte"] button', { hasText: tr('Visto') }).click();
   await until(async () => (await log()).some((e) => e.path === '/api/cards/prog-reporte/seen'), `${tag} Visto posts /seen`);
   await page.waitForSelector('.ntc[data-id="c:prog-reporte"]', { state: 'detached' });
@@ -826,9 +850,9 @@ async function forgeActions(view, scheme) {
   await menuOf('customer-011');
   // (round 4: the row's ⋯ has every action, so it also moves the row in its list and, on a conversation, offers the
   // switch to the other agent; owner 2026-11-13: at any time, also while it works)
-  const moves = [tr('Mover arriba'), tr('Mover abajo'), tr('Mover al principio')];
-  const switchItem = [tr('Cambiar a Codex…')];
-  check((await items()).join('|') === [tr('Fijar arriba'), tr('Renombrar'), ...moves, ...switchItem, tr('Ver terminal'), tr('Copiar nombre técnico')].join('|'), `${tag} a customer's menu: ${await items()}`);
+  // (thread menu, 2026-12: one place up or down is dragging or Alt+↑/↓, no longer in the menu)
+  const unread = tr('Marcar como no leída'), top = tr('Mover al principio'), details = L.forge.details;
+  check((await items()).join('|') === [tr('Fijar arriba'), tr('Renombrar'), unread, top, tr('Cambiar a Codex…'), tr('Ver terminal'), tr('Copiar nombre técnico'), details].join('|'), `${tag} a customer's menu: ${await items()}`);
   await page.keyboard.press('Escape');
   if (!desk) await page.goto(`${WEB}/${home}`);
   // on a phone the thread's ⋯ is reached by opening it, and opening a sleeping thread wakes it (the owner 2026-11-19):
@@ -836,7 +860,7 @@ async function forgeActions(view, scheme) {
   if (!desk) { page.expectedStatus = 409; await page.route('**/api/cards/prog-build/wake', (route) => route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'session running' }) })); }
   await menuOf('prog-build');
   // (the approved work it owes and its files are in the row's ⋯ now, no longer header chips)
-  check((await items()).join('|') === [tr('Fijar arriba'), tr('Renombrar'), tr('Archivar'), tr('Despertar'), ...moves, tr('Pendiente aprobado…'), tr('Ver terminal'), tr('Copiar nombre técnico'), tr('Borrar…')].join('|'), `${tag} a closed program session's menu: ${await items()}`);
+  check((await items()).join('|') === [tr('Fijar arriba'), tr('Renombrar'), unread, top, tr('Pendiente aprobado…'), tr('Despertar'), tr('Ver terminal'), tr('Copiar nombre técnico'), details, tr('Archivar'), tr('Borrar…')].join('|'), `${tag} a closed program session's menu: ${await items()}`);
   await noOverflow('menu');
   await shot('43-menu');
   await item(tr('Archivar')).click();
@@ -860,7 +884,7 @@ async function forgeActions(view, scheme) {
   await item(tr('Borrar')).click();
   await page.waitForSelector('.cdlg');
   const dlg = await page.evaluate(() => ({ t: document.querySelector('.cdlg h2')?.textContent, b: document.querySelector('.cdlg p')?.textContent }));
-  check(dlg.t === tr('¿Borrar «Queue»?') && dlg.b === tr('Se quita de Forge; su historial queda guardado.'), `${tag} Borrar asks: ${JSON.stringify(dlg)}`);
+  check(dlg.t === tr('¿Borrar «Queue»?') && dlg.b === L.confirmDeleteBody, `${tag} Borrar asks: ${JSON.stringify(dlg)}`);
   await noOverflow('delete dialog');
   await shot('45-borrar-confirmar');
   await page.locator('.cdlg .btn', { hasText: tr('Cancelar') }).click();
@@ -871,7 +895,7 @@ async function forgeActions(view, scheme) {
   await item(tr('Borrar')).click();
   await page.locator('.cdlg .btn', { hasText: tr('Borrar') }).click();
   await until(async () => (await logged((e) => e.method === 'DELETE' && e.path === '/api/cards/prog-queue')).length === 1, `${tag} Borrar sends DELETE`);
-  check((await logged((e) => e.method === 'DELETE' && e.path === '/api/cards/prog-queue')).every((e) => !!e.body.sessionId && !!e.body.sessionCreated && e.body.force === false), `${tag} Borrar of a session that does not work carries identity and no force`);
+  check((await logged((e) => e.method === 'DELETE' && e.path === '/api/cards/prog-queue')).every((e) => !!e.body.sessionId && !!e.body.sessionCreated && e.body.force === true), `${tag} Borrar carries identity, and force: its question said it stops the session`);
   if (!desk) await page.goto(`${WEB}/${home}`);
   await page.waitForSelector(rowSel('prog-queue'), { state: 'detached' });
   check(!(await cardOf('prog-queue')), `${tag} the thread is gone`);
@@ -880,7 +904,7 @@ async function forgeActions(view, scheme) {
   await page.waitForSelector(rowSel('prog-almacenamiento'));
   check(!(await page.locator(`${rowSel('prog-sync')} .fspin`).count()), `${tag} an archived session no longer spins`);
   await menuOf('prog-almacenamiento');
-  check((await items()).join('|') === tr('Fijar arriba|Renombrar|Reabrir|Pendiente aprobado…|Copiar nombre técnico|Borrar…'), `${tag} an archived session's menu (an archived row has no place to move to): ${await items()}`);
+  check((await items()).join('|') === [tr('Fijar arriba'), tr('Renombrar'), tr('Pendiente aprobado…'), tr('Copiar nombre técnico'), details, tr('Reabrir'), tr('Borrar…')].join('|'), `${tag} an archived session's menu (an archived row has no place to move to): ${await items()}`);
   await item(tr('Reabrir')).click();
   await until(async () => (await logged((e) => e.path === '/api/cards/prog-almacenamiento/reopen')).length === 1, `${tag} Reabrir posts /reopen`);
   await until(async () => !(await cardOf('prog-almacenamiento'))?.closedAt, `${tag} Reabrir brings the thread back`);
@@ -898,7 +922,7 @@ async function forgeActions(view, scheme) {
     check((await page.evaluate(() => document.activeElement?.classList.contains('cmenu'))) === true, `${tag} Esc gives the focus back to ⋯`);
   }
 
-  // ---- Borrar a working session: its own question, and only then force; a 409 working race asks that question
+  // ---- Borrar a working session: the same one question (it says it stops), and force
   await mock('/__mock/reset');
   await page.goto(`${WEB}/${home}`);
   await page.waitForSelector(rowSel('prog-sync'));
@@ -906,41 +930,22 @@ async function forgeActions(view, scheme) {
   await item(tr('Borrar')).click();
   await page.waitForSelector('.cdlg');
   const wdlg = await page.evaluate(() => ({ t: document.querySelector('.cdlg h2')?.textContent, b: document.querySelector('.cdlg p')?.textContent, a: document.querySelector('.cdlg .btn.danger')?.textContent }));
-  check(wdlg.t === tr('¿Borrar «Sync»?') && wdlg.b === tr('Está trabajando. Si la borras, se detiene ahora.') && wdlg.a === tr('Borrar'), `${tag} Borrar of a working session says it stops it: ${JSON.stringify(wdlg)}`);
+  check(wdlg.t === tr('¿Borrar «Sync»?') && wdlg.b === L.confirmDeleteBody && wdlg.a === tr('Borrar'), `${tag} Borrar of a working session asks the same question: ${JSON.stringify(wdlg)}`);
   await page.locator('.cdlg .btn', { hasText: tr('Cancelar') }).click();
-  check(!(await logged((e) => e.method === 'DELETE')).length, `${tag} Cancelar on the working question deletes nothing`);
+  check(!(await logged((e) => e.method === 'DELETE')).length, `${tag} Cancelar on a working session deletes nothing`);
   if (!desk) await page.goto(`${WEB}/${home}`);
   await menuOf('prog-sync');
   await item(tr('Borrar')).click();
   await page.locator('.cdlg .btn', { hasText: tr('Borrar') }).click();
   await until(async () => (await logged((e) => e.method === 'DELETE' && e.path === '/api/cards/prog-sync')).length === 1, `${tag} confirmed working Borrar sends DELETE`);
-  check((await logged((e) => e.method === 'DELETE' && e.path === '/api/cards/prog-sync')).every((e) => e.body.force === true && !!e.body.sessionId), `${tag} only the working question's Borrar sends force`);
-  check(await toastIs(tr('Borrada.')), `${tag} the working session is removed`);
+  check((await logged((e) => e.method === 'DELETE' && e.path === '/api/cards/prog-sync')).every((e) => e.body.force === true && !!e.body.sessionId) && !(await page.locator('.cdlg').count()), `${tag} with force and no second question`);
+  check(await toastIs(`${tr('Borrada.')}${L.forge.restore}`), `${tag} the working session is removed, and the toast offers Restaurar`);
   if (!desk) await page.goto(`${WEB}/${home}`);
-  let raced = 0;
-  await page.route('**/api/cards/prog-queue', async (route) => {
-    if (route.request().method() === 'DELETE' && !raced++) return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'working' }) });
-    return route.continue();
-  });
-  page.expectedStatus = 409;
-  await page.waitForSelector('.toast.show', { state: 'detached' });
-  await menuOf('prog-queue');
-  await item(tr('Borrar')).click();
-  await page.waitForSelector('.cdlg');
-  check((await page.locator('.cdlg p').textContent()) === tr('Se quita de Forge; su historial queda guardado.'), `${tag} a resting session gets the plain question`);
-  await page.locator('.cdlg .btn', { hasText: tr('Borrar') }).click();
-  await until(async () => (await page.locator('.cdlg p').textContent().catch(() => '')) === tr('Está trabajando. Si la borras, se detiene ahora.'), `${tag} 409 working asks the working question instead of failing`);
-  check(!(await page.locator('.toast.show').count()) && raced === 1, `${tag} 409 working shows no error toast`);
-  await page.locator('.cdlg .btn', { hasText: tr('Borrar') }).click();
-  await until(async () => (await logged((e) => e.method === 'DELETE' && e.path === '/api/cards/prog-queue' && e.body.force === true)).length === 1, `${tag} after the working question Borrar goes with force`);
-  page.expectedStatus = undefined;
-  await page.unroute('**/api/cards/prog-queue');
   // Archivar the same way: the server says it works now, Forge asks the working question, then force
   let endRaced = 0;
   await page.route('**/api/cards/prog-reporte/end', async (route) => (!endRaced++ ? route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'working' }) }) : route.continue()));
   page.expectedStatus = 409;
-  await until(async () => await toastIs(tr('Borrada.')), `${tag} the forced Borrar says it was removed`);
-  await page.waitForSelector('.toast.show', { state: 'detached' });
+  await page.waitForSelector('.toast.show', { state: 'detached', timeout: 9000 });
   if (!desk) await page.goto(`${WEB}/${home}`);
   await menuOf('prog-reporte');
   await item(tr('Archivar')).click();
@@ -985,7 +990,7 @@ async function forgeActions(view, scheme) {
     // ↑/↓ outside text fields walk the list; round 4: no hover preview (the row's native title names it)
     await page.goto(`${WEB}/#/card/prog-sync`);
     await page.waitForSelector('.thead h1');
-    await page.locator('.thead h1').click();
+    await page.locator('.thead .hg').click(); // (the title opens the thread's menu)
     const ids = await page.evaluate(() => [...document.querySelectorAll('.side .row[data-id]')].map((r) => r.dataset.id));
     await page.keyboard.press('ArrowDown');
     await page.waitForFunction((id) => document.querySelector('.thead')?.dataset.id === id, ids[ids.indexOf('prog-sync') + 1]);
@@ -1198,29 +1203,12 @@ async function iteration11(view, scheme) {
   await page.unroute('**/api/cards/prog-build/wake');
   page.expectedStatus = undefined;
 
-  // §3: Para ti says "Atorados: N" only while the server counts any; opened, it lists them
+  // §3: approved work that does not move is Forge's to solve: Para ti says nothing of it
+  check((await apiState()).stuck === 2, `${tag} the server counts two that do not move`);
   await page.goto(`${WEB}/#/inbox`);
-  await page.waitForSelector('.pt .g-stuck .tg');
-  check((await page.locator('.pt .g-stuck .tg').textContent()) === tr('Atorados: 2'), `${tag} Para ti says Atorados: 2`);
-  check(!(await page.locator('.pt .stl').count()), `${tag} Atorados starts closed`);
-  await page.locator('.pt .g-stuck .tg').click();
-  await page.waitForSelector('.pt .stl li');
-  const stuck = await page.evaluate(() => [...document.querySelectorAll('.pt .stl li')].map((li) => ({ id: li.dataset.id, t: li.querySelector('.t')?.textContent, s: li.querySelector('.s')?.textContent, h: Math.round(li.querySelector('a').getBoundingClientRect().height) })));
-  check(sameSet(stuck.map((x) => x.id), ['prog-build', 'prog-almacenamiento']) && stuck.every((x) => x.h >= 40), `${tag} Atorados lists the two atoradas: ${JSON.stringify(stuck)}`);
-  check(stuck.find((x) => x.id === 'prog-build')?.s === tr('Ejecutar las compilaciones de octubre que faltan · Avisar a equipo de pruebas cuando queden'), `${tag} each atorada says what it still owes: ${JSON.stringify(stuck)}`);
-  await page.locator('.pt .g-stuck').scrollIntoViewIfNeeded();
-  await noOverflow('Atorados');
-  await shot('05-atorados');
-  await page.locator('.pt .stl li[data-id="prog-build"] a').click();
-  await page.waitForURL(/#\/card\/prog-build$/).catch(() => check(false, `${tag} an atorada opens its card (${page.url()})`));
-  // nothing atorado: the line is gone
-  await page.goto(`${WEB}/#/inbox`);
-  await page.waitForSelector('.pt .g-stuck');
-  await mock('/__mock/scenario', { patch: { id: 'prog-build', pending: [] } });
-  await mock('/__mock/scenario', { patch: { id: 'prog-almacenamiento', pending: [] } });
-  check((await apiState()).stuck === 0, `${tag} the mock counts no atoradas`);
-  await page.waitForSelector('.pt .g-stuck', { state: 'detached', timeout: 4000 }).catch(() => check(false, `${tag} with stuck 0 the Atorados line is absent`));
-  await shot('06-sin-atorados');
+  await page.waitForSelector('.ptv .dec');
+  check(!(await page.locator('.pt').innerText()).includes(tr('Ejecutar las compilaciones de octubre que faltan')) && !(await page.locator('.g-stuck, [data-act="nudge"]').count()), `${tag} no Atorados and no Avisarle in Para ti`);
+  await shot('05-sin-atorados');
   await s.close();
 }
 
@@ -1582,6 +1570,8 @@ async function conversation(view, scheme) {
   // The header names no model; Técnico and the composer both follow the current conversation status.
   check(!(await page.locator('.thead .st, .thead .ag').count()), `${tag} the header names no agent or model`);
   await openThreadMenu(page);
+  check(!(await page.locator('.cmpop .mfacts').count()), `${tag} the technical facts wait behind Detalles`);
+  await openDetails(page);
   await until(async () => (await page.locator('.cmpop .mfacts').innerText()).includes('Claude Code · Sonnet 5.5'), `${tag} Técnico shows the next model before another turn`);
   const runsOn = await page.locator('.cmpop .mfacts').innerText();
   check(runsOn.includes('Claude Code · Sonnet 5.5'), `${tag} the thread's ⋯ names its current agent and model: ${runsOn}`);
@@ -1791,7 +1781,7 @@ async function conversation(view, scheme) {
 
   // no Conversación switch among the technical facts (the thread's ⋯): every Claude session card has the view
   await openThreadMenu(page);
-  await page.locator('.cmpop .mfacts').waitFor();
+  await openDetails(page);
   check(!(await page.locator('[role="switch"]').count()) && !new RegExp(lit('Conversación')).test(await page.locator('.cmpop .mfacts').innerText()), `${tag} the technical facts have no Conversación switch`);
   await shot('37-tecnico-sin-interruptor', { page: true });
   await noOverflow('technical');
@@ -2373,10 +2363,11 @@ async function harnessSwitch(view) {
   check(pre.interrupts && confirmBody === [L.forge.harness.interrupts('Codex'), ends.length ? L.forge.harness.ends(ends.join(', ')) : ''].filter(Boolean).join(' '), `${tag} the confirm says what stops and what continues: ${confirmBody}`);
   await page.locator('.cdlg button', { hasText: tr('Cancelar') }).click();
 
-  // ---- round 4: no row preview any more; the row's ⋯ names the agent and model under Técnico
+  // ---- round 4: no row preview any more; the thread's menu names the agent and model under Detalles
   if (desk) {
     await page.goto(`${WEB}/#/card/prog-compare`);
     await openThreadMenu(page);
+    await openDetails(page);
     await until(async () => (await page.locator('.cmpop .mfacts').innerText()).includes('Codex · GPT-6 Sol'), `${tag} the row's ⋯ names the current agent and model`);
     await page.keyboard.press('Escape');
   }
@@ -2557,9 +2548,11 @@ async function roundFour(view) {
     await until(async () => (await folderIds('programas'))[0] === 'prog-login', `${tag} Mover al principio`);
     await page.locator('.side .row[data-id="prog-login"]').hover();
     await page.locator('.side .row[data-id="prog-login"] .cmenu').click();
-    check(await page.locator('.cmpop [data-act="up"]').isDisabled(), `${tag} the first row cannot move up`);
-    await page.locator('.cmpop [data-act="down"]').click();
-    await until(async () => (await folderIds('programas'))[1] === 'prog-login', `${tag} Mover abajo`);
+    check((await page.locator('.cmpop [data-act="top"]').isDisabled()) && !(await page.locator('.cmpop [data-act="up"], .cmpop [data-act="down"]').count()), `${tag} the first row is at the top already; one place up or down is not in the menu`);
+    await page.keyboard.press('Escape');
+    await page.locator('.side .row[data-id="prog-login"] a.t').focus();
+    await page.keyboard.press('Alt+ArrowDown');
+    await until(async () => (await folderIds('programas'))[1] === 'prog-login', `${tag} Alt+↓ moves the first row down`);
   } else {
     // on a phone the thread's own ⋯ moves it
     await page.goto(`${WEB}/#/card/prog-login`);
@@ -3188,12 +3181,12 @@ async function menuNearBottom(view) {
   const pinned = page.waitForResponse((r) => r.url().endsWith(`/api/cards/${id}`) && r.request().method() === 'PATCH', { timeout: 5000 }).then((r) => r.status(), () => 0);
   await page.locator('.cmpop [role="menuitem"]', { hasText: tr('Fijar arriba') }).click();
   check((await pinned) === 200, `${tag} its items work: Fijar arriba sends PATCH pinned`);
-  // a screen lower than the menu (a desktop window made short; a phone is never this short): the thread's own ⋯,
-  // the tallest (it lists the technical facts too), fits with 8 px to spare and scrolls
+  // a screen lower than the menu (a desktop window made short; a phone is never this short): the thread's own
+  // menu, the tallest with Detalles open, fits with 8 px to spare and scrolls
   await page.setViewportSize({ width: 1440, height: 270 });
   await page.goto(`${WEB}/#/card/prog-relleno-16`);
   await openThreadMenu(page);
-  await page.waitForSelector('.cmpop');
+  await openDetails(page);
   await page.waitForTimeout(100);
   f = await fits();
   check(f.inside && f.scrolls, `${tag} on a short screen the menu fits and scrolls: ${JSON.stringify(f)}`);
@@ -3249,12 +3242,509 @@ async function messageBox(view) {
   check(!(await page.locator('.ptv form.say').count()) && (await page.locator('.dec .yn').count()) === 2, `${tag} Para ti shows the routine's question with Sí / No and no text box`);
   await s.shot('mensaje-para-ti');
   // Automatizaciones (2026-11-12): a notice's Abrir leads to the automation's page; its session is one link away
+  await openFinished(page);
   await page.locator('.ntc[data-id="c:routine-changes"] a.b', { hasText: tr('Abrir') }).click();
   await page.waitForSelector('[data-auto-page="changes"] [data-act="open-session"]');
   await page.locator('[data-act="open-session"]').click();
   await page.waitForSelector('.thead[data-id="routine-changes"]');
   await page.locator('.chatv .ccb textarea').waitFor();
   check((await boxes()) === 0, `${tag} the routine with a session is reached from its notice, and its thread has the composer`);
+  await s.close();
+}
+
+// ---- a message on its way is only that: until the server takes it (200) his bubble says "Enviando…" and no turn shows
+// for it; refused, the text and the file come back with a line that stays by the composer and "Intentar de nuevo", which
+// sends once. A session already in a turn keeps showing it.
+async function refusedSend(view) {
+  await mock('/__mock/reset');
+  const tag = `[${view} ${LANG} no se envió]`;
+  const s = await session(view, { context: { colorScheme: view === 'desk' ? 'dark' : 'light' } });
+  const { page, noOverflow } = s;
+  const CARD = 'prog-tablero';
+  const TEXT = 'Prueba de un envío rechazado';
+  await mock('/__mock/conversation', { card: CARD, finish: true });
+  await page.goto(`${WEB}/#/card/${CARD}`);
+  const box = page.locator('.ccb textarea');
+  await box.waitFor();
+  await page.waitForSelector('.cbk.k-work[data-running="1"]', { state: 'detached' });
+  // every state the conversation goes through while a send waits
+  const watch = () => page.evaluate(() => {
+    window.__sendSaw = { turn: 0, says: [] };
+    const look = () => {
+      if (document.querySelector('.ccol .cbk[data-running="1"]')) window.__sendSaw.turn++;
+      for (const b of document.querySelectorAll('.ccol .cbk.pend .cus')) if (!window.__sendSaw.says.includes(b.textContent)) window.__sendSaw.says.push(b.textContent);
+    };
+    window.__sendWatch?.disconnect();
+    window.__sendWatch = new MutationObserver(look);
+    window.__sendWatch.observe(document.querySelector('.ccol'), { subtree: true, childList: true, attributes: true, characterData: true });
+    look();
+  });
+  const saw = () => page.evaluate(() => window.__sendSaw);
+  const tries = [];
+  let answer = () => {};
+  // each try waits until the check lets it go: `refuse` answers 409, `take` reaches the server
+  await page.route(`**/api/cards/${CARD}/send`, async (route) => {
+    tries.push(JSON.parse(route.request().postData()).text);
+    const how = await new Promise((r) => (answer = r));
+    if (how === 'refuse') await route.fulfill({ status: 409, contentType: 'application/json', body: '{"error":"screen blocked"}' });
+    else await route.continue();
+  });
+  const pending = page.locator('.ccol .cbk.pend');
+  const line = page.locator('.cc .cnosent');
+  const waitingTry = async (n) => {
+    await until(async () => tries.length === n && (await pending.count()) === 1, `${tag} try ${n} is on its way: ${tries.length}`);
+    await page.waitForTimeout(1200);
+    const now = await saw();
+    check(now.turn === 0 && now.says.join() === L.chat.sending && (await pending.count()) === 1, `${tag} try ${n}: only "${L.chat.sending}", no turn: ${JSON.stringify(now)}`);
+  };
+
+  page.expectedStatus = 409;
+  await page.locator('.ccf input[type="file"]').setInputFiles([{ name: 'vuelve.png', mimeType: 'image/png', buffer: samplePng() }]);
+  await box.fill(TEXT);
+  await watch();
+  await submit(page, box);
+  await waitingTry(1);
+  await s.shot('envio-01-enviando');
+  answer('refuse');
+  await line.waitFor();
+  check((await line.locator('p').textContent()) === L.chat.sendRefused && (await line.locator('[data-act="resend"]').textContent()) === L.chat.resend, `${tag} the line says it was not sent, with Intentar de nuevo: ${await line.innerText()}`);
+  check((await box.inputValue()) === TEXT && (await page.locator('.ccth .th[title="vuelve.png"]').count()) === 1 && !(await pending.count()) && (await saw()).turn === 0, `${tag} the text and the file are back, no bubble and no turn was ever shown`);
+  if (view === 'phone') check((await line.locator('[data-act="resend"]').boundingBox()).height >= 40, `${tag} its button is a whole touch target`);
+  await noOverflow('the line of a refused send');
+  // longer than any toast: it stays
+  await page.waitForTimeout(5000);
+  check((await line.count()) === 1, `${tag} the line stays`);
+  await s.shot('envio-02-no-se-envio');
+  // editing takes it away
+  await box.press('End');
+  await box.pressSequentially('.');
+  await line.waitFor({ state: 'detached' });
+  await box.fill(TEXT);
+  await page.locator('.ccth .th[title="vuelve.png"] button').click();
+  await watch();
+  await submit(page, box);
+  await waitingTry(2);
+  answer('refuse');
+  await line.waitFor();
+  // Intentar de nuevo, pressed twice, and Enter while it goes: one try
+  await watch();
+  await line.locator('[data-act="resend"]').dblclick();
+  if (view === 'desk') await box.press('Enter');
+  await waitingTry(3);
+  check(!(await line.count()) && (await box.inputValue()) === '', `${tag} the line goes when he sends again`);
+  answer('take');
+  // taken: now it is sent and the turn it starts shows
+  await page.waitForSelector('.ccol .cbk[data-running="1"]');
+  await until(async () => !(await pending.count()), `${tag} the bubble becomes his message`);
+  check(tries.length === 3 && (await page.locator('.ccol .cbk.k-user', { hasText: TEXT }).count()) === 1 && !(await line.count()), `${tag} one message at the end, three tries in all: ${tries.length}`);
+  check((await box.inputValue()) === '', `${tag} the box is empty`);
+  await s.shot('envio-03-enviado');
+  // a session already in a turn keeps showing it while his next message goes, and after it is refused
+  await mock('/__mock/conversation', { card: CARD, status: { screen: { kind: 'running' } } });
+  await page.waitForSelector('.ccol .cbk.k-work[data-running="1"]');
+  await box.fill(TEXT);
+  await submit(page, box);
+  await until(async () => tries.length === 4 && (await pending.count()) === 1, `${tag} a message in the middle of a turn is on its way`);
+  check((await pending.locator('.cus').textContent()) === L.chat.sending && (await page.locator('.ccol .cbk.k-work[data-running="1"]').count()) === 1, `${tag} it says "${L.chat.sending}" and the turn that runs stays`);
+  answer('refuse');
+  await line.waitFor();
+  check((await box.inputValue()) === TEXT && !(await pending.count()) && (await page.locator('.ccol .cbk.k-work[data-running="1"]').count()) === 1, `${tag} refused, the turn that runs stays and the text is back`);
+  await box.fill('');
+  await page.unroute(`**/api/cards/${CARD}/send`);
+  page.expectedStatus = undefined;
+  await s.close();
+}
+
+// ---- a thread's life (2026-12): one menu from its row, a right-click, its title on a desk and the phone's ⋯, in one
+// order; Marcar como no leída; one question before Borrar that says what is lost; "Borrados · N" with Restaurar; a
+// thread whose conversation file is missing promises nothing; every action shows at once and goes back with its reason
+async function threadLife(view, scheme) {
+  await mock('/__mock/reset');
+  const tag = `[${view} ${scheme} ${LANG} vida del hilo]`;
+  const desk = view === 'desk';
+  const s = await session(view, { context: { colorScheme: scheme } });
+  const { page, noOverflow } = s;
+  const F = L.forge;
+  const shot = (name, o) => s.shot(`${scheme}-vida-${name}`, o);
+  const rowSel = (id) => `.side .row[data-id="${id}"]`;
+  const row = (id) => page.locator(rowSel(id));
+  const logged = async (pred) => (await log()).filter(pred);
+  const cardOf = async (id) => (await apiState()).cards.find((c) => c.id === id);
+  const deletedOf = async () => (await (await fetch(`${MOCK}/api/deleted`)).json()).items;
+  const toast = (text) => page.waitForFunction((t) => document.querySelector('.toast.show')?.textContent === t, text, { timeout: 5000 }).then(() => true, () => false);
+  const noToast = () => page.waitForSelector('.toast.show', { state: 'detached', timeout: 9000 });
+  const home = desk ? '#/inbox' : '#/';
+  const toHome = async () => {
+    await page.goto(`${WEB}/${home}`);
+    await page.waitForSelector('.side .row[data-id]');
+  };
+  const thread = async (id) => {
+    await page.goto(`${WEB}/#/card/${id}`);
+    await page.waitForSelector(`.thead[data-id="${id}"] h1`);
+  };
+  const acts = () => page.evaluate(() => [...document.querySelectorAll('.cmpop > *')].map((n) => (n.tagName === 'HR' ? '/' : (n.dataset.act ?? n.className))).join(' '));
+  const closeMenu = async () => {
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.cmpop', { state: 'detached' });
+  };
+  const rowMenu = async (id) => {
+    await row(id).scrollIntoViewIfNeeded();
+    await row(id).hover();
+    await row(id).locator('.cmenu').click();
+    await page.waitForSelector('.cmpop');
+  };
+  /** The thread's menu: its row's on a desk, its own ⋯ on a phone (where opening it is the only way). */
+  const menuOf = async (id) => {
+    if (desk) return rowMenu(id);
+    await thread(id);
+    await openThreadMenu(page);
+    await page.waitForSelector('.cmpop');
+  };
+  const pick = (act) => page.locator(`.cmpop [data-act="${act}"]`).click();
+  /** Holds the next request of `method` to `path` until the check lets it go: `ok` reaches the server. */
+  const hold = async (glob, method) => {
+    let go;
+    const answer = new Promise((x) => (go = x));
+    let reached;
+    const asked = new Promise((x) => (reached = x));
+    await page.route(glob, async (route) => {
+      if (route.request().method() !== method) return route.continue();
+      reached();
+      const how = await answer;
+      if (how === 'ok') return route.continue();
+      if (how === 'cut') return route.abort('failed');
+      return route.fulfill({ status: how, contentType: 'application/json', body: '{"error":"no"}' });
+    });
+    return { asked, go: async (how) => { go(how); }, off: () => page.unroute(glob) };
+  };
+
+  // ---- 1 and 2: one menu, one order, from every place
+  await toHome();
+  const FULL = 'pin rename unread / top / switch / terminal copy details / archive delete';
+  await menuOf('prog-tablero');
+  const fromRow = await acts();
+  check(fromRow === FULL, `${tag} the menu's order: ${fromRow}`);
+  await noOverflow('menu');
+  await shot('01-menu');
+  await closeMenu();
+  if (desk) {
+    await row('prog-tablero').click({ button: 'right' });
+    await page.waitForSelector('.cmpop');
+    check((await acts()) === FULL, `${tag} a right-click opens the same menu: ${await acts()}`);
+    await closeMenu();
+    // the title: a click on the name itself, the same menu under it, starting where the name starts
+    await thread('prog-tablero');
+    check((await page.locator('.thead .cmenu').count()) === 1 && (await page.locator('.thead h1').count()) === 1, `${tag} the header has one menu button, the title's`);
+    await page.locator('.thead h1').click();
+    await page.waitForSelector('.cmpop');
+    const at = await page.evaluate(() => { const t = document.querySelector('.ttm').getBoundingClientRect(); const p = document.querySelector('.cmpop').getBoundingClientRect(); return { dx: Math.round(p.left - t.left), dy: Math.round(p.top - t.bottom) }; });
+    check((await acts()) === FULL && Math.abs(at.dx) <= 2 && at.dy >= 0 && at.dy <= 12, `${tag} the title opens the same menu under it: ${await acts()} ${JSON.stringify(at)}`);
+    await shot('02-menu-del-titulo');
+    await page.locator('.thead h1').click();
+    await page.waitForSelector('.cmpop', { state: 'detached' });
+    // the keyboard alone: focus is visible, Enter opens, the arrows walk, Esc gives the focus back
+    await page.locator('.thead .cmenu').focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    const ring = await page.evaluate(() => ({ on: document.activeElement?.matches('.thead .cmenu'), name: document.activeElement?.getAttribute('aria-label'), shadow: getComputedStyle(document.querySelector('.ttm')).boxShadow }));
+    check(ring.on && ring.name === F.moreOf('Tablero') && ring.shadow !== 'none', `${tag} the title is reached with Tab, with a clear focus: ${JSON.stringify(ring)}`);
+    await shot('03-titulo-con-foco');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('.cmpop');
+    check((await page.evaluate(() => document.activeElement?.dataset.act)) === 'pin', `${tag} Enter opens it on its first item`);
+    await page.keyboard.press('ArrowUp');
+    check((await page.evaluate(() => document.activeElement?.dataset.act)) === 'delete', `${tag} the arrows go round`);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.cmpop', { state: 'detached' });
+    check(await page.evaluate(() => document.activeElement?.matches('.thead .cmenu')), `${tag} Esc gives the focus back to the title`);
+    // a double click still renames, with no menu left behind
+    await page.locator('.thead h1').dblclick();
+    await page.waitForSelector('.thead input.rename');
+    check(!(await page.locator('.cmpop').count()), `${tag} a double click on the title renames`);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.thead h1');
+  }
+  // Detalles: closed until asked, opened in place, and the menu stays inside the screen
+  await thread('prog-tablero');
+  await openThreadMenu(page);
+  check(!(await page.locator('.cmpop .mfacts').count()) && (await page.locator('.cmpop [data-act="details"]').getAttribute('aria-expanded')) === 'false', `${tag} Detalles starts closed`);
+  await openDetails(page);
+  const det = await page.evaluate(() => { const r = document.querySelector('.cmpop').getBoundingClientRect(); return { open: document.querySelector('.cmpop [data-act="details"]').getAttribute('aria-expanded'), text: document.querySelector('.mfacts').textContent, inside: r.top >= 7.5 && r.bottom <= innerHeight - 7.5 && r.left >= 7.5 && r.right <= innerWidth - 7.5 }; });
+  check(det.open === 'true' && det.text.includes('Claude Code') && det.inside, `${tag} Detalles opens the technical facts in place: ${JSON.stringify(det)}`);
+  await noOverflow('Detalles');
+  await shot('04-detalles');
+  await closeMenu();
+
+  // ---- Marcar como no leída: its dot at once, no number anywhere, until it is opened again
+  const counts = () => page.evaluate(() => ({ title: document.title, folders: [...document.querySelectorAll('.fold .ny')].map((n) => n.textContent).join(), badge: document.querySelector('[data-nav="inbox"] .cnt, .tabbar .cnt')?.textContent ?? '' }));
+  await toHome();
+  const before = await counts();
+  const unread = await hold('**/api/cards/prog-batches/unread', 'POST');
+  await menuOf('prog-batches');
+  await pick('unread');
+  await unread.asked;
+  await page.waitForSelector(desk ? `${rowSel('prog-batches')} .fdot` : '.thead .hg .fdot', { timeout: 1000 });
+  await unread.go('ok');
+  await until(async () => (await cardOf('prog-batches'))?.dot === true, `${tag} the server keeps it unread`);
+  await unread.off();
+  if (!desk) {
+    // it was open: looking at it on does not read it
+    await page.waitForTimeout(700);
+    check((await cardOf('prog-batches')).dot === true && (await page.locator('.thead .hg .fdot').count()) === 1, `${tag} the open thread he marked stays unread`);
+    await toHome();
+    await page.waitForSelector(`${rowSel('prog-batches')} .fdot`);
+  }
+  const after = await counts();
+  check(JSON.stringify(after) === JSON.stringify(before), `${tag} unread counts nowhere: ${JSON.stringify([before, after])}`);
+  check((await row('prog-batches').locator('.g').getAttribute('data-reason')) === F.reason.unread, `${tag} its dot says it is unread`);
+  await shot('05-no-leida');
+  if (desk) {
+    await rowMenu('prog-batches');
+    check(!(await page.locator('.cmpop [data-act="unread"]').count()), `${tag} an unread thread does not offer it again`);
+    await closeMenu();
+    // from its own title: it stays unread while it is open
+    await thread('prog-agenda');
+    await openThreadMenu(page);
+    await pick('unread');
+    await until(async () => (await cardOf('prog-agenda'))?.dot === true, `${tag} marked from its title`);
+    await page.waitForTimeout(700);
+    check((await cardOf('prog-agenda')).dot === true && (await page.locator('.thead .hg .fdot').count()) === 1, `${tag} the open thread he marked stays unread`);
+  }
+  await thread('prog-batches');
+  await until(async () => (await cardOf('prog-batches'))?.dot === false, `${tag} opening it reads it`);
+  await page.waitForSelector('.thead .hg .fdot', { state: 'detached' });
+
+  // ---- 3: one question that says what is lost and what comes back; working too
+  const dialog = () => page.evaluate(() => ({ t: document.querySelector('.cdlg h2')?.textContent, b: [...document.querySelectorAll('.cdlg p')].map((x) => x.textContent), n: document.querySelectorAll('.cdlg').length }));
+  const asks = async (id, name, lines, shotName) => {
+    await toHome();
+    await menuOf(id);
+    await pick('delete');
+    await page.waitForSelector('.cdlg');
+    const d = await dialog();
+    check(d.n === 1 && d.t === L.confirmDelete(name) && d.b.join('|') === [L.confirmDeleteBody, ...lines].join('|'), `${tag} Borrar ${name}: ${JSON.stringify(d)}`);
+    if (shotName) {
+      await noOverflow(shotName);
+      await shot(shotName);
+    }
+  };
+  const cancel = async () => {
+    await page.locator('.cdlg .btn', { hasText: L.cancel }).click();
+    await page.waitForSelector('.cdlg', { state: 'detached' });
+  };
+  await asks('prog-batches', 'Batches', []);
+  await cancel();
+  const theme = await cardOf('prog-theme');
+  await mock('/__mock/scenario', { patch: { id: 'prog-theme', pending: [{ noteId: 'n-a', title: 'Una', at: new Date().toISOString(), by: 'owner' }, { noteId: 'n-b', title: 'Dos', at: new Date().toISOString(), by: 'owner' }] } });
+  await until(async () => (await cardOf('prog-theme')).pending?.length === 2, `${tag} two approved tasks`);
+  await asks('prog-theme', 'Theme', [L.deleteLoses(theme.questions.length), L.deleteKeeps(2)], '06-borrar-con-pregunta');
+  // the keyboard stays between its two buttons, and Esc keeps the thread
+  await page.keyboard.press('Tab');
+  const one = await page.evaluate(() => document.activeElement?.textContent);
+  await page.keyboard.press('Tab');
+  check(one === L.cancel && (await page.evaluate(() => document.activeElement?.classList.contains('danger'))), `${tag} Tab stays in the question`);
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.cdlg', { state: 'detached' });
+  check(!(await logged((e) => e.method === 'DELETE')).length, `${tag} nothing was deleted yet`);
+
+  // ---- 6: deleted at once, before the server answers; one request, with force; the toast offers Restaurar
+  await asks('prog-sync', 'Sync', []);
+  const del = await hold('**/api/cards/prog-sync', 'DELETE');
+  await page.locator('.cdlg .btn.danger').click();
+  await del.asked;
+  if (!desk) await page.waitForSelector('.side .row[data-id]');
+  await page.waitForSelector(rowSel('prog-sync'), { state: 'detached', timeout: 1000 });
+  check(!(await page.locator('.cdlg').count()), `${tag} a working session gets no second question`);
+  await page.locator('.fold[data-folder="programas"] [data-deleted]', { hasText: F.deletedN(1) }).waitFor({ timeout: 1000 });
+  await del.go('ok');
+  check(await toast(`${L.deleted}${F.restore}`), `${tag} the toast offers Restaurar`);
+  await del.off();
+  const sent = await logged((e) => e.method === 'DELETE' && e.path === '/api/cards/prog-sync');
+  check(sent.length === 1 && sent[0].body.force === true && !!sent[0].body.sessionId, `${tag} one DELETE, with force and identity: ${JSON.stringify(sent.map((e) => e.body))}`);
+  await shot('07-borrada', { withToast: true });
+  await page.locator('.toast .tact').click();
+  await page.waitForSelector(rowSel('prog-sync'), { timeout: 1000 });
+  await until(async () => !!(await cardOf('prog-sync')) && !(await deletedOf()).length, `${tag} Restaurar in the toast brings it back`);
+  check((await cardOf('prog-sync')).session === null && !(await logged((e) => e.path === '/api/cards/prog-sync/wake')).length, `${tag} it comes back asleep, its agent not started`);
+  check(await toast(F.restored), `${tag} and says so`);
+  await until(async () => !(await page.locator('[data-deleted]').count()), `${tag} an empty Borrados is not there`);
+
+  // ---- 4: "Borrados · N" under Archivados: folded, then the name, when, how long, Restaurar
+  await noToast();
+  for (const [id, name] of [['prog-queue', 'Queue'], ['prog-batches', 'Batches']]) {
+    await asks(id, name, id === 'prog-queue' ? (await cardOf(id)).pending?.length ? [L.deleteKeeps((await cardOf(id)).pending.length)] : [] : []);
+    await page.locator('.cdlg .btn.danger').click();
+    await until(async () => (await deletedOf()).some((x) => x.id === id), `${tag} ${id} is deleted`);
+  }
+  await toHome();
+  const fold = page.locator('.fold[data-folder="programas"] [data-deleted]');
+  await page.locator('.fold[data-folder="programas"] [data-deleted]', { hasText: F.deletedN(2) }).waitFor();
+  check((await fold.getAttribute('aria-expanded')) === 'false' && !(await page.locator('.drow').count()), `${tag} Borrados starts folded`);
+  const under = await page.evaluate(() => { const f = document.querySelector('.fold[data-folder="programas"]'); return f.querySelector('[data-archived]').getBoundingClientRect().bottom <= f.querySelector('[data-deleted]').getBoundingClientRect().top + 1; });
+  check(under, `${tag} it sits under Archivados`);
+  check((await page.locator('[data-deleted]').count()) === 1, `${tag} only in the folder they were in`);
+  await fold.click();
+  await fold.scrollIntoViewIfNeeded();
+  const rows = await page.evaluate(() => [...document.querySelectorAll('.drow')].map((d) => ({ id: d.dataset.deletedId, n: d.querySelector('.dn').textContent.trim(), s: d.querySelector('small').textContent, b: d.querySelector('button').textContent, h: d.querySelector('button').getBoundingClientRect().height })));
+  check(rows.map((x) => x.id).join() === 'prog-batches,prog-queue' && rows.map((x) => x.n).join() === 'Batches,Queue' && rows.every((x) => x.s === `${F.deletedAgo(L.ago.now)} · ${F.daysLeft(30)}` && x.b === F.restore && (desk || x.h >= 40)), `${tag} newest first, when, and the days left: ${JSON.stringify(rows)}`);
+  await noOverflow('Borrados');
+  await shot('08-borrados');
+  // a restore the server refuses: it is back under Borrados, with why
+  page.expectedStatus = 503;
+  const no = await hold('**/api/cards/prog-batches/restore', 'POST');
+  await page.locator('[data-deleted-id="prog-batches"] button').click();
+  await no.asked;
+  await page.waitForSelector('[data-deleted-id="prog-batches"]', { state: 'detached', timeout: 1000 });
+  await page.waitForSelector(rowSel('prog-batches'), { timeout: 1000 });
+  await no.go(503);
+  await page.waitForSelector('[data-deleted-id="prog-batches"]');
+  check((await toast(`${F.notDone.restore(rows[0].n)}: ${F.notDone.why.server}.`)) && !(await row('prog-batches').count()), `${tag} a refused restore says why and goes back`);
+  await no.off();
+  page.expectedStatus = undefined;
+  await page.locator('[data-deleted-id="prog-batches"] button').click();
+  await until(async () => !!(await cardOf('prog-batches')), `${tag} Restaurar brings it back`);
+  await page.waitForSelector(rowSel('prog-batches'));
+  // it survives a reload: the list is the server's
+  await page.reload();
+  await page.locator('.fold[data-folder="programas"] [data-deleted]', { hasText: F.deletedN(1) }).waitFor();
+  // an archived one goes back under Archivados
+  await page.locator('.fold[data-folder="programas"] [data-archived]').click();
+  await page.waitForSelector(rowSel('prog-almacenamiento'));
+  const owed = (await cardOf('prog-almacenamiento')).pending?.length ?? 0;
+  if (desk) await rowMenu('prog-almacenamiento');
+  else await menuOf('prog-almacenamiento');
+  await pick('delete');
+  await page.waitForSelector('.cdlg');
+  check((await dialog()).b.join('|') === [L.confirmDeleteBody, ...(owed ? [L.deleteKeeps(owed)] : [])].join('|'), `${tag} an archived one asks the same: ${JSON.stringify(await dialog())}`);
+  await page.locator('.cdlg .btn.danger').click();
+  check(await toast(`${L.deleted}${F.restore}`), `${tag} the archived one is deleted`);
+  await page.locator('.toast .tact').click();
+  await until(async () => !!(await cardOf('prog-almacenamiento'))?.closedAt, `${tag} it comes back archived`);
+  if (!desk) await toHome();
+  await page.waitForSelector(`${rowSel('prog-almacenamiento')}.arch`);
+
+  // ---- 6: what the server refuses goes back, with its reason; no connection says so
+  await noToast();
+  await toHome();
+  page.expectedStatus = 503;
+  const refusedDelete = await hold('**/api/cards/prog-reporte', 'DELETE');
+  await thread('prog-reporte');
+  await openThreadMenu(page);
+  await pick('delete');
+  await page.locator('.cdlg .btn.danger').click();
+  await refusedDelete.asked;
+  check(await page.waitForFunction((h) => location.hash === h || location.hash === '#/', home, { timeout: 1000 }).then(() => true, () => false), `${tag} the open thread closes at once`);
+  await refusedDelete.go(503);
+  check(await toast(`${F.notDone.remove('Reporte')}: ${F.notDone.why.server}.`), `${tag} a refused delete says why: ${await page.locator('.toast').textContent()}`);
+  await page.waitForSelector('.thead[data-id="prog-reporte"]');
+  await refusedDelete.off();
+  check(!!(await cardOf('prog-reporte')) && !(await deletedOf()).some((x) => x.id === 'prog-reporte'), `${tag} and the thread is where it was`);
+  await shot('09-no-se-borro', { withToast: true });
+  // the pin, the name and the archive: shown before the answer, back after a refusal
+  await toHome();
+  const pinIn = `.fold[data-folder="pin"] > .row[data-id="prog-reporte"]`;
+  for (const [act, glob, method, shown, back, what] of [
+    // (a phone shows no list beside the thread: the pin's place is checked on a desk)
+    ...(desk ? [['pin', '**/api/cards/prog-reporte', 'PATCH', async () => (await page.locator(pinIn).count()) > 0, async () => !(await page.locator(pinIn).count()), F.notDone.pin('Reporte')]] : []),
+    ['archive', '**/api/cards/prog-reporte/end', 'POST', async () => !(await page.locator('.side .row[data-id="prog-reporte"]:not(.arch)').count()), async () => (await page.locator(desk ? '.side .row[data-id="prog-reporte"]:not(.arch)' : '.thead[data-id="prog-reporte"]').count()) === 1, F.notDone.archive('Reporte')],
+  ]) {
+    await noToast();
+    const h = await hold(glob, method);
+    await menuOf('prog-reporte');
+    await pick(act);
+    await h.asked;
+    await until(shown, `${tag} ${act} shows before the server answers`, 1000);
+    await h.go(503);
+    check(await toast(`${what}: ${F.notDone.why.server}.`), `${tag} ${act} refused says why: ${await page.locator('.toast').textContent()}`);
+    await until(back, `${tag} ${act} goes back`);
+    await h.off();
+  }
+  page.expectedStatus = undefined;
+  await noToast();
+  await thread('prog-reporte');
+  await openThreadMenu(page);
+  const name = await hold('**/api/cards/prog-reporte', 'PATCH');
+  await pick('rename');
+  await page.locator('.thead input.rename').fill('Otro nombre');
+  await page.keyboard.press('Enter');
+  await name.asked;
+  await page.locator('.thead h1', { hasText: 'Otro nombre' }).waitFor({ timeout: 1000 });
+  const reqs = problems.requests.length;
+  const cons = problems.console.length;
+  await name.go('cut');
+  check(await toast(`${F.notDone.rename('Reporte')}: ${F.notDone.why.offline}.`), `${tag} with no connection it says so: ${await page.locator('.toast').textContent()}`);
+  await page.locator('.thead h1', { hasText: 'Reporte' }).waitFor();
+  await page.waitForTimeout(200);
+  // (the cut request is this check's own: exactly one, and its one console line)
+  check(problems.requests.length === reqs + 1 && problems.console.length <= cons + 1, `${tag} only the cut request failed`);
+  problems.requests.length = reqs;
+  problems.console.length = cons;
+  await name.off();
+
+  // ---- 5: a thread whose conversation is gone: nothing offers to bring it back, and it says so in plain words
+  await mock('/__mock/reset');
+  await page.reload();
+  const last = (await cardOf('prog-build')).session;
+  check(last === null, `${tag} prog-build does not run`);
+  await mock('/__mock/scenario', { patch: { id: 'prog-build', conversationKept: false } });
+  await mock('/__mock/scenario', { patch: { id: 'prog-almacenamiento', conversationKept: false } });
+  await toHome();
+  const writes = async () => (await logged((e) => /\/api\/cards\/(prog-build|prog-almacenamiento)\/(wake|reopen|send|message)$/.test(e.path))).length;
+  for (const id of ['prog-build', 'prog-almacenamiento']) {
+    await thread(id);
+    await page.waitForTimeout(500);
+    const text = await page.locator('.thread').innerText();
+    check(text.includes(F.conversationLost), `${tag} ${id} says its conversation is gone`);
+    check(![L.wake, L.chat.asleepLine, L.chat.archivedLine, L.reopen].some((x) => text.includes(x)), `${tag} ${id} promises nothing: ${text.slice(0, 300)}`);
+    check((await page.locator('.thread textarea:not([disabled]):not(.xterm-helper-textarea)').count()) === 0, `${tag} ${id} has nowhere to write`);
+    await noOverflow('conversation gone');
+    await shot(id === 'prog-build' ? '10-sin-conversacion' : '11-archivada-sin-conversacion');
+    await openThreadMenu(page);
+    const items = await acts();
+    check(!/\b(wake|reopen|terminal|switch|move-host)\b/.test(items) && (await page.locator('.cmpop .mnote').textContent()).trim() === F.conversationLost && /delete$/.test(items), `${tag} its menu says it too: ${items}`);
+    await shot(id === 'prog-build' ? '12-menu-sin-conversacion' : '13-menu-archivada-sin-conversacion');
+    await closeMenu();
+  }
+  check((await writes()) === 0, `${tag} opening them woke nothing`);
+  await s.close();
+}
+
+// ---- marking a thread unread on one device never notifies another one: with the tab hidden and this page the one that
+// notifies, the dot arrives and nothing else (no notification, no sound, no number); a question does notify
+const NOTIFIES = () => {
+  window.__notes = [];
+  window.__sounds = 0;
+  delete window.PushManager; // the server cannot push to this browser: the page notifies by itself
+  const stub = function (title, o) { window.__notes.push(`${title}|${o?.tag}`); };
+  stub.permission = 'granted';
+  stub.requestPermission = async () => 'granted';
+  Object.defineProperty(window, 'Notification', { configurable: true, value: stub });
+  if (window.ServiceWorkerRegistration) ServiceWorkerRegistration.prototype.showNotification = async function (title, o) { window.__notes.push(`${title}|${o?.tag}`); };
+  HTMLMediaElement.prototype.play = async function () { window.__sounds++; };
+};
+async function unreadIsQuiet(view) {
+  await mock('/__mock/reset');
+  const tag = `[${view} ${LANG} no leída en silencio]`;
+  const s = await session(view, { initScript: `(${HIDEABLE})();(${NOTIFIES})();` });
+  const { page } = s;
+  await page.goto(`${WEB}/${view === 'desk' ? '#/inbox' : '#/'}`);
+  const row = (id) => page.locator(`.side .row[data-id="${id}"]`);
+  await row('prog-batches').waitFor();
+  const seen = () => page.evaluate(() => ({ notes: window.__notes, sounds: window.__sounds, title: document.title, cnt: document.querySelector('[data-nav="inbox"] .cnt, .tabbar .cnt')?.textContent ?? '', folders: [...document.querySelectorAll('.fold .ny')].map((n) => n.textContent).join() }));
+  await page.evaluate(() => window.__setHidden(true));
+  const before = await seen();
+  // another device marks it
+  await fetch(`${MOCK}/api/cards/prog-batches/unread`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  await row('prog-batches').locator('.fdot').waitFor();
+  await page.waitForTimeout(500);
+  const after = await seen();
+  check(!before.notes.length && JSON.stringify(after) === JSON.stringify(before), `${tag} only its dot arrives: ${JSON.stringify([before, after])}`);
+  // the same page does notify a question, also on the thread he marked unread
+  for (const id of ['prog-agenda', 'prog-batches']) {
+    await mock('/__mock/scenario', { patch: { id, questions: [{ id: `quiet-${id}`, text: '¿Seguimos con la prueba?', askedAt: new Date().toISOString(), via: 'board' }] } });
+    await until(async () => (await seen()).notes.filter((n) => n.endsWith(`|${id}`)).length === 1, `${tag} a question on ${id} notifies once: ${JSON.stringify((await seen()).notes)}`);
+  }
+  await page.evaluate(() => window.__setHidden(false));
   await s.close();
 }
 
@@ -4037,7 +4527,7 @@ async function convTabs(view) {
   // the technical facts live in the thread's ⋯ (Forge): no Conversación switch among them
   const technical = async () => {
     await openThreadMenu(page);
-    await page.locator('.cmpop .mfacts').waitFor();
+    await openDetails(page);
     const ok = !(await page.locator('[role="switch"]').count()) && !new RegExp(lit('Conversación')).test(await page.locator('.cmpop .mfacts').innerText());
     return ok;
   };
@@ -4328,32 +4818,30 @@ async function automationsUi(view, scheme) {
   await page.goto(`${WEB}/${desk ? '#/inbox' : '#/'}`);
   await page.waitForSelector('.side .navrow[data-nav="automations"]');
   check(!(await page.locator('.fold[data-folder="rutinas"]').count()) && !(await page.locator('.side .row.arow').count()), `${tag} no Automatizaciones folder in the list`);
-  // owner 2026-11-13: ONE badge, the size of the screen's first group "Te necesitan" (each automation once: its thread
-  // asks him, its result waits unseen, it failed last time, or it paused itself after failures); red only when one of
-  // them failed, else the blue of Para ti
+  // ONE badge, the size of the screen's first group "Te necesitan": the automations with an open question, nothing else
+  // (a result to read, a failed run and a pause after failures ask nothing of him); never red
   const autosNow = (await autoApi('')).automations;
   const stNow = await apiState();
-  const whyOf = (x) => {
-    const c = stNow.cards.find((k) => k.id === `routine-${x.id}`);
-    const sc = c && !c.closedAt ? statusOfCard(c) : null;
-    return sc === 'ask' ? 'question' : !x.enabled && x.consecutiveFailures >= 3 ? 'paused' : x.enabled && ['failed', 'timeout'].includes(x.lastRun?.status) ? 'failed' : sc === 'done' ? 'unseen' : null;
-  };
-  const needAuto = autosNow.filter(whyOf);
+  const cardOf = (x) => stNow.cards.find((k) => k.id === `routine-${x.id}` && !k.closedAt);
+  const asksHim = (x) => (cardOf(x)?.questions ?? []).some((q) => !q.answerPending);
+  const needAuto = autosNow.filter(asksHim);
   const badge = page.locator('.navrow[data-nav="automations"] .cnt');
-  check(needAuto.length > 0 && (await badge.textContent()) === String(needAuto.length) && (await badge.evaluate((b) => b.classList.contains('bad'))) === needAuto.some((x) => ['failed', 'paused'].includes(whyOf(x))) && (await page.locator('.navrow[data-nav="automations"] .cnt').count()) === 1, `${tag} one badge: the automations that need him (${needAuto.length}), red when one failed`);
+  check(needAuto.length > 0 && (await badge.textContent()) === String(needAuto.length) && !(await badge.evaluate((b) => b.classList.contains('bad'))) && (await badge.count()) === 1, `${tag} one badge: the automations that ask him (${needAuto.length}), never red`);
   check(!(await page.locator('.side .fold[data-folder="autos"]').count()) && !(await page.locator('.side .row[data-id^="routine-"]').count()), `${tag} no "Automatizaciones que te necesitan" section and no automation thread in the list`);
   if (desk) check(await page.evaluate(() => { const n = [...document.querySelectorAll('.side .nav > *')].map((x) => x.dataset.nav); return n.indexOf('automations') === n.indexOf('inbox') + 1; }), `${tag} the entry sits under Para ti`);
   await noOverflow('automatizaciones entry');
   await shot('01-lista');
   await page.locator('.navrow[data-nav="automations"]').click();
   await page.waitForSelector('[data-autos="index"] .alist li');
-  const rows = await page.locator('[data-autos="index"] .alist a[data-auto]').evaluateAll((rs) => rs.map((r) => ({ id: r.dataset.auto, section: r.closest('.asec')?.dataset.section, why: r.dataset.why, name: r.querySelector('.an b')?.textContent, fact: r.querySelector('.afact')?.dataset.fact, text: r.querySelector('.afact')?.textContent?.trim(), bad: !!r.querySelector('.afact.bad'), spin: !!r.querySelector('.afact .spin, .afact svg.fspin, .afact [role="img"]'), dot: !!r.querySelector('.afact .adot') })));
+  const rows = await page.locator('[data-autos="index"] .alist a[data-auto]').evaluateAll((rs) => rs.map((r) => ({ id: r.dataset.auto, section: r.closest('.asec')?.dataset.section, unseen: !!r.querySelector('[data-unseen]'), name: r.querySelector('.an b')?.textContent, fact: r.querySelector('.afact')?.dataset.fact, text: r.querySelector('.afact')?.textContent?.trim(), bad: !!r.querySelector('.afact.bad'), spin: !!r.querySelector('.afact .spin, .afact svg.fspin, .afact [role="img"]'), dot: !!r.querySelector('.afact .adot') })));
   const byAuto = Object.fromEntries(rows.map((r) => [r.id, r]));
   check(sameSet(rows.map((r) => r.id), AUTO_IDS), `${tag} one row per automation: ${rows.map((r) => r.id)}`);
   const inSec = (id) => rows.filter((r) => r.section === id).length;
   check((await page.locator('[data-autos="index"] .ash').allTextContents()).join('|') === [`${tr('Te necesitan')} · ${inSec('need')}`, `${tr('Activas')} · ${inSec('active')}`, ...(inSec('paused') ? [`${tr('En pausa')} · ${inSec('paused')}`] : [])].join('|'), `${tag} Te necesitan first, then Activas and En pausa: ${await page.locator('[data-autos="index"] .ash').allTextContents()}`);
-  check(sameSet(rows.filter((r) => r.section === 'need').map((r) => r.id), needAuto.map((x) => x.id)) && needAuto.every((x) => byAuto[x.id].why === whyOf(x) && byAuto[x.id].text === L.auto.why[whyOf(x)] && byAuto[x.id].bad === ['failed', 'paused'].includes(whyOf(x))), `${tag} each one that needs him says why: ${JSON.stringify(rows.filter((r) => r.section === 'need'))}`);
-  check(byAuto.review?.why === 'question' && byAuto.changes?.why === 'unseen' && byAuto.checks?.why === 'failed' && byAuto.cleanup?.why === 'paused', `${tag} a question, an unseen result, a failed run, a pause after failures`);
+  check(sameSet(rows.filter((r) => r.section === 'need').map((r) => r.id), needAuto.map((x) => x.id)) && needAuto.every((x) => byAuto[x.id].fact === 'question' && byAuto[x.id].text === L.auto.question), `${tag} each one that needs him has a question: ${JSON.stringify(rows.filter((r) => r.section === 'need'))}`);
+  check(autosNow.filter((x) => !asksHim(x)).every((x) => byAuto[x.id].section === (x.enabled ? 'active' : 'paused') && byAuto[x.id].unseen === !!cardOf(x)?.dot) && !rows.some((r) => r.bad), `${tag} every other one is in its own section, a dot when its result waits unseen, nothing red: ${JSON.stringify(rows)}`);
+  check(byAuto.review?.section === 'need' && byAuto.changes?.section === 'active' && byAuto.changes.unseen && byAuto.changes.fact === 'next' && byAuto.checks?.section === 'active' && (!desk || byAuto.checks.text.startsWith(L.auto.failed)), `${tag} an unseen result keeps its next run; a failed run says so in gray: ${JSON.stringify([byAuto.changes, byAuto.checks])}`);
+  check(byAuto.cleanup?.section === 'paused' && byAuto.cleanup.text === L.auto.pausedFailures, `${tag} paused after failures: under En pausa, Forge is on it: ${JSON.stringify(byAuto.cleanup)}`);
   check(needAuto.length === inSec('need') && (await badge.textContent()) === String(inSec('need')), `${tag} the badge is the group's size`);
   check(byAuto.artifacts?.fact === 'manual', `${tag} a manual one says Manual: ${JSON.stringify(byAuto.artifacts)}`);
   check((await page.locator('[data-autos="index"] .oh a[data-act="new-automation"]').count()) === 1, `${tag} + Nueva`);
@@ -4368,7 +4856,7 @@ async function automationsUi(view, scheme) {
 
   // ---- 2. an automation's page
   await page.goto(`${WEB}/#/automatizaciones`);
-  // a row of "Te necesitan" whose result waits unseen opens its thread; a failed one its page
+  // a row whose result waits unseen opens its thread; a failed one its page
   check((await page.locator('[data-autos="index"] a[data-auto="changes"]').getAttribute('href')).startsWith('#/card/') && (await page.locator('[data-autos="index"] a[data-auto="checks"]').getAttribute('href')) === '#/automatizacion/checks', `${tag} an unseen result opens its thread, a failure its page`);
   await page.goto(`${WEB}/#/automatizacion/changes`);
   await page.waitForSelector('[data-auto-page="changes"] .ahist li');
@@ -4479,7 +4967,7 @@ async function automationsUi(view, scheme) {
   // ---- paused by three failures: the banner and Reanudar; a schedule no preset reads is Personalizado
   await page.goto(`${WEB}/#/automatizacion/cleanup`);
   await page.waitForSelector('.abanner');
-  check((await page.locator('.abanner p').textContent()) === tr('Se pausó sola tras 3 fallos seguidos'), `${tag} the banner`);
+  check((await page.locator('.abanner p').textContent()) === tr('En pausa tras 3 fallos seguidos. Forge lo está revisando.'), `${tag} the banner`);
   check(byLang(/^Personalizado · /, /^Custom · /).test((await page.locator('.awhen .ws').textContent()) ?? ''), `${tag} a schedule no preset reads: Personalizado`);
   await page.locator('[data-act="when"]').click();
   check((await page.locator('.aed .aadv .acron').inputValue()) === '15 */6 * * *', `${tag} its cron under Avanzado`);
@@ -4544,6 +5032,7 @@ async function automationsUi(view, scheme) {
   // ---- 4. Para ti: an automation's result keeps its notice, named as the automation; Abrir goes to its page
   await mock('/__mock/scenario', { patch: { id: 'routine-changes', seenAt: null } });
   await page.goto(`${WEB}/#/inbox`);
+  await openFinished(page);
   await page.waitForSelector('.ntc[data-id="c:routine-changes"]');
   check((await page.locator('.ntc[data-id="c:routine-changes"] .nh a').textContent()) === ((await apiState()).cards.find((c) => c.id === 'routine-changes').title), `${tag} the notice carries the automation's name`);
   check((await page.locator('.ntc[data-id="c:routine-changes"] a.b', { hasText: tr('Abrir') }).getAttribute('href')) === '#/automatizacion/changes', `${tag} Abrir goes to the automation's page`);
@@ -4594,7 +5083,7 @@ async function automationsUi(view, scheme) {
 // ---- the 10 points (owner's GO 2026-11-13, the Codex comparison page) ----
 // 9: what the spinner means. The ring only while a turn runs (`activity.state === 'turn'`); a session that only waits on
 // its own background job shows a clock, and its row's title and the thread's header say "Esperando a <label> · 3 h"
-// ("· sin salida hace N min" past 30 quiet minutes); a job gone without a result is a warning, "Se cayó <label>"; what
+// ("· sin salida hace N min" past 30 quiet minutes); a job gone without a result is Forge's to solve: no mark; what
 // needs him outranks all; a folder's counter counts turns only; Detener only in a turn.
 async function tenActivity(view, scheme) {
   await mock('/__mock/reset');
@@ -4613,8 +5102,12 @@ async function tenActivity(view, scheme) {
   const marks = async (id) => row(id).evaluate((r) => ({ clock: !!r.querySelector('.g .fclock'), warn: !!r.querySelector('.g .fwarn'), ring: !!r.querySelector('.g .fspin'), ask: !!r.querySelector('.g .fq'), status: r.dataset.status }));
   const waiting = await marks('prog-compare');
   check(waiting.clock && !waiting.ring && waiting.status === 'wait', `${tag} waiting on its own job: a clock, no ring: ${JSON.stringify(waiting)}`);
+  // (at rest, it may be behind "Mostrar N más")
+  const more = page.locator('.fold[data-folder="programas"] .more:not([data-archived])');
+  if (!(await row('prog-limite').count()) && (await more.count())) await more.click();
   const lost = await marks('prog-limite');
-  check(lost.warn && !lost.ring && lost.status === 'lost', `${tag} its job gone: a warning, no ring: ${JSON.stringify(lost)}`);
+  const limite = statusOfCard((await apiState()).cards.find((c) => c.id === 'prog-limite'));
+  check(!lost.warn && !lost.clock && !lost.ring && ['rest', 'done', 'sleep'].includes(limite) && lost.status === limite, `${tag} its job gone: no warning, no clock, no ring: ${JSON.stringify(lost)}`);
   const asks = await marks('prog-theme');
   check(asks.ask && !asks.clock && asks.status === 'ask', `${tag} needs him outranks waiting: ${JSON.stringify(asks)}`);
   const turn = await marks('prog-tablero');
@@ -4629,10 +5122,6 @@ async function tenActivity(view, scheme) {
     const title = await row('prog-compare').locator('a.t').getAttribute('title');
     const n1 = await row('prog-compare').locator('.tn').textContent();
     check(title === tr(`${n1} · Esperando a npm test -- compilaciones · 3 h · sin salida hace 45 min`), `${tag} the row's title says on what and for how long: ${title}`);
-    await row('prog-limite').locator('a.t').hover();
-    const t2 = await row('prog-limite').locator('a.t').getAttribute('title');
-    const n2 = await row('prog-limite').locator('.tn').textContent();
-    check(t2 === tr(`${n2} · Se cayó compare-results`), `${tag} a dead job says so: ${t2}`);
   }
   await s.shot(`${scheme}-ten-9-lista`);
   // the thread's header says it, and there is no Detener
@@ -4645,8 +5134,8 @@ async function tenActivity(view, scheme) {
   await noOverflow('a waiting thread');
   await s.shot(`${scheme}-ten-9-hilo-esperando`);
   await page.goto(`${WEB}/#/card/prog-limite`);
-  await page.waitForSelector('.thead .hst');
-  check((await page.locator('.thead .hst').textContent()) === tr('Se cayó compare-results') && !!(await page.locator('.thead .hg .fwarn').count()), `${tag} the header of a dead job`);
+  await page.waitForSelector('.thead[data-id="prog-limite"]');
+  check(!(await page.locator('.thead .hst, .thead .hg .fclock, .thead .hg .fspin, .k-wait').count()), `${tag} a dead job: nothing in the header nor under the last turn`);
   await s.shot(`${scheme}-ten-9-hilo-se-cayo`);
   await s.close();
 }
@@ -5130,12 +5619,9 @@ async function anytimeSettings(view) {
 }
 
 
-// ---- (owner 2026-11-13) "Atorados" in Para ti: each stuck mark says why in one sentence (a job died, or finished
-// with the session idle), with "Avisarle" (the catalogue's message through the normal send, `nudge: <code>`; "Avisada"
-// at once; the row leaves when the server clears the mark) and "Abrir"; the same sentence warns in the thread's header
-// and row (never above "Te necesita"); Salud → Atorados. 2026-12-07: a job that is only quiet is never a mark; Forge
-// tells the session itself and a held mark (its `showAt` ahead) is the clock saying so, not a warning nor a count; every
-// glyph says why on hover (its title) and on a tap (a toast).
+// ---- a server mark that a session does not go on (a job died, or finished with the session idle) is Forge's to solve: no
+// warning, count or button in Para ti, the list or the thread; the row keeps the mark it would have without it, and
+// every row's mark says why on hover (its title) and on a tap (a toast). Salud → Atorados keeps the numbers.
 // Reading above while the agent streams (owner 2026-11-18): at the end and untouched, the view follows the stream; the
 // moment he scrolls up (wheel, trackpad, a touch drag) it stops following and what he reads does not move a pixel while
 // text keeps streaming below, the streamed block included; following resumes only when he brings the view back to the
@@ -5308,65 +5794,52 @@ async function stuckMarks(view) {
   const { page } = s;
   const ago = (min) => new Date(Date.now() - min * 60000).toISOString();
   const marks = {
-    // told by Forge 8 min ago and nothing moved: it warns, saying so
+    // told by Forge 8 min ago and nothing moved
     'prog-reporte': { code: 'job-died', label: 'npm test', since: ago(20), nudgedAt: ago(8), nudgedBy: 'auto', showAt: ago(3) },
     'prog-queue': { code: 'job-finished-idle', label: 'vite build', since: ago(12) },
-    // told a minute ago: held, the clock says so; not counted
+    // told a minute ago: held, not counted
     'prog-export': { code: 'job-died', label: 'npm run e2e', since: ago(3), nudgedAt: ago(1), nudgedBy: 'auto', showAt: ago(-4) },
     'prog-theme': { code: 'job-died', label: 'npm run lint', since: ago(40) },
   };
   for (const [id, stuck] of Object.entries(marks)) await mock('/__mock/scenario', { patch: { id, stuck } });
-  await mock('/__mock/scenario', { nudgeClearMs: 1500 });
-  const said = {
-    'prog-reporte': `${L.stuckSays['job-died']('npm test', L.ago.min(20))} · ${L.nudgedAuto(L.ago.min(8))}`,
-    'prog-queue': L.stuckSays['job-finished-idle']('vite build', L.ago.min(12)),
-    'prog-theme': L.stuckSays['job-died']('npm run lint', L.ago.min(40)),
-  };
-  const held = `${L.stuckSays['job-died']('npm run e2e', L.ago.min(3))} · ${L.nudgedAuto(L.ago.min(1))}`;
   const counted = await apiState();
   check(counted.stuck === counted.cards.filter((c) => c.stuck).length - 1, `${tag} a held mark is not counted: ${counted.stuck}`);
   await page.goto(`${WEB}/#/inbox`);
-  check((await page.locator('.g-stuck .tg').getAttribute('title')) === L.stuckExplain, `${tag} Atorados says what it counts`);
-  await page.locator('.g-stuck .tg').click();
-  await page.waitForSelector('.g-stuck li.stm');
-  const rows = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('.g-stuck li.stm')].map((li) => [li.dataset.id, { code: li.dataset.code, s: li.querySelector('.s')?.textContent, acts: [...li.querySelectorAll('[data-act]')].map((b) => b.dataset.act).join() }])));
-  for (const [id, text] of Object.entries(said)) check(rows[id]?.s === text && rows[id].acts === 'nudge,open', `${tag} ${marks[id].code}: its sentence and its actions: ${JSON.stringify(rows[id])}`);
-  check(!rows['prog-export'], `${tag} the held mark is not listed`);
-  await s.shot('07-atorados');
-  // Avisarle: "Avisada" at once, the message of its code through the normal send, and the row leaves when cleared
-  const row = page.locator('.g-stuck li.stm[data-id="prog-queue"]');
-  await row.locator('[data-act="nudge"]').click();
-  check((await row.locator('[data-state="nudged"]').textContent().catch(() => '')) === tr('Avisada'), `${tag} Avisada at once`);
-  await until(async () => (await log()).some((e) => e.path === '/api/cards/prog-queue/send' && e.body.nudge === 'job-finished-idle' && e.body.text === L.nudgeText['job-finished-idle']('vite build', 12)), `${tag} the nudge goes through the normal send with its code and the catalogue's message`);
-  await row.waitFor({ state: 'detached', timeout: 8000 });
-  check(true, `${tag} the row leaves when the server clears the mark`);
-  await s.shot('07-atorados-avisada');
-  // the thread: the same sentence warns in its header and its row; a question still wins
+  await page.waitForSelector('.ptv .dec');
+  check(!(await page.locator('.g-stuck, [data-act="nudge"], .fwarn').count()), `${tag} Para ti shows no stuck session and nothing to nudge`);
+  await s.shot('07-sin-atorados');
   await page.goto(`${WEB}/#/card/prog-reporte`);
-  await page.waitForSelector('.thead .hst');
-  const head = await page.evaluate(() => ({ text: document.querySelector('.thead .hst')?.textContent, warn: !!document.querySelector('.thead .hg .fwarn'), reason: document.querySelector('.thead .hg')?.getAttribute('title') }));
-  check(head.text === said['prog-reporte'] && head.warn && head.reason === said['prog-reporte'], `${tag} the header warns with the same sentence: ${JSON.stringify(head)}`);
+  await page.waitForSelector('.thead[data-id="prog-reporte"]');
+  check(!(await page.locator('.thead .hst, .fwarn').count()), `${tag} the thread's header does not warn`);
   if (view === 'phone') await page.goto(`${WEB}/#/`);
   await page.waitForSelector('.side .row[data-id="prog-export"]');
-  const glyphs = await page.evaluate(() => {
-    const g = (id) => document.querySelector(`.side .row[data-id="${id}"]`);
-    return {
-      warn: !!g('prog-reporte')?.querySelector('.g .fwarn'), warnWhy: g('prog-reporte')?.querySelector('.g')?.dataset.reason,
-      held: g('prog-export')?.dataset.status, clock: !!g('prog-export')?.querySelector('.g .fclock'), heldWhy: g('prog-export')?.querySelector('.g')?.dataset.reason,
-      ask: g('prog-theme')?.dataset.status, askWarn: !!g('prog-theme')?.querySelector('.g .fwarn'),
-      every: [...document.querySelectorAll('.side .row[data-id] > .g, .side .row[data-id] > .ago')].filter((el) => el.textContent?.trim() !== '' || el.querySelector('svg, span')).every((el) => !!el.getAttribute('title')),
-    };
-  });
-  check(glyphs.warn && glyphs.warnWhy === said['prog-reporte'], `${tag} the row warns with the same sentence: ${JSON.stringify(glyphs)}`);
-  check(glyphs.held === 'wait' && glyphs.clock && glyphs.heldWhy === held, `${tag} a held mark is the clock saying Forge told it: ${JSON.stringify(glyphs)}`);
-  check(glyphs.ask === 'ask' && !glyphs.askWarn, `${tag} "Te necesita" still wins over a warning`);
+  const now = await apiState();
+  const glyphs = await page.evaluate(() => ({
+    status: Object.fromEntries([...document.querySelectorAll('.side .row[data-id]')].map((r) => [r.dataset.id, r.dataset.status])),
+    warn: document.querySelectorAll('.side .fwarn').length,
+    every: [...document.querySelectorAll('.side .row[data-id] > .g, .side .row[data-id] > .ago')].filter((el) => el.textContent?.trim() !== '' || el.querySelector('svg, span')).every((el) => !!el.getAttribute('title')),
+  }));
+  check(!glyphs.warn && Object.keys(marks).every((id) => glyphs.status[id] === statusOfCard(now.cards.find((c) => c.id === id))), `${tag} each row keeps its own mark: ${JSON.stringify(Object.keys(marks).map((id) => [id, glyphs.status[id]]))}`);
+  check(glyphs.status['prog-theme'] === 'ask', `${tag} a question still says "Te necesita"`);
   check(glyphs.every, `${tag} every row's mark says why on hover`);
   if (view === 'phone') {
-    await page.locator('.side .row[data-id="prog-export"] .g').tap();
-    await until(async () => (await page.locator('.toast.show').textContent().catch(() => '')) === held, `${tag} a tap on the clock says why`);
+    const mark = page.locator('.side .row[data-id="prog-theme"] > .g');
+    const why = await mark.getAttribute('title');
+    await mark.tap();
+    await until(async () => !!why && (await page.locator('.toast.show').textContent().catch(() => '')) === why, `${tag} a tap on the mark says why: ${why}`);
     check(page.url().endsWith('#/'), `${tag} the tap did not open the thread: ${page.url()}`);
   }
-  await s.shot('07-hilo-atorado');
+  await s.shot('07-lista-sin-avisos');
+  // nothing to decide: no number anywhere and a calm line; what finished stays folded under it
+  const all = (await apiState()).inbox;
+  for (const i of all.filter((x) => x.cardId && x.priority !== 'notice')) await mock('/__mock/scenario', { patch: { id: i.cardId, questions: [], ...(i.priority === 'customer' ? { closedAt: new Date().toISOString() } : {}) } });
+  for (const i of all.filter((x) => !x.cardId)) await fetch(`${MOCK}/api/inbox/${i.id}/dismiss`, { method: 'POST' });
+  await page.goto('about:blank');
+  await page.goto(`${WEB}/#/inbox`);
+  await page.waitForSelector('.ptnone');
+  const left = (await apiState()).inbox.filter((i) => i.priority !== 'notice').map((i) => i.id);
+  check(!left.length && (await page.locator('.ptnone').innerText()).replace(/\s+/g, ' ') === `${L.inboxEmpty} ${L.forge.nothingForYou}` && !(await page.locator('.nav [data-nav="inbox"] .cnt, .tabbar .cnt, .ptv .oh .st').count()) && (await page.title()) === 'Forge', `${tag} nothing pending, no number: ${left} ${await page.title()}`);
+  await s.shot('07-nada-pendiente');
   // Salud → Atorados: today's numbers (Forge's own nudges apart), the last 7 days; and the empty day
   await mock('/__mock/scenario', { healthStuck: { today: { entered: 3, cleared: 2, nudges: 1, autoNudges: 2, autoCleared: 1, medianDetectMs: 95000 }, last7: Array.from({ length: 7 }, (_, i) => ({ day: new Date(Date.now() - (6 - i) * 86400000).toISOString().slice(0, 10), entered: [1, 0, 2, 4, 1, 0, 3][i], nudges: [1, 0, 1, 3, 0, 0, 2][i] })) } });
   await page.goto(`${WEB}/#/config/salud`);
@@ -6341,6 +6814,7 @@ async function hostsSection(view) {
   check((await page.locator('.hostl').count()) === 0, `${tag} one machine: the thread names none`);
   await openThreadMenu(page);
   await page.waitForSelector('.cmpop');
+  await openDetails(page);
   check((await page.locator('.cmpop [data-act="move-host"], .cmpop [data-fact="host"]').count()) === 0, `${tag} one machine: the menu has neither Mover nor Máquina`);
   await page.keyboard.press('Escape');
   await page.goto(`${WEB}/#/config/maquinas`);
@@ -6413,7 +6887,8 @@ async function hostsSection(view) {
   await openThreadMenu(page);
   // (the menu reads the machines again as it opens: the one that did not answer does now)
   await page.locator('.cmpop [data-act="move-host"]:not(:disabled)').waitFor();
-  check((await page.locator('.cmpop [data-fact="host"]').textContent()) === `${H.machine}: Mac` && (await page.locator('.cmpop [data-act="move-host"]').allTextContents()).join() === H.moveTo('Servidor'), `${tag} the menu: Mover a Servidor…, and Máquina in Técnico`);
+  await openDetails(page);
+  check((await page.locator('.cmpop [data-fact="host"]').textContent()) === `${H.machine}: Mac` && (await page.locator('.cmpop [data-act="move-host"]').allTextContents()).join() === H.moveTo('Servidor'), `${tag} the menu: Mover a Servidor…, and Máquina under Detalles`);
   await s.shot('maquinas-4-menu');
 
   // ---- moving: asked once, then its three steps as the board shows them, the result, and the thread follows
@@ -6626,9 +7101,10 @@ async function paraTiPriority(view, scheme) {
   await mock('/__mock/scenario', { patch: { id: 'prog-export', questions: [] } });
   await until(async () => (await page.locator('.dec .prog span').textContent()) === was, `${tag} and it leaves`);
 
-  // Todas: the server's order exactly, a notice between important and later, the customer's three questions as one row
+  // Todas: the server's order exactly, the customer's three questions as one row, what finished apart in Terminado
   await todas();
-  check((await order()).join() === units(sent).join(), `${tag} the order is the one the server sent: ${await order()} / ${units(sent)}`);
+  const asked0 = sent.filter((i) => i.priority !== 'notice');
+  check((await order()).join() === units(asked0).join(), `${tag} the order is the one the server sent: ${await order()} / ${units(asked0)}`);
   check(units(sent).join() === 'c:prog-sync,customer:acme,c:prog-login,c:prog-docs,c:prog-agenda,c:prog-reporte,c:prog-build-notes', `${tag} the scenario has every level, a group, a notice and a placed row: ${units(sent)}`);
   const want = {
     pu1: ['urgent', P.production],
@@ -6654,7 +7130,8 @@ async function paraTiPriority(view, scheme) {
   });
   check(contrast.length > 5 && contrast.every((c) => c.r >= 4.5), `${tag} every badge is readable (AA): ${JSON.stringify(contrast.filter((c) => c.r < 4.5))}`);
   // a delivery is not a decision: no level on it
-  check((await page.locator('.ntc[data-id="c:prog-reporte"] .lvl').count()) === 0, `${tag} a delivery has no level`);
+  await openFinished(page);
+  check((await page.locator('.g-done .ntc[data-id="c:prog-reporte"]').count()) === 1 && (await page.locator('.ntc[data-id="c:prog-reporte"] .lvl').count()) === 0, `${tag} a delivery has no level`);
 
   // the group: its name, how many, the level and reason of its first; it opens and closes
   const grp = page.locator('[data-group="customer:acme"] > .unh > .grp');
@@ -6711,7 +7188,7 @@ async function paraTiPriority(view, scheme) {
   await page.locator('[data-unit]', { has: page.locator('.it[data-q="pp1"]') }).locator('[data-act="auto"]').click();
   await page.waitForSelector('.plc', { state: 'detached' });
   await page.waitForSelector('.toast.show', { state: 'detached' });
-  check((await order()).join() === 'customer:acme,card:prog-login,c:prog-docs,card:prog-build-notes,c:prog-agenda,c:prog-reporte,c:prog-sync', `${tag} Todas keeps each card's questions in one row: ${await order()}`);
+  check((await order()).join() === 'customer:acme,card:prog-login,c:prog-docs,card:prog-build-notes,c:prog-agenda,c:prog-sync', `${tag} Todas keeps each card's questions in one row: ${await order()}`);
   await page.goto('about:blank');
   await page.goto(`${WEB}/#/inbox`);
   await page.waitForSelector('.dec[data-q="pu2"]');
@@ -7226,8 +7703,9 @@ async function fileProblems(view) {
   };
   // Para ti: today's notice
   await page.goto(`${WEB}/#/inbox`);
+  await openFinished(page);
   await page.waitForSelector('.ntc[data-id="c:prog-reporte"]');
-  await disabled(page.locator('.ntc[data-id="c:prog-reporte"] .btns a.b.p'), tr('El archivo ya no existe'), `${tag} Para ti notice`);
+  await disabled(page.locator('.ntc[data-id="c:prog-reporte"] .btns a.b[data-result]'), tr('El archivo ya no existe'), `${tag} Para ti notice`);
   check((await page.locator('.ntc[data-id="c:prog-reporte"] .btns a.b', { hasText: tr('Abrir') }).count()) === 1 && (await page.locator('.ntc[data-id="c:prog-reporte"] .btns button', { hasText: tr('Visto') }).count()) === 1, `${tag} Abrir and Visto are still there`);
   await page.locator('.ntc[data-id="c:prog-reporte"]').scrollIntoViewIfNeeded();
   await noOverflow('Para ti notice with a missing file');
@@ -7358,6 +7836,9 @@ try {
   for (const view of ['desk', 'phone']) if (want('round4') || want('new') || want('newattach')) await newSessionAttach(view);
   for (const view of ['desk', 'phone']) if (want('round4') || want('new') || want('live')) await liveTextDefault(view);
   for (const view of ['desk', 'phone']) if (want('message')) await messageBox(view);
+  for (const view of ['desk', 'phone']) if (want('message') || want('send')) await refusedSend(view);
+  for (const view of ['desk', 'phone']) for (const scheme of ['light', 'dark']) if (want('life')) await threadLife(view, scheme);
+  for (const view of ['desk', 'phone']) if (want('life')) await unreadIsQuiet(view);
   for (const view of ['desk', 'phone']) if (want('upload')) await bigUpload(view);
   for (const view of ['desk', 'phone']) if (want('hidden')) await hiddenTabs(view);
   for (const view of ['desk', 'phone']) if (want('convtabs')) await convTabs(view);

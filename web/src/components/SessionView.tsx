@@ -198,6 +198,7 @@ export function WhyLine({ card: c }: { card: Card }) {
 export function wakeFailure(err: unknown) {
   const status = err instanceof ApiError ? err.status : 0;
   const reason = err instanceof ApiError ? err.reason : '';
+  if (reason === 'conversation gone') return m.forge.conversationLost;
   if (reason === 'no account home') return m.wakeNoAccount;
   if (reason === 'agent did not start' || reason === 'worker did not start') return m.wakeNoStart;
   return status === 409 ? m.wakeRunning : status === 404 ? m.wakeCannot : m.actionFailed;
@@ -205,5 +206,6 @@ export function wakeFailure(err: unknown) {
 
 /** What a card with nothing for SessionView says, in one line (the open card and Para ti alike). */
 export function noSessionText(c: Card) {
+  if (c.conversationKept === false) return m.forge.conversationLost;
   return c.agentState === 'gone' || c.why === 'closed' ? m.sessionEnded : m.noSession;
 }

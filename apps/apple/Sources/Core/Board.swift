@@ -5,7 +5,8 @@ import Foundation
 public struct Board: Decodable, Sendable {
     public let threads: [ForgeThread]
     public let needs: [NeedsYou]
-    /// Para ti's count: each open decision plus each notice; old questions do not count (web/src/store.ts `paraTiCount`).
+    /// Para ti's count: what waits for the owner's answer, one per open question; what finished, a waiting customer and old
+    /// questions do not count (web/src/store.ts `paraTiCount`).
     public let needsCount: Int
     private let keys: [String: String]
 
@@ -24,11 +25,9 @@ public struct Board: Decodable, Sendable {
 
     init(cards: [ForgeThread], inbox: [InboxRow]) {
         threads = cards.filter(\.takesMessages).sorted { $0.recency > $1.recency }
-        let fresh = inbox.filter { !($0.old ?? false) }
-        let decisions = fresh.filter { $0.priority == "decision" }
-        let notices = fresh.filter { $0.priority != "decision" && $0.questionCount == 0 }
-        needsCount = decisions.reduce(0) { $0 + max(1, $1.questionCount) } + notices.count
-        needs = (decisions + notices).map { NeedsYou(id: $0.id, threadId: $0.cardId, title: $0.title ?? "", line: $0.line ?? "") }
+        let decisions = inbox.filter { !($0.old ?? false) && $0.priority == "decision" }
+        needsCount = decisions.reduce(0) { $0 + max(1, $1.questionCount) }
+        needs = decisions.map { NeedsYou(id: $0.id, threadId: $0.cardId, title: $0.title ?? "", line: $0.line ?? "") }
         keys = Self.keys(cards)
     }
 

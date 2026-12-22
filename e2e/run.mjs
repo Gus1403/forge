@@ -212,17 +212,17 @@ async function say(session, text) { await tmux('send-keys', '-t', session, '-l',
 const openCount = (s, id) => s.cards.filter(c => c.board === id && s.boards.find(b => b.id === id).groups[c.column] !== 'archived' && !c.closedAt).length;
 // Forge (iteración 15, web/src/format.ts statusOf): the one glyph a row shows, from the server's facts. An archived
 // thread only shows its time.
-// (the 10 points, 9: the ring only in a turn, from the card's `activity` when the server sends it; a clock or a warning
-// while it only waits on its own background job)
+// (the 10 points, 9: the ring only in a turn, from the card's `activity` when the server sends it; a clock while it only
+// waits on its own background job)
 const glyphOf = (s, c) => {
   const board = s.boards.find(b => b.id === c.board);
   if (board?.groups[c.column] === 'archived' || c.closedAt) return 'rest';
   if ([...(c.questions ?? []), ...(c.waiting ?? [])].some(q => !q.answerPending)) return 'ask';
   if (c.activity ? c.activity.state === 'turn' : c.turn === 'working') return 'work';
-  if (c.activity?.state === 'background') return c.activity.job?.alive === false ? 'lost' : 'wait';
+  if (c.activity?.state === 'background' && c.activity.job?.alive !== false) return 'wait';
   return c.dot ? 'done' : c.asleep ? 'sleep' : 'rest';
 };
-const RANK = { work: 0, done: 1, wait: 1.5, lost: 1.5, ask: 2, sleep: 3, rest: 3 };
+const RANK = { work: 0, done: 1, wait: 1.5, ask: 2, sleep: 3, rest: 3 };
 // a folder's live rows in Forge's order: what works (oldest start first), finished unread, needs the owner, then the
 // rest by when their turn started, newest first (at least 5 resting rows, up to 12 rows in all)
 function expectedRows(s, boardId) {
@@ -241,10 +241,10 @@ function expectedRows(s, boardId) {
 async function expectSignals(page) {
   await until(async () => {
     const s = await state();
-    const dom = await page.evaluate(() => [...document.querySelectorAll('.side .row[data-id]')].map(r => [r.dataset.id, r.dataset.status, !!r.querySelector('.g .fspin'), !!r.querySelector('.g .fq'), !!r.querySelector('.g .fdot'), !!r.querySelector('.g .fmoon'), !!r.querySelector('.ago'), !!r.querySelector('.g .fclock, .g .fwarn')]));
+    const dom = await page.evaluate(() => [...document.querySelectorAll('.side .row[data-id]')].map(r => [r.dataset.id, r.dataset.status, !!r.querySelector('.g .fspin'), !!r.querySelector('.g .fq'), !!r.querySelector('.g .fdot'), !!r.querySelector('.g .fmoon'), !!r.querySelector('.ago'), !!r.querySelector('.g .fclock')]));
     for (const [id, status, spin, ask, dot, moon, ago, clock] of dom) {
       const want = glyphOf(s, s.cards.find(c => c.id === id));
-      if (status !== want || spin !== (want === 'work') || ask !== (want === 'ask') || dot !== (want === 'done') || moon !== (want === 'sleep') || ago !== (want === 'rest') || clock !== (want === 'wait' || want === 'lost')) throw new Error(`${id} shows ${status} (spin ${spin}, ring ${ask}, dot ${dot}, moon ${moon}, time ${ago}, clock ${clock}); the server says ${want}`);
+      if (status !== want || spin !== (want === 'work') || ask !== (want === 'ask') || dot !== (want === 'done') || moon !== (want === 'sleep') || ago !== (want === 'rest') || clock !== (want === 'wait')) throw new Error(`${id} shows ${status} (spin ${spin}, ring ${ask}, dot ${dot}, moon ${moon}, time ${ago}, clock ${clock}); the server says ${want}`);
     }
     return dom.length > 0;
   }, 12000);
@@ -433,21 +433,15 @@ async function run() {
   const framesSent = [];
   d.on('websocket', socket => socket.on('framesent', frame => framesSent.push(String(frame.payload))));
   // Forge (iteración 15): the list's rows; Para ti one decision at a time, every decision under Todas (one row per
-  // question) and today's notices, in the server's order; a card's or a customer's questions in a row fold into one row,
+  // question) and the waiting customers, in the server's order, and what finished folded in Terminado; a card's or a customer's questions in a row fold into one row,
   // opened here
   const rowSel = id => `.side .row[data-id="${id}"]`;
   const folderRows = (page, id) => page.locator(`.fold[data-folder="${id}"] > .row[data-id]`).evaluateAll(rs => rs.map(r => r.dataset.id));
-  // round 4: the thread's header is its name and its one glyph (no sentence); its ⋯ is its row's on a desk
+  // round 4: the thread's header is its name and its one glyph (no sentence); its menu opens from its title on a desk
   const headGlyph = page => page.evaluate(() => { const g = document.querySelector('.thead .hg'); if (!g) return null; return g.querySelector('.fspin') ? 'work' : g.querySelector('.fq') ? 'ask' : g.querySelector('.fdot') ? 'done' : g.querySelector('.fmoon') ? 'sleep' : 'rest'; });
-  const threadMenu = async page => {
-    if (await page.locator('.thead .cmenu').count()) return page.locator('.thead .cmenu').click();
-    const id = await page.locator('.thead').getAttribute('data-id');
-    const row = page.locator(rowSel(id));
-    // an archived thread's row shows once its folder's "Archivados · N" line is opened
-    const closedArchive = page.locator('.side button.more[data-archived][aria-expanded="false"]');
-    for (let i = 0; i < 5 && !(await row.count()) && await closedArchive.count(); i++) await closedArchive.first().click();
-    await row.scrollIntoViewIfNeeded(); await row.hover(); await row.locator('.cmenu').click();
-  };
+  // (its title on a desk, the header's ⋯ on a phone)
+  const threadMenu = page => page.locator('.thead .cmenu').click();
+  const threadDetails = async page => { await threadMenu(page); await page.locator('.cmpop [data-act="details"]').click(); await page.locator('.cmpop .mfacts').waitFor(); };
   const fromMenu = async (page, act) => { await threadMenu(page); await page.locator(`.cmpop [data-act="${act}"]`).click(); };
   const todas = async page => {
     await page.goto(base + '/#/inbox');
@@ -455,7 +449,7 @@ async function run() {
     if (await page.locator('.ptv .tabs [role="tab"]').count()) await page.locator('.ptv .tabs [role="tab"]', { hasText: tr('Todas') }).click();
     await openGroups(page);
   };
-  const openGroups = page => page.evaluate(() => { for (const g of document.querySelectorAll('.grp[aria-expanded="false"]')) g.click(); });
+  const openGroups = page => page.evaluate(() => { for (const g of document.querySelectorAll('.grp[aria-expanded="false"], .g-done .tg[aria-expanded="false"]')) g.click(); });
   // the rows of Todas as they show, by item (a folded group's items in order)
   const shownItems = page => page.locator('.all [data-unit]').evaluateAll(us => us.flatMap(u => u.dataset.id ? [u.dataset.id] : [...new Set([...u.querySelectorAll('.it[data-id]')].map(r => r.dataset.id))]));
   const qrows = (page, id) => page.locator(`.ptl .it[data-id="${id}"]`);
@@ -669,7 +663,7 @@ async function run() {
       assert.ok((await d.locator('.ntcs .ntc[data-id="c:customer-016"]').count()) === 1, 'the waiting customer is a row');
       assert.equal(await d.locator('.ntcs .ntc[data-id="c:customer-016"] .lvl').getAttribute('data-level'), 'urgent');
       const order = await shownItems(d);
-      assert.deepEqual(order, (await state()).inbox.filter(item => !item.old).map(item => item.id), 'the server order');
+      assert.deepEqual(order, (await state()).inbox.filter(item => !item.old && item.priority !== 'notice').map(item => item.id), 'the server order');
       assert.ok(order.indexOf('c:customer-016') < order.indexOf('c:prog-narrow'), 'the urgent customer before later questions');
       assert.deepEqual(await freshRows(d), (await state()).inbox.filter(item => !item.old).map(item => item.id).sort());
       return true;
@@ -773,7 +767,7 @@ async function run() {
     assert.ok(fills, 'the page fills the panel beside its thread');
     await snap(d, 'pagina-panel');
     // Escape closes the panel, not the thread
-    await d.locator('.thead h1').click();
+    await d.locator('.thead .hg').click(); // (the title opens the thread's menu)
     await d.keyboard.press('Escape');
     await d.locator('.dp').waitFor({ state: 'detached' });
     assert.match(d.url(), /#\/card\/prog-resize$/, 'Escape closes the panel, not the thread');
@@ -939,9 +933,12 @@ async function run() {
     assert.equal(await d.locator('.hc').count(), 0, 'no hover preview');
     await d.mouse.move(900, 450);
     assert.equal(await d.locator('.tbot .say textarea').count(), 1);
-    // technical details live in the thread's ⋯, under Técnico
+    // technical details live in the thread's menu, behind Detalles
     await threadMenu(d);
-    assert.equal(await d.locator('.cmpop .mfacts .mh').textContent(), tr('Técnico'));
+    assert.equal(await d.locator('.cmpop .mfacts').count(), 0);
+    assert.equal(await d.locator('.cmpop [data-act="details"]').innerText(), L.forge.details);
+    await d.locator('.cmpop [data-act="details"]').click();
+    await d.locator('.cmpop .mfacts').waitFor();
     await snap(d, 'hilo-se-detuvo');
     await d.keyboard.press('Escape');
     await d.reload();
@@ -970,8 +967,8 @@ async function run() {
     await d.locator('.pal .pi.on[data-key="prog-alpha"]').waitFor();
     await d.keyboard.press('Escape');
     await d.locator('.pal').waitFor({ state: 'detached' });
-    // what it crosses is in the thread's ⋯ under Técnico
-    await d.goto(base + '/#/card/prog-alpha'); await threadMenu(d);
+    // what it crosses is in the thread's menu under Detalles
+    await d.goto(base + '/#/card/prog-alpha'); await threadDetails(d);
     await d.locator('.cmpop .mfacts p', { hasText: `${L.crosses}: prog-wide` }).waitFor();
     await d.keyboard.press('Escape');
     const listing = (await cli('prog-alpha','board')).stdout;
@@ -1009,7 +1006,9 @@ async function run() {
     await d.goto(base + '/#/');
     await d.locator(`${rowSel('prog-wide')}[data-status="done"] .g .fdot`).waitFor();
     await d.goto(base + '/#/inbox');
-    const r = d.locator('.ntcs .ntc[data-id="c:prog-wide"]');
+    // what finished waits folded in Terminado
+    await d.locator('.g-done .tg[aria-expanded="false"]').click();
+    const r = d.locator('.g-done .ntc[data-id="c:prog-wide"]');
     await r.waitFor();
     assert.equal(await r.locator('.nb > p').first().innerText(), `${L.why.finished}: ${reason}`);
     await snap(d, 'para-ti-terminada');
@@ -1138,7 +1137,7 @@ async function run() {
     await d.goto(base + '/#/card/it10-next-b');
     await d.locator('.thead[data-id="it10-next-b"]').waitFor();
     await d.locator(`${rowSel('it10-next-b')}[data-status="rest"]`).waitFor();
-    await d.locator('.thead h1').click();
+    await d.locator('.thead .hg').click(); // (the title opens the thread's menu)
     const listIds = () => d.locator('.side .row[data-id]').evaluateAll(rs => rs.map(r => r.dataset.id));
     const ids = await listIds();
     const at = ids.indexOf('it10-next-b');
@@ -1169,42 +1168,42 @@ async function run() {
     // The resumed CLI paints after tmux reattaches the session: wait for it like every other pane read.
     await until(async () => /RESUMED:/.test(await capture('it10-close')), 15000);
     assert.match(await capture('it10-close'), /RESUMED:/);
-    // Borrar of a working session says it stops it, and only that confirmation sends force
+    // Borrar asks once, working or not: it says it stops, and it can be restored for 30 days
     await say('it10-close', 'WORK');
     await until(async () => !!(await cardOf('it10-close'))?.workActive, 15000);
     await threadMenu(d);
     await d.getByRole('menuitem', { name: tr('Borrar') }).click();
-    assert.equal(await d.getByRole('alertdialog').locator('p').innerText(), tr('Está trabajando. Si la borras, se detiene ahora.'));
+    assert.equal(await d.getByRole('alertdialog').locator('p').innerText(), L.confirmDeleteBody);
     const deletingWorking = d.waitForRequest(request => request.method() === 'DELETE' && request.url().endsWith('/api/cards/it10-close'), { timeout: 10000 });
     await d.getByRole('alertdialog').getByRole('button', { name: tr('Borrar') }).click();
-    assert.equal((await deletingWorking).postDataJSON().force, true, 'the working confirmation sends force');
+    assert.equal((await deletingWorking).postDataJSON().force, true, 'a confirmed Borrar sends force');
     await until(async () => !(await cardOf('it10-close')));
     await d.reload();
     assert.ok(!(await state()).cards.some(c => c.id === 'it10-close'));
     assert.ok(!(await tmux('list-sessions', '-F', '#{session_name}')).split('\n').includes('it10-close'), 'Borrar ended the reopened fake session');
-    // a session that does not work: the plain question, no force, and the server removes it
+    // a session that does not work: the same question, and the server removes it from every list
     await d.goto(base + '/#/card/it10-next-b');
     await d.locator('.thead[data-id="it10-next-b"]').waitFor();
     // a fake agent counts as working for 60 s after its last activity
     await until(async () => (await cardOf('it10-next-b')).workActive === false, 90000);
     await threadMenu(d);
     await d.getByRole('menuitem', { name: tr('Borrar') }).click();
-    assert.equal(await d.getByRole('alertdialog').locator('p').innerText(), tr('Se quita de Forge; su historial queda guardado.'));
+    assert.equal(await d.getByRole('alertdialog').locator('p').innerText(), L.confirmDeleteBody);
     const deletingResting = d.waitForRequest(request => request.method() === 'DELETE' && request.url().endsWith('/api/cards/it10-next-b'), { timeout: 10000 });
     const deletedResting = d.waitForResponse(response => response.request().method() === 'DELETE' && response.url().endsWith('/api/cards/it10-next-b'), { timeout: 10000 });
     await d.getByRole('alertdialog').getByRole('button', { name: tr('Borrar') }).click();
-    assert.equal((await deletingResting).postDataJSON().force, false, 'Borrar of a resting session sends no force');
+    assert.equal((await deletingResting).postDataJSON().force, true, 'the question said it stops the session, so force goes');
     assert.equal((await deletedResting).status(), 204);
     await until(async () => !(await cardOf('it10-next-b')));
-    await toast(d, tr('Borrada.'));
+    await toast(d, `${tr('Borrada.')}${L.forge.restore}`);
     for (const name of names.filter(name => name !== 'it10-close' && name !== 'it10-next-b')) {
       const card = await cardOf(name);
       assert.equal((await api(`/api/cards/${name}`, 'DELETE', { sessionId: card.sessionId, sessionCreated: card.sessionCreated, force: true })).status, 204);
     }
   });
-  await step('phone: the thread has no stage selector; its ⋯ names the agent under Técnico', p, async () => {
+  await step('phone: the thread has no stage selector; its ⋯ names the agent under Detalles', p, async () => {
     await p.goto(base + '/#/card/prog-alpha'); await p.locator('.xterm-screen').waitFor();
-    await p.locator('.thead .cmenu').click();
+    await threadDetails(p);
     await p.locator('.cmpop .mfacts p', { hasText: 'Fake Agent' }).waitFor();
     assert.equal(await p.getByLabel('Etapa').count(), 0); assert.equal(await p.locator('.main select, .cmpop select').count(), 0);
     assert.doesNotMatch(await p.locator('.cmpop').innerText(), /Etapa/);
@@ -1558,13 +1557,13 @@ async function run() {
         if (open.length ? text !== want : !text.startsWith(PREFIX[item.why])) throw new Error(`${item.id} says "${text}", expected ${open.length ? want : `the prefix ${PREFIX[item.why]}`}`);
       }
       for (const why of ['question', 'finished', 'customer', 'done']) if (!fresh.some(item => item.why === why)) throw new Error(`no ${why} row`);
-      // one count everywhere: each decision (a question, or a decision item without one) plus each notice; the header
-      // names both
+      // one count everywhere: each decision (a question, or a decision item without one); waiting customers and
+      // what finished are not counted
       const decisions = fresh.filter(item => item.priority === 'decision').reduce((n, item) => n + Math.max(1, item.questions.length), 0);
-      const notices = fresh.filter(item => item.priority !== 'decision' && !item.questions.length).length;
-      assert.equal(await d.locator('.nav [data-nav="inbox"] .cnt').innerText(), String(decisions + notices));
-      assert.equal(await d.evaluate(() => document.title), `(${decisions + notices}) ${s.tool.name}`);
-      assert.equal(await d.locator('.ptv .oh .st').innerText(), [decisions ? L.forge.decisionsN(decisions) : '', notices ? L.forge.noticesN(notices) : ''].filter(Boolean).join(' · '));
+      assert.ok(decisions > 0);
+      assert.equal(await d.locator('.nav [data-nav="inbox"] .cnt').innerText(), String(decisions));
+      assert.equal(await d.evaluate(() => document.title), `(${decisions}) ${s.tool.name}`);
+      assert.equal(await d.locator('.ptv .oh .st').innerText(), L.forge.decisionsN(decisions));
       return true;
     }, 15000);
     const ix = id => d.locator(`.ntcs .ntc[data-id="${id}"] .nb > p`).first().innerText();
@@ -1684,18 +1683,14 @@ async function run() {
     await snap(d, 'nota-de-sesion-pendiente');
     d.off('response', onTasks);
     assert.deepEqual(refusedTasks, [], 'no refused tasks request for the session that just started');
-    // the session that owes the note ends: the server marks it atorada and Para ti says so at its top
+    // the session that owes the note ends: the server marks it atorada, and Para ti does not bother the owner with it
     assert.equal(typeof (await state()).stuck, 'number');
     await tmux('kill-session', '-t', `=${started.id}`);
     await until(async () => { const s = await state(); const c = s.cards.find(x => x.id === started.id); return s.stuck >= 1 && ['gone', 'closed'].includes(c?.stuck?.code); }, 30000);
-    const stuck = (await state()).stuck;
     await d.goto(base + '/#/inbox');
-    const line = d.locator('.ps.g-stuck .tg');
-    await line.waitFor();
-    assert.equal(await line.innerText(), L.stuck(stuck));
-    await line.click();
-    await d.locator(`.ps.g-stuck li[data-id="${started.id}"] .s`, { hasText: NOTE_TITLE }).waitFor();
-    await snap(d, 'para-ti-atorados');
+    await d.locator('.ptv').waitFor();
+    assert.equal(await d.locator('.ptv', { hasText: NOTE_TITLE }).count(), 0, 'no stuck work in Para ti');
+    await snap(d, 'para-ti-sin-atorados');
   });
   // round 4: a new session is an empty conversation; Enter starts it as its thread (its name from his first words, the
   // same words again get the next free name: no name field and no "already exists" any more)
@@ -2234,9 +2229,8 @@ async function run() {
     // every Claude session card has the conversation (no switch): it opens on Conversación
     await d.locator('.thead .tabs [role="tab"][aria-selected="true"]', { hasText: tr('Conversación') }).waitFor({ timeout: 10000 });
     assert.equal((await cardOf('prog-chat')).conversation, true, 'a Claude session card has the conversation by rule');
-    await threadMenu(d);
-    await d.locator('.cmpop .mfacts').waitFor();
-    assert.equal(await d.locator('[role="switch"], .convsw').count(), 0, 'Técnico has no Conversación switch');
+    await threadDetails(d);
+    assert.equal(await d.locator('[role="switch"], .convsw').count(), 0, 'Detalles has no Conversación switch');
     assert.doesNotMatch(await d.locator('.cmpop').innerText(), new RegExp(lit('Conversación')));
     await d.keyboard.press('Escape');
     await d.locator('.cmpop').waitFor({ state: 'detached' });
@@ -3400,12 +3394,12 @@ async function run() {
     await auto('.ahist li[data-n="1"][data-status="ok"]').waitFor({ timeout: 10000 });
     assert.match(await auto('.ahist li[data-n="1"]').innerText(), byLang(/Bien[\s\S]*Reporte E2E listo/, /OK[\s\S]*Reporte E2E listo/));
     await snap(d, 'automatizacion-historial');
-    // (owner 2026-11-13: a result he has not seen puts it first, under "Te necesitan", whatever its state; once seen, it
-    // goes back to its own section)
+    // (a result he has not seen asks nothing of him: it stays under Activas with a dot, which goes once it is seen)
     await d.goto(base + '/#/automatizaciones');
-    await d.locator('[data-autos="index"] .asec[data-section="need"] a[data-auto="reporte-e2e"][data-why="unseen"]').waitFor();
+    await d.locator('[data-autos="index"] .asec[data-section="active"] a[data-auto="reporte-e2e"] [data-unseen]').waitFor();
+    assert.equal(await d.locator('[data-autos="index"] .asec[data-section="need"] a[data-auto="reporte-e2e"]').count(), 0);
     assert.equal((await api('/api/cards/routine-reporte-e2e/seen', 'POST', {})).status, 200);
-    await d.locator('[data-autos="index"] .asec[data-section="need"] a[data-auto="reporte-e2e"]').waitFor({ state: 'detached' });
+    await d.locator('[data-autos="index"] a[data-auto="reporte-e2e"] [data-unseen]').waitFor({ state: 'detached' });
     await d.locator('[data-autos="index"] a[data-auto="reporte-e2e"]').click();
     // Activa / Pausada
     await auto('.aswitch').click();

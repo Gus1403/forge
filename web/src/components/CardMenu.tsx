@@ -1,16 +1,16 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Archive, ArrowDown, ArrowRightLeft, ArrowUp, ArrowUpToLine, Copy, FileText, History, ListChecks, MonitorUp, MoreHorizontal, Pencil, Pin, PinOff, RotateCcw, SquareTerminal, Sunrise, Trash2 } from 'lucide-react';
-import { agentLine, cardName, cx, isArchived } from '../format';
+import { Archive, ArrowRightLeft, ArrowUpToLine, ChevronDown, ChevronRight, CircleDot, Copy, FileText, History, Info, ListChecks, MonitorUp, MoreHorizontal, Pencil, Pin, PinOff, RotateCcw, SquareTerminal, Sunrise, Trash2 } from 'lucide-react';
+import { agentLine, cardName, cx, isArchived, openQuestions } from '../format';
 import { m } from '../messages';
-import { docs, go, href, rename, type ToastAction } from '../store';
+import { docs, go, href, isHiddenQuestion, rename, type ToastAction } from '../store';
 import { writeClipboard } from '../clipboard';
 import { api, linkHref } from '../api';
 import { setConvTab } from '../chat/Conversation';
 import { nextModel } from '../chat/Controls';
 import type { ConversationStatus } from '../chat/types';
 import type { AgentOption, Board, Card } from '../types';
-import { askWorking, deleteCard, endCard, patchCard, reopenCard, useWorkingAsk, wakeCard } from './actions';
+import { archiveCard, askThread, deleteCard, endCard, markUnread, patchCard, reopenCard, useThreadAsk, wakeCard } from './actions';
 import { cancelSwitch, confirmSwitch, openModelMenu, targetName, useSwitchAsk } from './harness';
 import { moveThread, rowPlaces } from './listOrder';
 import { hostLabel, hostOf, refreshHosts, useHosts } from '../hosts';
@@ -25,12 +25,15 @@ const GAP = 4;
 export function lifecycle(c: Card, board: Board | undefined) {
   const archived = isArchived(c, board);
   const program = c.kind === 'session' && !!board && !board.customers && !board.routines;
+  // its conversation file is missing and nothing runs: there is nothing to bring back
+  const lost = c.conversationKept === false && !c.session;
   return {
+    lost,
     archived,
     canEnd: !archived && program,
     canDelete: program,
     // (a thread that moved continues on the other machine: bringing back the copy it left here would split it in two)
-    canReopen: archived && c.kind === 'session' && !c.movedTo,
+    canReopen: archived && c.kind === 'session' && !c.movedTo && !lost,
     canWake: !!c.canWake && !c.session && !c.movedTo,
     hasTerminal: !!c.session || !!c.canWake,
   };
@@ -41,27 +44,27 @@ interface Props {
   board: Board | undefined;
   toast: (text: string, action?: ToastAction) => void;
   upsert: (card: Card) => void;
-  /** After Archivar or Borrar went through. */
-  onDone?: (what: 'end' | 'delete') => void;
-  /** The thread's header menu also lists the technical facts (agent, model, account, context, what it touches). */
-  facts?: { agents: AgentOption[]; cards: Card[] };
+  /** What Detalles reads (agent, model, account, context, what it touches). */
+  facts: { agents: AgentOption[]; cards: Card[] };
   /** Where Renombrar edits the name: the row the menu hangs from, or the thread's title. */
   where: 'row' | 'head';
-  className?: string;
+  /** The thread's title on a desk: the whole of it, and a small chevron beside it, opens the menu (instead of ⋯). */
+  title?: React.ReactNode;
   /** The 10 points, 7: a right-click on the row opens this same menu at the pointer. */
   openAt?: { x: number; y: number; n: number } | null;
 }
 
 /**
- * Forge: a thread's ⋯ menu (its row and its header). Fijar, Renombrar, Archivar or Reabrir, Despertar, Ver terminal,
- * Copiar nombre técnico and Borrar (always asks; says it stops a session that works).
+ * Forge: a thread's one menu, the same from its row's ⋯, a right-click on the row, its title on a desk and the ⋯ of its
+ * header on a phone. Detalles opens the technical facts in place; Borrar always asks once.
  */
-export function CardMenu({ card: c, board, toast, upsert, onDone, facts, where, className, openAt }: Props) {
+export function CardMenu({ card: c, board, toast, upsert, facts, where, title, openAt }: Props) {
   const [open, setOpen] = useState(false);
   const [current, setCurrent] = useState<ConversationStatus | null>(null);
-  const [confirm, setConfirm] = useState<'delete' | null>(null);
+  const [details, setDetails] = useState(false);
   const [at, setAt] = useState<{ top: number; right: number; maxHeight: number } | null>(null);
   const btn = useRef<HTMLButtonElement>(null);
+  const head = useRef<HTMLDivElement>(null);
   const pop = useRef<HTMLDivElement>(null);
   const name = cardName(c);
   const life = lifecycle(c, board);
@@ -84,7 +87,9 @@ export function CardMenu({ card: c, board, toast, upsert, onDone, facts, where, 
     setOpen(true);
   }, [openAt]);
   useEffect(() => {
-    if (!open) point.current = null;
+    if (open) return;
+    point.current = null;
+    setDetails(false);
   }, [open]);
   useEffect(() => {
     if (!open || !c.conversation) { setCurrent(null); return; }
@@ -95,7 +100,7 @@ export function CardMenu({ card: c, board, toast, upsert, onDone, facts, where, 
     return () => { active = false; window.clearInterval(timer); };
   }, [open, c.id, c.conversation]);
   const placeMenu = () => {
-    const b = btn.current?.getBoundingClientRect();
+    const b = (head.current ?? btn.current)?.getBoundingClientRect();
     const p = point.current;
     const r = p ? { top: p.y, bottom: p.y, right: p.x, left: p.x } : b;
     if (!r) return false;
@@ -109,14 +114,15 @@ export function CardMenu({ card: c, board, toast, upsert, onDone, facts, where, 
     const above = r.top - GAP - EDGE;
     const top = h <= below || below >= above ? r.bottom + GAP : r.top - GAP - h;
     // at a pointer the menu opens to its right, like a desktop context menu (to its left near the screen's edge)
-    const right = p ? (p.x + w + EDGE <= vw ? vw - p.x - w : vw - p.x) : vw - r.right;
+    // (under a title it starts where the title does)
+    const right = p ? (p.x + w + EDGE <= vw ? vw - p.x - w : vw - p.x) : head.current ? vw - r.left - w : vw - r.right;
     setAt({ top: Math.max(EDGE, Math.min(top, vh - EDGE - h)), right: Math.max(EDGE, Math.min(right, vw - EDGE - w)), maxHeight });
     return p ? true : r.bottom > 0 && r.top < vh;
   };
   useLayoutEffect(() => {
     if (!open) return setAt(null);
     placeMenu();
-  }, [open, current?.model?.configured, current?.effort]);
+  }, [open, details, current?.model?.configured, current?.effort]);
   // the first item takes the focus once the menu is in place (a hidden element cannot)
   useEffect(() => {
     if (open && at) pop.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
@@ -124,7 +130,7 @@ export function CardMenu({ card: c, board, toast, upsert, onDone, facts, where, 
   useEffect(() => {
     if (!open) return;
     const close = (e: Event) => {
-      if (e.type === 'pointerdown' && (pop.current?.contains(e.target as Node) || btn.current?.contains(e.target as Node))) return;
+      if (e.type === 'pointerdown' && (pop.current?.contains(e.target as Node) || (head.current ?? btn.current)?.contains(e.target as Node))) return;
       setOpen(false);
     };
     const follow = () => {
@@ -157,27 +163,18 @@ export function CardMenu({ card: c, board, toast, upsert, onDone, facts, where, 
     };
   }, [open]);
 
-  const run = (fn: () => void) => () => {
+  // chosen with the keyboard, the focus goes back to where the menu was opened (a dialog or the name box takes it on)
+  const run = (fn: () => void) => (e: React.MouseEvent) => {
     setOpen(false);
+    if (e.detail === 0) btn.current?.focus();
     fn();
-  };
-  const archive = () => {
-    if (c.workActive) askWorking({ card: c, action: 'end', done: () => onDone?.('end'), back: btn.current });
-    else void endCard(c, toast, false, () => onDone?.('end')).then((ok) => ok && onDone?.('end'));
-  };
-  // Borrar stops a working session only after its own question; one that started working meanwhile asks then
-  const askDeleteWorking = () => askWorking({ card: c, action: 'delete', done: () => onDone?.('delete'), back: btn.current });
-  const doDelete = async () => {
-    const out = await deleteCard(c, toast, false);
-    if (out === 'working') askDeleteWorking();
-    else if (out) onDone?.('delete');
   };
   const terminal = () => {
     go(href.card(c.id));
     if (c.conversation) setConvTab(c.id, 'term');
     else void api.terminalOpen(c.id).catch(() => undefined);
   };
-  const requester = facts && c.requestedBy ? facts.cards.find((x) => x.id === c.requestedBy) : undefined;
+  const requester = c.requestedBy ? facts.cards.find((x) => x.id === c.requestedBy) : undefined;
   // where the row is in its list (only threads the list shows have a place); its files and links
   const place = !life.archived ? rowPlaces.get(c.id) : undefined;
   const links = (c.links ?? []).filter((l) => linkHref(c, l.url)).length;
@@ -188,243 +185,180 @@ export function CardMenu({ card: c, board, toast, upsert, onDone, facts, where, 
   const touches = c.touches.filter((t) => t && !/^(none|ninguno|-)$/i.test(t.trim()));
   const pct = typeof c.contextPct === 'number' ? Math.max(0, Math.min(100, Math.round(c.contextPct))) : null;
   const shownCurrent = current?.cardId === c.id ? current : null;
-  const line = facts ? agentLine({ ...c, model: nextModel(shownCurrent, c.model) }, facts.agents) : '';
+  const line = agentLine({ ...c, model: nextModel(shownCurrent, c.model) }, facts.agents);
   const effort = shownCurrent?.effort ?? c.effort;
+
+  const toggle = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setOpen((o) => !o);
+  };
+  const button = (
+    <button ref={btn} type="button" className={cx('ib cmenu', open && 'on')} aria-haspopup="menu" aria-expanded={open} title={m.forge.more} aria-label={m.forge.moreOf(name)} onClick={toggle} onDoubleClick={(e) => e.stopPropagation()}>
+      {title ? <ChevronDown size={14} /> : <MoreHorizontal size={16} />}
+    </button>
+  );
+  const item = (act: string, Icon: typeof Pin, label: React.ReactNode, fn: () => void, extra?: React.ButtonHTMLAttributes<HTMLButtonElement> & { 'data-host'?: string }) => (
+    <button key={extra?.['data-host'] ?? act} role="menuitem" data-act={act} onClick={run(fn)} {...extra} aria-disabled={extra?.disabled || undefined}>
+      <Icon size={14} aria-hidden="true" />
+      {label}
+    </button>
+  );
+  const factsBody = (
+    <div key="facts" className="mfacts" aria-label={m.forge.details}>
+      {line && <p>{line}</p>}
+      {hosts.length > 0 && c.kind !== 'note' && <p data-fact="host">{`${m.forge.hosts.machine}: ${hostLabel(hostOf(c))}`}</p>}
+      {effort && <p>{`${m.chat.effortLabel}: ${m.chat.effort[effort] ?? effort}`}</p>}
+      {pct !== null && <p>{`${m.context}: ${m.contextUsed(pct)}`}</p>}
+      {touches.length > 0 && <p>{`${m.touches}: ${touches.join(', ')}`}</p>}
+      {c.crosses.length > 0 && (
+        <p>
+          {`${m.crosses}: `}
+          {c.crosses.map((t, i) => {
+            const other = facts.cards.find((x) => x.title === t);
+            return (
+              <span key={t}>
+                {i > 0 && ', '}
+                {other ? (
+                  <a href={href.card(other.id)} onClick={() => setOpen(false)}>
+                    {t}
+                  </a>
+                ) : (
+                  t
+                )}
+              </span>
+            );
+          })}
+        </p>
+      )}
+      {c.requestedBy && (
+        <p>
+          {`${m.requestedBy}: `}
+          {requester ? (
+            <a href={href.card(requester.id)} onClick={() => setOpen(false)}>
+              {cardName(requester)}
+            </a>
+          ) : (
+            c.requestedBy
+          )}
+        </p>
+      )}
+    </div>
+  );
+  // the menu's groups, a line between them; what does not apply to this thread is not there
+  const groups: React.ReactNode[][] = [
+    [
+      item('pin', c.pinned ? PinOff : Pin, c.pinned ? m.forge.unpin : m.forge.pin, () => void patchCard(c, { pinned: !c.pinned }, toast, upsert, c.pinned ? m.forge.unpinned : m.forge.pinned1)),
+      item('rename', Pencil, m.forge.rename, () => rename.start(c.id, where)),
+      !c.dot && !life.archived && item('unread', CircleDot, m.forge.markUnread, () => void markUnread(c, toast)),
+    ],
+    // (one place up or down is Alt+↑ / Alt+↓ on the row, or dragging it)
+    [place && item('top', ArrowUpToLine, m.forge.order.moveTop, () => moveThread(c, 'top', toast, upsert), { disabled: place.index === 0 })],
+    [
+      // Increment 5: "Cambiar a …" opens the thread's composer model menu (the thread opens first)
+      ...(c.conversation && !life.lost ? (c.harness?.targets ?? []) : []).map((tg) => (
+        <Fragment key={tg.agent}>
+          {item('switch', ArrowRightLeft, <span className="ml">{m.forge.harness.switchToMenu(tg.label)}</span>, () => {
+            go(href.card(c.id));
+            setConvTab(c.id, 'chat');
+            openModelMenu(c.id);
+          })}
+        </Fragment>
+      )),
+      // Multiple hosts: one line per other machine; a thread that cannot move now says why
+      ...(life.lost ? [] : targets).map((h) => {
+        const why = moving ? m.forge.hosts.moving(moving.label) : busy ? m.forge.hosts.why[busy] : !h.online || hosts.some((x) => x.id === hostOf(c) && !x.online) ? m.forge.hosts.offline : '';
+        const label = (
+          <span className="ml">
+            {m.forge.hosts.moveTo(h.label)}
+            {why && <small>{why}</small>}
+          </span>
+        );
+        return item('move-host', MonitorUp, label, () => askMove({ card: c, to: h, back: btn.current }), { disabled: !!why, 'data-host': h.id });
+      }),
+    ],
+    // what the thread header no longer shows: its files and links, the approved work it owes, a routine's history
+    [
+      links > 0 && item('links', FileText, <>{m.forge.linksMenu}<span className="r">{links}</span></>, () => openDoc('links', m.forge.linksTitle)),
+      !!c.pending?.length && item('pending', ListChecks, <>{m.forge.pendingMenu}<span className="r">{c.pending.length}</span></>, () => openDoc('pending', m.forge.pendingTitle(c.pending!.length))),
+      c.kind === 'routine' && item('history', History, m.forge.historyMenu, () => openDoc('history', m.forge.historyTitle)),
+    ],
+    [
+      life.canWake && !life.archived && item('wake', Sunrise, m.forge.wake, () => void wakeCard(c, toast, upsert)),
+      life.hasTerminal && item('terminal', SquareTerminal, m.forge.viewTerminal, terminal),
+      item('copy', Copy, <>{m.forge.copyId}<span className="r">{c.title}</span></>, () => void writeClipboard(c.title).then((ok) => toast(ok ? m.forge.copiedId(c.title) : m.actionFailed))),
+      item('details', Info, <>{m.forge.details}<ChevronRight size={14} className={cx('chev', details && 'open')} aria-hidden="true" /></>, () => {}, { 'aria-expanded': details, onClick: () => setDetails((d) => !d) }),
+      details && factsBody,
+    ],
+    [
+      life.lost && (
+        <p key="lost" className="mnote">
+          {m.forge.conversationLost}
+        </p>
+      ),
+      life.canEnd && item('archive', Archive, m.forge.archive, () => archiveCard(c, toast, upsert, btn.current)),
+      life.canReopen && item('reopen', RotateCcw, m.forge.reopen, () => void reopenCard(c, toast, upsert)),
+      life.canDelete && item('delete', Trash2, m.forge.remove, () => askThread({ card: c, action: 'delete', back: btn.current }), { className: 'danger' }),
+    ],
+  ];
 
   return (
     <>
-      <button
-        ref={btn}
-        type="button"
-        className={cx('ib cmenu', open && 'on', className)}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        title={m.forge.more}
-        aria-label={m.forge.moreOf(name)}
-        onClick={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          setOpen((o) => !o);
-        }}
-        onDoubleClick={(e) => e.stopPropagation()}
-      >
-        <MoreHorizontal size={16} />
-      </button>
+      {title ? (
+        // a click on the title is a click on its button; a double click renames
+        <div ref={head} className={cx('ttm', open && 'on')} onClick={toggle} onDoubleClick={() => (setOpen(false), rename.start(c.id, 'head'))}>
+          {title}
+          {button}
+        </div>
+      ) : (
+        button
+      )}
       {open &&
         createPortal(
-        <div ref={pop} className="cmpop" role="menu" aria-label={m.forge.moreOf(name)} style={at ? { top: at.top, right: at.right, maxHeight: at.maxHeight } : { visibility: 'hidden' }} onClick={(e) => e.stopPropagation()}>
-          <button role="menuitem" data-act="pin" onClick={run(() => void patchCard(c, { pinned: !c.pinned }, toast, upsert, c.pinned ? m.forge.unpinned : m.forge.pinned1))}>
-            {c.pinned ? <PinOff size={14} aria-hidden="true" /> : <Pin size={14} aria-hidden="true" />}
-            {c.pinned ? m.forge.unpin : m.forge.pin}
-          </button>
-          <button role="menuitem" data-act="rename" onClick={run(() => rename.start(c.id, where))}>
-            <Pencil size={14} aria-hidden="true" />
-            {m.forge.rename}
-          </button>
-          {life.canEnd && (
-            <button role="menuitem" data-act="archive" onClick={run(archive)}>
-              <Archive size={14} aria-hidden="true" />
-              {m.forge.archive}
-            </button>
-          )}
-          {life.canReopen && (
-            <button role="menuitem" data-act="reopen" onClick={run(() => void reopenCard(c, toast, upsert))}>
-              <RotateCcw size={14} aria-hidden="true" />
-              {m.forge.reopen}
-            </button>
-          )}
-          {life.canWake && !life.archived && (
-            <button role="menuitem" data-act="wake" onClick={run(() => void wakeCard(c, toast, upsert))}>
-              <Sunrise size={14} aria-hidden="true" />
-              {m.forge.wake}
-            </button>
-          )}
-          {/* Iteración 16: one place up or down in its list, or its top (also Alt+↑ / Alt+↓ on the row) */}
-          {place && (
-            <>
-              <hr />
-              <button role="menuitem" data-act="up" disabled={!place.prev} aria-disabled={!place.prev || undefined} onClick={run(() => moveThread(c, 'up', toast, upsert))}>
-                <ArrowUp size={14} aria-hidden="true" />
-                {m.forge.order.moveUp}
-              </button>
-              <button role="menuitem" data-act="down" disabled={!place.next} aria-disabled={!place.next || undefined} onClick={run(() => moveThread(c, 'down', toast, upsert))}>
-                <ArrowDown size={14} aria-hidden="true" />
-                {m.forge.order.moveDown}
-              </button>
-              <button role="menuitem" data-act="top" disabled={place.index === 0} aria-disabled={place.index === 0 || undefined} onClick={run(() => moveThread(c, 'top', toast, upsert))}>
-                <ArrowUpToLine size={14} aria-hidden="true" />
-                {m.forge.order.moveTop}
-              </button>
-            </>
-          )}
-          {/* what the thread header no longer shows: its files and links, the approved work it owes, a routine's history */}
-          {(links > 0 || !!c.pending?.length || c.kind === 'routine') && <hr />}
-          {links > 0 && (
-            <button role="menuitem" data-act="links" onClick={run(() => openDoc('links', m.forge.linksTitle))}>
-              <FileText size={14} aria-hidden="true" />
-              {m.forge.linksMenu}
-              <span className="r">{links}</span>
-            </button>
-          )}
-          {!!c.pending?.length && (
-            <button role="menuitem" data-act="pending" onClick={run(() => openDoc('pending', m.forge.pendingTitle(c.pending!.length)))}>
-              <ListChecks size={14} aria-hidden="true" />
-              {m.forge.pendingMenu}
-              <span className="r">{c.pending.length}</span>
-            </button>
-          )}
-          {c.kind === 'routine' && (
-            <button role="menuitem" data-act="history" onClick={run(() => openDoc('history', m.forge.historyTitle))}>
-              <History size={14} aria-hidden="true" />
-              {m.forge.historyMenu}
-            </button>
-          )}
-          {/* Increment 5: "Cambiar a …" opens the thread's composer model menu (the thread opens first) */}
-          {c.conversation &&
-            c.harness?.targets.map((tg) => (
-              <button
-                key={tg.agent}
-                role="menuitem"
-                data-act="switch"
-                onClick={run(() => {
-                  go(href.card(c.id));
-                  setConvTab(c.id, 'chat');
-                  openModelMenu(c.id);
-                })}
-              >
-                <ArrowRightLeft size={14} aria-hidden="true" />
-                <span className="ml">
-                  {m.forge.harness.switchToMenu(tg.label)}
-                </span>
-              </button>
-            ))}
-          {/* Multiple hosts: one line per other machine; a thread that cannot move now says why */}
-          {targets.map((h) => {
-            const why = moving ? m.forge.hosts.moving(moving.label) : busy ? m.forge.hosts.why[busy] : !h.online || hosts.some((x) => x.id === hostOf(c) && !x.online) ? m.forge.hosts.offline : '';
-            return (
-              <button key={h.id} role="menuitem" data-act="move-host" data-host={h.id} disabled={!!why} aria-disabled={!!why || undefined} onClick={run(() => askMove({ card: c, to: h, back: btn.current }))}>
-                <MonitorUp size={14} aria-hidden="true" />
-                <span className="ml">
-                  {m.forge.hosts.moveTo(h.label)}
-                  {why && <small>{why}</small>}
-                </span>
-              </button>
-            );
-          })}
-          <hr />
-          {life.hasTerminal && (
-            <button role="menuitem" data-act="terminal" onClick={run(terminal)}>
-              <SquareTerminal size={14} aria-hidden="true" />
-              {m.forge.viewTerminal}
-            </button>
-          )}
-          <button role="menuitem" data-act="copy" onClick={run(() => void writeClipboard(c.title).then((ok) => toast(ok ? m.forge.copiedId(c.title) : m.actionFailed)))}>
-            <Copy size={14} aria-hidden="true" />
-            {m.forge.copyId}
-            <span className="r">{c.title}</span>
-          </button>
-          {life.canDelete && (
-            <>
-              <hr />
-              <button
-                role="menuitem"
-                data-act="delete"
-                className="danger"
-                onClick={run(() => {
-                  if (c.workActive) askDeleteWorking();
-                  else setConfirm('delete');
-                })}
-              >
-                <Trash2 size={14} aria-hidden="true" />
-                {m.forge.remove}
-              </button>
-            </>
-          )}
-          {facts && (
-            <div className="mfacts" aria-label={m.forge.technical}>
-              <div className="mh">{m.forge.technical}</div>
-              {line && <p>{line}</p>}
-              {hosts.length > 0 && c.kind !== 'note' && <p data-fact="host">{`${m.forge.hosts.machine}: ${hostLabel(hostOf(c))}`}</p>}
-              {effort && <p>{`${m.chat.effortLabel}: ${m.chat.effort[effort] ?? effort}`}</p>}
-              {pct !== null && <p>{`${m.context}: ${m.contextUsed(pct)}`}</p>}
-              {touches.length > 0 && <p>{`${m.touches}: ${touches.join(', ')}`}</p>}
-              {c.crosses.length > 0 && (
-                <p>
-                  {`${m.crosses}: `}
-                  {c.crosses.map((t, i) => {
-                    const other = facts.cards.find((x) => x.title === t);
-                    return (
-                      <span key={t}>
-                        {i > 0 && ', '}
-                        {other ? (
-                          <a href={href.card(other.id)} onClick={() => setOpen(false)}>
-                            {t}
-                          </a>
-                        ) : (
-                          t
-                        )}
-                      </span>
-                    );
-                  })}
-                </p>
-              )}
-              {c.requestedBy && (
-                <p>
-                  {`${m.requestedBy}: `}
-                  {requester ? (
-                    <a href={href.card(requester.id)} onClick={() => setOpen(false)}>
-                      {cardName(requester)}
-                    </a>
-                  ) : (
-                    c.requestedBy
-                  )}
-                </p>
-              )}
-            </div>
-          )}
-        </div>,
+          <div ref={pop} className="cmpop" role="menu" aria-label={m.forge.moreOf(name)} style={at ? { top: at.top, right: at.right, maxHeight: at.maxHeight } : { visibility: 'hidden' }} onClick={(e) => e.stopPropagation()}>
+            {groups
+              .map((g) => g.filter(Boolean))
+              .filter((g) => g.length)
+              .map((g, i) => (
+                <Fragment key={i}>
+                  {i > 0 && <hr />}
+                  {g}
+                </Fragment>
+              ))}
+          </div>,
           document.body,
         )}
-      {confirm && (
-        <Confirm
-          title={m.confirmDelete(name)}
-          body={m.confirmDeleteBody}
-          action={m.deleteCard}
-          danger
-          onCancel={() => {
-            setConfirm(null);
-            btn.current?.focus();
-          }}
-          onConfirm={() => {
-            setConfirm(null);
-            void doDelete();
-          }}
-        />
-      )}
     </>
   );
 }
 
-/** Borrar of a session that works: "it stops now", then the DELETE with force (asked once for the whole board). */
-export function WorkingConfirm({ toast }: { toast: (text: string) => void }) {
-  const ask = useWorkingAsk();
+/**
+ * Borrar's one question, working or not, and Archivar's for a session that works. Borrar says what does not come back
+ * with a restore: its open questions close for good, its approved work waits with it.
+ */
+export function ThreadConfirm({ cards, toast, upsert }: { cards: Card[]; toast: (text: string, action?: ToastAction) => void; upsert: (card: Card) => void }) {
+  const ask = useThreadAsk();
   if (!ask) return null;
-  const name = cardName(ask.card);
+  const c = cards.find((x) => x.id === ask.card.id) ?? ask.card;
+  const name = cardName(c);
   const del = ask.action === 'delete';
-  const confirmed = () => (del ? deleteCard(ask.card, toast, true) : endCard(ask.card, toast, true));
+  const asks = openQuestions(c, isHiddenQuestion).length;
+  const owes = c.pending?.length ?? 0;
   return (
     <Confirm
       title={del ? m.confirmDelete(name) : m.confirmArchive(name)}
-      body={del ? m.confirmDeleteWorkingBody : m.confirmEndBody}
+      body={del ? m.confirmDeleteBody : m.confirmEndBody}
+      more={del ? [asks > 0 && m.deleteLoses(asks), owes > 0 && m.deleteKeeps(owes)].filter((x) => x !== false) : undefined}
       action={del ? m.deleteCard : m.forge.archive}
       danger={del}
       onCancel={() => {
-        askWorking(null);
+        askThread(null);
         ask.back?.focus();
       }}
       onConfirm={() => {
-        askWorking(null);
-        void confirmed().then((ok) => ok && ask.done?.());
+        askThread(null);
+        if (del) void deleteCard(c, toast, upsert);
+        else void endCard(c, toast, upsert, true);
       }}
     />
   );
@@ -437,12 +371,19 @@ export function SwitchConfirm({ toast, upsert }: { toast: (text: string) => void
   return <Confirm title={m.forge.harness.confirmTitle(targetName(ask))} body={ask.body ?? m.forge.harness.confirmBody} action={m.forge.harness.confirmAction} onCancel={cancelSwitch} onConfirm={() => void confirmSwitch(toast, upsert)} />;
 }
 
-/** A short question before something that cannot be taken back. Escape or a click outside cancels. */
-export function Confirm({ title, body, action, danger, onCancel, onConfirm }: { title: string; body: string; action: string; danger?: boolean; onCancel: () => void; onConfirm: () => void }) {
+/** A short question before something that stops or removes. Escape or a click outside cancels. */
+export function Confirm({ title, body, more, action, danger, onCancel, onConfirm }: { title: string; body: string; /** What else is lost or kept, one line each. */ more?: string[]; action: string; danger?: boolean; onCancel: () => void; onConfirm: () => void }) {
   const ok = useRef<HTMLButtonElement>(null);
+  const no = useRef<HTMLButtonElement>(null);
+  useEffect(() => ok.current?.focus(), []);
   useEffect(() => {
-    ok.current?.focus();
     const key = (e: KeyboardEvent) => {
+      // Tab stays between its two buttons
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        (document.activeElement === ok.current ? no : ok).current?.focus();
+        return;
+      }
       if (e.key !== 'Escape') return;
       e.preventDefault();
       e.stopPropagation();
@@ -461,9 +402,12 @@ export function Confirm({ title, body, action, danger, onCancel, onConfirm }: { 
     >
       <div className="cdlg" role="alertdialog" aria-modal="true" aria-labelledby="cdlg-t" aria-describedby="cdlg-b">
         <h2 id="cdlg-t">{title}</h2>
-        <p id="cdlg-b">{body}</p>
+        <div id="cdlg-b">
+          <p>{body}</p>
+          {more?.map((x) => <p key={x} className="mo">{x}</p>)}
+        </div>
         <div className="acts">
-          <button className="btn" onClick={onCancel}>
+          <button ref={no} className="btn" onClick={onCancel}>
             {m.cancel}
           </button>
           <button ref={ok} className={cx('btn', danger ? 'danger' : 'p')} onClick={onConfirm}>

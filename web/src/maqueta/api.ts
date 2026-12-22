@@ -1,7 +1,7 @@
 // The maqueta's API: the same exports as ../api.ts, answered in the browser by the shared mock engine
 // (sample/engine.mjs) over data generated at build time (maqueta-seed.json). Nothing leaves the page.
 import { createEngine, type Engine, type Result } from '../../sample/engine.mjs';
-import type { AccountsView, Card, GiveOption, HealthView, HostsView, InboxItem, InboxPlace, KeyName, MoveAllRow, MoveResult, ListMode, Lists, Options, Place, State } from '../types';
+import type { AccountsView, Card, DeletedThread, GiveOption, HealthView, HostsView, InboxItem, InboxPlace, KeyName, MoveAllRow, MoveResult, ListMode, Lists, Options, Place, State } from '../types';
 import type { ConversationHandlers, PageRouted, PageUpload } from '../api';
 import { boardRoute, type Link } from '../links';
 import type { ControlOp, ControlResult, ConversationPage, ConversationStatus, Expanded, TaskChunk, TasksPayload } from '../chat/types';
@@ -161,6 +161,12 @@ export const api = {
   remove: async (id: string) => {
     const r = (await boot()).remove(id);
     if (r.status !== 204) throw new ApiError(r.status, r.error);
+  },
+  deleted: async () => ({ items: (await boot()).deletedList() as DeletedThread[] }),
+  restore: async (id: string) => ok((await boot()).restore(id)),
+  unread: async (id: string) => {
+    (await boot()).unread(id);
+    return { ok: true as const };
   },
   // Iteración 16: the same engine as the mock API
   place: async (id: string, place: Place) => {

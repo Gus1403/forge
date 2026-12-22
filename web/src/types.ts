@@ -118,6 +118,18 @@ export interface ThreadEntry {
   at: string;
 }
 
+/** A deleted thread the server still keeps (GET /api/deleted); `purgeAt` is when it can no longer be restored. */
+export interface DeletedThread {
+  id: string;
+  name: string;
+  board: string;
+  agent: AgentKind | null;
+  deletedAt: string;
+  purgeAt: string;
+  wasArchived: boolean;
+  conversationKept: boolean;
+}
+
 export interface Card {
   /** Protocol sessions (docs/ref-api.md): absent means `terminal`. */
   transport?: 'terminal' | 'protocol';
@@ -198,7 +210,6 @@ export interface Card {
   pending?: PendingWork[];
   /** Iteration 11: the server's reason this card is atorada (`closed`, `asleep`, `gone`, `idle`), else null; owner
    * 2026-11-13: also `{code, label, since}`, with the new codes `job-died`, `job-finished-idle` and `silent`. */
-  stuck?: string | StuckMark | null;
   /** Iteration 11, notes: why a note was closed without a message. */
   closeReason?: string;
   customer?: Customer | null;
@@ -213,6 +224,8 @@ export interface Card {
   /** Who named the thread: its first words, the server once after its first answer (`auto`), or the owner. */
   nameSource?: 'first-words' | 'auto' | 'owner';
   dot?: boolean;
+  /** The dot is the owner's own "Marcar como no leída" (until he opens it): it notifies nobody. */
+  markedUnread?: boolean;
   why?: Why | null;
   /** The one line under the title; the prefix words ("Terminó: ") are the web's. */
   line?: string;
@@ -221,6 +234,8 @@ export interface Card {
   lastSaid?: string;
   /** A customer card whose session process is not running (an icon only). */
   asleep?: boolean;
+  /** False only when its agent's conversation file is known to be missing: nothing can bring it back. */
+  conversationKept?: boolean;
   /** No running session, and the board knows how to start it again (POST /wake). */
   canWake?: boolean;
   /** Something receives a message written to it (POST /message): without it the board offers no text box. */
@@ -426,16 +441,4 @@ export interface SwitchPreflight {
   interrupts: boolean;
   jobs: { label: string; kind: string; survives: boolean }[];
   queued: number;
-}
-
-/** Owner 2026-11-13: why a card is stuck, from the server: its code, the job it is about, since when. */
-export interface StuckMark {
-  code: string;
-  label: string | null;
-  since: string | null;
-  /** When the session was last told about it (by Forge itself or by the owner's "Avisarle"). */
-  nudgedAt?: string;
-  nudgedBy?: 'auto' | 'owner';
-  /** The warning shows from this moment if the session has not moved; absent = shows now. */
-  showAt?: string;
 }

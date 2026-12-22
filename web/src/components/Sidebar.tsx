@@ -6,20 +6,20 @@
 // the pointer is over the list; rows are memoized, so a state frame re-renders only the rows whose card changed.
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Archive, Bot, CalendarClock, Check, ChevronRight, CircleAlert, Cpu, Folder, FolderOpen, Inbox, MoreHorizontal, Pin, PinOff, Radio, Search, Settings, SquarePen, SquareTerminal } from 'lucide-react';
-import { cardName, compareThreads, cx, isArchived, shortAgo, statusOf, statusReason, STATUS_RANK, type ThreadStatus } from '../format';
+import { cardName, compareThreads, cx, isArchived, openQuestions, relative, shortAgo, STATUS_RANK, statusOf, statusReason, type ThreadStatus } from '../format';
 import { m } from '../messages';
 import { docs, folderAskDone, go, href, IS_MAC, isHiddenQuestion, rename, stored, useFolderAsk, useHiddenVersion, useNow, useRenaming, useSidebarClosed, type ToastAction } from '../store';
-import type { AgentOption, Board, Card, ListMode, Lists, State } from '../types';
+import type { AgentOption, Board, Card, DeletedThread, ListMode, Lists, State } from '../types';
 import type { Task } from '../chat/types';
 import { taskTitle } from '../chat/Controls';
 import { Splitter } from './Splitter';
 import { CardMenu, lifecycle } from './CardMenu';
 import { CrossFade, Glyph, Logo, Spinner } from './Glyph';
-import { endCard, isArchiving, isGone, patchCard, useMoves, withPatch } from './actions';
+import { archiveCard, deletedThreads, isArchiving, isGone, patchCard, restoreCard, useMoves, withPatch } from './actions';
 import { shownTasks, useCardTasks, useTaskPoller } from './tasks';
 import { openPalette } from './Palette';
 import { useAutomationSync } from './Automations';
-import { needBad, needingYou, useAutomations } from '../automations';
+import { needingYou, useAutomations } from '../automations';
 import { dropThread, listShown, modeOverride, moveThread, noteFolderModes, orderOverride, rowPlaces, setFolderMode, settleOverrides, useListOverrides } from './listOrder';
 
 interface Props {
@@ -34,7 +34,7 @@ interface Props {
   owner: { name: string; warn: boolean };
   toast: (text: string, action?: ToastAction) => void;
   upsert: (card: Card) => void;
-  /** The fleet's agents: the row's ⋯ names a thread's agent and model under Técnico. */
+  /** The fleet's agents: the row's ⋯ names a thread's agent and model under Detalles. */
   agents: AgentOption[];
 }
 
@@ -59,9 +59,12 @@ interface FolderView {
   rows: { card: Card; status: ThreadStatus }[];
   restHidden: number;
   archived: { card: Card; status: ThreadStatus }[];
+  /** What he deleted from it and can still restore, newest first. */
+  deleted: DeletedThread[];
   /** Every live row in its order (the ones behind "Mostrar N más" too). */
   all: string[];
   working: number;
+  /** Sessions with an open question of their own; what only finished keeps its dot and is not counted. */
   yours: number;
 }
 
@@ -93,6 +96,7 @@ function buildFolders(cards: Card[], boards: Board[], selected: string | null, m
     { id: 'pin', list: 'pinned', label: m.forge.pinned, mode: 'pinned', items: all.filter((x) => x.card.pinned && !x.archived) },
     ...boards.filter((b) => !b.routines).map((b) => ({ id: b.id, list: b.id, label: b.customers ? m.forge.customersFolder : b.name, mode: modeOverride(b.id) ?? lists?.folders[b.id]?.mode ?? ('priority' as ListMode), items: all.filter((x) => boardOf(x.card)?.id === b.id && !isAuto(x.card) && !(x.card.pinned && !x.archived)) })),
   ];
+  const deleted = deletedThreads();
   return folders
     .filter((f) => f.id !== 'pin' || f.items.length || dragging)
     .map((f) => {
@@ -116,9 +120,10 @@ function buildFolders(cards: Card[], boards: Board[], selected: string | null, m
         rows: (owned ? rows : hold(rows)).map(({ card, status }) => ({ card, status })),
         restHidden: rest.length - shown.length - (sel ? 1 : 0),
         archived: archived.map(({ card, status }) => ({ card, status })),
+        deleted: f.id === 'pin' ? [] : deleted.filter((x) => (boards.find((b) => b.id === x.board) ?? boards[0])?.id === f.id),
         all: live.map((x) => x.card.id),
         working: live.filter((x) => x.status === 'work').length,
-        yours: live.filter((x) => x.status === 'ask' || x.status === 'done').length,
+        yours: live.filter((x) => openQuestions(x.card, isHiddenQuestion).length > 0).length,
       };
     });
 }
@@ -271,14 +276,14 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
   useHiddenVersion();
   const autos = useAutomations();
   useAutomationSync(cards);
-  // owner 2026-11-13: one badge, the size of the screen's "Te necesitan" group (each automation once); red only when
-  // one of them failed
+  // one badge, the size of the screen's "Te necesitan" group: the automations with an open question
   const need = needingYou(autos.list, cards, isHiddenQuestion);
   useMoves();
   useListOverrides();
   const [closed, setClosed] = useState(readClosed);
   const [more, setMore] = useState<Set<string>>(() => new Set());
   const [archOpen, setArchOpen] = useState<Set<string>>(() => new Set());
+  const [delOpen, setDelOpen] = useState<Set<string>>(() => new Set());
   const [kids, setKids] = useState<Set<string>>(() => new Set());
   const [hovering, setHovering] = useState(false);
   const frozen = useRef<Map<string, number>>(new Map());
@@ -453,7 +458,7 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
           <CalendarClock size={15} aria-hidden="true" />
           {m.auto.title}
           {need.length > 0 && (
-            <span className={cx('cnt', needBad(need) && 'bad')} title={m.auto.needN(need.length)} aria-label={m.auto.needN(need.length)}>
+            <span className="cnt" title={m.auto.needN(need.length)} aria-label={m.auto.needN(need.length)}>
               {need.length}
             </span>
           )}
@@ -540,6 +545,12 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
                     f.archived.map(({ card, status }) => (
                       <ThreadRow key={card.id} card={card} status={status} board={boardById.get(card.board)} selected={card.id === selected} kidsOpen={false} onKids={toggleKids} touch={touch} toast={toast} upsert={upsert} facts={facts} archived />
                     ))}
+                  {f.deleted.length > 0 && (
+                    <button className="more" aria-expanded={delOpen.has(f.id)} data-deleted={f.id} onClick={() => setDelOpen((s) => flip(s, f.id))}>
+                      {delOpen.has(f.id) ? m.forge.deletedHide : m.forge.deletedN(f.deleted.length)}
+                    </button>
+                  )}
+                  {delOpen.has(f.id) && f.deleted.map((x) => <DeletedRow key={x.id} item={x} toast={toast} upsert={upsert} />)}
                 </>
               )}
             </section>
@@ -726,12 +737,11 @@ const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, ki
               {c.pinned ? <PinOff size={13} /> : <Pin size={13} />}
             </button>
             {life.canEnd && (
-              <button className="ib" title={m.forge.archive} aria-label={m.forge.archive} data-act="archive" onClick={() => (c.workActive ? document.querySelector<HTMLElement>(`.row[data-id="${CSS.escape(c.id)}"] .cmenu`)?.click() : void endCard(c, toast))}>
+              <button className="ib" title={m.forge.archive} aria-label={m.forge.archive} data-act="archive" onClick={(e) => archiveCard(c, toast, upsert, e.currentTarget)}>
                 <Archive size={13} />
               </button>
             )}
-            {/* archived or deleted from its row while it is the open thread: back to the list, like its own ⋯ did */}
-            <CardMenu card={c} board={board} toast={toast} upsert={upsert} where="row" facts={facts} openAt={menuAt} onDone={() => window.location.hash === href.card(c.id) && go(href.home)} />
+            <CardMenu card={c} board={board} toast={toast} upsert={upsert} where="row" facts={facts} openAt={menuAt} />
           </span>
         )}
         {!renaming && <RowMark card={c} status={status} touch={touch} toast={toast} />}
@@ -740,6 +750,30 @@ const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, ki
     </>
   );
 });
+
+/** A deleted thread under its folder: when he deleted it, how long it can still come back, and Restaurar. */
+function DeletedRow({ item: x, toast, upsert }: { item: DeletedThread; toast: (text: string, action?: ToastAction) => void; upsert: (card: Card) => void }) {
+  const now = useNow();
+  // (a thread nobody named comes with its technical name)
+  const name = cardName({ id: x.id, title: x.name, name: null });
+  const days = Math.max(1, Math.ceil((Date.parse(x.purgeAt) - now) / 86400000));
+  return (
+    <div className="drow" data-deleted-id={x.id}>
+      <span className="dt">
+        <span className="dn" title={name}>
+          {name}
+        </span>
+        <small>
+          {[m.forge.deletedAgo(relative(x.deletedAt, now)), m.forge.daysLeft(days)].join(' · ')}
+          {!x.conversationKept && <span> {m.forge.conversationLost}</span>}
+        </small>
+      </span>
+      <button className="b sm" aria-label={m.forge.restoreOf(name)} onClick={() => void restoreCard({ ...x, name }, toast, upsert)}>
+        {m.forge.restore}
+      </button>
+    </div>
+  );
+}
 
 /** The row's glyph (or its time at rest), saying why in words: the title on hover, a toast on a tap (owner 2026-12-07). */
 function RowMark({ card: c, status, touch, toast }: { card: Card; status: ThreadStatus; touch: boolean; toast: (text: string) => void }) {

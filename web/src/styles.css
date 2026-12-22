@@ -81,7 +81,8 @@ a { color: inherit; text-decoration: none; }
 .cdlgbg { position: fixed; inset: 0; z-index: 90; background: rgba(15, 23, 42, .35); display: grid; place-items: center; padding: 16px; }
 .cdlg { width: 360px; max-width: 100%; background: var(--sf); border: 1px solid var(--bd); border-radius: 14px; padding: 20px; box-shadow: 0 20px 48px var(--shadow2); }
 .cdlg h2 { margin: 0; font-size: 16px; overflow-wrap: anywhere; }
-.cdlg p { margin: 6px 0 18px; color: var(--tx2); font-size: 13.5px; }
+.cdlg p { margin: 6px 0 0; color: var(--tx2); font-size: 13.5px; }
+.cdlg .acts { margin-top: 18px; }
 .cdlg .acts { display: flex; justify-content: flex-end; gap: 8px; }
 .btn.danger { background: var(--red); border-color: var(--red); color: #fff; }
 .btn.danger:hover:not(:disabled) { filter: brightness(.95); background: var(--red); }
@@ -280,7 +281,6 @@ a { color: inherit; text-decoration: none; }
 .fmoon { flex: none; color: var(--tx3); display: block; }
 /* the 10 points, 9: waiting on its own background job (no ring: nothing is in a turn), or that job is gone */
 .fclock { flex: none; color: var(--tx3); display: block; }
-.fwarn { flex: none; color: var(--amber); display: block; }
 /* the 10 points, 10: a name the server gave changes in place, the old words fading out under the new ones */
 .xfw { display: grid !important; }
 .xfw > .xo, .xfw > .xi { grid-area: 1 / 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -305,7 +305,6 @@ a { color: inherit; text-decoration: none; }
 @media (hover: hover) { .navrow:hover { background: var(--bg3); color: var(--tx); } }
 .navrow > svg { flex: none; }
 .navrow .cnt { margin-left: auto; font-size: 11.5px; font-weight: 600; background: var(--pri); color: #fff; border-radius: 999px; padding: 1px 7px; min-width: 20px; text-align: center; font-variant-numeric: tabular-nums; }
-.navrow .cnt.bad { background: var(--red); }
 .phone .nav { padding-top: 2px; }
 .phone .navrow { height: 44px; font-size: 15px; }
 .navrow kbd { margin-left: auto; font: inherit; font-size: 11px; color: var(--tx3); border: 1px solid var(--bd2); border-radius: 5px; padding: 0 5px; }
@@ -388,6 +387,12 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 @keyframes pulse { 50% { opacity: .2; } }
 .side .more { display: block; height: 24px; padding: 0 8px 0 calc(26px + var(--ind, 0px)); color: var(--tx3); font-size: 12.5px; width: 100%; border: 0; background: transparent; border-radius: 8px; text-align: left; }
 .side .more:hover { color: var(--tx2); background: var(--hov); }
+/* a deleted thread: its name, when, how long it can still come back, and Restaurar */
+.drow { display: flex; align-items: center; gap: 8px; padding: 4px 6px 4px calc(26px + var(--ind, 0px)); color: var(--tx3); font-size: 13px; }
+.drow .dt { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.drow .dn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drow small { font-size: 11.5px; line-height: 1.35; }
+.drow .b { flex: none; color: var(--tx2); }
 /* Salud de Forge: tmux sessions that are not threads, read only */
 .otras { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--bd); }
 .otras h3 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
@@ -418,7 +423,11 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 .cmpop button:disabled:hover { background: transparent; }
 .cmpop hr { border: 0; border-top: 1px solid var(--bd); margin: 4px 0; width: 100%; }
 .cmpop .mh { font-size: 11px; color: var(--tx3); padding: 6px 9px 3px; letter-spacing: .05em; text-transform: uppercase; font-weight: 600; }
-.mfacts { border-top: 1px solid var(--bd); margin-top: 4px; padding-bottom: 4px; }
+.cmpop .chev { margin-left: auto; color: var(--tx3); transition: transform .15s; }
+.cmpop .chev.open { transform: rotate(90deg); }
+.cmpop .mnote { margin: 0; padding: 6px 9px; font-size: 12.5px; color: var(--tx3); line-height: 1.4; }
+/* what Detalles opens, under it */
+.mfacts { padding: 0 0 4px 23px; }
 .mfacts a { color: var(--pri-h); }
 .mfacts a:hover { text-decoration: underline; }
 .mfacts p { margin: 0; padding: 2px 9px; font-size: 12px; color: var(--tx3); white-space: normal; overflow-wrap: anywhere; line-height: 1.45; }
@@ -443,6 +452,14 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 /* ---------- headers in the main area (thread, Para ti, Configuración, new session) ---------- */
 .oh { flex: none; display: flex; align-items: center; gap: 8px; min-height: calc(56px + var(--sat)); padding: calc(8px + var(--sat)) calc(12px + var(--sar)) 8px 20px; border-bottom: 1px solid var(--bd); background: var(--bg); }
 .oh .tt { min-width: 0; flex: 1; }
+/* on a desk the thread's title opens its menu: the title and its small chevron are one target */
+.ttm { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; margin-left: -6px; padding: 0 2px 0 6px; border-radius: 8px; cursor: pointer; vertical-align: top; }
+.ttm h1 { min-width: 0; }
+.ttm:hover, .ttm.on { background: var(--hov); }
+.ttm .cmenu, .ttm .cmenu:hover, .ttm .cmenu.on { width: 24px; height: 28px; background: transparent; color: var(--tx3); }
+.ttm:hover .cmenu, .ttm.on .cmenu { color: var(--tx); }
+.ttm:has(.cmenu:focus-visible) { box-shadow: 0 0 0 2px var(--pri); }
+.ttm .cmenu:focus-visible { outline: 0; }
 /* round 4: the thread's header is its glyph and its name; words only while it switches agents */
 .thead .hg { flex: none; width: 18px; height: 18px; display: grid; place-items: center; }
 .thead .sw { flex: none; font-size: 12.5px; color: var(--tx3); white-space: nowrap; }
@@ -604,7 +621,9 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 .ptv { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .ptb { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--bd2) transparent; }
 .pt { max-width: 720px; margin: 0 auto; padding: 32px 24px 48px; }
-.pt > .empty { padding: 80px 20px; }
+.ptnone { padding: 72px 20px 40px; text-align: center; color: var(--tx3); display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.ptnone h2 { margin: 6px 0 0; font-size: 17px; font-weight: 600; color: var(--tx); }
+.ptnone p { margin: 0; font-size: 13.5px; }
 .dec .prog { display: flex; align-items: center; gap: 12px; color: var(--tx3); font-size: 12.5px; margin-bottom: 18px; font-variant-numeric: tabular-nums; }
 .dec .bar { flex: 1; height: 3px; border-radius: 2px; background: var(--bd); overflow: hidden; }
 .dec .bar i { display: block; height: 100%; background: var(--pri); transition: width .3s; }
@@ -688,8 +707,12 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 .ntc p { margin: 2px 0 0; color: var(--tx2); font-size: 13.5px; overflow-wrap: anywhere; }
 .ntc p.q { color: var(--tx); }
 .ntc .btns { margin-top: 8px; gap: 6px; }
+/* what finished: gray and folded */
+.g-done .tg, .g-done .nh a, .g-done .nh span { color: var(--tx3); }
+.g-done .tg:hover, .g-done .nh a:hover { color: var(--tx2); }
+.g-done .nh a, .g-done .nh span { font-weight: 500; }
+.g-done .ntc p { color: var(--tx3); }
 .ps { margin-top: 28px; }
-.ps.g-stuck { margin: 0 0 22px; }
 .oldh { display: flex; align-items: center; gap: 8px; }
 .srl { list-style: none; margin: 0; padding: 0; }
 .sr.cl { padding: 11px 12px; border-radius: 10px; }
@@ -702,22 +725,6 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 .drb p { margin: 3px 0 0; overflow-wrap: anywhere; }
 .drb .dra { margin-top: 8px; }
 .clr b { color: var(--tx); font-weight: 600; }
-.stl { list-style: none; margin: 6px 0 0; padding: 0; }
-.stl a { display: flex; flex-direction: column; padding: 9px 12px; border-radius: 10px; min-height: 40px; }
-.stl a:hover { background: var(--hov); }
-.stl .t { font-weight: 600; }
-.stl .s { font-size: 12.5px; color: var(--tx3); }
-/* owner 2026-11-13: a stuck mark: its thread, one sentence with the warning, and its actions on one line */
-.stl li.stm { display: flex; align-items: center; gap: 12px; padding: 9px 12px; border-radius: 10px; }
-.stl li.stm:hover { background: var(--hov); }
-.stl li.stm .stx { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.stl li.stm .s { display: flex; align-items: center; gap: 6px; }
-.stl li.stm .s svg { flex: none; }
-.stl li.stm .sta { flex: none; display: flex; align-items: center; gap: 6px; }
-.stl li.stm .sta a.b { flex-direction: row; padding: 0 10px; min-height: 0; border-radius: 8px; }
-.stl li.stm .sta .ok { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; color: var(--tx2); padding: 0 6px; }
-.phone .stl li.stm { flex-direction: column; align-items: stretch; gap: 8px; }
-.phone .stl li.stm .sta > * { min-height: 40px; flex: 1; justify-content: center; }
 .qw { margin: 0; font-size: 12.5px; color: var(--tx3); }
 
 /* ---------- Configuración ---------- */
@@ -778,6 +785,9 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 .phone .kid .row { height: 40px; font-size: 14px; }
 .phone .fold .sech > .sec { height: 36px; font-size: 13px; }
 .phone .side .more { height: 40px; font-size: 14px; }
+.phone .drow { padding-top: 6px; padding-bottom: 6px; font-size: 15px; }
+.phone .drow small { font-size: 12.5px; }
+.phone .drow .b { height: 40px; }
 .phone .row .tw { width: 22px; height: 36px; }
 .dp .trap { position: absolute; width: 1px; height: 1px; overflow: hidden; }
 .phone .dp { position: fixed; inset: 0; z-index: 40; border-left: 0; grid-column: auto; grid-row: auto; }

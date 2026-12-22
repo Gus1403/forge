@@ -32,6 +32,8 @@ export function createEngine(opts) {
     /** Iteración 16: the owner's order of the list (docs/ref-api.md): Fijados, and the folders he keeps in Manual. */
     orders: { pinned: [], folders: {} },
     external: opts.external ?? [],
+    /** Thread life: what Borrar took off the board, kept 30 days: `{card, deletedAt, purgeAt}`. */
+    deleted: [],
     dismissed: new Set(),
     /** Iteration 13, "Cerradas sin ti": questions closed without the owner, `{cardId, question, closedAt, reason, by}`. */
     closed: opts.closed ?? [],
@@ -63,6 +65,9 @@ export function createEngine(opts) {
     move,
     end,
     remove,
+    deletedList,
+    restore,
+    unread,
     next,
     /** Manual order per board and column (`<board>:<group>` → card ids), dropped when a card leaves its column. */
     manual: {},
@@ -118,12 +123,16 @@ export function createEngine(opts) {
     else if (DONE.has(why)) dot = !c.seenAt || Date.parse(c.seenAt) < Date.parse(since || 0);
     else dot = false;
     const shown = turn === 'you' && !dot ? 'rest' : turn;
+    // marked unread by the owner: only the dot, its place does not change
+    if (c.unread && !c.closedAt) dot = true;
     c.workingSince = shown === 'working' ? c.workingSince || iso() : null;
     const group = c.closedAt ? 'archived' : shown;
     const col = board.groups.indexOf(group);
-    const { woke, mockTasks, mockRollout, mockTermDraft, mockFresh, ...rest } = c;
+    const { woke, unread: _unread, mockTasks, mockRollout, mockTermDraft, mockFresh, ...rest } = c;
     return {
       ...rest,
+      conversationKept: c.conversationKept !== false,
+      markedUnread: !!c.unread && !c.closedAt,
       // owner 2026-11-13: a thread switches at any time (a turn is interrupted); `switching` is the operation under way
       harness: { canSwitch: !!c.session && (c.kind === 'session' || c.kind === 'routine') && !!(opts.agents || []).find(agent => agent.id !== c.agent), ...(!c.session ? { reason: 'no pane' } : {}), targets: (opts.agents || []).filter(agent => agent.id !== c.agent).map(({ id, label, models }) => ({ agent: id, label, models })), switching: c.switching ?? null },
       limit: c.limit || null,
@@ -490,7 +499,7 @@ export function createEngine(opts) {
     return { status: 200, card: out(c) };
   }
 
-  /** Borrar: the card leaves the board for good and its questions close (its transcript stays on disk). */
+  /** Borrar: its session stops, its questions close and it leaves every list; `restore` brings it back for 30 days. */
   function remove(cardId, force = false) {
     const c = find(cardId);
     if (!c) return { status: 204 };
@@ -498,8 +507,35 @@ export function createEngine(opts) {
     if (c.kind === 'routine' || c.kind === 'session' && (board.customers || board.routines || !board.groups.includes('archived'))) return { status: 409, error: 'cannot archive' };
     if (c.kind === 'session' && c.workActive && !force) return { status: 409, error: 'working' };
     eng.cards = eng.cards.filter((x) => x !== c);
+    if (c.kind === 'session') {
+      Object.assign(c, { session: null, agentState: 'gone', workActive: false, questions: [], unread: false, turn: 'rest', why: 'closed', line: '', asleep: true, canWake: c.conversationKept !== false });
+      eng.deleted.unshift({ card: c, deletedAt: iso(), purgeAt: iso(now() + 30 * DAY) });
+    }
     changed();
     return { status: 204 };
+  }
+  /** GET /api/deleted, newest first. */
+  function deletedList() {
+    return eng.deleted.filter((x) => Date.parse(x.purgeAt) > now()).map(({ card: c, deletedAt, purgeAt }) => ({ id: c.id, name: c.name ?? c.title, board: c.board, agent: c.agent, deletedAt, purgeAt, wasArchived: !!c.closedAt, conversationKept: c.conversationKept !== false }));
+  }
+  /** POST /api/cards/:id/restore: as it was, archived or asleep; one that is already back is answered as it is. */
+  function restore(cardId) {
+    const at = eng.deleted.findIndex((x) => x.card.id === cardId && Date.parse(x.purgeAt) > now());
+    if (at >= 0) {
+      eng.cards.push(touch(eng.deleted.splice(at, 1)[0].card));
+      changed();
+    }
+    const c = find(cardId);
+    return c ? { status: 200, card: out(c) } : { status: 404, error: 'not found' };
+  }
+  /** POST /api/cards/:id/unread: its dot until it is opened. */
+  function unread(cardId) {
+    const c = find(cardId);
+    if (!c) return { status: 404, error: 'not found' };
+    c.unread = true;
+    touch(c);
+    changed();
+    return { status: 200, card: out(c) };
   }
 
   /** The card after `after` in Para ti order (null at the end); one that just left still knows what followed it. */
@@ -612,6 +648,7 @@ export function createEngine(opts) {
     const c = find(cardId);
     if (!c) return { status: 404 };
     c.seenAt = iso();
+    c.unread = false;
     touch(c);
     changed();
     return { status: 200 };

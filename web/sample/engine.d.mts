@@ -22,6 +22,9 @@ export interface Engine {
   move(cardId: string, to: string, before?: string | null): Result;
   end(cardId: string, force: boolean): Result;
   remove(cardId: string): Result;
+  deletedList(): unknown[];
+  restore(cardId: string): Result;
+  unread(cardId: string): Result;
   next(after: string): Result & { cardId?: string | null };
   manual: Record<string, string[]>;
   giveOptions(noteId: string): Result;

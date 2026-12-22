@@ -868,7 +868,6 @@ const server = http.createServer(async (req, res) => {
       // the published server before the switch-anytime work: no preflight route; a switch or a setting refused for the
       // session's state with the old reasons
       if ('oldServer' in body) db.oldServer = !!body.oldServer;
-      if ('nudgeClearMs' in body) db.nudgeClearMs = body.nudgeClearMs;
       if (body.dictation) Object.assign(db.dictation, body.dictation);
       // every terminal upgrade answered 503, like the server at its terminal limit
       if ('refuseTerminals' in body) db.refuseTerminals = !!body.refuseTerminals;
@@ -969,6 +968,7 @@ const server = http.createServer(async (req, res) => {
     const device = p.match(/^\/api\/devices\/([a-f0-9-]{36})$/);
     if (device && req.method === 'DELETE') { db.devices = db.devices.filter(item => item.id !== device[1]); res.writeHead(204); return res.end(); }
     if (p === '/api/hosts' && req.method === 'GET') return send(res, 200, { hosts: db.hosts, default: db.lastHost });
+    if (p === '/api/deleted' && req.method === 'GET') return send(res, 200, { items: db.engine.deletedList() });
     if (p === '/api/health' && req.method === 'GET') return send(res, 200, { ...(db.healthStuck !== undefined ? (db.healthStuck ? { stuck: db.healthStuck } : {}) : { stuck: { today: { entered: 3, cleared: 2, nudges: 2, medianDetectMs: 95000 }, last7: Array.from({ length: 7 }, (_, i) => ({ day: new Date(Date.now() - (6 - i) * 86400000).toISOString().slice(0, 10), entered: [1, 0, 2, 4, 1, 0, 3][i], nudges: [1, 0, 1, 3, 0, 0, 2][i] })) } }), state: { checkedAt: null, mismatches24h: 0 }, terminal: { opens7d: db.terminalOpens.filter((at) => Date.now() - at < 7 * 86400000).length }, dictation: { configured: db.dictation.configured, requests7d: db.dictation.log.length, seconds7d: db.dictation.log.reduce((n, x) => n + (x.seconds || 0), 0) } });
     if (p === '/api/metrics/terminal-open' && req.method === 'POST') { if (find(body.cardId)) db.terminalOpens.push(Date.now()); return send(res, 200, { ok: true }); }
     const pageDetail = p.match(/^\/api\/pages\/([^/]+)$/);
@@ -1391,6 +1391,10 @@ const server = http.createServer(async (req, res) => {
     if (cm) {
       const c = find(decodeURIComponent(cm[1]));
       if (!c && !cm[2] && req.method === 'DELETE') return send(res, 204);
+      if (cm[2] === 'restore' && req.method === 'POST') {
+        const r = db.engine.restore(decodeURIComponent(cm[1]));
+        return send(res, r.status, r.card ?? { error: r.error });
+      }
       if (!c) return send(res, 404, { error: 'not found' });
       const action = cm[2];
       const destructive = (!action && req.method === 'DELETE') || req.method === 'POST' && (action === 'end' || action === 'close' || action === 'move' && body.to === 'archived');
@@ -1425,6 +1429,12 @@ const server = http.createServer(async (req, res) => {
         return res.end(`<!doctype html><meta charset="utf-8"><title>Entrega</title><h1>${c.work}</h1>`);
       }
       if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
+      // its conversation file is missing: nothing can start it again
+      if (c.conversationKept === false && !c.session && ['wake', 'reopen', 'send', 'message'].includes(action)) return send(res, 409, { error: 'conversation gone' });
+      if (action === 'unread') {
+        db.engine.unread(c.id);
+        return send(res, 200, { ok: true });
+      }
       if (action === 'seen') {
         db.engine.seen(c.id);
         return send(res, 200, { ok: true });
@@ -1483,9 +1493,6 @@ const server = http.createServer(async (req, res) => {
       }
       if (action === 'send') {
         if (!c.session) return send(res, 409, { error: 'no session' });
-        // owner 2026-11-13: "Avisarle" on a stuck mark sends its message with `nudge: <code>`; the server clears the
-        // mark once the session moves (here a moment later)
-        if (body.nudge && c.stuck && typeof c.stuck === 'object') setTimeout(() => { c.stuck = null; touch(c); emit(); }, Number(db.nudgeClearMs ?? 1500));
         // like the server: /model <x> and /effort <x> are never typed (they rewrite the home's default)
         if (/^\s*\/(?:model|effort)\s+\S/.test(String(body.text || ''))) return send(res, 400, { error: 'use the model control' });
         // a conversation client's send goes only into the input box, idle or running; any other screen is refused

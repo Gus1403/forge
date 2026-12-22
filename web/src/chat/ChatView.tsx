@@ -8,7 +8,7 @@ import { attach, Composer, draft, nextKey, type Attachment, type SendOpts } from
 import { useThreads } from './mention';
 import { useFileDrop } from './drop';
 import { useSaveNote } from '../components/saveNote';
-import { Activity as ActivityIcon, ArrowDown, ArrowUp, Bell, Brain, TriangleAlert, Check, ChevronDown, ChevronRight, CircleAlert, Clock, Copy, FileText, Globe, Moon, Pencil, Search, SquareTerminal, Wrench, X } from 'lucide-react';
+import { Activity as ActivityIcon, ArrowDown, ArrowUp, Bell, Brain, Check, ChevronDown, ChevronRight, CircleAlert, Clock, Copy, FileText, Globe, Moon, Pencil, Search, SquareTerminal, Wrench, X } from 'lucide-react';
 import { SentFiles } from './Attachments';
 import { api, ApiError } from '../api';
 import { agentLabel, chatTime, cx, modelName, waitLine } from '../format';
@@ -311,9 +311,9 @@ function layoutRows(turns: Turn[], o: { working: boolean; open: Set<string>; liv
     if (i === last) for (const q of o.queued) rows.push({ t: 'pend', key: q.key, p: q });
   });
   if (!turns.length) for (const q of o.queued) rows.push({ t: 'pend', key: q.key, p: q });
-  // his message on its way, and the turn it starts
-  if (o.sending.length) {
-    for (const p of o.sending) rows.push({ t: 'pend', key: p.key, p });
+  // his message on its way; the turn it starts shows only once the server took it (it may still be refused)
+  for (const p of o.sending) rows.push({ t: 'pend', key: p.key, p });
+  if (o.sending.some((p) => p.state === 'sent')) {
     const info: TurnInfo = { key: 'ahead', running: true, stopped: false, startedAt: o.sentAt, ms: null, open: true, canOpen: false, busy: false, copy: '', headed: true, textLast: false };
     rows.push({ t: 'head', key: 'h:ahead', turn: info }, { t: 'foot', key: 'f:ahead', turn: info });
   }
@@ -935,17 +935,16 @@ function AliveLine({ task, state, onEnd }: { task: Task; state: 'ending' | 'ok' 
 }
 
 /** One calm line under the last turn (owner 2026-11-13): the ring and "Sus agentes trabajan …" / "Corriendo …", or the
- * clock and "Esperando a …" ("Se cayó …" with a warning when the job is gone), and Terminarlo while Forge can end it. */
+ * clock and "Esperando a …", and Terminarlo while Forge can end it. */
 function WaitBodyLine({ card, task, state, onEnd }: { card: Card; task: Task | null; state: 'ending' | 'ok' | 'gone' | null; onEnd: (task: Task) => void }) {
   const now = useNow();
-  const lost = card.activity?.job?.alive === false;
   const busy = card.activity?.state === 'agents' || card.activity?.state === 'command';
   return (
-    <div className="cbk k-wait" data-alive={lost ? '0' : '1'} data-state={card.activity?.state}>
+    <div className="cbk k-wait" data-state={card.activity?.state}>
       <div className="calive cwait">
-        {lost ? <TriangleAlert size={14} className="fwarn" aria-hidden="true" /> : busy ? <Spinner size={14} /> : <Clock size={14} aria-hidden="true" />}
+        {busy ? <Spinner size={14} /> : <Clock size={14} aria-hidden="true" />}
         <span className="l">{waitLine(card, now)}</span>
-        {!lost && task && (state === 'ok' ? <span className="r">{t.ended}</span> : state === 'gone' ? <span className="r">{t.alreadyEnded}</span> : (
+        {task && (state === 'ok' ? <span className="r">{t.ended}</span> : state === 'gone' ? <span className="r">{t.alreadyEnded}</span> : (
           <button className="lnk" data-act="end-task" disabled={state === 'ending'} onClick={() => onEnd(task)}>
             {state === 'ending' ? t.ending : t.endIt}
           </button>
@@ -962,7 +961,7 @@ interface Pending {
   text: string;
   files: { name: string; url?: string }[];
   state: 'sending' | 'sent';
-  /** When he sent it: the turn it starts counts from here until the transcript has it. */
+  /** When the server took it: the turn it starts counts from here until the transcript has it. */
   sentAt?: string;
   /** Sent while the session worked: it shows in the box's queue row, not as a bubble, until the transcript has it. */
   queued: boolean;
@@ -1103,8 +1102,14 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   const working = line ? screen === 'running' : card.activity ? card.activity.state === 'turn' : card.turn === 'working' || card.agentState === 'busy';
   // a dialog on screen: what is typed would answer it (Enter picks an option), so the composer waits
   const dialog = screen === 'question' || screen === 'permission' || screen === 'planApproval' || screen === 'menu';
+  // why his last message was not sent, beside the composer until he sends again or edits it
+  const [unsent, setUnsent] = useState<string | null>(null);
   // files dropped anywhere on the conversation go to the composer (while a dialog waits, they are not taken)
-  const drop = useFileDrop((list) => !dialog && setFiles((f) => [...f, ...list.map(attach)]));
+  const drop = useFileDrop((list) => {
+    if (dialog) return;
+    setUnsent(null);
+    setFiles((f) => [...f, ...list.map(attach)]);
+  });
 
   // "Escribiendo…": the pane's in-progress text, until the block it becomes is in the transcript
   const textCount = useMemo(() => events.reduce((n, e) => n + (e.k === 'text' ? 1 : 0), 0), [events]);
@@ -1194,7 +1199,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     if (working && at >= 0) out[at] = { ...out[at], sendNow: true };
     return out;
   }, [pending, line?.queued, turns, working]);
-  const sentAt = pending.find((p) => !p.queued)?.sentAt ?? null;
+  const sentAt = pending.find((p) => !p.queued && p.state === 'sent')?.sentAt ?? null;
   // The 10 points, 4: what he asked to end from a stopped turn ("Terminarlo"), and how it went; the line stays with its
   // answer after the command leaves the running list
   const [ended, setEnded] = useState<Map<string, { task: Task; state: 'ending' | 'ok' | 'gone' }>>(() => new Map());
@@ -1523,7 +1528,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   const [restore, setRestore] = useState<{ text: string; seq: number } | null>(null);
   // round 4: the text the terminal's box already held when a send was refused (his message stays in the composer)
   const [termDraft, setTermDraft] = useState<string | null>(null);
-  const sendRef = useRef<((opts: SendOpts) => void) | null>(null);
+  const sendRef = useRef<((opts?: SendOpts) => void) | null>(null);
   // the file on its way (each send's files go one after another), and how to stop every send still uploading
   const [uploading, setUploading] = useState<UploadProgress | null>(null);
   const uploadStops = useRef(new Set<AbortController>());
@@ -1542,6 +1547,8 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   // (a pane whose program exited counts too: writing resumes it there)
   const asleep = !card.session || card.agentState === 'gone';
   const canWrite = !asleep || !!card.canWake;
+  // its conversation file is missing: it is read (what is left of it), never written to
+  const lost = asleep && card.conversationKept === false;
   const [waking, setWaking] = useState(false);
   const wakeCall = useRef<Promise<unknown> | null>(null);
   const [stripMenu, setStripMenu] = useState<'model' | 'mode' | null>(null);
@@ -1568,6 +1575,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
    * session works too: the CLI or the worker queues it and reads it at its next step). */
   const send = (text: string, opts?: SendOpts): boolean => {
     if (!canWrite || dialog) return false;
+    setUnsent(null);
     // `/model <x>` and `/effort <x>` would save x as the default of every new session of this Claude home: they go
     // through the control route (this session only), or the picker opens when the value is not one it offers
     const asControl = claude && !protocol ? pickerArg(text) : null;
@@ -1599,7 +1607,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     follow.current = true;
     const queued = working;
     const command = claude && !protocol ? slashOf(text) : null;
-    setPending((p) => [...p, { key, text, files: sending.map((a) => ({ name: a.file.name, url: a.url })), state: 'sending', users: userCount, queued, sentAt: new Date().toISOString() }]);
+    setPending((p) => [...p, { key, text, files: sending.map((a) => ({ name: a.file.name, url: a.url })), state: 'sending', users: userCount, queued }]);
     // the files go with a bar over the composer; cancelling gives the text and the files back, like a refused send
     const stop = new AbortController();
     uploadStops.current.add(stop);
@@ -1643,7 +1651,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
           onTerminal();
           return;
         }
-        setPending((p) => p.map((x) => (x.key === key ? { ...x, state: 'sent' } : x)));
+        setPending((p) => p.map((x) => (x.key === key ? { ...x, state: 'sent', sentAt: new Date().toISOString() } : x)));
       } catch (err) {
         const status = err instanceof ApiError ? err.status : 0;
         setPending((p) => p.filter((x) => x.key !== key));
@@ -1652,12 +1660,12 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         setFiles((f) => [...sending, ...f]);
         setRestore({ text, seq: Date.now() });
         if (status === 401 || stop.signal.aborted) return;
-        if (wakeFailed) return toast(status === 404 ? m.wakeCannot : t.wakeFailed);
+        if (wakeFailed) return setUnsent(err instanceof ApiError && err.reason === 'conversation gone' ? m.forge.conversationLost : status === 404 ? m.wakeCannot : t.wakeFailed);
         // the terminal's box already holds text: say what it is, and let him send his own in its place
         // (only real text: an empty or unknown draft is never shown as one)
         if (status === 409 && err instanceof ApiError && err.reason === 'draft in composer' && err.draft?.trim() && !dialogRef.current) return setTermDraft(err.draft);
-        if (status === 409 && err instanceof ApiError && err.reason === 'text not confirmed') return toast(t.sendUnconfirmed);
-        toast(status === 413 ? m.uploadTooBig : status === 507 ? m.uploadNoSpace : status === 409 ? (dialogRef.current ? t.blockedMenu : protocol ? t.sendRefusedLog : t.sendRefused) : protocol ? t.sendFailedLog : t.sendFailed);
+        if (status === 409 && err instanceof ApiError && err.reason === 'text not confirmed') return setUnsent(t.sendUnconfirmed);
+        setUnsent(status === 413 ? m.uploadTooBig : status === 507 ? m.uploadNoSpace : status === 409 ? (dialogRef.current ? t.blockedMenu : protocol ? t.sendRefusedLog : t.sendRefused) : protocol ? t.sendFailedLog : t.sendFailed);
       }
     })();
   };
@@ -1886,7 +1894,11 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   // nothing to show yet (loading, or the session has not written its transcript): the same view, its composer ready,
   // and in place of the messages a quiet outline while it loads, or one line that says why with the terminal a tap away
   const emptyState =
-    events.length || pending.length ? null : status === 'loading' ? (
+    events.length || pending.length ? null : lost ? (
+      <div className="cempty">
+        <p>{m.forge.conversationLost}</p>
+      </div>
+    ) : status === 'loading' ? (
       <div className="cskel" role="status" aria-label={t.loading}>
         <i className="u" />
         <i />
@@ -1959,7 +1971,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
             })}
             {/* the 10 points, 9: no turn runs, but the session waits on its own background job: one calm line, never a
                 spinner head or Detener (its last turn reads as ended) */}
-            {!working && !!card.activity && ['agents', 'command', 'background'].includes(card.activity.state) && card.activity.job && (
+            {!working && !!card.activity && ['agents', 'command', 'background'].includes(card.activity.state) && card.activity.job && card.activity.job.alive !== false && (
               <WaitBodyLine
                 card={card}
                 task={tasks?.find((x) => (x.status === 'running' || ended.has(x.id)) && x.label === card.activity?.job?.label) ?? null}
@@ -2025,10 +2037,10 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
           {movingText(moving)}
         </p>
       )}
-      {asleep && !moving && !card.movedTo && (
+      {asleep && !moving && !card.movedTo && !(lost && !events.length) && (
         <p className="csleep" role="status">
           {waking || thread?.waking ? <Spinner size={13} /> : <Moon size={13} aria-hidden="true" />}
-          {waking || thread?.waking ? m.waking : thread?.error || (!canWrite ? t.endedLine : card.closedAt ? t.archivedLine : t.asleepLine)}
+          {waking || thread?.waking ? m.waking : thread?.error || (lost ? m.forge.conversationLost : !canWrite ? t.endedLine : card.closedAt ? t.archivedLine : t.asleepLine)}
           {/* the thread's wake failed: its reason, and Despertar to try again (writing still wakes it too) */}
           {!waking && !thread?.waking && !!thread?.error && canWrite && (
             <button className="btn sm cwake" onClick={thread.retry}>
@@ -2072,9 +2084,17 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
           />
         }
         above={
-          bottom || termDraft !== null ? (
+          bottom || termDraft !== null || unsent ? (
             <>
               {bottom}
+              {unsent && (
+                <div className="cdraft cnosent" role="alert">
+                  <p>{unsent}</p>
+                  <button className="b" data-act="resend" disabled={dialog || !canWrite} onClick={() => sendRef.current?.()}>
+                    {t.resend}
+                  </button>
+                </div>
+              )}
               {termDraft !== null && (
                 <div className="cdraft" role="alert">
                   <p>{t.termDraft(termDraft.length > 80 ? `${termDraft.slice(0, 80)}…` : termDraft)}</p>
@@ -2095,7 +2115,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
             </>
           ) : null
         }
-        placeholder={placeholder}
+        placeholder={lost ? t.lostBox : placeholder}
         slashes={claude && !protocol}
         // the "/" menu's skills are read once the conversation itself answers (never for a thread that has none)
         skillsCard={status === 'ready' ? card.id : null}
@@ -2104,6 +2124,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         sendRef={sendRef}
         onPicker={() => setStripMenu('model')}
         restore={restore}
+        onEdit={() => setUnsent(null)}
         active={active}
         touch={touch}
         uploading={uploading}

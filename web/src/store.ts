@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { api, events, setUnauthorizedHandler } from './api';
 import type { Card, InboxItem, Options, State } from './types';
-import { cardName, cardSlug } from './format';
+import { cardName, cardSlug, openQuestions } from './format';
 
 export type Phase = 'loading' | 'ready' | 'unauthorized' | 'error';
 
@@ -22,14 +22,18 @@ export function cardKeys(cards: Card[]): Map<string, string> {
 // The keys of the cards on screen; useForja refreshes it before anything renders a link.
 let keys = new Map<string, string>();
 
+/** A stopped session whose conversation file is missing cannot wake or take a message: no surface offers either. */
+const unreachable = (c: Card): Card => (c.conversationKept === false && !c.session && (c.canWake || c.canMessage) ? { ...c, canWake: false, canMessage: false } : c);
+
 /** Keeps the previous object for every card that did not change (address included), so memoized tiles skip the event. */
 // What the configured add-on shows (docs/ref-addons.md): owner label and tag, event tag labels. Refreshed with
 // every state, read by components that render outside the state's props.
 let addon: State['addon'] = undefined;
 export const addonView = () => addon;
 
-function share(prev: State | null, next: State): State {
-  if (next.addon) addon = next.addon;
+function share(prev: State | null, raw: State): State {
+  if (raw.addon) addon = raw.addon;
+  const next = { ...raw, cards: raw.cards.map(unreachable) };
   if (!prev) return next;
   const old = new Map(prev.cards.map((c) => [c.id, c]));
   const before = cardKeys(prev.cards);
@@ -143,7 +147,8 @@ export function useForja() {
     };
   }, []);
 
-  const upsert = useCallback((card: Card) => {
+  const upsert = useCallback((raw: Card) => {
+    const card = unreachable(raw);
     setState((s) => {
       if (!s) return s;
       const i = s.cards.findIndex((c) => c.id === card.id);
@@ -219,16 +224,11 @@ function visibleInbox(items: InboxItem[], _version: number): InboxItem[] {
 
 export const inboxKey = (item: InboxItem) => `${item.id}@${item.since}`;
 /**
- * Para ti's one count, the same in its badge, the tab title, its header and its progress: each decision it shows one
- * at a time (one per open question, or the decision itself when it has none) plus each notice under them ("Avisos de
- * hoy"). Old questions (Antiguas) are not counted.
+ * Para ti's one count, the same in its badge, the tab title, the app's badge and its progress: what waits for the
+ * owner's answer, one per open question (or the decision itself when it has none). What finished and a waiting customer
+ * are shown but never counted, nor are old questions (Antiguas).
  */
-export function paraTiCount(inbox: InboxItem[]): { decisions: number; notices: number; total: number } {
-  const fresh = inbox.filter((i) => !i.old);
-  const decisions = fresh.filter((i) => i.priority === 'decision').reduce((n, i) => n + Math.max(1, i.questions.length), 0);
-  const notices = fresh.filter((i) => i.priority !== 'decision' && !i.questions.length).length;
-  return { decisions, notices, total: decisions + notices };
-}
+export const paraTiCount = (inbox: InboxItem[]): number => inbox.filter((i) => !i.old && i.priority === 'decision').reduce((n, i) => n + Math.max(1, i.questions.length), 0);
 
 // ---------- routing (hash) ----------
 /** Forge: `home` is the list on the phone and Para ti on a desk; `#/b/<board>` (an old board link) lands there too. */
@@ -745,6 +745,10 @@ function pageNotifies(state: PushState): boolean {
   return notifications.permission() === 'granted' && !(push.supported() && state !== 'failed');
 }
 
+/** A dot worth a notification: not the one he put himself with Marcar como no leída (here or on another device), unless
+ * the thread asks something. */
+const isNews = (c: Card) => !!c.dot && (!c.markedUnread || openQuestions(c).length > 0);
+
 /**
  * Notifies when a card gets the blue dot (the owner's turn) while the tab is hidden. Only
  * where the server cannot push to this browser: with push, the service worker shows the server's
@@ -755,10 +759,10 @@ export function useNeedNotifications(cards: Card[], ready: boolean) {
   useEffect(() => {
     if (!ready) return;
     const before = prev.current;
-    prev.current = new Map(cards.map((c) => [c.id, !!c.dot]));
+    prev.current = new Map(cards.map((c) => [c.id, isNews(c)]));
     if (!before || !document.hidden || !pageNotifies(pushState)) return;
     for (const c of cards) {
-      if (c.dot && before.get(c.id) === false) void notifications.show(c);
+      if (isNews(c) && before.get(c.id) === false) void notifications.show(c);
     }
   }, [cards, ready]);
 }
