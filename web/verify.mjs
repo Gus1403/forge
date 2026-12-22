@@ -106,8 +106,20 @@ async function session(view, { expect401 = false, expectOffline = false, initScr
   // The app's startup reads (/api/me, /api/accounts, /api/automations, /api/hosts) can take seconds on a loaded machine: a reload or a full navigation
   // while one is in flight cuts it (net::ERR_ABORTED; reproduced with a 3 s delay on them). A step that reloads or
   // leaves the document waits for them first, so it never cuts what the page is still reading.
+  // Opening a thread also posts its /seen, which a reload would cut the same way.
   const startup = new Set();
-  page.on('request', (r) => /\/api\/(me|accounts|automations|hosts)$/.test(r.url()) && startup.add(r));
+  page.on('request', (r) => /\/api\/(?:(?:me|accounts|automations|hosts)|cards\/[^/]+\/seen)$/.test(r.url()) && startup.add(r));
+  // A slow page can start a read after the step began to leave it, before the new document takes over: the step cuts
+  // that one, so it is not a failure. Anything asked earlier still counts.
+  let leaving = false;
+  const late = new WeakSet();
+  page.on('request', (r) => leaving && !r.isNavigationRequest() && late.add(r));
+  page.on('framenavigated', (f) => { if (f === page.mainFrame()) leaving = false; });
+  const leave = async (go) => {
+    await settled();
+    leaving = true;
+    try { return await go(); } finally { leaving = false; }
+  };
   const settle = (r) => startup.delete(r);
   page.on('requestfinished', settle);
   page.on('requestfailed', settle);
@@ -115,13 +127,13 @@ async function session(view, { expect401 = false, expectOffline = false, initScr
     for (let end = Date.now() + 15000; startup.size && Date.now() < end; ) await new Promise((r) => setTimeout(r, 50));
   };
   const reload = page.reload.bind(page);
-  page.reload = async (o) => (await settled(), reload(o));
+  page.reload = (o) => leave(() => reload(o));
   const goto = page.goto.bind(page);
   page.goto = async (url, o) => {
     const here = new URL(page.url() === 'about:blank' ? 'about:blank' : page.url());
     const there = new URL(url, page.url() === 'about:blank' ? undefined : page.url());
     // (a goto to the very URL it is on reloads the document too)
-    if (here.href !== 'about:blank' && (there.origin !== here.origin || there.pathname !== here.pathname || there.href === here.href)) await settled();
+    if (here.href !== 'about:blank' && (there.origin !== here.origin || there.pathname !== here.pathname || there.href === here.href)) return leave(() => goto(url, o));
     return goto(url, o);
   };
   let closing = false;
@@ -136,6 +148,7 @@ async function session(view, { expect401 = false, expectOffline = false, initScr
   page.on('pageerror', (err) => problems.console.push(`[${view}] pageerror: ${err.message}`));
   page.on('requestfailed', async (req) => {
     if (closing || expectOffline) return;
+    if (late.has(req) && req.failure()?.errorText === 'net::ERR_ABORTED') return;
     // Leaving a page aborts its open event stream; that is not a failure.
     if (/\/api\/events(\?conversation=[^&]+(&only=conversation)?(&task=[^&]+)?)?$/.test(req.url()) && req.failure()?.errorText === 'net::ERR_ABORTED') return;
     // Opening or closing a task's drawer reopens the conversation stream with `&task=`; the feed cancels the reads it
