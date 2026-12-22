@@ -12,6 +12,13 @@ import { Store } from '../src/store.js';
 import { createHttp } from '../src/http.js';
 
 process.env.FORJA_ALLOW_NO_AUTH = '1';
+/** The log's rows once there are `count`: a line is written just after its answer went out. */
+async function logged(file: string, count: number) {
+  const read = async () => (await readFile(file, 'utf8').catch(() => '')).split('\n').slice(0, -1).map(line => JSON.parse(line));
+  let rows = await read();
+  for (const end = Date.now() + 5000; rows.length < count && Date.now() < end;) { await new Promise(resolve => setTimeout(resolve, 10)); rows = await read(); }
+  return rows;
+}
 type Fake = (req: IncomingMessage, res: ServerResponse) => void;
 const listen = (server: ReturnType<typeof createServer>) => new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
 const close = (server: ReturnType<typeof createServer>) => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); });
@@ -47,7 +54,7 @@ test('streams multipart model, language and prompt; returns transcription and pr
     for (const value of ['name="model"', 'whisper-1', 'name="response_format"', 'verbose_json', 'name="language"', 'es', 'name="prompt"', 'Nombre del hilo', 'name="file"', 'private audio']) assert.ok(received.includes(value), value);
     const health = await (await fetch(`${f.url}/api/health`)).json();
     assert.deepEqual(health.dictation, { configured: true, requests7d: 1, seconds7d: 2.5 });
-    const log = join(f.dir, 'dictation.jsonl');
+    const log = join(f.dir, 'dictation.jsonl'); await logged(log, 1);
     assert.equal((await stat(log)).mode & 0o777, 0o600);
     const rows = (await readFile(log, 'utf8')).trim().split('\n');
     assert.equal(rows.length, 1);
@@ -196,7 +203,7 @@ test('the log says how loud a WAV was, which client sent it and how much text ca
     assert.deepEqual(await silent.json(), { text: '', seconds: 1, language: 'spanish' });
     const loud = await post(f.url, wav([0, 16384, -16384, 8, 0]), { 'Content-Type': 'audio/wav', 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', 'X-Audio-Peak-Db': '-6.1' });
     assert.equal(loud.status, 200);
-    const rows = (await readFile(join(f.dir, 'dictation.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    const rows = await logged(join(f.dir, 'dictation.jsonl'), 2);
     assert.deepEqual(rows.map(row => [row.client, row.mime, row.textLength, row.peakDb, row.clientPeakDb]), [
       ['forge-mac', 'audio/wav', 0, -200, -200],
       ['chrome', 'audio/wav', 4, -6, -6.1],
@@ -220,7 +227,7 @@ test('a WAV peak is measured across chunk boundaries that split a sample', async
       r.on('error', reject); stream.pipe(r);
     });
     assert.equal(response, 200);
-    const row = JSON.parse((await readFile(join(f.dir, 'dictation.jsonl'), 'utf8')).trim());
+    const [row] = await logged(join(f.dir, 'dictation.jsonl'), 1);
     assert.equal(row.peakDb, 0);
   } finally { await f.cleanup(); delete process.env.FORJA_DICTATION_TEST_KEY; }
 });
@@ -239,7 +246,7 @@ test('a sentence invented for steady noise is dropped; quiet speech and a scored
     const texts: string[] = [];
     for (const samples of [hiss, word, hiss]) texts.push((await (await post(f.url, wav(samples), { 'Content-Type': 'audio/wav' })).json()).text);
     assert.deepEqual(texts, ['', 'Thanks for watching', 'Thanks for watching']);
-    const rows = (await readFile(join(f.dir, 'dictation.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    const rows = await logged(join(f.dir, 'dictation.jsonl'), 3);
     assert.deepEqual(rows.map(row => [row.dropped, row.noSpeech, row.textLength]), [[true, 0.8, 0], [false, 0.72, 19], [false, 0.01, 19]]);
     assert.ok(rows[0].rangeDb < 5 && rows[1].rangeDb > 9, `the level range tells them apart: ${rows.map(row => row.rangeDb)}`);
   } finally { await f.cleanup(); delete process.env.FORJA_DICTATION_TEST_KEY; }
