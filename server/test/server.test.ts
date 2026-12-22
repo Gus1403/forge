@@ -933,6 +933,43 @@ test('failed new session keeps its source note and removes only its marked sessi
   assert.equal(board.card('failed-start'), undefined);
 });
 
+for (const stage of ['before card lookup', 'after card lookup', 'before first binding']) test(`a refresh holding a failed new session cannot restore it when cleanup runs ${stage}`, async () => {
+  const name = 'failed-overlap';
+  const store = new Store(join(dir, `overlap-${stage}.json`));
+  const local = new BoardService({ ...config, agents: { fakeagent: config.agents.fake } }, store);
+  const note = await local.note('Keep the source', 'Undelivered work');
+  // Stop after inventory, either at an earlier pane or inside the failed pane's own read.
+  const pauseAt = stage === 'before card lookup' ? 'customer-003' : name;
+  let entered!: () => void, release!: () => void;
+  const reading = new Promise<void>(resolve => { entered = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const read = local['readScreen'].bind(local);
+  local['readScreen'] = async (card, pane, capture) => {
+    const screen = await read(card, pane, capture);
+    if (card.id === pauseAt) { entered(); await gate; }
+    return screen;
+  };
+  const show = local.showStartingSession.bind(local);
+  const refresh = local.refresh.bind(local);
+  local.showStartingSession = async (...args) => {
+    if (stage !== 'before first binding') await show(...args);
+    // Let the old pass finish only once failed-start cleanup requests its own refresh.
+    const pass = refresh();
+    await Promise.race([reading, pass.then(() => assert.fail('refresh missed the starting session'))]);
+    local.refresh = () => { local.refresh = refresh; release(); return refresh(); };
+    throw new Error('forced startup failure');
+  };
+  await assert.rejects(createSession(local, { name, agent: 'fakeagent', model: 'test-model', fromNote: note.id }), /forced startup failure/);
+  assert.equal(local.card(note.id)?.work, 'Undelivered work');
+  await assert.rejects(tmux(config, ['has-session', '-t', `=${name}:`]));
+  const afterCleanup = local.card(name);
+  await local.refresh();
+  const reloaded = new Store(store.path); await reloaded.load();
+  const state = (card?: { agentState?: string | null }) => card && (card.agentState ?? 'present');
+  assert.deepEqual({ afterCleanup: state(afterCleanup), afterRefresh: state(local.card(name)), onDisk: state(reloaded.cards[name]) },
+    { afterCleanup: undefined, afterRefresh: undefined, onDisk: undefined });
+});
+
 test('a hook-derived ask makes one question dot without persisting need', async () => {
   const pending = join(dir, 'derived-hook');
   await writeFile(pending, '#!/bin/sh\nprintf "%s\\n" \'{"id":"derived-1","session":"customer-003","text":"Derived?"}\'\n');

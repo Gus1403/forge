@@ -225,6 +225,7 @@ export class BoardService {
   private switchEpoch = new Map<string, number>();
   private legacyQuestions: Set<string>;
   private refreshPromise: Promise<State> | null = null;
+  private removedDuringRefresh = new Set<string>();
   private lastJobs = new Map<string, Activity['job']>();
   private activityCache = new Map<string, { files: string[]; stamp: string }>();
   private processSnapshot: Process[] = [];
@@ -328,6 +329,12 @@ export class BoardService {
     this.refreshPromise = this.rebuild().then(state => { void this.migratePass(); void this.filesPass().catch(() => console.error('files pass failed')); void this.wakerPass().catch(() => console.error('waker pass failed')); void this.sleeperPass().catch(() => console.error('sleeper pass failed')); void this.automations.tick().catch(() => console.error('automations pass failed')); void this.staleRecheckPass().catch(() => console.error('stale recheck pass failed')); this.retryPendingAnswers(); return state; }).finally(() => { this.refreshPromise = null; }); return this.refreshPromise;
   }
   refreshing() { return !!this.refreshPromise; }
+  // An old pane snapshot can rediscover a removed session even before the pass reads its stored card.
+  // Invalidate only this pass so a later session can reuse the name.
+  removeSessionRecord(id: string) {
+    if (this.refreshPromise) this.removedDuringRefresh.add(id);
+    if (this.store.cards[id]) return this.store.delete(id);
+  }
   /** What a sidebar row nests under its thread: every running task and the newest finished ones (the web shows at
    * most eight, finished within 15 minutes). The full, paginated list stays on GET /conversation/tasks. */
   private rememberTasks(id: string, listing: { tasks: any[] }) {
@@ -726,6 +733,7 @@ export class BoardService {
     mark('questions');
     // when this pass looked at the panes and processes: an agent it saw alive was alive then, not necessarily now
     const snapshotAt = this.clock().getTime();
+    this.removedDuringRefresh.clear();
     const switchEpoch = new Map(this.switchEpoch);
     const allPanes = await panes(this.config);
     const protocolRoots = (await Promise.all(Object.values(this.store.cards).filter(card => card.transport === 'protocol').map(card => protocolStatus(this.store, card.id).then(status => status?.agentPid || 0).catch(() => 0)))).filter(Boolean);
@@ -753,6 +761,7 @@ export class BoardService {
     const liveAgents = new Map<string, Detected>();
     let dirty = false;
     for (const pane of active) {
+      if (this.removedDuringRefresh.has(pane.session)) continue;
       if (this.config.routines?.some(routine => routine.session === pane.session)) continue;
       const agent = detected.get(pane.pid);
       let saved: StoredCard | undefined = this.store.cards[pane.session];
@@ -875,6 +884,7 @@ export class BoardService {
       // Asleep: the sleeper stopped it (iteration 12); it runs again when woken.
       card.asleep = agentGone && !!saved?.sleptAt;
       const persisted = { ...card, thread: threadHistory, crosses: [], lastSeenAt: saved?.lastSeenAt, resumeId: resume?.id || saved?.resumeId, resumeHome: resume?.home || saved?.resumeHome, resumeCwd: resume?.cwd || saved?.resumeCwd, goneSince, sleptAt: agentGone || !saved?.sleptAt || snapshotAt <= Date.parse(saved.sleptAt) ? saved?.sleptAt : undefined };
+      if (this.removedDuringRefresh.has(card.id)) continue;
       // A pass that took its process snapshot before a switch must not publish that pane as a protocol card.
       if (this.store.cards[card.id]?.transport === 'protocol') continue;
       if (this.store.tombstones[card.id]?.sessionId === pane.sessionId && this.store.tombstones[card.id]?.sessionCreated === pane.sessionCreated && this.store.tombstones[card.id]?.panePid === pane.pid) continue;
@@ -968,6 +978,7 @@ export class BoardService {
         const board = boardFor(this.config, saved.id, this.customerMembers);
         const status = await protocolStatus(this.store, saved.id);
         const kind = await protocolLaunchKind(this.store, saved.id);
+        if (this.removedDuringRefresh.has(saved.id)) continue;
         const card = { ...baseCard(saved.id, 'session', board, saved.id), ...saved, board: board.id, session: saved.id, sessionId: status?.nativeId || saved.resumeId, agent: kind || saved.agent, agentState: status?.state || 'gone', model: status?.model || saved.model, effort: status?.effort || saved.effort || null, lastSaid: status?.lastSaid || saved.lastSaid || '', background: status?.background || 0, limit: status?.limit && typeof (status.limit as any).agent === 'string' ? status.limit : null, size: null, transport: 'protocol' } as Card;
         if (kind && saved.agent !== kind) { saved.agent = kind; dirty = true; }
         card.activity = classifyActivity(card.agentState === 'busy', []);
@@ -999,6 +1010,7 @@ export class BoardService {
         // come after the last periodic read.
         let replyCandidate = true;
         if ((!saved.goneSince || isSubswitchHandoff(card.lastSaid) || isUsageLimitError(card.lastSaid)) && saved.resumeId && saved.resumeHome) { const last = card.agent === 'codex' ? await codexTranscriptFacts(saved.resumeHome, undefined, saved.resumeId) : await transcriptById(this.config, saved.resumeHome, saved.resumeId); replyCandidate = !('replyCandidate' in last) || last.replyCandidate !== false; if (last.lastText) { card.lastSaid = last.lastText; card.replyKey = last.lastMessageKey || card.replyKey; } else if (isSubswitchHandoff(card.lastSaid) || 'handledLimit' in last && last.handledLimit) card.lastSaid = ''; }
+        if (this.removedDuringRefresh.has(saved.id)) continue;
         // The last activity before the program went away is when it closed; goneSince is only when the board noticed.
         const goneAt = [card.workedAt || card.activityAt, goneSince].filter((value): value is string => !!value).sort()[0];
         this.deriveCustomer(card);
@@ -2273,7 +2285,7 @@ export class BoardService {
     if (!saved || !card) return;
     await this.stopSession(card);
     if (card.transport === 'protocol') { await waitProtocolStopped(this.store, id); await rm(protocolDir(this.store, id), { recursive: true, force: true }); }
-    delete this.store.cards[id]; await this.store.save(); await this.refresh();
+    await this.removeSessionRecord(id); await this.refresh();
   }
   async switchPreflight(id: string, requestedAgent: unknown, requestedModel?: unknown) {
     const card = this.card(id);
@@ -2688,10 +2700,9 @@ export class BoardService {
     await this.closeCardQuestions(id, 'deleted');
     if (card.sessionId && card.sessionCreated && panePid) this.store.tombstones[id] = { sessionId: card.sessionId, sessionCreated: card.sessionCreated, panePid };
     delete this.store.customerDismissed[id];
-    delete this.store.cards[id];
     for (const key of Object.keys(this.store.order)) this.store.order[key] = this.store.order[key].filter(item => item !== id);
-    await this.store.save();
-    if (fast) { await this.publishSingleCardMutation(this.state.cards.filter(item => item.id !== id)); return; }
+    await this.removeSessionRecord(id);
+    if (fast && !this.refreshPromise) { await this.publishSingleCardMutation(this.state.cards.filter(item => item.id !== id)); return; }
     await this.refresh();
   }
   async missingCard(id: string, text: unknown) { const card = this.card(id); if (!card) throw new Error('card not found'); if (typeof text !== 'string' || !text.trim()) throw new Error('text required'); const pane = this.pane(id); if (!pane) throw new Error('session not running'); await this.sendMessageToPane(id, `${ownerTag(this.config).slice(0, -1)}, revisando tu entrega] ${text}`); await this.refresh(); return this.card(id)!; }

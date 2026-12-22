@@ -71,7 +71,7 @@ export async function importMove(board: BoardService, input: { move: MoveExport;
   }
   await board.store.set(copy);
   try { await board.refresh(); await board.wake(id, 'move'); return board.card(id)!; }
-  catch (error) { await abortImportedMove(board, id).catch(async () => { delete board.store.cards[id]; await board.store.save(); await board.refresh(); }); throw error; }
+  catch (error) { await abortImportedMove(board, id).catch(async () => { await board.removeSessionRecord(id); await board.refresh(); }); throw error; }
 }
 
 export async function commitMove(board: BoardService, id: string, to: string, newId: string) {

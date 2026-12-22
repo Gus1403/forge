@@ -179,7 +179,7 @@ export async function createSession(board: BoardService, input: Record<string, u
     } catch (error) {
       await protocolRequest(board.store, name, { cmd: 'stop' }).catch(() => {});
       await waitProtocolStopped(board.store, name).catch(() => {});
-      delete board.store.cards[name]; await board.store.save(); await board.refresh(); throw error;
+      await board.removeSessionRecord(name); await board.refresh(); throw error;
     }
   }
   const launch = agent.launch.replaceAll('{model}', quote(model));
@@ -214,9 +214,10 @@ export async function createSession(board: BoardService, input: Record<string, u
       const [id, marker] = await Promise.all([tmux(board.config, ['display-message', '-p', '-t', target, '#{session_id}']), tmux(board.config, ['show-options', '-v', '-t', target, '@forja_created'])]);
       if (createdId && id.trim() === createdId && marker.trim() === '1') await tmux(board.config, ['kill-session', '-t', target]);
     } catch { /* The created session has already ended. */ }
-    if (!acknowledged && !routineCardId && board.store.cards[name]?.sessionId === createdId) {
-      delete board.store.cards[name];
-      await board.store.save();
+    // A refresh may have seen the pane without writing its first card yet.
+    const saved = board.store.cards[name];
+    if (!acknowledged && !routineCardId && createdId && (!saved || saved.sessionId === createdId)) {
+      await board.removeSessionRecord(name);
     }
     await board.refresh().catch(() => {});
     throw error;
