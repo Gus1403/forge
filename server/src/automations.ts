@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { appendFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import type { BoardService } from './cards.js';
@@ -12,8 +13,8 @@ import { pickHome } from './agents.js';
 import { liveChildren } from './work-active.js';
 import { waitForSessionReady } from './sessions.js';
 
-export interface AutomationRun { n: number; trigger: 'schedule' | 'manual' | 'agent'; scheduledAt: string | null; startedAt: string; finishedAt: string | null; status: 'waiting' | 'running' | 'ok' | 'needs' | 'failed' | 'timeout' | 'skipped'; summary: string; result: string; threadId: string | null; retryContext?: string; lastAttemptAt?: string; lastAttemptError?: string; leftHomes?: string[] }
-export interface Automation { id: string; name: string; enabled: boolean; schedule: Schedule; agent: string; model: string; threadMode: 'same' | 'new'; session: string; dir: string; createdBy: string; createdAt: string; nextRunAt: string | null; lastRun: AutomationRun | null; consecutiveFailures: number; pausedReason?: string; maxRunMinutes: number }
+export interface AutomationRun { n: number; trigger: 'schedule' | 'manual' | 'agent'; scheduledAt: string | null; startedAt: string; finishedAt: string | null; status: 'waiting' | 'running' | 'ok' | 'needs' | 'failed' | 'timeout' | 'skipped'; summary: string; result: string; threadId: string | null; retryContext?: string; prepared?: string; retryAt?: string; retryOf?: number; lastAttemptAt?: string; lastAttemptError?: string; leftHomes?: string[] }
+export interface Automation { id: string; name: string; enabled: boolean; schedule: Schedule; agent: string; model: string; threadMode: 'same' | 'new'; session: string; dir: string; createdBy: string; createdAt: string; nextRunAt: string | null; lastRun: AutomationRun | null; consecutiveFailures: number; escalated?: boolean; pausedReason?: string; maxRunMinutes: number }
 
 const editable = new Set(['name', 'enabled', 'schedule', 'agent', 'model', 'threadMode', 'session', 'instructions', 'maxRunMinutes']);
 const cleanText = (value: unknown, label: string, max: number) => {
@@ -46,10 +47,44 @@ const blockedReason = (screen: string) => {
 const expiredReason = (message = '') => /screen blocked/i.test(message) ? 'la sesión quedó en una pantalla que no es el chat' : /draft in composer|text not confirmed/i.test(message) ? 'había texto sin enviar en la caja' : 'la sesión siguió ocupada';
 const RETRY_MS = 10 * 60_000;
 
+const RECOVERY_MS = 30 * 60_000;
+
+// Drain stdout continuously. Keep only the end of the last nonempty line, even
+// for a command that never emits a newline. Neither stderr nor the path is sent.
+function prepare(command: string, timeoutMs: number, signal: AbortSignal): Promise<string> {
+  return new Promise(resolve => {
+    const child = spawn(command, [], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    let last = '', line = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
+      const parts = chunk.split(/[\r\n\u2028\u2029]/);
+      for (let i = 0; i < parts.length; i++) {
+        if (i) { if (line.trim()) last = line; line = ''; }
+        line = (line + parts[i]).slice(-1000);
+      }
+    });
+    const stop = () => {
+      // A script may leave a child holding stdout open.
+      if (child.pid) try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already exited */ }
+      child.stdout.destroy();
+      resolve('Preparation timed out');
+    };
+    const timer = setTimeout(stop, timeoutMs);
+    signal.addEventListener('abort', stop, { once: true });
+    child.on('error', () => resolve('Preparation failed to start'));
+    child.on('close', (code, reason) => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', stop);
+      resolve(code === 0 ? (line.trim() || last.trim()).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ') : `Preparation failed (${code ?? reason})`);
+    });
+  });
+}
+
 export class Automations {
   private legacy: NonNullable<BoardService['config']['routines']>;
   private legacyBoardName: string | undefined;
   private passing = false;
+  private preparing = new Map<string, AbortController>();
   // Results being written, by run: a start that ends meanwhile waits for them.
   private reporting = new WeakMap<AutomationRun, Promise<void>>();
   constructor(private board: BoardService) { this.legacy = [...(board.config.routines || [])]; this.legacyBoardName = board.config.boards.find(item => item.routines)?.name; for (const item of Object.values(this.store.automations)) item.lastRun = this.store.automationRuns[item.id]?.at(-1) || null; this.sync(); }
@@ -105,15 +140,33 @@ export class Automations {
   }
   async edit(id: string, input: Record<string, unknown>) {
     const old = this.get(id), values = this.validate(input, old);
-    if (old.lastRun?.status === 'running' && (values.session !== old.session || values.threadMode !== old.threadMode)) throw new Error('automation running');
+    if ((this.running(old) || this.waiting(old)) && (values.session !== old.session || values.threadMode !== old.threadMode)) throw new Error('automation running');
+    const newSession = values.session && values.session !== old.session;
+    if (newSession && (this.board.state.cards.some(c => c.id === values.session || c.session === values.session) ||
+        this.board.state.others.some(c => c.session === values.session))) throw new Error('session exists');
     if (input.instructions !== undefined) await writeFile(join(old.dir, 'instructions.md'), input.instructions as string, { mode: 0o600 });
     const changedSchedule = input.schedule !== undefined || input.enabled !== undefined;
-    this.store.automations[id] = { ...old, ...values, session: values.session || old.session, nextRunAt: changedSchedule ? values.enabled ? nextRunAt(values.schedule, this.board.now()) : null : old.nextRunAt, consecutiveFailures: !old.enabled && values.enabled ? 0 : old.consecutiveFailures, ...(values.enabled ? { pausedReason: undefined } : {}) };
+    if (newSession) this.clearConversation(id);
+    if (old.enabled && !values.enabled) this.cancelPending(old);
+    if (!old.enabled && values.enabled) { old.consecutiveFailures = 0; delete old.escalated; }
+    Object.assign(old, values);
+    if (changedSchedule) old.nextRunAt = values.enabled ? nextRunAt(values.schedule, this.board.now()) : null;
+    if (values.enabled) delete old.pausedReason;
     await this.store.save(); this.sync(); await this.board.refresh();
     return this.detail(id);
   }
-  async pause(id: string, reason = 'Pausada por el usuario') { const item = this.get(id); item.enabled = false; item.pausedReason = reason; item.nextRunAt = null; await this.store.save(); this.sync(); return this.detail(id); }
-  async resume(id: string) { const item = this.get(id); item.enabled = true; item.pausedReason = undefined; item.consecutiveFailures = 0; item.nextRunAt = nextRunAt(item.schedule, this.board.now()); await this.store.save(); this.sync(); return this.detail(id); }
+  private cancelPending(item: Automation) {
+    this.preparing.get(item.id)?.abort();
+    const waiting = this.waiting(item);
+    if (waiting) {
+      this.finished(item, waiting, 'skipped', 'Pausada', '');
+      const card = this.store.cards[`routine-${item.id}`];
+      if (card) card.waitingSince = null;
+    }
+    this.clearRetry(item);
+  }
+  async pause(id: string, reason = 'Pausada por el usuario') { const item = this.get(id); item.enabled = false; this.cancelPending(item); item.pausedReason = reason; item.nextRunAt = null; await this.store.save(); this.sync(); return this.detail(id); }
+  async resume(id: string) { const item = this.get(id); item.enabled = true; item.pausedReason = undefined; item.consecutiveFailures = 0; delete item.escalated; item.nextRunAt = nextRunAt(item.schedule, this.board.now()); await this.store.save(); this.sync(); return this.detail(id); }
   async remove(id: string) {
     const item = this.get(id);
     if (this.running(item)) throw new Error('automation running');
@@ -123,25 +176,66 @@ export class Automations {
     if (!this.store.deletedAutomations.includes(id)) this.store.deletedAutomations.push(id);
     await this.store.save(); this.sync(); await this.board.refresh();
   }
-  private publicRun(run: AutomationRun) { const { retryContext: _context, lastAttemptAt: _attempt, lastAttemptError: _error, leftHomes: _left, ...visible } = run; return visible; }
-  async list() { return { automations: await Promise.all(Object.values(this.store.automations).map(async a => ({ ...a, lastRun: a.lastRun && this.publicRun(a.lastRun), instructionsLength: (await readFile(join(a.dir, 'instructions.md'), 'utf8')).length }))), presets: automationPresets }; }
-  async detail(id: string) { const item = this.get(id); return { ...item, lastRun: item.lastRun && this.publicRun(item.lastRun), instructions: await readFile(join(item.dir, 'instructions.md'), 'utf8'), notes: await readFile(join(item.dir, 'notes.md'), 'utf8').catch(() => ''), runs: this.runs(id) }; }
+  private publicRun(run: AutomationRun) { const { retryContext: _context, prepared: _prepared, lastAttemptAt: _attempt, lastAttemptError: _error, leftHomes: _left, ...visible } = run; return visible; }
+  private latest(item: Automation) {
+    if (!item.lastRun) return null;
+    const run = this.publicRun(item.lastRun);
+    if (run.status === 'needs' && !this.board.openQuestions(`routine-${item.id}`).length) run.status = 'ok';
+    return run;
+  }
+  async list() { return { automations: await Promise.all(Object.values(this.store.automations).map(async a => ({ ...a, lastRun: this.latest(a), instructionsLength: (await readFile(join(a.dir, 'instructions.md'), 'utf8')).length }))), presets: automationPresets }; }
+  async detail(id: string) { const item = this.get(id); return { ...item, lastRun: this.latest(item), instructions: await readFile(join(item.dir, 'instructions.md'), 'utf8'), notes: await readFile(join(item.dir, 'notes.md'), 'utf8').catch(() => ''), runs: this.runs(id) }; }
   runs(id: string, before?: number) { this.get(id); return (this.store.automationRuns[id] || []).filter(run => before === undefined || run.n < before).slice(-20).reverse().map(run => this.publicRun(run)); }
   private append(item: Automation, run: AutomationRun) { const list = this.store.automationRuns[item.id] ||= []; list.push(run); while (list.length > 100) { const at = list.findIndex(row => row.status !== 'running' && row.status !== 'waiting'); if (at < 0) break; list.splice(at, 1); } item.lastRun = run; }
   private running(item: Automation) { return [...(this.store.automationRuns[item.id] || [])].reverse().find(run => run.status === 'running') || null; }
   private waiting(item: Automation) { return [...(this.store.automationRuns[item.id] || [])].reverse().find(run => run.status === 'waiting') || null; }
+  private clearRetry(item: Automation) {
+    const source = this.store.automationRuns[item.id]?.find(run => run.retryAt);
+    if (source) { delete source.retryAt; delete source.retryContext; }
+  }
   private finished(item: Automation, run: AutomationRun, status: AutomationRun['status'], summary: string, result: string, countFailure = true) {
     run.status = status; run.finishedAt = this.board.now().toISOString(); run.summary = summary; run.result = result; item.lastRun = run;
-    delete run.retryContext; delete run.lastAttemptAt; delete run.lastAttemptError; delete run.leftHomes;
-    if (status === 'ok' || status === 'needs') item.consecutiveFailures = 0;
-    if (countFailure && (status === 'failed' || status === 'timeout')) {
-      item.consecutiveFailures++;
-      if (item.consecutiveFailures >= 3) { item.enabled = false; item.pausedReason = 'Tres ejecuciones fallidas seguidas'; item.nextRunAt = null; }
+    delete run.prepared; delete run.lastAttemptAt; delete run.lastAttemptError; delete run.leftHomes;
+    if (status === 'ok' || status === 'needs') { item.consecutiveFailures = 0; delete item.escalated; }
+    if (status === 'failed' || status === 'timeout') {
+      if (countFailure || this.board.config.automations?.escalateTo) item.consecutiveFailures++;
+      if (!this.board.config.automations?.escalateTo && item.consecutiveFailures >= 3) {
+        item.enabled = false; item.pausedReason = 'Tres ejecuciones fallidas seguidas'; item.nextRunAt = null;
+      }
+      const due = Date.parse(run.finishedAt) + RECOVERY_MS;
+      if (item.enabled && !run.retryOf && (!item.nextRunAt || due < Date.parse(item.nextRunAt))) {
+        run.retryAt = new Date(due).toISOString();
+      }
     }
+    if (!run.retryAt) delete run.retryContext;
+  }
+  private async saveResult(item: Automation, run: AutomationRun) {
+    const target = this.board.config.automations?.escalateTo;
+    if (target && item.enabled && !item.escalated && item.consecutiveFailures >= 2 && !run.retryAt) {
+      // addCardLine saves the card and the streak marker in the same store snapshot.
+      item.escalated = true;
+      const line = `${item.name} · ejecución ${run.n} fallida: ${run.summary || run.status}`.replace(/[\r\n\u2028\u2029]/g, ' ');
+      try { await this.board.addCardLine(target, line, item.session); }
+      catch { delete item.escalated; console.error('automation escalation failed'); }
+    }
+    await this.store.save();
+  }
+  requireQuestion(id: string, startedAt?: string | null) {
+    const card = `routine-${id}`;
+    if (this.board.openQuestions(card).length) return;
+    if (this.has(id)) startedAt = this.running(this.get(id))?.startedAt;
+    if (startedAt && Object.values(this.store.questions).some(q => this.board.questionCard(q.id) === card &&
+        Date.parse(q.askedAt) >= Date.parse(startedAt) && Date.parse(q.askedAt) <= this.board.now().getTime())) return;
+    throw new Error('No question on this card. Use forge ask first or finish with --status ok');
   }
   // The run's own time, not the attempt's: a retry types the same text, so a first attempt whose Enter was lost is recognized
   // in the box as this run's own text and submitted, never taken for someone's draft.
-  private prompt(item: Automation, n: number, at: string) { return `Automatización: ${item.name}\nEjecución ${n} · ${at}\nLee ${join(item.dir, 'instructions.md')} y ${join(item.dir, 'notes.md')}. Haz esta ejecución. Al terminar, usa forge automation done ${item.id} --status ok|needs|failed --summary "<una frase>" [--result <ruta o URL>].`; }
+  private prompt(item: Automation, n: number, at: string) { return `Automatización: ${item.name}\nEjecución ${n} · ${at}\nLee ${join(item.dir, 'instructions.md')} y ${join(item.dir, 'notes.md')}. Haz esta ejecución. Si necesitas una respuesta, usa forge ask antes de marcar needs. Al terminar, usa forge automation done ${item.id} --status ok|needs|failed --summary "<una frase>" [--result <ruta o URL>].`; }
+  clearConversation(id: string) {
+    const cardId = `routine-${id}`;
+    const saved = this.store.cards[cardId];
+    if (saved) this.store.cards[cardId] = { ...saved, resumeId: undefined, resumeHome: undefined, resumeCwd: undefined, segments: [], sessionId: undefined, sessionCreated: undefined, sleptAt: undefined };
+  }
   private async rotate(item: Automation, n: number) {
     if (item.threadMode !== 'new') return;
     const previous = item.session, next = this.board.availableName(normalizeSessionName(`automation-${item.id}-${n}`));
@@ -162,9 +256,7 @@ export class Automations {
     const marker = await tmux(this.board.config, ['show-options', '-v', '-t', target, '@forja_created']).catch(() => '');
     if (marker.trim() === '1') await tmux(this.board.config, ['kill-session', '-t', target]);
     else if (await tmux(this.board.config, ['has-session', '-t', target]).then(() => true, () => false)) throw new Error('session not created by Forge');
-    const cardId = `routine-${item.id}`;
-    const saved = this.store.cards[cardId];
-    if (saved) this.store.cards[cardId] = { ...saved, resumeId: undefined, resumeHome: undefined, resumeCwd: undefined, segments: [], sessionId: undefined, sessionCreated: undefined, sleptAt: undefined };
+    this.clearConversation(item.id);
     item.session = next;
     this.sync(); await this.store.save(); await this.board.refresh();
   }
@@ -203,17 +295,44 @@ export class Automations {
     await this.board.refresh();
     return true;
   }
-  async run(id: string, trigger: AutomationRun['trigger'] = 'manual', scheduledAt: string | null = null, context?: string, retry?: AutomationRun, draftWaitMs?: number) {
+  async run(id: string, trigger: AutomationRun['trigger'] = 'manual', scheduledAt: string | null = null, context?: string, retry?: AutomationRun, draftWaitMs?: number, retryOf?: number) {
     const item = this.get(id);
+    if (!item.enabled && trigger !== 'manual') throw new Error('automation paused');
+    if (context !== undefined && (typeof context !== 'string' || context.length > 1000 || /[\r\n\u2028\u2029]/.test(context))) throw new Error('invalid context');
     if (this.running(item) || this.waiting(item) && !retry) throw new Error('automation already running');
     const n = retry?.n ?? (this.store.automationRuns[id]?.at(-1)?.n || 0) + 1;
     const run: AutomationRun = retry || { n, trigger, scheduledAt, startedAt: this.board.now().toISOString(), finishedAt: null, status: 'running', summary: '', result: '', threadId: null };
-    if (!retry) this.append(item, run);
-    else { run.status = 'running'; item.lastRun = run; }
+    if (!retry) {
+      // Consume a retry and reserve its run in one write, before any external work.
+      this.clearRetry(item);
+      if (retryOf) run.retryOf = retryOf;
+      this.append(item, run);
+    } else { run.status = 'running'; item.lastRun = run; }
     run.lastAttemptAt = this.board.now().toISOString();
     if (context !== undefined) run.retryContext = context;
     await this.store.save();
     try {
+      const commands = this.board.config.automations?.prepare;
+      if (!item.enabled && trigger !== 'manual') {
+        this.finished(item, run, 'skipped', 'Pausada', '');
+        await this.store.save();
+        return this.detail(id);
+      }
+      if (!retry && commands && Object.hasOwn(commands, id)) {
+        const spec = commands[id];
+        const controller = new AbortController();
+        this.preparing.set(id, controller);
+        try { run.prepared = await prepare(spec.command, spec.timeoutMs, controller.signal).catch(() => 'Preparation failed to start'); }
+        finally { this.preparing.delete(id); }
+        if (run.finishedAt) return this.detail(id);
+        if (controller.signal.aborted) {
+          this.finished(item, run, 'skipped', 'Pausada', '');
+          await this.store.save();
+          return this.detail(id);
+        }
+        run.startedAt = this.board.now().toISOString();
+        await this.store.save();
+      }
       // An account mover may have replaced the session since the board last looked: its old pane is gone then.
       const known = this.board.pane(`routine-${id}`);
       if (!known || await paneText(this.board.config, known.id).then(() => false, () => true)) await this.board.refresh();
@@ -223,7 +342,8 @@ export class Automations {
       await this.rotate(item, n);
       const routine = this.board.config.routines!.find(r => r.id === id)!;
       routine.prompt = this.prompt(item, n, run.scheduledAt || run.startedAt);
-      const card = await runRoutine(this.board, id, context, draftWaitMs, async () => { await this.reporting.get(run)?.catch(() => {}); return !!run.finishedAt; });
+      const combined = run.prepared ? [context, run.prepared].filter(Boolean).join(' ').slice(-1000) : context;
+      const card = await runRoutine(this.board, id, combined, draftWaitMs, async () => { await this.reporting.get(run)?.catch(() => {}); return !!run.finishedAt; });
       // A short run can report its result before its own start returns: that result stands.
       if (run.finishedAt) return this.detail(id);
       run.status = 'running'; run.summary = ''; run.startedAt = this.board.now().toISOString();
@@ -244,7 +364,7 @@ export class Automations {
         throw error;
       }
       this.finished(item, run, 'failed', `No inició: ${reason || message}`.slice(0, 240), '', !!reason || trigger !== 'manual' || !transientStart(message));
-      await this.store.save();
+      await this.saveResult(item, run);
       await this.board.routine('done', id, 'failed', run.summary, '').catch(() => {});
       throw error;
     }
@@ -254,7 +374,7 @@ export class Automations {
     if (this.running(item) || this.waiting(item)) throw new Error('automation already running');
     const n = (this.store.automationRuns[id]?.at(-1)?.n || 0) + 1;
     const run: AutomationRun = { n, trigger, scheduledAt: null, startedAt: this.board.now().toISOString(), finishedAt: null, status: 'running', summary: '', result: '', threadId: this.board.card(`routine-${id}`)?.sessionId || null };
-    this.append(item, run); await this.store.save();
+    this.clearRetry(item); this.append(item, run); await this.store.save();
     await this.board.routine('start', id, undefined, undefined, undefined);
     return this.detail(id);
   }
@@ -263,35 +383,60 @@ export class Automations {
     const run = this.running(item);
     if (!run) throw new Error('automation not running');
     if (!['ok', 'needs', 'failed'].includes(status) || typeof summary !== 'string' || summary.length > 240 || /[\r\n]/.test(summary)) throw new Error('invalid run result');
-    const report = (async () => { await this.board.routine('done', id, status, summary, result); this.finished(item, run, status, summary, result); await this.store.save(); })();
+    if (this.reporting.has(run)) throw new Error('automation result already being written');
+    const report = (async () => {
+      await this.board.routine('done', id, status, summary, result);
+      this.finished(item, run, status, summary, result);
+      await this.saveResult(item, run);
+    })();
     this.reporting.set(run, report);
-    await report;
+    try { await report; } finally { this.reporting.delete(run); }
     return this.detail(id);
   }
   async tick() {
     if (this.passing || this.board.config.automations?.scheduler === 'off') return;
     this.passing = true;
+    // Preparation can take longer than the interval between two other jobs.
+    // Reserve each run synchronously, then let later ticks pass while it prepares.
+    const preparing: Promise<unknown>[] = [];
+    const launch = async (item: Automation, slot: string, source?: AutomationRun) => {
+      const start = this.run(item.id, source?.trigger === 'agent' ? 'agent' : 'schedule', slot, source?.retryContext, undefined, 0, source?.n).catch(() => {});
+      if (this.board.config.automations?.prepare?.[item.id]) preparing.push(start);
+      else await start;
+    };
     try {
       const now = this.board.now();
       const mode = this.board.config.automations?.scheduler || 'log';
       for (const item of Object.values(this.store.automations)) {
         const current = this.running(item);
+        if (current && (this.reporting.has(current) || this.preparing.has(item.id))) continue;
         if (current?.status === 'running' && now.getTime() > Date.parse(current.startedAt) + item.maxRunMinutes * 60000) {
           this.finished(item, current, 'timeout', 'Empezó y no terminó', '');
-          await this.store.save();
+          await this.saveResult(item, current);
           await this.board.routine('done', item.id, 'failed', 'Empezó y no terminó', '');
-        } else if (current && !current.lastAttemptAt && await this.leaveSignedOut(item, current, true).catch(() => false)) {
+        } else if (item.enabled && current && !current.lastAttemptAt && await this.leaveSignedOut(item, current, true).catch(() => false)) {
           // Its login ended during the run (Claude only finds out when it answers): the same run is handed over again.
           await this.run(item.id, current.trigger, current.scheduledAt, current.retryContext, current, 0).catch(() => {});
         }
         const pending = this.waiting(item);
-        if (pending && (item.enabled && (mode === 'on' || pending.trigger === 'agent') || pending.leftHomes)) {
-          if (now.getTime() > Date.parse(pending.scheduledAt || pending.startedAt) + item.maxRunMinutes * 60000) {
+        if (item.enabled && pending && (mode === 'on' || pending.trigger === 'agent' || pending.leftHomes)) {
+          const superseded = pending.retryOf && item.nextRunAt && now.getTime() >= Date.parse(item.nextRunAt);
+          if (superseded || now.getTime() > Date.parse(pending.scheduledAt || pending.startedAt) + item.maxRunMinutes * 60000) {
             this.finished(item, pending, 'failed', `No inició: ${expiredReason(pending.lastAttemptError)}`, '');
-            await this.store.save();
+            await this.saveResult(item, pending);
             await this.board.routine('done', item.id, 'failed', pending.summary, '');
           } else if (now.getTime() >= Date.parse(pending.lastAttemptAt || pending.startedAt) + RETRY_MS) {
             await this.run(item.id, pending.trigger, pending.scheduledAt, pending.retryContext, pending, 0).catch(() => {});
+          }
+        }
+        const source = this.store.automationRuns[item.id]?.find(run => run.retryAt);
+        if (item.enabled && source?.retryAt && (mode === 'on' || source.trigger === 'agent')) {
+          const due = Date.parse(source.retryAt);
+          if (item.nextRunAt && Math.max(due, now.getTime()) >= Date.parse(item.nextRunAt)) {
+            this.clearRetry(item);
+            await this.store.save();
+          } else if (now.getTime() >= due) {
+            await launch(item, source.retryAt, source);
           }
         }
         if (!item.enabled || !item.nextRunAt || Date.parse(item.nextRunAt) > now.getTime()) continue;
@@ -310,8 +455,9 @@ export class Automations {
           this.append(item, row); await this.store.save();
           continue;
         }
-        await this.run(item.id, 'schedule', scheduledAt, undefined, undefined, 0).catch(() => {});
+        await launch(item, scheduledAt);
       }
     } finally { this.passing = false; }
+    await Promise.all(preparing);
   }
 }

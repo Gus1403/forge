@@ -48,7 +48,7 @@ export interface Config {
   defaultQuestionCurrency?: string;
   /** The owner's IANA zone (default UTC): what a date or time without an offset means. */
   ownerTimeZone?: string;
-  automations?: { scheduler?: 'off' | 'log' | 'on'; external?: string[]; dataDir?: string };
+  automations?: { scheduler?: 'off' | 'log' | 'on'; external?: string[]; dataDir?: string; prepare?: Record<string, { command: string; timeoutMs: number }>; escalateTo?: string };
   boards: BoardConfig[];
   routines?: { id: string; name: string; cadence: string; days?: string[]; dueAt?: string; graceMinutes?: number; maxMinutes?: number; session?: string; agent?: string; model?: string; prompt?: string }[];
   agents: Record<string, AgentConfig>;
@@ -113,7 +113,26 @@ export function validate(config: Config): Config {
   }
   if (config.harness !== undefined && (typeof config.harness !== 'object' || config.harness === null || Object.keys(config.harness).some(key => key !== 'handoffBytes') || config.harness.handoffBytes !== undefined && (!Number.isSafeInteger(config.harness.handoffBytes) || config.harness.handoffBytes < 1024 || config.harness.handoffBytes > 1024 * 1024))) throw new Error('Invalid harness config');
   if (config.accounts !== undefined && (typeof config.accounts !== 'object' || config.accounts === null || Object.keys(config.accounts).some(key => key !== 'stateFile') || config.accounts.stateFile !== undefined && (typeof config.accounts.stateFile !== 'string' || !config.accounts.stateFile.trim()))) throw new Error('Invalid accounts config');
-  if (config.automations !== undefined && (typeof config.automations !== 'object' || config.automations === null || Object.keys(config.automations).some(key => !['scheduler', 'external', 'dataDir'].includes(key)) || config.automations.external !== undefined && (!Array.isArray(config.automations.external) || config.automations.external.some(id => typeof id !== 'string' || !id.trim())) || config.automations.scheduler !== undefined && !['off', 'log', 'on'].includes(config.automations.scheduler) || config.automations.dataDir !== undefined && (typeof config.automations.dataDir !== 'string' || !config.automations.dataDir.trim()))) throw new Error('Invalid automations config');
+  const automation = config.automations;
+  if (automation !== undefined) {
+    const invalid = () => new Error('Invalid automations config');
+    if (!automation || typeof automation !== 'object' || Array.isArray(automation) ||
+        Object.keys(automation).some(key => !['scheduler', 'external', 'dataDir', 'prepare', 'escalateTo'].includes(key))) throw invalid();
+    const { scheduler, external, dataDir, prepare, escalateTo } = automation;
+    if (scheduler !== undefined && !['off', 'log', 'on'].includes(scheduler) ||
+        external !== undefined && (!Array.isArray(external) || external.some(id => typeof id !== 'string' || !id.trim())) ||
+        dataDir !== undefined && (typeof dataDir !== 'string' || !dataDir.trim()) ||
+        escalateTo !== undefined && (typeof escalateTo !== 'string' || !escalateTo.trim())) throw invalid();
+    if (prepare !== undefined) {
+      if (!prepare || typeof prepare !== 'object' || Array.isArray(prepare)) throw invalid();
+      for (const [id, spec] of Object.entries(prepare)) {
+        if (!id.trim() || !spec || typeof spec !== 'object' || Array.isArray(spec) ||
+            Object.keys(spec).some(key => !['command', 'timeoutMs'].includes(key)) ||
+            typeof spec.command !== 'string' || !isAbsolute(spec.command) || /[\0\r\n]/.test(spec.command) ||
+            !Number.isSafeInteger(spec.timeoutMs) || spec.timeoutMs < 1 || spec.timeoutMs > 2147483647) throw invalid();
+      }
+    }
+  }
   if (config.cleanup !== undefined && (typeof config.cleanup !== 'object' || config.cleanup === null || Array.isArray(config.cleanup) || Object.keys(config.cleanup).some(key => !['empty', 'finished'].includes(key)) || [config.cleanup.empty, config.cleanup.finished].some(value => value !== undefined && !['off', 'log', 'on'].includes(value)))) throw new Error('Invalid cleanup config');
   if (config.staleRecheck !== undefined && (!config.staleRecheck || typeof config.staleRecheck !== 'object' || Array.isArray(config.staleRecheck) || Object.keys(config.staleRecheck).some(key => !['mode', 'days', 'perHour'].includes(key)) || config.staleRecheck.perHour !== undefined && (!Number.isInteger(config.staleRecheck.perHour) || config.staleRecheck.perHour < 1 || config.staleRecheck.perHour > 100) || config.staleRecheck.mode !== undefined && !['off', 'shadow', 'live'].includes(config.staleRecheck.mode) || config.staleRecheck.days !== undefined && (!Number.isInteger(config.staleRecheck.days) || config.staleRecheck.days < 1 || config.staleRecheck.days > 365))) throw new Error('Invalid staleRecheck config');
   if (config.defaultQuestionCurrency !== undefined && !/^[A-Z]{3}$/.test(config.defaultQuestionCurrency)) throw new Error('Invalid defaultQuestionCurrency config');

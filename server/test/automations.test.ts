@@ -368,6 +368,7 @@ test('a run that reports its result before its start returns keeps that result',
   for (const moment of ['before the card is marked started', 'being written as the start ends', 'while it is being marked']) {
     const f = await fixture(`early-${moment.length}`, 'on');
     const item = await f.board.automations.create(input(`Early ${moment.slice(0, 6)}`, { kind: 'cron', cron: '1 12 * * *', timezone: 'UTC' }));
+    await f.board.ask(`routine-${item.id}`, 'Ready?');
     let reported: Promise<unknown> = Promise.resolve();
     const report = () => reported = f.board.automations.done(item.id, 'needs', 'Listo');
     const start = f.board.startRoutineSession.bind(f.board), routine = f.board.routine.bind(f.board);
@@ -564,6 +565,7 @@ test('CLI verbs, nested creation refusal, routine aliases and pagination use the
     await exec(cli, ['automation', 'done', id, '--status', 'ok', '--summary', 'Second'], { env });
     assert.equal(f.board.store.automationRuns[id][0].status, 'ok');
     await exec(cli, ['automation', 'start', id], { env: inside });
+    await exec(cli, ['ask', 'Ready?'], { env: inside });
     await exec(cli, ['automation', 'done', '--status', 'needs', '--summary', 'Review'], { env: inside });
     assert.deepEqual(JSON.parse((await exec(cli, ['automation', 'runs', id, '--json'], { env })).stdout).runs.map((row: { status: string }) => row.status), ['needs', 'ok', 'ok']);
     assert.deepEqual(f.board.automations.runs(id, 2).map(row => row.n), [1]);
@@ -604,4 +606,317 @@ test('detail carries what the automation session wrote in notes.md (empty when t
   assert.equal((await f.board.automations.detail(created.id)).notes, 'Último corte: 12 nov.\n');
   await rm(join(created.dir, 'notes.md'));
   assert.equal((await f.board.automations.detail(created.id)).notes, '');
+});
+
+const daily = { kind: 'cron', cron: '1 12 * * *', timezone: 'UTC' };
+const atMinute = (minute: string) => `2026-11-12T12:${minute}:00.000Z`;
+function captureStart(board: BoardService, prompts: string[]) {
+  board.startRoutineSession = async (id, prompt) => {
+    prompts.push(prompt);
+    return board.card(`routine-${id}`)!;
+  };
+}
+
+test('life: only local config accepts absolute bounded preparation and escalation', async () => {
+  const { config, board } = await fixture('settings');
+  const spec = { command: '/opt/example/report', timeoutMs: 2000 };
+  const automations = { ...config.automations, prepare: { daily: spec }, escalateTo: 'inbox' };
+  validate({ ...config, automations });
+  for (const invalid of [{ command: 'report' }, { timeoutMs: 0 }, { timeoutMs: 1.5 }, { timeoutMs: 2 ** 31 }, { shell: true }]) {
+    assert.throws(() => validate({ ...config, automations: { ...automations, prepare: { daily: { ...spec, ...invalid } } } }), /Invalid automations/);
+  }
+  const { id } = await board.automations.create(input('Settings'));
+  await assert.rejects(board.automations.edit(id, { prepare: spec }), /invalid automation field/);
+  await assert.rejects(board.automations.create({ ...input('Other'), prepare: spec }), /invalid automation field/);
+});
+
+for (const [name, script, expected] of [
+  ['many', "yes discarded | head -n 90000; printf 'last line\\n'", /last line$/],
+  ['bounded', "printf 'discarded\\n'; yes x | head -n 8000 | tr -d '\\n'", /x{1000}$/],
+  ['failure', "echo private >&2; exit 17", /prepar.*17/i],
+  ['hanging', "sleep 20", /prepar.*timed out/i],
+] as const) test(`life: prepare ${name} before delivery`, async () => {
+  const f = await fixture(`prepare-${name}`, 'on'), prompts: string[] = [];
+  const { id } = await f.board.automations.create(input(`prepare ${name}`, daily));
+  const command = join(f.dir, 'make report; literal');
+  await writeFile(command, '#!/bin/sh\n' + script + '\n', { mode: 0o700 });
+  f.config.automations!.prepare = { [id]: { command, timeoutMs: name === 'hanging' ? 100 : 3000 } };
+  captureStart(f.board, prompts);
+  const started = Date.now();
+  if (name === 'many') { f.set(atMinute('01')); await f.board.automations.tick(); }
+  else await f.board.automations.run(id);
+  assert.ok(Date.now() - started < 5000);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0].split('\n').at(-1)!, expected);
+  assert.doesNotMatch(prompts[0], /discarded|private/);
+  assert.ok(prompts[0].split('\n').at(-1)!.length <= 1000);
+  assert.equal(f.board.store.automations[id].lastRun?.status, 'running');
+});
+
+test('life: a paused timer exits before prepare but a page run still prepares', async () => {
+  const f = await fixture('paused'), prompts: string[] = [];
+  const { id } = await f.board.automations.create(input('Paused'));
+  const command = join(f.dir, 'prepare');
+  await writeFile(command, '#!/bin/sh\necho prepared\n', { mode: 0o700 });
+  f.config.automations!.prepare = { [id]: { command, timeoutMs: 1000 } };
+  captureStart(f.board, prompts);
+  await f.board.automations.pause(id);
+  const socket = await startAgentSocket(f.board), env = { ...process.env, FORJA_AGENT_SOCKET: f.config.agentSocket! };
+  try {
+    for (const noun of ['routine', 'automation']) await assert.rejects(exec(cli, [noun, 'run', id], { env }), { code: 4, stderr: /automation paused/ });
+    assert.equal(f.board.automations.runs(id).length, 0);
+    await f.board.automations.run(id, 'manual');
+    assert.match(prompts[0], /prepared$/);
+    assert.equal(f.board.automations.get(id).enabled, false);
+  } finally { socket.close(); }
+});
+
+test('life: CLI edit binds a dedicated session and refuses prepare', async () => {
+  const f = await fixture('dedicated');
+  const { id } = await f.board.automations.create(input('Isolated'));
+  const socket = await startAgentSocket(f.board), env = { ...process.env, FORJA_AGENT_SOCKET: f.config.agentSocket! };
+  try {
+    await exec(cli, ['automation', 'edit', id, '--session', 'daily-solo'], { env });
+    assert.equal(f.config.routines!.find(r => r.id === id)?.session, 'daily-solo');
+    await assert.rejects(exec(cli, ['automation', 'edit', id, '--prepare', '/bin/false'], { env }), /config/);
+  } finally { socket.close(); }
+});
+
+test('life: a missing saved conversation starts fresh and forgets the stale binding', async () => {
+  const f = await fixture('vanished'), prompts: string[] = [];
+  f.config.agents.claude = { ...f.config.agents.fake, resume: 'unused {id}' };
+  const { id } = await f.board.automations.create({ ...input('Vanished'), agent: 'claude' });
+  const card = `routine-${id}`;
+  await f.board.store.set({ ...f.board.store.cards[card], agent: 'claude', resumeHome: f.dir, resumeId: 'old', resumeCwd: f.dir });
+  f.board.wakeReady = async () => assert.fail('must not try to resume a missing file');
+  captureStart(f.board, prompts);
+  await f.board.automations.run(id);
+  assert.equal(prompts.length, 1);
+  assert.equal(f.board.store.cards[card].resumeId, undefined);
+});
+
+test('life: needs requires a question on the same card through either CLI verb', async () => {
+  const f = await fixture('questions');
+  const { id } = await f.board.automations.create(input('Decide'));
+  const other = await f.board.automations.create(input('Elsewhere'));
+  const socket = await startAgentSocket(f.board), env = { ...process.env, FORJA_AGENT_SOCKET: f.config.agentSocket! };
+  try {
+    await f.board.automations.start(id);
+    await f.board.ask(`routine-${other.id}`, 'Which?');
+    for (const noun of ['routine', 'automation']) await assert.rejects(exec(cli, [noun, 'done', id, '--status', 'needs'], { env }), /forge ask.*ok/);
+    const card = `routine-${id}`, q = await f.board.ask(card, 'Which one?');
+    await exec(cli, ['routine', 'done', id, '--status', 'needs'], { env });
+    assert.equal(f.board.card(card)?.why, 'question');
+    assert.equal((await f.board.automations.detail(id)).lastRun?.status, 'needs');
+    await f.board.closeQuestion(q.id, 'resolved');
+    assert.equal((await f.board.automations.detail(id)).lastRun?.status, 'ok');
+    assert.equal(f.board.card(card)?.need, null);
+    assert.equal(f.board.card(card)?.turn, 'rest');
+    assert.equal(f.board.state.inbox.some(entry => entry.cardId === card), false);
+  } finally { socket.close(); }
+});
+
+test('life: a question opened and closed during the run qualifies only for history', async () => {
+  const f = await fixture('answered');
+  const { id } = await f.board.automations.create(input('Answered'));
+  await f.board.automations.start(id);
+  const card = `routine-${id}`, q = await f.board.ask(card, 'Ready?');
+  await f.board.closeQuestion(q.id, 'answered');
+  await f.board.automations.done(id, 'needs');
+  assert.equal(f.board.automations.runs(id)[0].status, 'needs');
+  assert.equal(f.board.card(card)?.turn, 'rest');
+  assert.equal(f.board.card(card)?.need, null);
+  f.set(atMinute('02'));
+  await f.board.automations.start(id);
+  await assert.rejects(f.board.automations.done(id, 'needs'), /forge ask.*ok/);
+});
+
+test('life: restart before and after the retry preserves one escalation per streak and the next schedule', async () => {
+  const f = await fixture('recover', 'on'), prompts: string[] = [];
+  const target = await f.board.automations.create(input('Inbox'));
+  const card = `routine-${target.id}`;
+  f.config.automations!.escalateTo = card;
+  const { id } = await f.board.automations.create(input('Recover', daily));
+  await f.board.automations.start(id);
+  f.set(atMinute('01'));
+  await f.board.automations.tick(); // the regular slot overlaps
+  await f.board.automations.done(id, 'failed', 'Broken');
+  const restart = async () => {
+    const store = new Store(f.board.store.path); await store.load();
+    const board = new BoardService(f.config, store, () => f.board.now());
+    captureStart(board, prompts); await board.refresh();
+    return board;
+  };
+  let board = await restart();
+  f.set(atMinute('30')); await board.automations.tick(); assert.equal(prompts.length, 0);
+  f.set(atMinute('31')); await board.automations.tick(); assert.equal(prompts.length, 1);
+  await board.automations.done(id, 'failed', 'Still broken');
+  assert.equal(board.card(card)?.lines?.length, 1);
+  assert.match(board.card(card)!.lines![0].text, /Recover.*Still broken/);
+  board = await restart();
+  f.set('2026-11-12T13:02:00Z'); await board.automations.tick(); assert.equal(prompts.length, 1);
+  f.set('2026-11-13T12:01:00Z'); await board.automations.tick(); assert.equal(prompts.length, 2);
+  await board.automations.done(id, 'failed');
+  f.set('2026-11-13T12:31:00Z'); await board.automations.tick();
+  await board.automations.done(id, 'failed');
+  assert.equal(board.card(card)?.lines?.length, 1);
+  assert.equal(board.automations.get(id).enabled, true);
+  await board.automations.start(id); await board.automations.done(id, 'ok');
+  await board.automations.start(id); await board.automations.done(id, 'failed');
+  f.set('2026-11-13T13:01:00Z'); await board.automations.tick(); await board.automations.done(id, 'failed');
+  assert.equal(board.card(card)?.lines?.length, 2);
+});
+
+for (const cause of ['timeout', 'start', 'waiting'] as const) test(`life: retry after ${cause} failure`, async () => {
+  const f = await fixture(`retry-${cause}`, 'on'), prompts: string[] = [];
+  const { id } = await f.board.automations.create({ ...input(`Retry ${cause}`, daily), maxRunMinutes: 1 });
+  if (cause === 'timeout') captureStart(f.board, prompts);
+  else f.board.startRoutineSession = async () => { throw new Error(cause === 'waiting' ? 'agent working' : 'no account home'); };
+  f.set(atMinute('01')); await f.board.automations.tick();
+  f.set(atMinute('03')); await f.board.automations.tick();
+  assert.equal(f.board.automations.get(id).lastRun?.status, cause === 'timeout' ? 'timeout' : 'failed');
+  captureStart(f.board, prompts);
+  f.set(atMinute('33')); await f.board.automations.tick();
+  assert.equal(f.board.automations.get(id).lastRun?.status, 'running');
+  assert.equal(f.board.automations.runs(id).length, 2);
+});
+
+test('life: a retry at the next slot yields to that slot', async () => {
+  const f = await fixture('collision', 'on'), prompts: string[] = [];
+  const { id } = await f.board.automations.create(input('Collision', { ...daily, cron: '1,31 12 * * *' }));
+  captureStart(f.board, prompts);
+  f.set(atMinute('01')); await f.board.automations.tick(); await f.board.automations.done(id, 'failed');
+  f.set(atMinute('31')); await f.board.automations.tick();
+  assert.equal(f.board.automations.get(id).lastRun?.scheduledAt, atMinute('31'));
+  await f.board.automations.done(id, 'failed');
+  f.set('2026-11-12T13:01:00Z'); await f.board.automations.tick();
+  assert.equal(prompts.length, 3);
+  assert.equal(f.board.automations.runs(id).length, 3);
+});
+
+test('life: a slow preparation lets other slots start and pause cancels its delivery', async () => {
+  const f = await fixture('parallel', 'on'), prompts: string[] = [];
+  const first = await f.board.automations.create(input('Slow', daily));
+  await f.board.automations.create(input('Quick', daily));
+  const command = join(f.dir, 'slow');
+  await writeFile(command, '#!/bin/sh\nsleep 15\n', { mode: 0o700 });
+  f.config.automations!.prepare = { [first.id]: { command, timeoutMs: 12000 } };
+  captureStart(f.board, prompts);
+  f.set(atMinute('01'));
+  const tick = f.board.automations.tick();
+  try {
+    await wait(() => prompts.some(text => text.includes('Quick')));
+    assert.equal(prompts.length, 1);
+    assert.equal(f.board.automations.get(first.id).lastRun?.status, 'running');
+  } finally { await f.board.automations.pause(first.id); await tick; }
+  assert.equal(f.board.automations.get(first.id).lastRun?.status, 'skipped');
+  assert.equal(prompts.length, 1);
+});
+
+test('life: blocked delivery reuses one preparation and preserves caller context', async () => {
+  const f = await fixture('repeat', 'on'), prompts: string[] = [];
+  const { id } = await f.board.automations.create(input('Repeat'));
+  const command = join(f.dir, 'make'), count = join(f.dir, 'count');
+  await writeFile(command, `#!/bin/sh\necho once >> '${count}'\necho final\n`, { mode: 0o700 });
+  f.config.automations!.prepare = { [id]: { command, timeoutMs: 1000 } };
+  f.board.startRoutineSession = async () => { throw new Error('agent working'); };
+  await assert.rejects(f.board.automations.run(id, 'agent', null, 'extra'), /agent working/);
+  assert.doesNotMatch(JSON.stringify(await f.board.automations.detail(id)), /extra|final/);
+  captureStart(f.board, prompts);
+  f.set(atMinute('10')); await f.board.automations.tick();
+  assert.match(prompts[0], /extra final$/);
+  assert.equal(await readFile(count, 'utf8'), 'once\n');
+});
+
+test('life: a retry still waiting for a free session yields to the next regular run', async () => {
+  const f = await fixture('expiry', 'on'), prompts: string[] = [];
+  const { id } = await f.board.automations.create(input('Expiry', { ...daily, cron: '1,45 12 * * *' }));
+  captureStart(f.board, prompts);
+  f.set(atMinute('01')); await f.board.automations.tick();
+  await f.board.automations.done(id, 'failed');
+  f.board.startRoutineSession = async () => { throw new Error('agent working'); };
+  f.set(atMinute('31')); await f.board.automations.tick();
+  assert.equal(f.board.automations.get(id).lastRun?.status, 'waiting');
+  captureStart(f.board, prompts);
+  f.set(atMinute('45')); await f.board.automations.tick();
+  assert.deepEqual(f.board.automations.runs(id).map(run => run.status), ['running', 'failed', 'failed']);
+  assert.match(prompts[1], /12:45:00/);
+});
+
+test('life: legacy routine done rejects needs until a question is asked', async () => {
+  const f = await fixture('older');
+  f.config.routines = [{ id: 'legacy', name: 'Legacy', cadence: 'daily' }];
+  await f.board.refresh();
+  const socket = await startAgentSocket(f.board), env = { ...process.env, FORJA_AGENT_SOCKET: f.config.agentSocket! };
+  try {
+    const done = () => exec(cli, ['routine', 'done', 'legacy', '--status', 'needs'], { env });
+    await assert.rejects(done(), /forge ask.*ok/);
+    const question = await f.board.ask('routine-legacy', 'Proceed?');
+    await done();
+    assert.equal(f.board.card('routine-legacy')?.why, 'question');
+    await f.board.closeQuestion(question.id, 'resolved');
+    assert.equal(f.board.card('routine-legacy')?.turn, 'rest');
+  } finally { socket.close(); }
+});
+
+test('life: timer and edit help document pause, session and needs', async () => {
+  for (const noun of ['automation', 'routine']) {
+    const { stdout } = await exec(cli, [noun, '--help']);
+    assert.match(stdout, /paused.*4/);
+    assert.match(stdout, /forge ask.*ok/);
+    if (noun === 'automation') assert.match(stdout, /edit <id> --session <name>/);
+  }
+});
+
+test('life: missing Codex rollout starts fresh and an existing rollout still resumes', async () => {
+  const f = await fixture('rollouts'), prompts: string[] = [];
+  f.config.agents.codex = { ...f.config.agents.fake, resume: 'unused {id}' };
+  const resumeId = '00000000-0000-0000-0000-000000000001';
+  const dir = join(f.dir, 'sessions', '2026', '11', '12');
+  await mkdir(dir, { recursive: true });
+  const file = join(dir, `rollout-example-${resumeId}.jsonl`);
+  await writeFile(file, '{}\n');
+  let wakes = 0;
+  captureStart(f.board, prompts);
+  f.board.wakeReady = async () => { wakes++; throw new Error('resume requested'); };
+  for (const exists of [true, false]) {
+    const { id } = await f.board.automations.create({ ...input(`Rollout ${exists}`), agent: 'codex' });
+    const card = `routine-${id}`;
+    await f.board.store.set({ ...f.board.store.cards[card], agent: 'codex', resumeHome: f.dir, resumeId });
+    if (exists) await assert.rejects(f.board.automations.run(id), /resume requested/);
+    else await f.board.automations.run(id);
+    assert.equal(wakes, 1);
+    if (exists) await rm(file);
+  }
+  assert.equal(prompts.length, 1);
+});
+
+test('life: a submitted answer stops counting immediately even while delivery is pending', async () => {
+  const f = await fixture('reply');
+  const { id } = await f.board.automations.create(input('Reply'));
+  const card = `routine-${id}`;
+  await f.board.automations.start(id);
+  const question = await f.board.ask(card, 'Which?');
+  await f.board.automations.done(id, 'needs');
+  f.board.startRoutineSession = async () => { throw new Error('session not running'); };
+  await f.board.answerQuestion(question.id, 'First');
+  assert.equal(f.board.card(card)?.turn, 'rest');
+  assert.equal(f.board.card(card)?.need, null);
+  assert.deepEqual(f.board.state.inbox.filter(entry => entry.cardId === card).map(entry => [entry.priority, entry.why]), [['notice', 'replied']]);
+  assert.equal(f.board.card(card)?.questionsOpen, 0);
+  await f.board.refresh();
+});
+
+test('life: pause cancels a durable retry and resume does not resurrect it', async () => {
+  const f = await fixture('cancel', 'on'), prompts: string[] = [];
+  const { id } = await f.board.automations.create(input('Cancel'));
+  captureStart(f.board, prompts);
+  await f.board.automations.start(id);
+  await f.board.automations.done(id, 'failed');
+  assert.equal(f.board.automations.runs(id)[0].retryAt, atMinute('30'));
+  await f.board.automations.pause(id);
+  assert.equal(f.board.automations.runs(id)[0].retryAt, undefined);
+  await f.board.automations.resume(id);
+  f.set(atMinute('31')); await f.board.automations.tick();
+  assert.equal(prompts.length, 0);
 });
