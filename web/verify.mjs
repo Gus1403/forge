@@ -112,13 +112,22 @@ async function session(view, { expect401 = false, expectOffline = false, initScr
   // The app's startup reads (/api/me, /api/accounts, /api/automations, /api/hosts, /api/deleted) can take seconds on a loaded machine: a reload or a full navigation
   // while one is in flight cuts it (net::ERR_ABORTED; reproduced with a 3 s delay on them). A step that reloads or
   // leaves the document waits for them first, so it never cuts what the page is still reading.
+  // A slow page may not have asked yet: every document of the app reads /api/me and /api/automations once it runs, so
+  // both must have been asked and answered. Opening a thread also posts its /seen, which a reload would cut the same way.
   const startup = new Set();
-  page.on('request', (r) => /\/api\/(me|accounts|automations|hosts|deleted)$/.test(r.url()) && startup.add(r));
+  let owed = new Set();
+  page.on('request', (r) => {
+    if (r.isNavigationRequest() && r.frame() === page.mainFrame()) owed = new Set(r.url().startsWith(WEB) ? ['me', 'automations'] : []);
+    const read = /\/api\/(?:(me|accounts|automations|hosts|deleted)|cards\/[^/]+\/seen)$/.exec(r.url());
+    if (!read) return;
+    startup.add(r);
+    owed.delete(read[1]);
+  });
   const settle = (r) => startup.delete(r);
   page.on('requestfinished', settle);
   page.on('requestfailed', settle);
   const settled = async () => {
-    for (let end = Date.now() + 15000; startup.size && Date.now() < end; ) await new Promise((r) => setTimeout(r, 50));
+    for (let end = Date.now() + 15000; (startup.size || owed.size) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 50));
   };
   const reload = page.reload.bind(page);
   page.reload = async (o) => (await settled(), reload(o));
@@ -3355,118 +3364,267 @@ async function refusedSend(view) {
   await s.close();
 }
 
-// ---- an answer that gets lost: the message may have arrived. It comes back to the composer with its own key, also after
-// a reload; sent again unchanged it arrives once, edited it is a new message, and so are the same words sent later
-async function lostAnswer(view) {
+// ---- a message that may have arrived (its answer was lost, the server cannot confirm it, the page closed): it is never
+// said to be "not sent"; it keeps its key, words and files, also across a reload, so sending it again delivers it once;
+// it goes by itself when the conversation shows it; edited it is another message; and what he wrote meanwhile is his
+// next message, never joined to it
+async function lostAnswer(view, scheme) {
   await mock('/__mock/reset');
-  const tag = `[${view} ${LANG} respuesta perdida]`;
-  // (the cut answers are this check's own; every other failed request still counts)
-  const s = await session(view, { ignoreConsole: /ERR_FAILED/, context: { colorScheme: view === 'desk' ? 'light' : 'dark' } });
+  const tag = `[${view} ${scheme} ${LANG} respuesta perdida]`;
+  // (the cut answers and refusals are this check's own; every other failed request still counts)
+  const s = await session(view, { ignoreConsole: /ERR_FAILED|status of 409/, context: { colorScheme: scheme } });
   const { page, noOverflow } = s;
+  const T = L.chat;
   const CARD = 'prog-tablero';
-  const sends = async () => (await log()).filter((e) => e.path === `/api/cards/${CARD}/send`).map((e) => ({ text: e.body.text, key: e.body.idempotencyKey }));
+  const URL_ = `/api/cards/${CARD}/send`;
+  const shot = (name) => s.shot(`${scheme}-envio-${name}`);
+  const sends = async (text) => (await log()).filter((e) => e.path === URL_ && (text === undefined || e.body.text === text)).map((e) => ({ text: e.body.text, key: e.body.idempotencyKey, ids: (e.body.uploadIds ?? []).join() }));
   const box = page.locator('.ccb textarea');
-  const line = page.locator('.cc .cnosent');
+  const line = page.locator('.cc .cnosent:not(.own)');
+  const own = page.locator('.cc .cnosent.own');
+  const says = (l) => l.locator('p').innerText();
   const mine = (text) => page.evaluate((t) => [...document.querySelectorAll('.ccol .cbk.k-user .cut')].filter((x) => x.textContent.trim() === t).length, text);
-  const idle = () => page.waitForSelector('.ccol .cbk.k-work[data-running="1"]', { state: 'detached', timeout: 15000 });
-  const quiet = async () => {
-    await until(async () => !(await page.locator('.ccol .cbk.pend').count()), `${tag} no bubble is left waiting`, 15000);
-    await idle();
+  const never = async (l, what) => {
+    const text = await l.innerText();
+    check(!/not sent|no se envi/i.test(text), `${tag} ${what}: it never says it was not sent: ${text}`);
   };
-  let mode = 'pass';
-  let arrived = () => {};
+  const idle = async () => {
+    await until(async () => !(await page.locator('.ccol .cbk.pend').count()), `${tag} no bubble is left waiting`, 20000);
+    await page.waitForSelector('.ccol .cbk.k-work[data-running="1"]', { state: 'detached', timeout: 20000 });
+  };
+  const own409 = [];
+  page.on('response', (r) => r.status() === 409 && r.url().endsWith(URL_) && own409.push(r.url()));
   const cut = [];
-  await page.route(`**/api/cards/${CARD}/send`, async (route) => {
+  let mode = 'pass';
+  let release = () => {};
+  let reached = () => {};
+  await page.route(`**${URL_}`, async (route) => {
     const how = mode;
     if (how === 'pass') return route.continue();
+    if (how === 'uncertain' || how === 'reused') return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: how === 'reused' ? 'key reused' : 'delivery uncertain' }) });
     cut.push(how);
-    // `lose`: the server takes it and its answer never comes back; `hang`: it never reaches the server; `taken`: the
-    // server takes it and the page leaves before the answer
-    if (how !== 'hang') await route.fetch();
-    arrived();
-    if (how === 'lose') await route.abort('failed');
+    // `lose`: the server takes it and its answer never comes; `cut`: it never reaches the server; `wait`: the same, when
+    // the check says; `taken` and `hang`: the page closes first, with and without the server having it
+    if (how === 'lose' || how === 'taken') await route.fetch();
+    if (how === 'wait') await new Promise((r) => { release = r; reached(); });
+    reached();
+    if (['lose', 'cut', 'wait'].includes(how)) await route.abort('failed');
   });
+  const start = async (how, text) => {
+    mode = how;
+    await box.fill(text);
+    await submit(page, box);
+  };
   await mock('/__mock/conversation', { card: CARD, status: { working: null, phase: 'idle', screen: { kind: 'composer' } } });
   await page.goto(`${WEB}/#/card/${CARD}`);
   await box.waitFor();
   await page.waitForSelector('.ccol .cbk.k-text');
-  await idle();
 
-  // delivered, its answer lost: it says so, and Intentar de nuevo after a reload sends the same key
-  const ONE = 'Mensaje cuya respuesta se pierde';
-  mode = 'lose';
-  await box.fill(ONE);
-  await submit(page, box);
+  // ---- delivered, its answer lost, and the conversation shows it: nothing is left to do
+  const ONE = 'Llegó aunque se perdió la respuesta';
+  await start('lose', ONE);
+  await until(async () => (await mine(ONE)) === 1, `${tag} it arrived`);
+  await until(async () => !(await line.count()) && (await box.inputValue()) === '' && !(await own.count()), `${tag} its line and its text go by themselves`);
+  mode = 'pass';
+  await idle();
+  check((await mine(ONE)) === 1 && (await sends(ONE)).length === 1, `${tag} one message, sent once`);
+  // the same words later, on purpose, are another message
+  await start('pass', ONE);
+  await until(async () => (await mine(ONE)) === 2, `${tag} the same words later are a second message`, 20000);
+  await idle();
+  const twice = await sends(ONE);
+  check(twice[0].key !== twice[1].key, `${tag} with its own key`);
+
+  // ---- delivered, its answer lost, and the conversation does not show it yet: it says so, also after a reload, and
+  // sent again it is the same message
+  const TWO = 'Todavía no se ve en la conversación';
+  await mock('/__mock/scenario', { holdSaid: true });
+  await start('lose', TWO);
   await line.waitFor();
-  check((await line.locator('p').textContent()) === L.chat.sendUnknown && (await box.inputValue()) === ONE, `${tag} it says it may have arrived, with the text in the box: ${await line.innerText()}`);
+  check((await says(line)) === T.sendUnknown && (await line.locator('[data-act="resend"]').innerText()) === T.resend && (await box.inputValue()) === TWO, `${tag} it may have arrived, with Intentar de nuevo: ${await line.innerText()}`);
+  await never(line, 'a lost answer');
   await noOverflow('a lost answer');
-  await s.shot('envio-04-respuesta-perdida');
+  await shot('04-respuesta-perdida');
   mode = 'pass';
   await page.reload();
   await line.waitFor();
-  check((await line.locator('p').textContent()) === L.chat.sendUnknown && (await box.inputValue()) === ONE, `${tag} a reload keeps the text and the line`);
-  await until(async () => (await mine(ONE)) === 1, `${tag} it had arrived`);
+  check((await says(line)) === T.sendUnknown && (await box.inputValue()) === TWO && !(await own.count()), `${tag} a reload keeps the text and the line`);
   await line.locator('[data-act="resend"]').click();
-  await until(async () => (await sends()).length === 2, `${tag} it is sent again`);
-  await quiet();
-  const one = await sends();
-  check(one[0].key && one[0].key === one[1].key && (await mine(ONE)) === 1 && !(await line.count()) && (await box.inputValue()) === '', `${tag} the same key, one message: ${JSON.stringify(one)} ${await mine(ONE)}`);
-  // the same words sent again on purpose are another message
-  await box.fill(ONE);
-  await submit(page, box);
-  await until(async () => (await mine(ONE)) === 2, `${tag} the same words later are a second message`, 15000);
-  await quiet();
-  check((await sends())[2].key !== one[0].key, `${tag} with its own key`);
-
-  // edited before sending it again: a new message
-  const TWO = 'Otro mensaje sin respuesta';
-  mode = 'lose';
-  await box.fill(TWO);
-  await submit(page, box);
-  await line.waitFor();
-  mode = 'pass';
+  await until(async () => (await sends(TWO)).length === 2, `${tag} it is sent again`);
+  await line.waitFor({ state: 'detached' });
+  await mock('/__mock/scenario', { holdSaid: false });
+  await until(async () => (await mine(TWO)) === 1, `${tag} the conversation shows it`, 20000);
   await idle();
+  const two = await sends(TWO);
+  check(two[0].key === two[1].key && (await mine(TWO)) === 1 && (await box.inputValue()) === '', `${tag} the same key, one message: ${JSON.stringify(two)}`);
+
+  // ---- the server cannot confirm it: Revisar de nuevo asks again with the same key
+  const THREE = 'Forge no sabe si llegó';
+  await start('uncertain', THREE);
+  await line.waitFor();
+  check((await says(line)) === T.sendUncertain && (await line.locator('[data-act="resend"]').innerText()) === T.checkAgain && (await box.inputValue()) === THREE, `${tag} uncertain: ${await line.innerText()}`);
+  await never(line, 'uncertain');
+  await noOverflow('uncertain');
+  await shot('05-puede-que-llego');
+  await line.locator('[data-act="resend"]').click();
+  await page.waitForTimeout(400);
+  await line.waitFor();
+  check((await says(line)) === T.sendUncertain && (await box.inputValue()) === THREE, `${tag} still uncertain, it stays as it was`);
+  mode = 'pass';
+  await line.locator('[data-act="resend"]').click();
+  await until(async () => (await mine(THREE)) === 1, `${tag} once it is known it arrives once`, 20000);
+  await idle();
+  check(!(await line.count()) && (await box.inputValue()) === '', `${tag} and nothing is left in the box`);
+  // edited while uncertain: the same line warns about the first one, and this one is new
+  const FOUR = 'Uno que edito a medias';
+  await start('uncertain', FOUR);
+  await line.waitFor();
+  const firstKey = await page.evaluate((id) => JSON.parse(sessionStorage.getItem(`forge.send.${id}`))[0].key, CARD);
   await box.press('End');
   await box.pressSequentially(' ya');
-  await line.waitFor({ state: 'detached' });
+  check((await line.count()) === 1 && (await says(line)) === T.sendEdited && !(await line.locator('[data-act="resend"]').count()), `${tag} editing it warns that the first may have arrived: ${await line.innerText()}`);
+  await never(line, 'edited');
+  await noOverflow('edited');
+  await shot('06-editado');
+  mode = 'pass';
   await submit(page, box);
-  await until(async () => (await mine(`${TWO} ya`)) === 1, `${tag} the edited one arrives`, 15000);
-  await quiet();
-  const two = (await sends()).slice(3);
-  check(two.length === 2 && two[0].key !== two[1].key && (await mine(TWO)) === 1, `${tag} an edit is a new message with a new key: ${JSON.stringify(two)}`);
+  await until(async () => (await mine(`${FOUR} ya`)) === 1, `${tag} the edited one arrives`, 20000);
+  await idle();
+  check((await sends(`${FOUR} ya`))[0].key !== firstKey && !(await line.count()), `${tag} as a new message, with a new key`);
 
-  // the page goes while it is on its way: not taken, it comes back with its key; taken, the transcript has it and the box is empty
-  const THREE = 'La página se cierra a medio envío';
+  // ---- the key belongs to another version: it says so, and Enviar como nuevo sends this one with its own key
+  const FIVE = 'La clave ya es de otro';
+  await start('reused', FIVE);
+  await line.waitFor();
+  const oldKey = await page.evaluate((id) => JSON.parse(sessionStorage.getItem(`forge.send.${id}`))[0].key, CARD);
+  check((await says(line)) === T.sendReused && (await line.locator('[data-act="resend"]').innerText()) === T.sendAsNew, `${tag} key reused: ${await line.innerText()}`);
+  await never(line, 'key reused');
+  await shot('07-enviar-como-nuevo');
+  mode = 'pass';
+  await line.locator('[data-act="resend"]').click();
+  await until(async () => (await mine(FIVE)) === 1, `${tag} it arrives as a new message`, 20000);
+  await idle();
+  check((await sends(FIVE))[0].key !== oldKey, `${tag} with a key of its own`);
+
+  // ---- with a file: a retry sends the first upload, never a second copy; if the server lost it, it is uploaded again
+  // with the same key; after a reload it goes from its upload
+  const withFile = async (how, text) => {
+    await page.locator('.ccf input[type="file"]').setInputFiles([{ name: 'plano.png', mimeType: 'image/png', buffer: samplePng() }]);
+    await page.waitForSelector('.ccth .th img');
+    await start(how, text);
+  };
+  const ups = async () => (await log()).filter((e) => e.method === 'POST' && e.path === `/api/cards/${CARD}/uploads`).length;
+  const filesIn = (text) => page.evaluate((t) => [...document.querySelectorAll('.ccol .cbk.k-user')].filter((x) => x.querySelector('.cut')?.textContent.trim() === t).map((x) => x.querySelectorAll('img').length).join(), text);
+  const SIX = 'Con su plano';
+  let before = await ups();
+  await mock('/__mock/scenario', { holdSaid: true });
+  await withFile('lose', SIX);
+  await line.waitFor();
+  check((await box.inputValue()) === SIX && (await page.locator('.ccth .th[title="plano.png"]').count()) === 1, `${tag} its text and its file are back`);
+  mode = 'pass';
+  await line.locator('[data-act="resend"]').click();
+  await until(async () => (await sends(SIX)).length === 2, `${tag} with its file, sent again`);
+  await mock('/__mock/scenario', { holdSaid: false });
+  await until(async () => (await mine(SIX)) === 1, `${tag} the one with a file arrives`, 20000);
+  await idle();
+  const six = await sends(SIX);
+  check(six[0].key === six[1].key && six[0].ids && six[0].ids === six[1].ids && (await ups()) === before + 1 && (await filesIn(SIX)) === '1', `${tag} one upload, one message, with its file: ${JSON.stringify(six)} ${await filesIn(SIX)}`);
+  const SEVEN = 'El servidor olvidó el archivo';
+  before = await ups();
+  await withFile('cut', SEVEN);
+  await line.waitFor();
+  await mock('/__mock/scenario', { forgetUploads: true });
+  mode = 'pass';
+  await line.locator('[data-act="resend"]').click();
+  await until(async () => (await mine(SEVEN)) === 1, `${tag} it is uploaded again by itself`, 20000);
+  await idle();
+  const seven = await sends(SEVEN);
+  check(seven.length === 2 && seven[0].key === seven[1].key && seven[0].ids !== seven[1].ids && (await ups()) === before + 2 && (await filesIn(SEVEN)) === '1', `${tag} the same key with the new upload, one message with its file: ${JSON.stringify(seven)}`);
+  const EIGHT = 'Recargo con un archivo';
+  await withFile('cut', EIGHT);
+  await line.waitFor();
+  mode = 'pass';
+  await page.reload();
+  await own.waitFor();
+  check((await own.innerText()).includes(EIGHT) && (await own.innerText()).includes('plano.png') && (await box.inputValue()) === '', `${tag} after a reload it waits on its own line with its file: ${await own.innerText()}`);
+  await shot('08-con-archivo-tras-recargar');
+  await own.locator('[data-act="resend"]').click();
+  await until(async () => (await mine(EIGHT)) === 1, `${tag} and goes with it`, 20000);
+  await idle();
+  check((await filesIn(EIGHT)) === '1' && !(await own.count()), `${tag} one message with its file after the reload`);
+
+  // ---- he writes B while A is on its way and the connection drops: two messages, each with its own line and key
+  const A = 'Mensaje A que se queda sin conexión';
+  const B = 'Mensaje B que escribo mientras';
+  const gone = new Promise((r) => (reached = r));
+  await start('wait', A);
+  await gone;
+  await box.fill(B);
+  release();
+  await own.waitFor();
+  check((await box.inputValue()) === B && (await own.locator('b').innerText()) === A && (await own.innerText()).includes(T.sendUnknown) && !(await line.count()), `${tag} A on its own line, B alone in the box: ${await own.innerText()} / ${await box.inputValue()}`);
+  await never(own, 'A');
+  if (view === 'phone') check((await own.locator('[data-act="resend"]').boundingBox()).height >= 40 && (await own.locator('[data-act="discard"]').boundingBox()).height >= 40, `${tag} its buttons are whole touch targets`);
+  await noOverflow('A and B');
+  await shot('09-a-y-b');
+  mode = 'pass';
+  await own.locator('[data-act="resend"]').click();
+  await until(async () => (await mine(A)) === 1, `${tag} A arrives`, 20000);
+  check((await box.inputValue()) === B && !(await own.count()), `${tag} B is still his to finish`);
+  await idle();
+  await submit(page, box);
+  await until(async () => (await mine(B)) === 1, `${tag} B arrives`, 20000);
+  await idle();
+  const [a, b] = [(await sends(A)).at(-1), (await sends(B)).at(-1)];
+  check(a.key !== b.key && (await mine(A)) === 1 && !(await sends()).some((x) => x.text?.includes(A) && x.text.includes(B)), `${tag} never joined`);
+  // its line can be dismissed, and then nothing of it is sent
+  const C = 'Uno que descarto';
+  const gone2 = new Promise((r) => (reached = r));
+  await start('wait', C);
+  await gone2;
+  await box.fill('otra cosa');
+  release();
+  await own.waitFor();
+  await own.locator('[data-act="discard"]').click();
+  await own.waitFor({ state: 'detached' });
+  mode = 'pass';
+  await page.reload();
+  await box.waitFor();
+  await page.waitForTimeout(500);
+  check(!(await own.count()) && !(await line.count()) && (await box.inputValue()) === 'otra cosa' && !(await sends(C)).length, `${tag} dismissed, it does not come back`);
+  await box.fill('');
+
+  // ---- the page closes while it is on its way: not taken, it comes back with its key; taken, nothing is left
   const leave = async (how, text) => {
-    mode = how;
-    const there = new Promise((r) => (arrived = r));
-    await box.fill(text);
-    await submit(page, box);
+    const there = new Promise((r) => (reached = r));
+    await start(how, text);
     await there;
-    const held = await page.evaluate((id) => JSON.parse(sessionStorage.getItem(`forge.send.${id}`)).key, CARD);
+    const held = await page.evaluate((id) => JSON.parse(sessionStorage.getItem(`forge.send.${id}`)).at(-1).key, CARD);
     mode = 'pass';
     await page.reload();
     await box.waitFor();
     return held;
   };
-  const held = await leave('hang', THREE);
+  const NINE = 'La página se cierra a medio envío';
+  const held = await leave('hang', NINE);
   await line.waitFor();
-  check((await box.inputValue()) === THREE && (await line.locator('p').textContent()) === L.chat.sendUnknown, `${tag} a message the page left behind comes back`);
-  await box.press('End');
-  if (view === 'desk') await box.press('Enter');
-  else await line.locator('[data-act="resend"]').click();
-  await until(async () => (await mine(THREE)) === 1, `${tag} and arrives once`, 15000);
-  await quiet();
-  check((await sends()).at(-1).key === held, `${tag} with the key it left with`);
-  const FOUR = 'Llegó justo antes de cerrar';
-  await leave('taken', FOUR);
-  await until(async () => (await mine(FOUR)) === 1, `${tag} the transcript has the one that was taken`, 15000);
+  check((await box.inputValue()) === NINE && (await says(line)) === T.sendUnknown, `${tag} a message the page left behind comes back`);
+  if (view === 'desk') {
+    await box.focus();
+    await box.press('Enter');
+  } else await line.locator('[data-act="resend"]').click();
+  await until(async () => (await mine(NINE)) === 1, `${tag} and arrives once`, 20000);
+  await idle();
+  check((await sends(NINE)).at(-1).key === held, `${tag} with the key it left with`);
+  const TEN = 'Llegó justo antes de cerrar';
+  await leave('taken', TEN);
+  await until(async () => (await mine(TEN)) === 1, `${tag} the conversation has the one that was taken`, 20000);
   await page.waitForTimeout(500);
-  check((await box.inputValue()) === '' && !(await line.count()) && (await mine(FOUR)) === 1, `${tag} nothing asks to send it again`);
-  await page.unroute(`**/api/cards/${CARD}/send`);
-  const own = problems.requests.filter((x) => x.includes(`/api/cards/${CARD}/send`));
-  check(own.length === cut.length, `${tag} only the answers it cut failed: ${own.length} of ${cut.length}`);
-  for (const x of own) problems.requests.splice(problems.requests.indexOf(x), 1);
+  check((await box.inputValue()) === '' && !(await line.count()) && !(await own.count()) && (await mine(TEN)) === 1, `${tag} nothing asks to send it again`);
+  await page.unroute(`**${URL_}`);
+  const failed = problems.requests.filter((x) => x.includes(URL_));
+  check(failed.length === cut.length + own409.length, `${tag} only the answers it cut or refused failed: ${failed.length} of ${cut.length} + ${own409.length}`);
+  for (const x of failed) problems.requests.splice(problems.requests.indexOf(x), 1);
   await s.close();
 }
 
@@ -7976,7 +8134,7 @@ try {
   for (const view of ['desk', 'phone']) if (want('round4') || want('new') || want('live')) await liveTextDefault(view);
   for (const view of ['desk', 'phone']) if (want('message')) await messageBox(view);
   for (const view of ['desk', 'phone']) if (want('message') || want('send')) await refusedSend(view);
-  for (const view of ['desk', 'phone']) if (want('message') || want('send')) await lostAnswer(view);
+  for (const view of ['desk', 'phone']) for (const scheme of ['light', 'dark']) if (want('message') || want('send')) await lostAnswer(view, scheme);
   for (const view of ['desk', 'phone']) for (const scheme of ['light', 'dark']) if (want('life')) await threadLife(view, scheme);
   for (const view of ['desk', 'phone']) if (want('life')) await unreadIsQuiet(view);
   for (const view of ['desk', 'phone']) if (want('upload')) await bigUpload(view);

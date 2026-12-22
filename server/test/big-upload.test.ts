@@ -269,6 +269,36 @@ test('a send with an idempotency key is delivered once, also after a restart and
   assert.equal((await post(base, { text: 'x', idempotencyKey: 'bad key' })).status, 400);
 });
 
+test('a retry whose files were uploaded again is the same message, by their name, size and content', async () => {
+  const marker = `mismos-archivos-${Date.now()}`;
+  const data = randomBytes(5 * 1024 * 1024), other = randomBytes(data.length);
+  const upload = async (name: string, bytes: Buffer) => (await chunkedUpload(base, 'big-agent', name, bytes, { composeOnly: true })).data.uploadId as string;
+  const post = async (address: string, body: object) => {
+    const res = await fetch(`${address}/api/cards/big-agent/send`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: marker, idempotencyKey: 'mismos-archivos', ...body }) });
+    return [res.status, await res.json()];
+  };
+  const ok = [200, { ok: true }], reused = [409, { error: 'key reused' }], stale = [409, { error: 'stale upload' }];
+  const typed = async () => ((await paneText(config, board.pane('big-agent')!.id)).replace(/\n/g, '').match(new RegExp(`ECHO:${marker}`, 'g')) || []).length;
+  const first = await upload('foto.png', data);
+  assert.deepEqual(await post(base, { uploadIds: [first] }), ok);
+  assert.ok(await echoed(marker));
+  assert.deepEqual(await post(base, { uploadIds: [await upload('foto.png', data)] }), ok, 'the same file under a new upload id');
+  assert.deepEqual(await post(base, { uploadIds: [first] }), ok, 'its first upload id, already used');
+  assert.deepEqual(await post(base, { uploadIds: [await upload('foto.png', other)] }), reused, 'same name and size, other content');
+  assert.deepEqual(await post(base, { uploadIds: [await upload('otra.png', data)] }), reused, 'another name');
+  assert.deepEqual(await post(base, {}), reused, 'without its file');
+  assert.deepEqual(await post(base, { uploadIds: ['never-seen'] }), stale, 'an upload the server does not know proves nothing: it asks for the file');
+  const restarted = new Store(join(dir, 'state.json')); await restarted.load();
+  const again = createHttp(new BoardService(config, restarted, () => new Date(now)));
+  await new Promise<void>(resolve => again.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = `http://127.0.0.1:${(again.address() as import('node:net').AddressInfo).port}`;
+    assert.deepEqual(await post(address, { uploadIds: [first] }), ok, 'after a restart, its first upload id');
+  } finally { await new Promise<void>(resolve => again.close(() => resolve())); }
+  await sleep(300);
+  assert.equal(await typed(), 1, 'delivered once, with its file');
+});
+
 test('idempotency keys last a day per card and a rejection leaves the key free', async () => {
   const key = 'day-long-send';
   const post = (id: string, text: unknown) => fetch(`${base}/api/cards/${id}/send`, {

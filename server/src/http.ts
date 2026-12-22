@@ -166,7 +166,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
     try { const cutoff = board.now().getTime() - 7 * 86400000; return (await readFile(terminalOpens, 'utf8')).split('\n').filter(line => { try { return Date.parse(JSON.parse(line).at) >= cutoff; } catch { return false; } }).length; }
     catch { return 0; }
   };
-  const pendingUploads = new Map<string, { cardId: string; sessionId: string; path: string; at: number; composed: boolean }>();
+  const pendingUploads = new Map<string, { cardId: string; sessionId: string; path: string; at: number; composed: boolean; content?: string }>();
   const pendingPageUploads = new Map<string, { questionId: string; path: string; at: number }>();
   // files for a session not started yet (a new chat's first message), kept for that owner's POST /api/sessions
   const pendingNewUploads = new Map<string, { owner: string; path: string; at: number }>();
@@ -823,8 +823,8 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           if (!pane && !protocol) throw new Error('session not running');
           const day = board.now().toISOString().slice(0, 10).replace(/-/g, '');
           const sessionId = protocol ? (await protocolStatus(board.store, id))?.nativeId || board.store.cards[id]?.resumeId || id : pane!.sessionId;
-          const { file, composeOnly } = await uploads.finish(uploadId, id, sessionId, join(uploadsRoot(), day));
-          pendingUploads.set(uploadId, { cardId: id, sessionId, path: file, at: Date.now(), composed: !composeOnly });
+          const { file, composeOnly, content } = await uploads.finish(uploadId, id, sessionId, join(uploadsRoot(), day));
+          pendingUploads.set(uploadId, { cardId: id, sessionId, path: file, at: Date.now(), composed: !composeOnly, content });
           for (const [key, item] of pendingUploads) if (Date.now() - item.at > 3600000) pendingUploads.delete(key);
           if (!composeOnly && pane) try { await paste(board.config, pane.id, `${file} `); }
           catch (error) { pendingUploads.delete(uploadId); await unlink(file).catch(() => {}); throw error; }
@@ -944,7 +944,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
               else { await beforeSubmit?.(); await send(board.config, pane.id, composed); }
               if (kind === 'claude' || kind === 'codex') await board.assertLiveTerminal(id);
               return { ok: true };
-            });
+            }, uploadId => { const item = pendingUploads.get(uploadId); return item?.cardId === id ? item.content : undefined; });
             if (delivered) {
               for (const uploadId of input.uploadIds || []) pendingUploads.delete(uploadId);
               if (input.nudge !== undefined) await board.nudgeStuck(id, input.nudge);

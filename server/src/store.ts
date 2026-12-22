@@ -13,8 +13,9 @@ export const SEND_KEY_MS = 24 * 60 * 60 * 1000;
 
 export class Store {
   restoredWakes: Record<string, { token: string; home: string }> = Object.create(null);
-  sendKeys: Record<string, { at: number; fingerprint?: string; result?: unknown; attempt?: Attempt }> = Object.create(null);
-  private sendsInFlight = new Map<string, { fingerprint: string; send: Promise<unknown> }>();
+  /** `uploads`: the ids a message's files had and what each file was, so the same files uploaded again are the same message. */
+  sendKeys: Record<string, { at: number; fingerprint?: string; uploads?: [id: string, file: string | null][]; result?: unknown; attempt?: Attempt }> = Object.create(null);
+  private sendsInFlight = new Map<string, { fingerprint: string; uploads: [string, string | null][]; send: Promise<unknown> }>();
   cards: Record<string, StoredCard> = Object.create(null);
   questions: Record<string, StoredQuestion> = Object.create(null);
   walkPages: Record<string, StoredWalkPage> = Object.create(null);
@@ -75,16 +76,26 @@ export class Store {
   }
   async sendOnce(card: string, clientKey: unknown, input: { text: unknown; uploadIds?: unknown; files?: unknown },
     recover: (attempt: Attempt, at: number) => Promise<unknown>,
-    deliver: (reserve?: (attempt: Attempt) => Promise<void>) => Promise<unknown>) {
+    deliver: (reserve?: (attempt: Attempt) => Promise<void>) => Promise<unknown>,
+    /** An upload's file as its name, size and content hash; undefined once the server forgot it. */
+    fileOf: (uploadId: string) => string | undefined = () => undefined) {
     if (clientKey === undefined) return deliver();
     if (typeof clientKey !== 'string' || !/^[A-Za-z0-9._:-]{8,100}$/.test(clientKey)) throw new Error('invalid idempotencyKey');
     const key = card + '\u0000' + clientKey;
-    const fingerprint = createHash('sha256').update(JSON.stringify([input.text, input.uploadIds ?? [], input.files ?? []])).digest('hex');
+    const fingerprint = createHash('sha256').update(JSON.stringify([input.text, input.files ?? []])).digest('hex');
     const running = this.sendsInFlight.get(key);
     const seen = this.sentWith(key);
+    const first = running?.uploads ?? seen?.uploads ?? [];
+    const uploads = (Array.isArray(input.uploadIds) ? input.uploadIds : input.uploadIds === undefined ? [] : [input.uploadIds])
+      .map((id): [string, string | null] => [String(id), first.find(([was]) => was === id)?.[1] ?? fileOf(String(id)) ?? null]);
     // A null-text probe can read an existing receipt but can never initiate a send.
     if (input.text === null && seen && !seen.attempt) return seen.result;
-    if (running && running.fingerprint !== fingerprint || seen && seen.fingerprint !== fingerprint) throw new Error('key reused');
+    if ((running || seen) && ((running ?? seen)!.fingerprint !== fingerprint || first.length !== uploads.length)) throw new Error('key reused');
+    if (running || seen) {
+      // The same words with files this server no longer knows: only another upload can tell whether they are the same.
+      if (uploads.some(([id, file], at) => file === null && first[at][0] !== id)) throw new Error('stale upload');
+      if (uploads.some(([id, file], at) => first[at][0] !== id && first[at][1] !== file)) throw new Error('key reused');
+    }
     if (running) return running.send;
     if (seen && !seen.attempt) return seen.result;
     const send = (async () => {
@@ -102,7 +113,7 @@ export class Store {
         let reserved = false;
         try {
           result = await deliver(async attempt => {
-            this.sendKeys[key] = { at: Date.now(), fingerprint, attempt };
+            this.sendKeys[key] = { at: Date.now(), fingerprint, uploads, attempt };
             await this.save();
             reserved = true;
           });
@@ -115,11 +126,11 @@ export class Store {
       }
       const at = Date.now();
       for (const [old, entry] of Object.entries(this.sendKeys)) if (!entry.attempt && at - entry.at >= SEND_KEY_MS) delete this.sendKeys[old];
-      this.sendKeys[key] = { at, fingerprint, result };
+      this.sendKeys[key] = { at, fingerprint, uploads, result };
       await this.save().catch(() => { throw new Error('delivery uncertain'); });
       return result;
     })();
-    this.sendsInFlight.set(key, { fingerprint, send });
+    this.sendsInFlight.set(key, { fingerprint, uploads, send });
     try { return await send; } finally { this.sendsInFlight.delete(key); }
   }
   recordAnswer(card: string, questionId: string, value: string, routed?: { questionId: string; ok: boolean; reason?: string }[], relayedBy?: string) { this.answers.push({ card, questionId, text: value, answeredAt: new Date().toISOString(), ...(routed ? { routed } : {}), ...(relayedBy ? { relayedBy } : {}) }); this.answers = this.answers.slice(-500); return this.save(); }

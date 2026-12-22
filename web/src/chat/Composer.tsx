@@ -111,6 +111,8 @@ export interface ComposerProps {
   restore: { text: string; seq: number } | null;
   /** He changed what the box holds (its text, a file or a paste): not called when a failed send gives its text back. */
   onEdit?: () => void;
+  /** Whether the box holds nothing now (no text, file or paste). */
+  emptyRef?: React.MutableRefObject<boolean>;
   sendRef?: React.MutableRefObject<((opts?: SendOpts) => void) | null>;
   uploading: UploadProgress | null;
   onCancelUpload: () => void;
@@ -266,6 +268,7 @@ export function Composer(p: ComposerProps) {
     setFiles((f) => f.filter((x) => x !== a));
   };
   const has = !!text.trim() || files.length > 0 || pastes.length > 0;
+  if (p.emptyRef) p.emptyRef.current = !has;
   const stopping = working && !has && !!p.onStop;
   const send = (opts?: SendOpts) => {
     if (disabled || blocked || !has) return;

@@ -13,7 +13,7 @@ import { normalizeName, proposeName } from '../format';
 import { m } from '../messages';
 import { go, href } from '../store';
 import type { Board, Card } from '../types';
-import { newKey } from '../chat/sendKey';
+import { newKey } from '../chat/outbox';
 import { ownerNamed } from './actions';
 import { refreshHosts } from '../hosts';
 

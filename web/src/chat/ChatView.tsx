@@ -4,8 +4,8 @@
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Spinner } from '../components/Glyph';
 import { createPortal } from 'react-dom';
-import { filesOf, landed, onTheirWay, sentMessage, type SentMessage } from './sendKey';
-import { attach, Composer, draft, nextKey, type Attachment, type SendOpts } from './Composer';
+import { inHand, landed, newKey, outbox, queuedLike, sendingNow, useOutbox, type Held, type Outgoing } from './outbox';
+import { attach, Composer, draft, type Attachment, type SendOpts } from './Composer';
 import { useThreads } from './mention';
 import { useFileDrop } from './drop';
 import { useSaveNote } from '../components/saveNote';
@@ -885,6 +885,25 @@ function CopyRow({ ms, copy }: { ms: number | null; copy: string }) {
   );
 }
 
+/** The message that is in the box when a thread opens: the one whose words it holds or, with the box empty, the last
+ * that came back. (A reload takes the files from the page: such a message waits on its own line and goes from its
+ * uploads; without them nothing of it went out, and its words stay in the box.) */
+function openingBox(cardId: string): string | null {
+  const words = draft.get(cardId).trim();
+  const x = outbox.get(cardId).filter((y) => y.held && (words ? y.text === words : !y.files.length || inHand.has(y.key))).at(-1);
+  if (!x) return null;
+  if (x.files.length && !inHand.has(x.key)) {
+    if (x.uploads) draft.set(cardId, '');
+    else outbox.drop(cardId, x.key);
+    return null;
+  }
+  draft.set(cardId, x.text);
+  return x.key;
+}
+
+/** A message named in one line. */
+const short = (text: string) => (text.length > 80 ? `${text.slice(0, 80)}…` : text);
+
 /** His message that is not in the transcript yet: on its way ("Enviando…", "Escrito en la sesión"), or waiting in the
  * session's queue inside the running turn ("la lee en su siguiente paso", with "Enviar ya"). */
 function PendBubble({ p, onSendNow }: { p: Bubble; onSendNow: () => void }) {
@@ -969,7 +988,7 @@ interface Pending {
   /** User events on screen when it was sent: the first new one is this message in the transcript. */
   users: number;
   /** Sent again: the first try may have reached the transcript already. */
-  again?: SentMessage;
+  again?: Outgoing;
 }
 
 /** ms since the current turn started, ticking every second while it works: the status line's own count when the
@@ -1084,7 +1103,11 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   const newsRef = useRef(false);
   // messages (his, from any device, and the session's) that arrived while he read above: their count and the first one
   const newSince = useRef<{ count: number; first: string | null }>({ count: 0, first: null });
-  const [files, setFiles] = useState<Attachment[]>([]);
+  // What he sent and the session has not taken (outbox.ts). One that comes back while the box is empty goes back into it
+  // (`boxed`), with its line above; one that comes back while he writes another keeps its own line, and its own button.
+  const mail = useOutbox(card.id);
+  const [boxed, setBoxedKey] = useState<string | null>(() => openingBox(card.id));
+  const [files, setFiles] = useState<Attachment[]>(() => (boxed && inHand.get(boxed)) || []);
   // round 4: a session he just started shows his first message until its transcript has it
   const [pending, setPending] = useState<Pending[]>(() => {
     const first = takeFirstBubble(card.id);
@@ -1105,13 +1128,22 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   const working = line ? screen === 'running' : card.activity ? card.activity.state === 'turn' : card.turn === 'working' || card.agentState === 'busy';
   // a dialog on screen: what is typed would answer it (Enter picks an option), so the composer waits
   const dialog = screen === 'question' || screen === 'permission' || screen === 'planApproval' || screen === 'menu';
-  // why his last message was not sent, beside the composer until he sends again or edits it
-  const [unsent, setUnsent] = useState<string | null>(null);
-  // files dropped anywhere on the conversation go to the composer (while a dialog waits, they are not taken)
-  const edited = () => {
-    setUnsent(null);
-    sentMessage.edited(card.id);
+  const boxedRef = useRef(boxed);
+  const setBoxed = (key: string | null) => {
+    boxedRef.current = key;
+    setBoxedKey(key);
   };
+  const boxEmpty = useRef(true);
+  // about what is in the box, until he sends or closes it: the version he edited may have arrived, or its files are gone
+  const [aside, setAside] = useState<string | null>(null);
+  const edited = () => {
+    const x = outbox.get(card.id).find((y) => y.key === boxedRef.current);
+    if (!x) return;
+    setBoxed(null);
+    setAside(x.held?.maybe ? t.sendEdited : null);
+    outbox.drop(card.id, x.key);
+  };
+  // files dropped anywhere on the conversation go to the composer (while a dialog waits, they are not taken)
   const drop = useFileDrop((list) => {
     if (dialog) return;
     edited();
@@ -1513,7 +1545,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   useEffect(() => {
     let arrived = userCount;
     const keep = pending.filter((p) => {
-      if (p.state !== 'sending' && p.again && landed(p.again, events)) {
+      if (p.state !== 'sending' && p.again && landed(p.again, events, [])) {
         for (const f of p.files) if (f.url) URL.revokeObjectURL(f.url);
         return false;
       }
@@ -1540,21 +1572,47 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   // round 4: the text the terminal's box already held when a send was refused (his message stays in the composer)
   const [termDraft, setTermDraft] = useState<string | null>(null);
   const sendRef = useRef<((opts?: SendOpts) => void) | null>(null);
-  // a message this page did not see through (a reload cut it, or it failed after he left the thread) comes back to the
-  // composer with its key, unless the transcript shows it arrived
-  const [unseen, setUnseen] = useState<SentMessage | null>(() => {
-    const was = sentMessage.get(card.id);
-    return was && !onTheirWay.has(was.key) ? was : null;
-  });
+  /** Empties the box: its text, its files and what was coming back to it. */
+  const clearBox = () => {
+    draft.set(card.id, '');
+    setRestore(null);
+    setFiles([]);
+    setBoxed(null);
+    setComposerKey((k) => k + 1);
+  };
+  /** One comes back: into the box when nothing is written there and its files are at hand, else on its own line. */
+  const comesBack = (x: Outgoing, held: Held) => {
+    outbox.put(card.id, { ...x, held });
+    const its = inHand.get(x.key) ?? [];
+    if (!shownHere.current || boxedRef.current || !boxEmpty.current) return;
+    if (its.length === x.files.length) {
+      setBoxed(x.key);
+      setFiles(its);
+    } else if (!held.act) {
+      // its files are gone: its words are his to send with others
+      outbox.drop(card.id, x.key);
+      setAside(held.say);
+    } else return;
+    boxEmpty.current = false;
+    setRestore({ text: x.text, seq: Date.now() });
+  };
+  const shownHere = useRef(true);
   useEffect(() => {
-    if (!unseen || (!unseen.why && status === 'loading')) return;
-    setUnseen(null);
-    if (!unseen.why && landed(unseen, events)) return sentMessage.forget(card.id, unseen.key);
-    const why = unseen.why ?? t.sendUnknown;
-    sentMessage.keep(card.id, { ...unseen, why });
-    if (draft.get(card.id).trim() !== unseen.text) setRestore({ text: unseen.text, seq: Date.now() });
-    setUnsent(why);
-  }, [unseen, status, events, card.id]);
+    shownHere.current = true;
+    return () => void (shownHere.current = false);
+  }, []);
+  // The conversation shows one that may have arrived: its line goes, and the box empties if it was there. One a reload
+  // cut on its way says it may have arrived, unless the conversation shows it.
+  useEffect(() => {
+    if (status === 'loading') return;
+    for (const x of mail) {
+      if (sendingNow.has(x.key) || (x.held && !x.held.maybe)) continue;
+      if (landed(x, events, line?.queued ?? [])) {
+        if (boxedRef.current === x.key) clearBox();
+        outbox.drop(card.id, x.key);
+      } else if (!x.held) comesBack(x, x.files.length && !x.uploads ? { say: t.sendFilesGone, act: null, maybe: false } : { say: t.sendUnknown, act: 'retry', maybe: true });
+    }
+  }, [mail, events, line?.queued, status]);
   // the file on its way (each send's files go one after another), and how to stop every send still uploading
   const [uploading, setUploading] = useState<UploadProgress | null>(null);
   const uploadStops = useRef(new Set<AbortController>());
@@ -1601,7 +1659,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
    * session works too: the CLI or the worker queues it and reads it at its next step). */
   const send = (text: string, opts?: SendOpts): boolean => {
     if (!canWrite || dialog) return false;
-    setUnsent(null);
+    setAside(null);
     // `/model <x>` and `/effort <x>` would save x as the default of every new session of this Claude home: they go
     // through the control route (this session only), or the picker opens when the value is not one it offers
     const asControl = claude && !protocol ? pickerArg(text) : null;
@@ -1618,31 +1676,72 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       });
       return true;
     }
+    // the one that came back, unchanged, goes again as itself; anything else is a new message
+    const back = outbox.get(card.id).find((x) => x.key === boxedRef.current && x.text === text);
     const sending = files;
     setFiles([]);
-    deliver(text, sending, opts);
+    setBoxed(null);
+    if (back) {
+      deliver(back, opts);
+      return true;
+    }
+    const like = { text, files: sending.map((a) => a.file.name || 'archivo') };
+    const x: Outgoing = {
+      ...like,
+      key: newKey(),
+      ...(status === 'loading' ? {} : { after: events.filter((e) => e.k === 'user').at(-1)?.id ?? null }),
+      before: queuedLike(like, [...(line?.queued ?? []), ...outbox.get(card.id).filter((y) => sendingNow.has(y.key)).map((y) => y.text)]),
+    };
+    if (sending.length) inHand.set(x.key, sending);
+    deliver(x, opts);
     return true;
   };
   /** Files first (each saved next to the session), then their paths, the text and Enter in one guarded send; a protocol
-   * session takes the text through its worker. */
-  const deliver = (text: string, sending: Attachment[], opts?: SendOpts) => {
-    const key = nextKey('m');
+   * session takes the text through its worker. Sent again, it goes with the same key and the same uploads. */
+  const deliver = (was: Outgoing, opts?: SendOpts) => {
+    // (pressed twice: it is on its way already)
+    if (was.held && !outbox.get(card.id).includes(was)) return;
+    // (the server said its key belongs to another version: this one goes as a new message)
+    const x: Outgoing = { ...was, held: undefined, ...(was.held?.act === 'new' ? { key: newKey() } : {}) };
+    const its = inHand.get(was.key) ?? [];
+    if (x.key !== was.key) {
+      inHand.delete(was.key);
+      if (its.length) inHand.set(x.key, its);
+    }
+    const { text } = x;
     // (a message for the turn that runs leaves "Hasta aquí leíste" where it is: nothing on screen moves for it)
     if (!working) setUnreadId(null);
     // he sent: the view follows the end again
     follow.current = true;
-    const queued = working;
     const command = claude && !protocol ? slashOf(text) : null;
-    const { message, again } = sentMessage.next(card.id, text, filesOf(sending.map((a) => a.file)), status === 'loading' ? null : events);
-    sentMessage.keep(card.id, message);
-    onTheirWay.add(message.key);
-    let posted = false;
-    setPending((p) => [...p, { key, text, files: sending.map((a) => ({ name: a.file.name, url: a.url })), state: 'sending', users: userCount, queued, ...(again ? { again: message } : {}) }]);
+    sendingNow.add(x.key);
+    outbox.put(card.id, x, was.key);
+    setPending((p) => [...p, { key: x.key, text, files: x.files.map((name, i) => ({ name, url: its[i]?.url })), state: 'sending', users: userCount, queued: working, ...(was.held ? { again: x } : {}) }]);
     // the files go with a bar over the composer; cancelling gives the text and the files back, like a refused send
     const stop = new AbortController();
-    uploadStops.current.add(stop);
     const wake = asleep;
     let wakeFailed = false;
+    let posted = false;
+    /** Its upload ids: the first ones, unless `anew` (the server no longer has them). */
+    const uploads = async (anew = false): Promise<string[]> => {
+      if (!x.files.length || (x.uploads && !anew)) return x.uploads ?? [];
+      if (its.length !== x.files.length) throw new ApiError(409, 'files gone');
+      const ids: string[] = [];
+      uploadStops.current.add(stop);
+      try {
+        for (const a of its) {
+          const name = a.file.name || 'archivo';
+          setUploading({ name, sent: 0, total: a.file.size });
+          ids.push((await api.upload(card.id, a.file, { composeOnly: true, signal: stop.signal, onProgress: (sent, total) => setUploading({ name, sent, total }) })).uploadId);
+        }
+      } finally {
+        uploadStops.current.delete(stop);
+        setUploading(null);
+      }
+      x.uploads = ids;
+      outbox.put(card.id, x);
+      return ids;
+    };
     void (async () => {
       try {
         if (wake) {
@@ -1660,59 +1759,56 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
           }
         }
         // the files are saved without typing anything; their paths, the text and Enter go in one guarded step that the
-        // server refuses while the pane shows a dialog
-        const ids: string[] = [];
-        try {
-          for (const a of sending) {
-            const name = a.file.name || 'archivo';
-            setUploading({ name, sent: 0, total: a.file.size });
-            ids.push((await api.upload(card.id, a.file, { composeOnly: true, signal: stop.signal, onProgress: (sent, total) => setUploading({ name, sent, total }) })).uploadId);
-          }
-        } finally {
-          uploadStops.current.delete(stop);
-          if (sending.length) setUploading(null);
-        }
-        // a protocol session takes the same guarded send: its worker resolves the upload ids (docs/ref-api.md)
-        posted = true;
-        await api.compose(card.id, text, ids, message.key, !!opts?.replaceDraft);
-        onTheirWay.delete(message.key);
-        sentMessage.forget(card.id, message.key);
+        // server refuses while the pane shows a dialog (a protocol session's worker resolves the upload ids)
+        const post = async (ids: string[]) => {
+          posted = true;
+          await api.compose(card.id, text, ids, x.key, !!opts?.replaceDraft);
+        };
+        const first = await uploads();
+        await post(first).catch(async (err) => {
+          if (!(err instanceof ApiError && err.status === 409 && err.reason === 'stale upload' && x.files.length)) throw err;
+          posted = false;
+          await post(await uploads(true));
+        });
+        sendingNow.delete(x.key);
+        outbox.drop(card.id, x.key);
         setTermDraft(null);
         // a command that answers in a terminal dialog leaves no transcript message: it shows where it answers
         if (command?.pane) {
-          setPending((p) => p.filter((x) => x.key !== key));
+          setPending((p) => p.filter((y) => y.key !== x.key));
           onTerminal();
           return;
         }
-        setPending((p) => p.map((x) => (x.key === key ? { ...x, state: 'sent', sentAt: new Date().toISOString() } : x)));
+        setPending((p) => p.map((y) => (y.key === x.key ? { ...y, state: 'sent', sentAt: new Date().toISOString() } : y)));
       } catch (err) {
-        const status = err instanceof ApiError ? err.status : 0;
-        setPending((p) => p.filter((x) => x.key !== key));
-        // nothing was typed into the pane (the server refuses before the Enter): the text and the files go back into
-        // the composer, ahead of anything written since, so the message can be sent again
-        setFiles((f) => [...sending, ...f]);
-        setRestore({ text, seq: Date.now() });
-        onTheirWay.delete(message.key);
-        // (nothing went out: there is nothing to send again)
-        if (status === 401 || stop.signal.aborted) return sentMessage.forget(card.id, message.key);
-        const reason = err instanceof ApiError ? err.reason : '';
-        const why = wakeFailed
-          ? reason === 'conversation gone' ? m.forge.conversationLost : status === 404 ? m.wakeCannot : t.wakeFailed
-          : posted && (!status || (status >= 500 && !reason)) ? t.sendUnknown
-          : reason === 'text not confirmed' ? t.sendUnconfirmed
-          : status === 413 ? m.uploadTooBig
-          : status === 507 ? m.uploadNoSpace
-          : status === 409 ? (dialogRef.current ? t.blockedMenu : protocol ? t.sendRefusedLog : t.sendRefused)
-          : protocol ? t.sendFailedLog : t.sendFailed;
-        // the same words and files go again with the same key, so an answer that was lost never sends them twice
-        sentMessage.keep(card.id, { ...message, why });
+        const { status, reason, draft: holds } = err instanceof ApiError ? err : { status: 0, reason: '', draft: undefined };
+        const no = (say: string, act: Held['act'] = 'retry', maybe = false): Held => ({ say, act, maybe });
+        setPending((p) => p.filter((y) => y.key !== x.key));
+        sendingNow.delete(x.key);
         // the terminal's box already holds text: say what it is, and let him send his own in its place
         // (only real text: an empty or unknown draft is never shown as one)
-        if (status === 409 && err instanceof ApiError && reason === 'draft in composer' && err.draft?.trim() && !dialogRef.current) return setTermDraft(err.draft);
-        setUnsent(why);
+        const occupied = status === 409 && reason === 'draft in composer' && holds?.trim() && !dialogRef.current ? holds : null;
+        const held =
+          stop.signal.aborted ? no(t.sendCancelled)
+          : wakeFailed ? reason === 'conversation gone' ? no(m.forge.conversationLost, null) : no(status === 404 ? m.wakeCannot : t.wakeFailed)
+          : reason === 'delivery uncertain' ? no(t.sendUncertain, 'check', true)
+          : reason === 'key reused' ? no(t.sendReused, 'new', true)
+          : posted && (!status || status >= 500) ? no(t.sendUnknown, 'retry', true)
+          : reason === 'files gone' ? no(t.sendFilesGone, null)
+          : occupied ? no(t.termDraft(short(occupied)), 'replace')
+          : reason === 'text not confirmed' ? no(t.sendUnconfirmed)
+          : status === 413 ? no(m.uploadTooBig)
+          : status === 507 ? no(m.uploadNoSpace)
+          : status === 409 ? no(dialogRef.current ? t.blockedMenu : protocol ? t.sendRefusedLog : t.sendRefused)
+          : no(protocol ? t.sendFailedLog : t.sendFailed);
+        comesBack(x, held);
+        if (occupied && boxedRef.current === x.key) setTermDraft(occupied);
       }
     })();
   };
+  const inBox = mail.find((x) => x.key === boxed)?.held;
+  const waiting = mail.filter((x) => x.held && x.key !== boxed);
+  const actLabel = (act: Held['act']) => (act === 'check' ? t.checkAgain : act === 'new' ? t.sendAsNew : act === 'replace' ? t.termDraftReplace : t.resend);
 
   // a control took effect: the terminal route answers `accepted`, a protocol worker `ok`. A protocol thread has no
   // terminal, so what went wrong points to its Registro
@@ -2128,20 +2224,49 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
           />
         }
         above={
-          bottom || termDraft !== null || unsent ? (
+          bottom || termDraft !== null || inBox || aside || waiting.length ? (
             <>
               {bottom}
-              {unsent && (
+              {/* one that did not go while he wrote another: its own line, its own button */}
+              {waiting.map((x) => (
+                <div key={x.key} className="cdraft cnosent own" role="alert" data-key={x.key}>
+                  <p>
+                    <b>{x.text || x.files.join(', ')}</b>
+                    {x.text && x.files.length > 0 && <span className="fn">{x.files.join(', ')}</span>}
+                    {x.held!.say}
+                  </p>
+                  {x.held!.act && (
+                    <button className="b" data-act="resend" disabled={dialog || !canWrite} onClick={() => deliver(x, x.held!.act === 'replace' ? { replaceDraft: true } : undefined)}>
+                      {actLabel(x.held!.act)}
+                    </button>
+                  )}
+                  <button className="ib" data-act="discard" aria-label={t.sendDiscard} title={t.sendDiscard} onClick={() => outbox.drop(card.id, x.key)}>
+                    <X size={14} />
+                  </button>
+                </div>
+              ))}
+              {/* the one in the box: why it came back, until he sends or edits it */}
+              {inBox && termDraft === null && inBox.say !== t.sendCancelled && (
                 <div className="cdraft cnosent" role="alert">
-                  <p>{unsent}</p>
-                  <button className="b" data-act="resend" disabled={dialog || !canWrite} onClick={() => sendRef.current?.()}>
-                    {t.resend}
+                  <p>{inBox.say}</p>
+                  {inBox.act && (
+                    <button className="b" data-act="resend" disabled={dialog || !canWrite} onClick={() => sendRef.current?.(inBox.act === 'replace' ? { replaceDraft: true } : undefined)}>
+                      {actLabel(inBox.act)}
+                    </button>
+                  )}
+                </div>
+              )}
+              {aside && (
+                <div className="cdraft cnosent" role="alert">
+                  <p>{aside}</p>
+                  <button className="ib" aria-label={m.close} title={m.close} onClick={() => setAside(null)}>
+                    <X size={14} />
                   </button>
                 </div>
               )}
               {termDraft !== null && (
                 <div className="cdraft" role="alert">
-                  <p>{t.termDraft(termDraft.length > 80 ? `${termDraft.slice(0, 80)}…` : termDraft)}</p>
+                  <p>{t.termDraft(short(termDraft))}</p>
                   <div className="btns">
                     <button className="b p" data-act="replace-draft" onClick={() => sendRef.current?.({ replaceDraft: true })}>
                       {t.termDraftReplace}
@@ -2150,7 +2275,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
                       {t.termDraftLook}
                     </button>
                     <span className="sp" />
-                    <button className="ib" aria-label={m.close} title={m.close} onClick={() => setTermDraft(null)}>
+                    <button className="ib" aria-label={m.close} title={m.close} onClick={() => { setTermDraft(null); edited(); }}>
                       <X size={14} />
                     </button>
                   </div>
@@ -2169,6 +2294,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         onPicker={() => setStripMenu('model')}
         restore={restore}
         onEdit={edited}
+        emptyRef={boxEmpty}
         active={active}
         touch={touch}
         uploading={uploading}

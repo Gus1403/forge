@@ -1,10 +1,10 @@
-import { createWriteStream } from 'node:fs';
+import { createReadStream, createWriteStream } from 'node:fs';
 import { lstat, mkdir, open, readdir, rename, rm, stat, unlink } from 'node:fs/promises';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { IncomingMessage } from 'node:http';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 // Files sent to a session (docs/ref-api.md §6): announced with their size, sent in chunks written straight to disk at
 // their offset, and moved to the day folder only once every byte arrived.
@@ -134,7 +134,14 @@ export class Uploads {
       await mkdir(directory, { recursive: true });
       await rename(item.part, file);
       this.items.delete(id);
-      return { file, composeOnly: item.composeOnly };
+      // What the file is, whatever its upload id: a message sent again with the same files is the same message.
+      let content: string | undefined;
+      if (item.composeOnly) {
+        const hash = createHash('sha256');
+        await pipeline(createReadStream(file), hash);
+        content = JSON.stringify([item.name, item.size, hash.digest('hex')]);
+      }
+      return { file, composeOnly: item.composeOnly, content };
     } catch (error) { item.finishing = false; item.at = this.now(); throw error; }
   }
 

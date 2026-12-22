@@ -260,7 +260,7 @@ function boot() {
   d.dictation = { configured: true, fail: 0, delayMs: 500, text: 'Oye, revisa también el diseño y dime si el contraste se ve claro en el teléfono.', log: [] };
   d.engine = createEngine({ boards: BOARDS, agents: AGENTS, cards: d.cards, external: d.external, closed: d.closed, conversation: true, replyMs: REPLY_MS, later: (fn, ms) => setTimeout(fn, ms).unref(), onChange: () => emit() });
   Object.defineProperty(d, 'cards', { get: () => d.engine.cards, set: (v) => { d.engine.cards = v; } });
-  d.sentKeys = new Set();
+  d.sentKeys = new Map();
   d.autos = createAutomations({ cards: () => d.engine.cards, emit: () => emit() });
   return d;
 }
@@ -881,6 +881,11 @@ const server = http.createServer(async (req, res) => {
           if (!db.upload.hold) for (const release of db.upload.waiting.splice(0)) release();
         }
       }
+      if ('holdSaid' in body) {
+        for (const say of db.holdSaid ?? []) say();
+        db.holdSaid = body.holdSaid ? [] : null;
+      }
+      if (body.forgetUploads) pendingUploads.clear();
       if (body.priority) seedPriority();
       if (body.cards) seedCards();
       if (body.patch) {
@@ -1496,7 +1501,16 @@ const server = http.createServer(async (req, res) => {
       // like the server: a key is delivered once; its first result is answered again
       const sentKey = action === 'send' && body.idempotencyKey !== undefined ? `${c.id}\n${body.idempotencyKey}` : null;
       if (sentKey && !/^[A-Za-z0-9._:-]{8,100}$/.test(body.idempotencyKey)) return send(res, 400, { error: 'invalid idempotencyKey' });
-      if (sentKey && db.sentKeys.has(sentKey)) return send(res, 200, { ok: true });
+      // (it binds the words and what each file is, whatever its upload id; the first ids keep working)
+      const fileOf = (id) => { const f = pendingUploads.get(id); return f?.card === c.id ? JSON.stringify([f.name, f.bytes?.length ?? 0, createHash('sha256').update(f.bytes ?? '').digest('hex')]) : null; };
+      const took = sentKey && db.sentKeys.get(sentKey);
+      const bound = sentKey ? { text: String(body.text ?? ''), files: (body.uploadIds ?? []).map((id) => [id, took?.files.find(([was]) => was === id)?.[1] ?? fileOf(id)]) } : null;
+      if (took) {
+        if (took.text !== bound.text || took.files.length !== bound.files.length) return send(res, 409, { error: 'key reused' });
+        if (bound.files.some(([id, f], i) => f === null && took.files[i][0] !== id)) return send(res, 409, { error: 'stale upload' });
+        if (bound.files.some(([, f], i) => took.files[i][1] !== f)) return send(res, 409, { error: 'key reused' });
+        return send(res, 200, { ok: true });
+      }
       if (action === 'send') {
         if (!c.session) return send(res, 409, { error: 'no session' });
         // like the server: /model <x> and /effort <x> are never typed (they rewrite the home's default)
@@ -1520,8 +1534,11 @@ const server = http.createServer(async (req, res) => {
         if (paths.length) termWrite(c, `${paths.join(' ')} `);
         termWrite(c, `${String(body.text || '').replace(/\r?\n/g, '\r\n')}\r\n${ESC}[1;97m● Recibido.${ESC}[0m\r\n\r\n${PROMPT}`);
         takeWindow(c);
-        if (db.engine.hasConversation(c)) conv.said(c, String(body.text || ''), sentFiles.map((f) => ({ kind: /\.(png|jpe?g|gif|webp)$/i.test(f.name) ? 'image' : 'file', name: f.name, bytes: f.bytes })));
-        if (sentKey) db.sentKeys.add(sentKey);
+        const say = () => db.engine.hasConversation(c) && conv.said(c, String(body.text || ''), sentFiles.map((f) => ({ kind: /\.(png|jpe?g|gif|webp)$/i.test(f.name) ? 'image' : 'file', name: f.name, bytes: f.bytes })));
+        // `holdSaid`: taken, but the conversation does not show it until it is released
+        if (db.holdSaid) db.holdSaid.push(say);
+        else say();
+        if (sentKey) db.sentKeys.set(sentKey, bound);
         return send(res, 200, { ok: true });
       }
       if (action === 'key') {
