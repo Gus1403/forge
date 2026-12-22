@@ -109,7 +109,9 @@ export interface ComposerProps {
   onSend: (text: string, opts?: SendOpts) => boolean;
   onPicker: () => void;
   restore: { text: string; seq: number } | null;
-  sendRef?: React.MutableRefObject<((opts: SendOpts) => void) | null>;
+  /** He changed what the box holds (its text, a file or a paste): not called when a failed send gives its text back. */
+  onEdit?: () => void;
+  sendRef?: React.MutableRefObject<((opts?: SendOpts) => void) | null>;
   uploading: UploadProgress | null;
   onCancelUpload: () => void;
   /** "+" menu items besides Adjuntar and Mencionar (Guardar como nota). */
@@ -119,6 +121,8 @@ export interface ComposerProps {
 export function Composer(p: ComposerProps) {
   const { cardId, name, files, setFiles, disabled, blocked, onTerminal, working, controls, above, slashes, onSend, onPicker, restore, active, touch, uploading, onCancelUpload, sendRef, plus } = p;
   const [text, setText] = useState(() => draft.get(cardId));
+  const edited = useRef(p.onEdit);
+  edited.current = p.onEdit;
   useEffect(() => draft.set(cardId, text), [cardId, text]);
   const [pastes, setPastes] = useState<Paste[]>([]);
   // attachments, long pastes and an upload live only in this page: a reload into a new build waits until they are sent
@@ -164,6 +168,7 @@ export function Composer(p: ComposerProps) {
   }, [active, touch, blocked, focusEnd]);
   const addPaste = useCallback((words: string) => {
     setPastes((x) => [...x, { key: nextKey('p'), text: words, lines: words.split('\n').length }]);
+    edited.current?.();
   }, []);
   // Like Slack: what is typed anywhere on the page goes here. The focus moves on the keydown, so the browser puts
   // the key's own text (the first one, an accent, everything typed fast) in the box. Text fields, the terminal,
@@ -183,6 +188,7 @@ export function Composer(p: ComposerProps) {
       const words = pasted.length ? '' : e.clipboardData.getData('text/plain');
       if (!pasted.length && !words) return;
       e.preventDefault();
+      edited.current?.();
       if (pasted.length) setFiles((f) => [...f, ...named(pasted).map(attach)]);
       else if (isLong(words)) addPaste(words);
       else setText((now) => now + words);
@@ -213,6 +219,7 @@ export function Composer(p: ComposerProps) {
   const ready = useDictationReady();
   const dictAt = useRef<{ start: number; end: number } | null>(null);
   const dict = useDictation(name, (said) => {
+    edited.current?.();
     setText((now) => {
       const at = dictAt.current ?? { start: now.length, end: now.length };
       const before = now.slice(0, Math.min(at.start, now.length));
@@ -248,9 +255,14 @@ export function Composer(p: ComposerProps) {
   const at = mentionAt(text, caret);
   const mentionOpen = !!at && mentionOff !== at.start && !rows;
   const found = mentionOpen ? mentionCandidates(threads.cards, threads.boards, at.query, cardId) : [];
-  const add = (list: File[]) => !blocked && list.length && setFiles((f) => [...f, ...list.map(attach)]);
+  const add = (list: File[]) => {
+    if (blocked || !list.length) return;
+    edited.current?.();
+    setFiles((f) => [...f, ...list.map(attach)]);
+  };
   const remove = (a: Attachment) => {
     if (a.url) URL.revokeObjectURL(a.url);
+    edited.current?.();
     setFiles((f) => f.filter((x) => x !== a));
   };
   const has = !!text.trim() || files.length > 0 || pastes.length > 0;
@@ -362,7 +374,7 @@ export function Composer(p: ComposerProps) {
                 <span key={x.key} className="th doc paste" title={x.text.slice(0, 200)}>
                   <FileText size={16} aria-hidden="true" />
                   <span className="dn">{t.pastedChip(x.lines)}</span>
-                  <button aria-label={t.removePaste} onClick={() => setPastes((list) => list.filter((y) => y !== x))}>
+                  <button aria-label={t.removePaste} onClick={() => (edited.current?.(), setPastes((list) => list.filter((y) => y !== x)))}>
                     <X size={13} />
                   </button>
                 </span>
@@ -420,6 +432,7 @@ export function Composer(p: ComposerProps) {
               onScroll={(e) => mirror.current && (mirror.current.scrollTop = e.currentTarget.scrollTop)}
               onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
               onChange={(e) => {
+                edited.current?.();
                 setText(e.target.value);
                 setCaret(e.target.selectionStart ?? e.target.value.length);
                 setPick(0);

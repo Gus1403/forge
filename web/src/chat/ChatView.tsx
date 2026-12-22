@@ -311,9 +311,9 @@ function layoutRows(turns: Turn[], o: { working: boolean; open: Set<string>; liv
     if (i === last) for (const q of o.queued) rows.push({ t: 'pend', key: q.key, p: q });
   });
   if (!turns.length) for (const q of o.queued) rows.push({ t: 'pend', key: q.key, p: q });
-  // his message on its way, and the turn it starts
-  if (o.sending.length) {
-    for (const p of o.sending) rows.push({ t: 'pend', key: p.key, p });
+  // his message on its way; the turn it starts shows only once the server took it (it may still be refused)
+  for (const p of o.sending) rows.push({ t: 'pend', key: p.key, p });
+  if (o.sending.some((p) => p.state === 'sent')) {
     const info: TurnInfo = { key: 'ahead', running: true, stopped: false, startedAt: o.sentAt, ms: null, open: true, canOpen: false, busy: false, copy: '', headed: true, textLast: false };
     rows.push({ t: 'head', key: 'h:ahead', turn: info }, { t: 'foot', key: 'f:ahead', turn: info });
   }
@@ -961,7 +961,7 @@ interface Pending {
   text: string;
   files: { name: string; url?: string }[];
   state: 'sending' | 'sent';
-  /** When he sent it: the turn it starts counts from here until the transcript has it. */
+  /** When the server took it: the turn it starts counts from here until the transcript has it. */
   sentAt?: string;
   /** Sent while the session worked: it shows in the box's queue row, not as a bubble, until the transcript has it. */
   queued: boolean;
@@ -1102,8 +1102,14 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   const working = line ? screen === 'running' : card.activity ? card.activity.state === 'turn' : card.turn === 'working' || card.agentState === 'busy';
   // a dialog on screen: what is typed would answer it (Enter picks an option), so the composer waits
   const dialog = screen === 'question' || screen === 'permission' || screen === 'planApproval' || screen === 'menu';
+  // why his last message was not sent, beside the composer until he sends again or edits it
+  const [unsent, setUnsent] = useState<string | null>(null);
   // files dropped anywhere on the conversation go to the composer (while a dialog waits, they are not taken)
-  const drop = useFileDrop((list) => !dialog && setFiles((f) => [...f, ...list.map(attach)]));
+  const drop = useFileDrop((list) => {
+    if (dialog) return;
+    setUnsent(null);
+    setFiles((f) => [...f, ...list.map(attach)]);
+  });
 
   // "Escribiendo…": the pane's in-progress text, until the block it becomes is in the transcript
   const textCount = useMemo(() => events.reduce((n, e) => n + (e.k === 'text' ? 1 : 0), 0), [events]);
@@ -1193,7 +1199,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     if (working && at >= 0) out[at] = { ...out[at], sendNow: true };
     return out;
   }, [pending, line?.queued, turns, working]);
-  const sentAt = pending.find((p) => !p.queued)?.sentAt ?? null;
+  const sentAt = pending.find((p) => !p.queued && p.state === 'sent')?.sentAt ?? null;
   // The 10 points, 4: what he asked to end from a stopped turn ("Terminarlo"), and how it went; the line stays with its
   // answer after the command leaves the running list
   const [ended, setEnded] = useState<Map<string, { task: Task; state: 'ending' | 'ok' | 'gone' }>>(() => new Map());
@@ -1522,7 +1528,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   const [restore, setRestore] = useState<{ text: string; seq: number } | null>(null);
   // round 4: the text the terminal's box already held when a send was refused (his message stays in the composer)
   const [termDraft, setTermDraft] = useState<string | null>(null);
-  const sendRef = useRef<((opts: SendOpts) => void) | null>(null);
+  const sendRef = useRef<((opts?: SendOpts) => void) | null>(null);
   // the file on its way (each send's files go one after another), and how to stop every send still uploading
   const [uploading, setUploading] = useState<UploadProgress | null>(null);
   const uploadStops = useRef(new Set<AbortController>());
@@ -1567,6 +1573,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
    * session works too: the CLI or the worker queues it and reads it at its next step). */
   const send = (text: string, opts?: SendOpts): boolean => {
     if (!canWrite || dialog) return false;
+    setUnsent(null);
     // `/model <x>` and `/effort <x>` would save x as the default of every new session of this Claude home: they go
     // through the control route (this session only), or the picker opens when the value is not one it offers
     const asControl = claude && !protocol ? pickerArg(text) : null;
@@ -1598,7 +1605,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     follow.current = true;
     const queued = working;
     const command = claude && !protocol ? slashOf(text) : null;
-    setPending((p) => [...p, { key, text, files: sending.map((a) => ({ name: a.file.name, url: a.url })), state: 'sending', users: userCount, queued, sentAt: new Date().toISOString() }]);
+    setPending((p) => [...p, { key, text, files: sending.map((a) => ({ name: a.file.name, url: a.url })), state: 'sending', users: userCount, queued }]);
     // the files go with a bar over the composer; cancelling gives the text and the files back, like a refused send
     const stop = new AbortController();
     uploadStops.current.add(stop);
@@ -1642,7 +1649,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
           onTerminal();
           return;
         }
-        setPending((p) => p.map((x) => (x.key === key ? { ...x, state: 'sent' } : x)));
+        setPending((p) => p.map((x) => (x.key === key ? { ...x, state: 'sent', sentAt: new Date().toISOString() } : x)));
       } catch (err) {
         const status = err instanceof ApiError ? err.status : 0;
         setPending((p) => p.filter((x) => x.key !== key));
@@ -1651,12 +1658,12 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         setFiles((f) => [...sending, ...f]);
         setRestore({ text, seq: Date.now() });
         if (status === 401 || stop.signal.aborted) return;
-        if (wakeFailed) return toast(status === 404 ? m.wakeCannot : t.wakeFailed);
+        if (wakeFailed) return setUnsent(status === 404 ? m.wakeCannot : t.wakeFailed);
         // the terminal's box already holds text: say what it is, and let him send his own in its place
         // (only real text: an empty or unknown draft is never shown as one)
         if (status === 409 && err instanceof ApiError && err.reason === 'draft in composer' && err.draft?.trim() && !dialogRef.current) return setTermDraft(err.draft);
-        if (status === 409 && err instanceof ApiError && err.reason === 'text not confirmed') return toast(t.sendUnconfirmed);
-        toast(status === 413 ? m.uploadTooBig : status === 507 ? m.uploadNoSpace : status === 409 ? (dialogRef.current ? t.blockedMenu : protocol ? t.sendRefusedLog : t.sendRefused) : protocol ? t.sendFailedLog : t.sendFailed);
+        if (status === 409 && err instanceof ApiError && err.reason === 'text not confirmed') return setUnsent(t.sendUnconfirmed);
+        setUnsent(status === 413 ? m.uploadTooBig : status === 507 ? m.uploadNoSpace : status === 409 ? (dialogRef.current ? t.blockedMenu : protocol ? t.sendRefusedLog : t.sendRefused) : protocol ? t.sendFailedLog : t.sendFailed);
       }
     })();
   };
@@ -2071,9 +2078,17 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
           />
         }
         above={
-          bottom || termDraft !== null ? (
+          bottom || termDraft !== null || unsent ? (
             <>
               {bottom}
+              {unsent && (
+                <div className="cdraft cnosent" role="alert">
+                  <p>{unsent}</p>
+                  <button className="b" data-act="resend" disabled={dialog || !canWrite} onClick={() => sendRef.current?.()}>
+                    {t.resend}
+                  </button>
+                </div>
+              )}
               {termDraft !== null && (
                 <div className="cdraft" role="alert">
                   <p>{t.termDraft(termDraft.length > 80 ? `${termDraft.slice(0, 80)}…` : termDraft)}</p>
@@ -2103,6 +2118,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         sendRef={sendRef}
         onPicker={() => setStripMenu('model')}
         restore={restore}
+        onEdit={() => setUnsent(null)}
         active={active}
         touch={touch}
         uploading={uploading}

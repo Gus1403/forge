@@ -3267,6 +3267,109 @@ async function messageBox(view) {
   await s.close();
 }
 
+// ---- a message on its way is only that: until the server takes it (200) his bubble says "Enviando…" and no turn shows
+// for it; refused, the text and the file come back with a line that stays by the composer and "Intentar de nuevo", which
+// sends once. A session already in a turn keeps showing it.
+async function refusedSend(view) {
+  await mock('/__mock/reset');
+  const tag = `[${view} ${LANG} no se envió]`;
+  const s = await session(view, { context: { colorScheme: view === 'desk' ? 'dark' : 'light' } });
+  const { page, noOverflow } = s;
+  const CARD = 'prog-tablero';
+  const TEXT = 'Prueba de un envío rechazado';
+  await mock('/__mock/conversation', { card: CARD, finish: true });
+  await page.goto(`${WEB}/#/card/${CARD}`);
+  const box = page.locator('.ccb textarea');
+  await box.waitFor();
+  await page.waitForSelector('.cbk.k-work[data-running="1"]', { state: 'detached' });
+  // every state the conversation goes through while a send waits
+  const watch = () => page.evaluate(() => {
+    window.__sendSaw = { turn: 0, says: [] };
+    const look = () => {
+      if (document.querySelector('.ccol .cbk[data-running="1"]')) window.__sendSaw.turn++;
+      for (const b of document.querySelectorAll('.ccol .cbk.pend .cus')) if (!window.__sendSaw.says.includes(b.textContent)) window.__sendSaw.says.push(b.textContent);
+    };
+    window.__sendWatch?.disconnect();
+    window.__sendWatch = new MutationObserver(look);
+    window.__sendWatch.observe(document.querySelector('.ccol'), { subtree: true, childList: true, attributes: true, characterData: true });
+    look();
+  });
+  const saw = () => page.evaluate(() => window.__sendSaw);
+  const tries = [];
+  let answer = () => {};
+  // each try waits until the check lets it go: `refuse` answers 409, `take` reaches the server
+  await page.route(`**/api/cards/${CARD}/send`, async (route) => {
+    tries.push(JSON.parse(route.request().postData()).text);
+    const how = await new Promise((r) => (answer = r));
+    if (how === 'refuse') await route.fulfill({ status: 409, contentType: 'application/json', body: '{"error":"screen blocked"}' });
+    else await route.continue();
+  });
+  const pending = page.locator('.ccol .cbk.pend');
+  const line = page.locator('.cc .cnosent');
+  const waitingTry = async (n) => {
+    await until(async () => tries.length === n && (await pending.count()) === 1, `${tag} try ${n} is on its way: ${tries.length}`);
+    await page.waitForTimeout(1200);
+    const now = await saw();
+    check(now.turn === 0 && now.says.join() === L.chat.sending && (await pending.count()) === 1, `${tag} try ${n}: only "${L.chat.sending}", no turn: ${JSON.stringify(now)}`);
+  };
+
+  page.expectedStatus = 409;
+  await page.locator('.ccf input[type="file"]').setInputFiles([{ name: 'vuelve.png', mimeType: 'image/png', buffer: samplePng() }]);
+  await box.fill(TEXT);
+  await watch();
+  await submit(page, box);
+  await waitingTry(1);
+  await s.shot('envio-01-enviando');
+  answer('refuse');
+  await line.waitFor();
+  check((await line.locator('p').textContent()) === L.chat.sendRefused && (await line.locator('[data-act="resend"]').textContent()) === L.chat.resend, `${tag} the line says it was not sent, with Intentar de nuevo: ${await line.innerText()}`);
+  check((await box.inputValue()) === TEXT && (await page.locator('.ccth .th[title="vuelve.png"]').count()) === 1 && !(await pending.count()) && (await saw()).turn === 0, `${tag} the text and the file are back, no bubble and no turn was ever shown`);
+  if (view === 'phone') check((await line.locator('[data-act="resend"]').boundingBox()).height >= 40, `${tag} its button is a whole touch target`);
+  await noOverflow('the line of a refused send');
+  // longer than any toast: it stays
+  await page.waitForTimeout(5000);
+  check((await line.count()) === 1, `${tag} the line stays`);
+  await s.shot('envio-02-no-se-envio');
+  // editing takes it away
+  await box.press('End');
+  await box.pressSequentially('.');
+  await line.waitFor({ state: 'detached' });
+  await box.fill(TEXT);
+  await page.locator('.ccth .th[title="vuelve.png"] button').click();
+  await watch();
+  await submit(page, box);
+  await waitingTry(2);
+  answer('refuse');
+  await line.waitFor();
+  // Intentar de nuevo, pressed twice, and Enter while it goes: one try
+  await watch();
+  await line.locator('[data-act="resend"]').dblclick();
+  if (view === 'desk') await box.press('Enter');
+  await waitingTry(3);
+  check(!(await line.count()) && (await box.inputValue()) === '', `${tag} the line goes when he sends again`);
+  answer('take');
+  // taken: now it is sent and the turn it starts shows
+  await page.waitForSelector('.ccol .cbk[data-running="1"]');
+  await until(async () => !(await pending.count()), `${tag} the bubble becomes his message`);
+  check(tries.length === 3 && (await page.locator('.ccol .cbk.k-user', { hasText: TEXT }).count()) === 1 && !(await line.count()), `${tag} one message at the end, three tries in all: ${tries.length}`);
+  check((await box.inputValue()) === '', `${tag} the box is empty`);
+  await s.shot('envio-03-enviado');
+  // a session already in a turn keeps showing it while his next message goes, and after it is refused
+  await mock('/__mock/conversation', { card: CARD, status: { screen: { kind: 'running' } } });
+  await page.waitForSelector('.ccol .cbk.k-work[data-running="1"]');
+  await box.fill(TEXT);
+  await submit(page, box);
+  await until(async () => tries.length === 4 && (await pending.count()) === 1, `${tag} a message in the middle of a turn is on its way`);
+  check((await pending.locator('.cus').textContent()) === L.chat.sending && (await page.locator('.ccol .cbk.k-work[data-running="1"]').count()) === 1, `${tag} it says "${L.chat.sending}" and the turn that runs stays`);
+  answer('refuse');
+  await line.waitFor();
+  check((await box.inputValue()) === TEXT && !(await pending.count()) && (await page.locator('.ccol .cbk.k-work[data-running="1"]').count()) === 1, `${tag} refused, the turn that runs stays and the text is back`);
+  await box.fill('');
+  await page.unroute(`**/api/cards/${CARD}/send`);
+  page.expectedStatus = undefined;
+  await s.close();
+}
+
 // ---- big files (docs/ref-api.md §6): sent in chunks with a progress bar, in the composer and on the terminal ----
 const BIG_FILE = path.join(out, 'grabacion-60mb.m4a');
 const MiB = 1024 * 1024;
@@ -7353,6 +7456,7 @@ try {
   for (const view of ['desk', 'phone']) if (want('round4') || want('new') || want('newattach')) await newSessionAttach(view);
   for (const view of ['desk', 'phone']) if (want('round4') || want('new') || want('live')) await liveTextDefault(view);
   for (const view of ['desk', 'phone']) if (want('message')) await messageBox(view);
+  for (const view of ['desk', 'phone']) if (want('message') || want('send')) await refusedSend(view);
   for (const view of ['desk', 'phone']) if (want('upload')) await bigUpload(view);
   for (const view of ['desk', 'phone']) if (want('hidden')) await hiddenTabs(view);
   for (const view of ['desk', 'phone']) if (want('convtabs')) await convTabs(view);
