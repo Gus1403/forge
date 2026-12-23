@@ -1260,3 +1260,18 @@ test('queue changed leaves delivery with the source and removes the held copy', 
   assert.equal(disk.cards[id].held, undefined);
   assert.equal(board.card(id)?.heldCount, undefined);
 });
+
+test('a peer gets a refusal during a switch that fails and can send afterwards', async t => {
+  const id = 'switch-queued-peer';
+  await waitingWorker(id);
+  let refusal = '';
+  t.mock.method(board, 'switchPreflight', async () => {
+    await board.sendThreadMessage(id, 'too early').catch(error => { refusal = error.message; });
+    throw new Error('preflight failed');
+  });
+  await assert.rejects(board.switchHarness(id, 'codex'), /preflight failed/);
+  assert.equal(refusal, 'switch in progress');
+  assert.deepEqual((await protocolStatus(store, id))?.queued, ['waiting']);
+  await board.sendThreadMessage(id, 'later');
+  assert.deepEqual((await protocolStatus(store, id))?.queued, ['waiting', 'later']);
+});

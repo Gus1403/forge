@@ -3585,6 +3585,7 @@ export class BoardService {
     if (requireSource && (kind === 'claude' || kind === 'codex')) await this.assertLiveTerminal(id).catch(error => { throw switching ? new Error('delivery uncertain') : error; });
   }
   private async messageToSession(id: string, line: string, waitMs = 0, replace = false, allowRoutineStart = true) {
+    this.assertNotSwitching(id);
     if (this.store.cards[id]?.pendingWakeSwitch) await this.wakeReady(id, `mensaje: ${line.slice(0, 80)}`);
     const card = this.card(id); if (!card) throw new Error('card not found');
     if (card.transport === 'protocol') {
@@ -4026,7 +4027,6 @@ export class BoardService {
   }
   async message(id: string, value: unknown) {
     if (typeof value !== 'string' || !value.trim() || value.length > 10000) throw new Error('text required');
-    this.assertNotSwitching(id);
     const text = value.trim(); await this.messageToSession(id, `${ownerTag(this.config)} ${text}`, 0, true);
     await this.recordOwnerMessage(id, text, text);
     await this.refresh(); return this.card(id)!;
