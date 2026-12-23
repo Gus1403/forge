@@ -527,3 +527,32 @@ test('recovery: terminal switch keeps the tail after an uncertain queued message
   const matches = (line: string) => messages.includes(line);
   assert.deepEqual((await agentLog('codex', matches, 3)).filter(matches), messages);
 });
+
+test('last pass: retained messages are visible and survive a switch and back', async t => {
+  const id = 'blocked-switch', path = '/api/cards/' + id;
+  await launchFake(id, '');
+  const messages = ['held first', 'held second'];
+  board.store.cards[id].pendingHarnessMessages = [...messages];
+  const deliver = board.sendMessageToPane.bind(board);
+  let blocked = true;
+  t.mock.method(board, 'sendMessageToPane', async (...args: Parameters<typeof deliver>) => {
+    if (blocked && messages.includes(args[1])) throw new Error('screen blocked');
+    await deliver(...args);
+  });
+  const queued = async () => {
+    const { data } = await api(path + '/conversation/status');
+    return [data.queued, data.queuedCount];
+  };
+  const initial = await queued();
+  for (const agent of ['codex', 'claude']) {
+    const result = await post(path + '/harness', { agent });
+    assert.equal(result.status, 200, JSON.stringify(result.data));
+    assert.deepEqual(await queued(), [messages, 2]);
+  }
+  assert.deepEqual(initial, [messages, 2]);
+  blocked = false;
+  await board.refresh();
+  const matches = (line: string) => messages.includes(line);
+  assert.deepEqual((await agentLog('claude', matches, 2)).filter(matches), messages);
+  assert.ok(await until(async () => (await queued())[1] === 0));
+});

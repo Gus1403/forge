@@ -55,9 +55,9 @@ function inputBox(lines: string[], raw: string[]) {
     // a dialog's own hint line under a box-like shape means it is not the input box
     if (footer.some(line => /^\s*(?:Enter to select|Esc to cancel)\b/i.test(line))) continue;
     // While a permission prompt takes focus, Claude may still draw the draft beneath unselected options.
-    const above = lines.slice(Math.max(0, i - 12), i - 1);
-    if (above.slice(-4).some(line => /^  (?:Send or clear your message to answer · ctrl\+s to stash|You can answer in a moment)$/.test(line))
-        && above.some(line => PERMISSION_TITLE.test(line.trim())) && above.some(line => /^ +1\. Yes\b/.test(line))) return 'pending';
+    if (lines.slice(Math.max(0, i - 5), i - 1).some(line => /^  (?:Send or clear your message to answer ·(?: ctrl\+s to stash)?|You can answer in a moment)$/.test(line))) {
+      for (let j = i - 2; j >= 0 && !/^\S/.test(lines[j]); j--) if (/^ {3,}1\. Yes\b/.test(lines[j])) return 'pending';
+    }
     // With NO_COLOR the suggestion loses dim, but typing hides the empty box's shortcut hint.
     const suggestion = bottom === i + 1 && /^❯\xa0/.test(raw[i]) && /^  ⏸ manual mode on · \? for shortcuts(?: · ← for agents)?$/.test(raw[bottom + 1]);
     const typed = [scrolled ? lines[i] : strip((raw[i] ?? '').replace(DIM, '')).replace(/^❯ ?/, ''), ...lines.slice(i + 1, bottom)].map(line => line.trim()).filter(Boolean).join('\n');

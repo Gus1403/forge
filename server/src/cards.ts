@@ -15,7 +15,7 @@ import { StuckCounter } from './stuck-counter.js';
 import { Automations } from './automations.js';
 import { KeptFiles, isLocalFile, secretRefusal, type FileProblem } from './kept-files.js';
 import type { Pane } from './tmux.js';
-import type { Activity, Card, DeletedCard, ClosedQuestion, HarnessSegment, ListsView, Question, QuestionCloser, QuestionWaits, State, StoredCard, StoredQuestion, ThreadEntry, WaitingQuestion } from './types.js';
+import type { Activity, Card, DeletedCard, ClosedQuestion, HarnessSegment, ListsView, PendingQuestionAnswer, Question, QuestionCloser, QuestionWaits, State, StoredCard, StoredQuestion, ThreadEntry, WaitingQuestion } from './types.js';
 import type { AskFormat } from './ask-format.js';
 import { parseQuestionOptions } from './question-options.js';
 import type { ExternalAsk, CustomerStatus, InboxItem, HistoryEntry } from './types.js';
@@ -145,9 +145,7 @@ function hook(command: string, args: string[] = [], timeout = 10000): Promise<st
     child.on('close', code => { clearTimeout(timer); code === 0 ? resolve(out) : reject(new Error('hook failed')); });
   });
 }
-/** Answers go out at once (owner decision 2026-12-03: "perfectly instant"); the hold that allowed an Undo is 0. */
-export const ANSWER_HOLD_MS = 0;
-
+const deliveryUncertain = (error: unknown) => error instanceof Error && error.message === 'delivery uncertain';
 const openForOwner = (q: Question | StoredQuestion) => !q.pendingAnswer || !!q.pendingAnswer.uncertain;
 
 type WakerRow = {
@@ -186,7 +184,6 @@ export class BoardService {
   private listeners = new Set<(state: State) => void>();
   private followers = new Map<string, string[]>();
   private answering = new Set<string>();
-  private pageAnswering = new Set<string>();
   private questionPoll: Promise<void> | null = null;
   private externalAsks: ExternalAsk[] = [];
   private customerStatuses: Record<string, CustomerStatus> = {};
@@ -598,20 +595,16 @@ export class BoardService {
     for (const q of Object.values(this.store.questions)) {
       if (q.closedAt || q.republishRequestedAt || ![q.text, q.context, q.recommendation, q.url].some(value => walkLinks(value || '', this.config).some(link => link.id === id))) continue;
       q.pageUnrecoverable = true;
-      const at = this.clock().toISOString();
-      try {
-        const cardId = q.cardId || this.cardForSession(this.resolveSession(q.session));
-        if (!notified.has(cardId) && !(q.uncertainRepublishAt && await this.lineRecorded(cardId, text, q.uncertainRepublishAt))) {
+      const cardId = q.cardId || this.cardForSession(this.resolveSession(q.session));
+      if (!notified.has(cardId)) {
+        try {
           if (this.pane(cardId) && this.card(cardId)?.agentState !== 'gone') await this.messageToSession(cardId, text);
           else if (this.livePanes.get(this.resolveSession(q.session))) await this.sendToUnboundPane(this.livePanes.get(this.resolveSession(q.session))!, text);
           else continue;
-        }
-        delete q.uncertainRepublishAt;
-        q.republishRequestedAt = this.clock().toISOString();
+        } catch (error) { if (!deliveryUncertain(error)) continue; }
         notified.add(cardId);
-      } catch (error) {
-        if (error instanceof Error && error.message === 'delivery uncertain') q.uncertainRepublishAt ||= at;
       }
+      q.republishRequestedAt = this.clock().toISOString();
     }
     await this.store.save();
   }
@@ -1230,10 +1223,7 @@ export class BoardService {
     mark('activity');
     this.publish();
     for (const { id, closedAt, agentState } of this.state.cards) {
-      if (!closedAt && agentState && agentState !== 'gone' && this.store.cards[id]?.pendingHarnessMessages?.length && !this.switching.has(id) && !this.switchJobs.has(id)) {
-        this.switching.add(id);
-        void this.flushHarnessMessages(id).catch(() => console.error('harness queue save failed')).finally(() => this.switching.delete(id));
-      }
+      if (!closedAt && agentState !== 'gone' && !this.switchJobs.has(id)) void this.drainHarness(id)?.catch(() => console.error('harness queue save failed'));
     }
     for (const card of this.state.cards) if (this.store.cards[card.id]?.pendingHarnessSetting && card.agentState === 'idle' && !this.applyingSettings.has(card.id)) setTimeout(() => { void this.applyPendingHarnessSetting(card.id); }, 0).unref();
     return this.state;
@@ -1471,7 +1461,7 @@ export class BoardService {
         this.autoNudgeTried.set(card.id, now);
         const text = this.config.addon?.priority?.formatNudge?.({ code: mark.code, label: mark.label }) ?? nudgeLine(mark.code, mark.label);
         // text in its box, a dialog or a closed pane: the next pass tries again; the warning shows after the hold anyway
-        try { if (!await this.lineRecorded(card.id, text, new Date(entry.enteredAt).toISOString())) await this.messageToSession(card.id, text); } catch { continue; }
+        try { await this.messageToSession(card.id, text); } catch (error) { if (!deliveryUncertain(error)) continue; }
         const at = this.clock().toISOString();
         await this.stuckCounter.nudge(card.id, mark.code, at, 'auto');
         this.decorateStuck();
@@ -2063,20 +2053,12 @@ export class BoardService {
         const facts = { id: q.id, daysOpen: Math.floor((now - Date.parse(q.askedAt)) / 86_400_000), due: q.due, label };
         const line = this.config.addon?.priority?.formatStale?.(facts) ?? `[STALE-QUESTION] id=${facts.id} open=${facts.daysOpen}d due=${facts.due || '—'} title=${facts.label}`;
         const cardId = q.cardId || this.cardForSession(this.resolveSession(q.session));
-        // The age in the notice can change before the next pass. Check the original line.
-        const prior = q.uncertainRecheck;
-        if (mode === 'live' && !(prior && await this.lineRecorded(cardId, prior.line, prior.at))) {
-          try { if (this.card(cardId)) await this.messageToSession(cardId, line); else if (this.livePanes.get(q.session)) await this.sendToUnboundPane(this.livePanes.get(q.session)!, line); else continue; }
-          catch (error) {
-            if (error instanceof Error && error.message === 'delivery uncertain') {
-              q.uncertainRecheck = { at: new Date(now).toISOString(), line };
-              changed = true;
-            }
-            continue;
-          }
-        }
         const checkedAt = this.clock().toISOString();
-        if (mode === 'live') { delete q.uncertainRecheck; q.recheckedAt = checkedAt; budget--; }
+        if (mode === 'live') {
+          try { if (this.card(cardId)) await this.messageToSession(cardId, line); else if (this.livePanes.get(q.session)) await this.sendToUnboundPane(this.livePanes.get(q.session)!, line); else continue; }
+          catch (error) { if (!deliveryUncertain(error)) continue; }
+          q.recheckedAt = checkedAt; budget--;
+        }
         this.store.recheckEvents.push({ questionId: q.id, at: checkedAt, mode });
         await this.store.save();
         try { await appendFile(join(dirname(this.store.path), 'audit.log'), `${checkedAt} stale recheck ${mode} ${q.id} ${q.session}\n`, { mode: 0o600 }); } catch { console.error('stale recheck audit log failed'); }
@@ -2620,23 +2602,40 @@ export class BoardService {
       await verifyTerminalHandoff(this, id);
       while (next < queued.length) await this.sendMessageToPane(id, queued[next++], 0, true, requireSource);
     } catch (error) {
-      if (error instanceof Error && error.message === 'delivery uncertain' && next < queued.length) {
+      if (deliveryUncertain(error) && next < queued.length) {
         // The new agent owns the thread. Only the untouched tail can be replayed.
-        this.store.cards[id].pendingHarnessMessages = queued.slice(next);
+        this.store.cards[id].pendingHarnessMessages = queued.slice(next).concat(this.store.cards[id].pendingHarnessMessages || []);
         // A failed save must not turn uncertainty into a rollback and replay the whole queue.
-        try { await this.store.save(); await this.flushHarnessMessages(id); }
+        try { await this.store.save(); await this.drainHarness(id); }
         catch { console.error('harness queue save failed'); }
       }
       throw error;
     }
   }
-  private async flushHarnessMessages(id: string) {
+  queueStatus(id: string | undefined, queued: string[] | null) {
+    const held = id && this.store.cards[id]?.pendingHarnessMessages;
+    if (held && held.length) queued = [...(queued || []), ...held];
+    return { queued, queuedCount: queued?.length ?? null };
+  }
+  private drains = new Map<string, Promise<void>>();
+  private drainHarness(id: string) {
     const queue = this.store.cards[id]?.pendingHarnessMessages;
-    while (queue?.length) {
-      try { await this.sendMessageToPane(id, queue[0], 0, false, false); }
-      catch (error) {
-        if (!(error instanceof Error && error.message === 'delivery uncertain')) return;
-      }
+    if (!queue?.length || this.drains.has(id)) return this.drains.get(id);
+    const drain = this.flushHarnessMessages(id, queue).finally(() => this.drains.delete(id));
+    this.drains.set(id, drain);
+    return drain;
+  }
+  async beforeOwnerMessage(id: string) {
+    if (this.switchJobs.has(id)) throw new Error('switch in progress');
+    await this.drainHarness(id);
+    if (this.store.cards[id]?.pendingHarnessMessages?.length || this.switchJobs.has(id)) throw new Error('screen blocked');
+  }
+  private async flushHarnessMessages(id: string, queue: string[]) {
+    while (queue.length) {
+      try {
+        if (this.card(id)?.transport === 'protocol') await protocolRequest(this.store, id, { cmd: 'send', text: queue[0] });
+        else await this.sendMessageToPane(id, queue[0], 0, false, false);
+      } catch (error) { if (!deliveryUncertain(error)) return; }
       queue.shift();
       if (!queue.length) delete this.store.cards[id].pendingHarnessMessages;
       await this.store.save();
@@ -2658,7 +2657,7 @@ export class BoardService {
     finally { this.switchJobs.delete(id); }
   }
   private async performSwitchHarness(id: string, requestedAgent: unknown, requestedModel?: unknown, requestedTransport?: unknown, requestedEffort?: unknown): Promise<Card> {
-    if (this.switching.has(id) || this.store.cards[id]?.pendingHarnessMessages?.length) throw new Error('switch in progress');
+    await this.drains.get(id);
     const targetKind = typeof requestedAgent === 'string' ? requestedAgent : '';
     const target = this.config.agents[targetKind];
     if (!target) throw new Error('invalid agent');
@@ -2808,7 +2807,7 @@ export class BoardService {
         await this.refresh();
         return this.card(id)!;
       } catch (error) {
-        if (!stopped || error instanceof Error && error.message === 'delivery uncertain') throw error;
+        if (!stopped || deliveryUncertain(error)) throw error;
         try {
           await this.store.set(original);
           this.resume.set(id, { id: oldId, home: oldHome, cwd });
@@ -3464,7 +3463,7 @@ export class BoardService {
     await running;
     if (this.card(id)?.agentState === 'gone' || this.card(id)?.transport !== 'protocol' && !this.pane(id)) throw new Error('session not running');
   }
-  private async lineRecorded(id: string, line: string, since: string) {
+  private async lineRecorded(id: string, line: string, pending: PendingQuestionAnswer) {
     let source = this.conversationSource(id), kind = this.store.cards[id]?.agent || this.card(id)?.agent;
     const pane = !source && this.livePanes.get(id);
     if (pane && !this.card(id)) {
@@ -3472,7 +3471,7 @@ export class BoardService {
       if (agent?.home) { source = { home: agent.home, pid: agent.pid, id: undefined }; kind = agent.kind; }
     }
     return !!source && (kind === 'claude' || kind === 'codex') &&
-      await recordedLine(this.config, source, kind, line, Date.parse(since)).catch(() => false);
+      await recordedLine(this.config, source, kind, line, Date.parse(pending.at), pending).catch(() => false);
   }
   private answerDelivery(q: StoredQuestion) {
     const pending = q.pendingAnswer!;
@@ -3485,7 +3484,7 @@ export class BoardService {
     const pending = q.pendingAnswer;
     if (!pending?.uncertain || q.closedAt) return false;
     const { answerText, line } = this.answerDelivery(q);
-    if (!await this.lineRecorded(this.questionCard(q.id)!, line, pending.at)) return false;
+    if (!await this.lineRecorded(this.questionCard(q.id)!, line, pending)) return false;
     if (q.pendingAnswer === pending && !q.closedAt) await this.finishAnswer(q, answerText);
     return q.closeReason === 'answered';
   }
@@ -3493,13 +3492,9 @@ export class BoardService {
     const { id, pendingAnswer: pending } = q;
     if (!pending || q.closedAt) return;
     this.notifyAborts.get(id)?.abort();
-    const visible = this.card(q.cardId || this.resolveSession(q.session));
-    if (visible) {
-      visible.questions = visible.questions.filter(item => item.id !== id);
-      visible.questionsOpen = visible.questions.filter(openForOwner).length;
-    }
     if (q.externalId && !q.cardId) this.state = { ...this.state, inbox: this.state.inbox.filter(item => item.id !== q.id), inboxQuestionOrder: this.state.inboxQuestionOrder.filter(other => other !== q.id) };
     q.closedAt = this.clock().toISOString(); q.closeReason = 'answered'; delete q.pendingAnswer;
+    this.updateVisibleAnswer(q);
     if (q.externalId && !this.store.dismissed.includes(q.externalId)) this.store.dismissed.push(q.externalId);
     await this.store.recordAnswer(q.cardId || q.session, id, answerText, pending.routed, pending.relayedBy);
     if (this.config.hooks?.answerQuestion && !q.externalId) void hook(this.config.hooks.answerQuestion, [id, answerText]).catch(() => console.error('answerQuestion hook failed'));
@@ -3507,18 +3502,15 @@ export class BoardService {
   private retryPendingAnswers() {
     for (const q of Object.values(this.store.questions)) if (q.pendingAnswer && !q.pendingAnswer.uncertain && !q.closedAt && !this.answering.has(q.id) && (!q.pendingAnswer.deliverAt || Date.parse(q.pendingAnswer.deliverAt) <= this.clock().getTime()) && (!q.pendingAnswer.nextAt || Date.parse(q.pendingAnswer.nextAt) <= this.clock().getTime())) void this.deliverPendingAnswer(q.id).catch(() => console.error(`answer ${q.id} to ${q.session} pending: retry failed`));
   }
-  private answerTimers = new Map<string, NodeJS.Timeout>();
-  stopPendingAnswerTimers() { for (const timer of this.answerTimers.values()) clearTimeout(timer); this.answerTimers.clear(); }
   private async deliverPendingAnswer(id: string) {
     const q = this.store.questions[id];
     if (!q?.pendingAnswer || q.pendingAnswer.uncertain || q.closedAt || this.answering.has(id) || q.pendingAnswer.deliverAt && Date.parse(q.pendingAnswer.deliverAt) > this.clock().getTime()) return;
-    const timer = this.answerTimers.get(id); if (timer) clearTimeout(timer); this.answerTimers.delete(id);
     this.answering.add(id);
     const pending = q.pendingAnswer;
     const { answerText, line } = this.answerDelivery(q);
     try {
       if (!pending.sent) {
-        const arrived = pending.attempts && await this.lineRecorded(this.questionCard(id)!, line, pending.at);
+        const arrived = pending.attempts && await this.lineRecorded(this.questionCard(id)!, line, pending);
         if (q.closedAt || q.pendingAnswer !== pending) return;
         if (!arrived) await this.deliverLine(q, line, answerText);
         pending.sent = true;
@@ -3555,35 +3547,22 @@ export class BoardService {
     if (message !== undefined && (!q.message || !sendsMessage(optionIds as string[] | undefined))) throw new Error('a message version goes only with Enviar on a message question');
     const version = message === undefined ? undefined : parseBubbles(message);
     const own = version && q.message && !sameBubbles(version, q.message.bubbles) ? version : undefined;
-    const previous = q.pendingAnswer;
-    if (previous?.uncertain) {
-      if (await this.reconcileAnswer(q)) { await this.refresh(); return this.publicQuestion(q); }
-      if (q.closedAt || q.pendingAnswer !== previous) throw new Error('already delivered');
-    }
     const at = this.clock().toISOString();
-    const pending = { ...(optionIds ? { optionIds: optionIds as string[] } : {}), ...(own ? { message: own } : {}), ...(typeof text === 'string' && text.trim() ? { text: text.trim() } : {}), at, deliverAt: new Date(this.clock().getTime() + ANSWER_HOLD_MS).toISOString(), via: 'board' };
-    if (previous?.uncertain && previous.text === pending.text && JSON.stringify(previous.optionIds) === JSON.stringify(pending.optionIds)
-        && JSON.stringify(previous.message) === JSON.stringify(pending.message)) {
-      // Preserve the original page or relay wording, and recheck even after a blocked retry.
-      Object.assign(pending, { at: previous.at, deliveredText: previous.deliveredText, relayedBy: previous.relayedBy,
-        routed: previous.routed, attempts: previous.attempts || 1 });
-    }
-    q.pendingAnswer = pending;
-    try { await this.store.save(); }
-    catch (error) { if (q.pendingAnswer === pending) q.pendingAnswer = previous; throw error; }
-    void this.refresh().catch(() => console.error('board refresh failed'));
-    if (q.pendingAnswer !== pending) return this.publicQuestion(q);
-    const priorTimer = this.answerTimers.get(id); if (priorTimer) clearTimeout(priorTimer);
-    const timer = setTimeout(() => void this.deliverPendingAnswer(id).catch(() => console.error(`answer ${id} delivery failed`)), Math.max(0, Date.parse(pending.deliverAt) - this.clock().getTime()));
-    timer.unref(); this.answerTimers.set(id, timer);
+    await this.acceptAnswer(q, { optionIds: optionIds as string[] | undefined, message: own, text: typeof text === 'string' ? text.trim() || undefined : undefined, at, deliverAt: at, via: 'board' });
     return this.publicQuestion(q);
+  }
+  async answerQuestion(id: string, value: unknown, deliveredText?: string, via = 'board', relayedBy?: string) {
+    const q = this.store.questions[id]; if (!q) throw new Error('question not found');
+    if (q.closedAt || !openForOwner(q) || this.answering.has(id)) throw new Error('question already answered');
+    if (typeof value !== 'string' || !value.trim() || value.length > 65536) throw new Error('text required');
+    await this.acceptAnswer(q, { text: value.trim(), at: this.clock().toISOString(), via, relayedBy, deliveredText });
+    return q.cardId ? this.card(q.cardId) : { ok: true };
   }
   async undoCardAnswer(id: string) {
     const q = this.store.questions[id];
     if (!q) throw new Error('question not found');
     if (q.closedAt || this.answering.has(id) || !q.pendingAnswer?.uncertain && (!q.pendingAnswer?.deliverAt || Date.parse(q.pendingAnswer.deliverAt) <= this.clock().getTime())) throw new Error('already delivered');
     delete q.pendingAnswer;
-    const timer = this.answerTimers.get(id); if (timer) clearTimeout(timer); this.answerTimers.delete(id);
     await this.store.save(); void this.refresh().catch(() => console.error('board refresh failed'));
     return this.publicQuestion(q);
   }
@@ -3600,21 +3579,40 @@ export class BoardService {
     await this.store.save(); await this.refresh();
     return this.publicQuestion(q);
   }
-  async answerQuestion(id: string, value: unknown, deliveredText?: string, via = 'board', relayedBy?: string) {
-    const q = this.store.questions[id]; if (!q) throw new Error('question not found');
-    if (q.pendingAnswer?.uncertain && via === 'board') {
-      await this.answerCardQuestion(id, { text: value });
-      return q.cardId ? this.card(q.cardId) : { ok: true };
+  private async acceptAnswer(q: StoredQuestion, pending: PendingQuestionAnswer) {
+    const { id, pendingAnswer: previous } = q;
+    if (previous?.uncertain) {
+      const same = previous.text === pending.text && JSON.stringify(previous.optionIds) === JSON.stringify(pending.optionIds)
+        && JSON.stringify(previous.message) === JSON.stringify(pending.message) && (!pending.deliveredText || previous.deliveredText === pending.deliveredText);
+      if (await this.reconcileAnswer(q)) {
+        await this.refresh();
+        if (!same) throw new Error('already delivered');
+        return;
+      }
+      if (q.closedAt || q.pendingAnswer !== previous || !previous.uncertain) throw new Error('already delivered');
+      if (same) { delete previous.uncertain; previous.attempts ||= 1; pending = previous; }
     }
-    if (q.closedAt || q.pendingAnswer || this.answering.has(id)) throw new Error('question already answered');
-    if (typeof value !== 'string' || !value.trim() || value.length > 65536) throw new Error('text required');
-    q.pendingAnswer = { text: value.trim(), at: this.clock().toISOString(), via, ...(relayedBy ? { relayedBy } : {}), ...(deliveredText === undefined ? {} : { deliveredText }) };
-    try { await this.store.save(); } catch (error) { delete q.pendingAnswer; throw error; }
+    if (pending.via === 'page' && (q.pageId || q.pageDrafts)) this.savePageAnswers(q, pending.text!);
+    q.pendingAnswer = pending;
+    try { await this.store.save(); }
+    catch (error) {
+      if (previous === pending) previous.uncertain = true;
+      if (q.pendingAnswer === pending) q.pendingAnswer = previous;
+      throw error;
+    }
+    if (q.pendingAnswer !== pending) return;
+    this.updateVisibleAnswer(q);
+    this.notifyAborts.get(id)?.abort();
+    const timer = this.noticeTimers.get(id); if (timer) clearTimeout(timer); this.noticeTimers.delete(id);
+    void this.deliverPendingAnswer(id).catch(() => console.error(`answer ${id} to ${q.session} pending: retry failed`));
+    void this.refresh().catch(() => console.error('board refresh failed'));
+  }
+  private updateVisibleAnswer(q: StoredQuestion) {
     // The socket acknowledges before the background delivery and full board pass.
     // Keep its visible question in step with the saved answer at that boundary.
-    const visible = this.card(q.cardId || this.resolveSession(q.session));
+    const id = q.id, visible = this.card(q.cardId || this.resolveSession(q.session));
     if (visible) {
-      visible.questions = visible.questions.map(item => item.id === id ? this.publicQuestion(q) : item);
+      visible.questions = visible.questions.flatMap(item => item.id !== id ? [item] : q.closedAt ? [] : [this.publicQuestion(q)]);
       visible.questionsOpen = visible.questions.filter(openForOwner).length;
       const live = visible.kind === 'routine' && this.placedFacts.get(visible.id);
       if (live) {
@@ -3622,11 +3620,6 @@ export class BoardService {
         this.state = { ...this.state, ...this.makeInbox(this.state.cards) };
       }
     }
-    this.notifyAborts.get(id)?.abort();
-    const timer = this.noticeTimers.get(id); if (timer) clearTimeout(timer); this.noticeTimers.delete(id);
-    void this.deliverPendingAnswer(id).catch(() => console.error(`answer ${id} to ${q.session} pending: retry failed`));
-    void this.refresh().catch(() => console.error('board refresh failed'));
-    return q.cardId ? this.card(q.cardId) : { ok: true };
   }
   async answer(id: string, questionId: string, text: string, _affirm = false) {
     const q = this.store.questions[questionId]; if (!q || (q.cardId !== id && this.resolveSession(q.session) !== id)) throw new Error('question not found');
@@ -3656,24 +3649,12 @@ export class BoardService {
   }
   openStoredPage(id: string) {
     const q = this.store.questions[id];
-    if (!q?.storedPage || q.closedAt || q.pendingAnswer || this.pageAnswering.has(id) || this.answering.has(id)) throw new Error('page not found');
+    if (!q?.storedPage || q.closedAt || !openForOwner(q) || this.answering.has(id)) throw new Error('page not found');
   }
   async answerPage(id: string, text: unknown, deliveredText?: string) {
     const q = this.store.questions[id];
     if (!q?.storedPage) throw new Error('page not found');
-    if (q.closedAt || q.pendingAnswer || this.pageAnswering.has(id) || this.answering.has(id)) throw new Error('question already answered');
-    if (typeof text !== 'string' || !text.trim() || text.length > 65536) throw new Error('text required');
-    this.pageAnswering.add(id);
-    try {
-      if (q.pageId || q.pageDrafts) {
-        let saved: unknown = text;
-        try { saved = JSON.parse(text); } catch { /* a plain answer is valid */ }
-        q.savedAnswers = saved;
-        const page = q.pageId ? this.store.walkPages[q.pageId] : undefined; if (page) page.savedAnswers = saved;
-        await this.store.save();
-      }
-      return await this.answerQuestion(id, text, deliveredText, 'page');
-    } finally { this.pageAnswering.delete(id); }
+    return this.answerQuestion(id, text, deliveredText, 'page');
   }
   /** A page's answer may carry cards that other sessions asked (`routes`): each text answers that open question through
    * answerQuestion, as if the owner answered it on the board (docs/ref-api.md §4). A bad shape routes nothing; one
@@ -3685,7 +3666,7 @@ export class BoardService {
     for (const { questionId, text } of routes as { questionId: string; text: string }[]) {
       const q = this.store.questions[questionId];
       if (!q) { routed.push({ questionId, ok: false, reason: 'unknown' }); continue; }
-      if (q.closedAt || q.pendingAnswer) { routed.push({ questionId, ok: false, reason: q.closeReason === 'dismissed' ? 'dismissed' : 'closed' }); continue; }
+      if (q.closedAt || !openForOwner(q)) { routed.push({ questionId, ok: false, reason: q.closeReason === 'dismissed' ? 'dismissed' : 'closed' }); continue; }
       try { await this.answerQuestion(questionId, text); routed.push({ questionId, ok: true }); }
       catch (error) { routed.push({ questionId, ok: false, reason: (error instanceof Error ? error.message : String(error)).split(/\r?\n/)[0] }); }
     }
@@ -3703,13 +3684,16 @@ export class BoardService {
   async draftPage(id: string, text: unknown) {
     const q = this.store.questions[id];
     if (!q?.storedPage || !q.pageId && !q.pageDrafts) throw new Error('page not found');
-    if (q.closedAt || q.pendingAnswer || this.pageAnswering.has(id) || this.answering.has(id)) throw new Error('question already answered');
+    if (q.closedAt || !openForOwner(q) || this.answering.has(id)) throw new Error('question already answered');
     if (typeof text !== 'string' || !text.trim() || text.length > 65536) throw new Error('text required');
+    this.savePageAnswers(q, text);
+    await this.store.save();
+  }
+  private savePageAnswers(q: StoredQuestion, text: string) {
     let saved: unknown = text;
     try { saved = JSON.parse(text); } catch { /* plain text is a valid draft */ }
     q.savedAnswers = saved;
     const page = q.pageId ? this.store.walkPages[q.pageId] : undefined; if (page) page.savedAnswers = saved;
-    await this.store.save();
   }
   /** An outside ask or silent move already reached the owner through its transport: no Web Push. */
   quietQuestion(id: string) { const q = this.store.questions[id]; return !!q && (q.via !== 'board' || !!q.notifyError?.startsWith('silent')); }
@@ -3843,6 +3827,7 @@ export class BoardService {
   }
   async message(id: string, value: unknown) {
     if (typeof value !== 'string' || !value.trim() || value.length > 10000) throw new Error('text required');
+    await this.beforeOwnerMessage(id);
     const text = value.trim(); await this.messageToSession(id, `${ownerTag(this.config)} ${text}`, 0, true);
     await this.recordOwnerMessage(id, text, text);
     await this.refresh(); return this.card(id)!;

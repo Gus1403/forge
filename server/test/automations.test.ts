@@ -1069,10 +1069,13 @@ for (const state of ['idle', 'shell', 'dead', 'question', 'blocked', 'codex', 'w
     }
     assert.equal(a.runs(id).filter(row => row.status === 'timeout').length, 14);
     await a.pause(id);
+    // Editing refreshes the board and can start the new session for a stale question.
+    const prompts: string[] = [];
+    captureStart(f.board, prompts);
     await a.edit(id, { session: 'fresh-' + state });
-    captureStart(f.board, []);
     await a.run(id);
     assert.equal(a.runs(id)[0].status, 'running');
+    assert.equal(prompts.filter(prompt => prompt.startsWith('Automatización: Watch ' + state)).length, 1);
     console.log(state, '14 timeouts, pause + session change + manual start OK');
   });
 }

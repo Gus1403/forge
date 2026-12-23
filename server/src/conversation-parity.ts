@@ -5,7 +5,7 @@ import { basename, dirname, join, extname, isAbsolute } from 'node:path';
 import { getuid } from 'node:process';
 import type { BoardService } from './cards.js';
 import type { Config } from './config.js';
-import { conversationFiles, transcriptLaunchedUnits, type Launch } from './links.js';
+import { conversationFiles, readBounded, transcriptLaunchedUnits, type Launch } from './links.js';
 import { laneUnitEvidence } from './work-active.js';
 import { openCodexTurn, stopVerifiedOutput } from './work-active.js';
 import { codexRollout } from './rollouts.js';
@@ -215,22 +215,30 @@ async function detailRows(handle: Awaited<ReturnType<typeof open>>, path: string
   const key = `${path}:${end}`;
   const cached = detailWindows.get(key);
   if (cached && cached.size === size && cached.dev === info.dev && cached.ino === info.ino && cached.mtimeMs === info.mtimeMs) return cached;
-  let start = Math.max(0, end - DETAIL_BYTES);
+  const result = { dev: info.dev, ino: info.ino, mtimeMs: info.mtimeMs, size, end, ...await readWindow(handle, end) };
+  detailWindows.set(key, result);
+  if (detailWindows.size > 4) detailWindows.delete(detailWindows.keys().next().value as string);
+  return result;
+}
+
+async function readWindow(handle: Awaited<ReturnType<typeof open>>, end: number, minimum = 0, partial?: Buffer | null) {
+  let start = Math.max(minimum, end - DETAIL_BYTES);
   let oversizedAtEdge = false;
-  if (start) {
+  if (start > minimum) {
     // Seek back to the start of the record crossing the window edge. A 150 KB Read result must not erase its call.
     let at = start, found = false;
-    while (at > 0 && start - at < MAX_ROW) {
-      const from = Math.max(0, at - 65536);
+    while (at > minimum && start - at < MAX_ROW) {
+      const from = Math.max(minimum, at - 65536);
       const probe = Buffer.alloc(at - from);
       await handle.read(probe, 0, probe.length, from);
       const nl = probe.lastIndexOf(10);
       if (nl >= 0) { start = from + nl + 1; found = true; break; }
       at = from;
     }
-    if (!found) { start = Math.max(0, end - DETAIL_BYTES); oversizedAtEdge = true; }
+    if (!found && at === minimum && end - at <= DETAIL_BYTES + MAX_ROW) start = minimum;
+    else if (!found) oversizedAtEdge = true;
   }
-  if (start && !oversizedAtEdge) {
+  if (partial === undefined && start && !oversizedAtEdge) {
     // A result can be the first record in the byte window. Keep nearby preceding calls so the normalizer can
     // attach that result; stop at a bounded context budget even if the preceding record is very large.
     const floor = Math.max(0, start - Math.min(1024 * 1024, DETAIL_BYTES + MAX_ROW - (end - start)));
@@ -247,28 +255,27 @@ async function detailRows(handle: Awaited<ReturnType<typeof open>>, path: string
       start = previous;
     }
   }
-  const length = Math.min(end - start, DETAIL_BYTES + MAX_ROW);
-  const buffer = Buffer.alloc(length);
-  let read = 0;
-  while (read < length) { const part = await handle.read(buffer, read, length - read, start + read); if (!part.bytesRead) break; read += part.bytesRead; }
+  return { start, ...await readRows(handle, start, end, oversizedAtEdge ? null : start === minimum ? partial : undefined) };
+}
+
+async function readRows(handle: Awaited<ReturnType<typeof open>>, start: number, end: number, partial?: Buffer | null) {
+  let buffer = await readBounded(handle, end - start, start);
+  if (partial?.length) { buffer = Buffer.concat([partial, buffer]); start -= partial.length; }
+  let oversizedAtEdge = partial === null;
   const rows: DetailRow[] = [];
-  if (oversizedAtEdge) rows.push({ row: { type: 'assistant', uuid: `oversized-${start}`, message: { content: [{ type: 'text', text: 'Registro demasiado grande para mostrar' }] } }, offset: start });
   let pos = 0;
-  if (oversizedAtEdge) { const nl = buffer.indexOf(10); pos = nl < 0 ? read : nl + 1; }
-  let consumed = start + pos;
-  while (pos < read) {
-    let nl = buffer.indexOf(10, pos);
+  while (pos < buffer.length) {
+    const nl = buffer.indexOf(10, pos);
     if (nl < 0) break;
-    const bytes = nl - pos;
-    if (bytes > MAX_ROW) rows.push({ row: { type: 'assistant', uuid: `oversized-${start + pos}`, message: { content: [{ type: 'text', text: 'Registro demasiado grande para mostrar' }] } }, offset: start + pos });
-    else if (bytes) { try { rows.push({ row: JSON.parse(buffer.subarray(pos, nl).toString('utf8')), offset: start + pos }); } catch { /* incomplete record */ } }
+    if (oversizedAtEdge || nl - pos > MAX_ROW) {
+      rows.push({ row: { type: 'assistant', uuid: `oversized-${start + pos}`, message: { content: [{ type: 'text', text: 'Registro demasiado grande para mostrar' }] } }, offset: start + pos });
+      oversizedAtEdge = false;
+    } else if (nl > pos) { try { rows.push({ row: JSON.parse(buffer.subarray(pos, nl).toString('utf8')), offset: start + pos }); } catch { /* invalid record */ } }
     pos = nl + 1;
-    consumed = start + pos;
   }
-  const result = { dev: info.dev, ino: info.ino, mtimeMs: info.mtimeMs, size, end, start, consumed, rows };
-  detailWindows.set(key, result);
-  if (detailWindows.size > 4) detailWindows.delete(detailWindows.keys().next().value as string);
-  return result;
+  // A null tail skips the rest of an oversized record on the next append.
+  const tail = oversizedAtEdge || buffer.length - pos > MAX_ROW ? null : Buffer.from(buffer.subarray(pos));
+  return { rows, consumed: start + pos, tail };
 }
 
 const cursor = (n: number) => Buffer.from(String(n)).toString('base64url');
@@ -327,22 +334,6 @@ async function lastShellRun(handle: Awaited<ReturnType<typeof open>>, path: stri
 function rememberLive(path: string, state: LiveDetail) {
   liveDetails.delete(path); liveDetails.set(path, state);
   if (liveDetails.size > 16) liveDetails.delete(liveDetails.keys().next().value as string);
-}
-async function appendedRows(handle: Awaited<ReturnType<typeof open>>, from: number, size: number): Promise<{ rows: DetailRow[]; consumed: number } | null> {
-  if (size - from > DETAIL_BYTES + MAX_ROW) return null;
-  const buffer = Buffer.alloc(size - from);
-  let read = 0;
-  while (read < buffer.length) { const part = await handle.read(buffer, read, buffer.length - read, from + read); if (!part.bytesRead) break; read += part.bytesRead; }
-  const rows: DetailRow[] = [];
-  let pos = 0;
-  while (pos < read) {
-    const nl = buffer.indexOf(10, pos);
-    if (nl < 0) break;
-    if (nl - pos > MAX_ROW) rows.push({ row: { type: 'assistant', uuid: `oversized-${from + pos}`, message: { content: [{ type: 'text', text: 'Registro demasiado grande para mostrar' }] } }, offset: from + pos });
-    else if (nl > pos) { try { rows.push({ row: JSON.parse(buffer.subarray(pos, nl).toString('utf8')), offset: from + pos }); } catch { /* invalid record */ } }
-    pos = nl + 1;
-  }
-  return { rows, consumed: from + pos };
 }
 async function firstPrompt(handle: Awaited<ReturnType<typeof open>>) {
   const size = (await handle.stat()).size;
@@ -488,7 +479,7 @@ async function laneDetail(task: Task, after: string | null, before: string | nul
     if (previous !== null && streamed !== null) throw new Error('invalid cursor');
     const live = liveDetails.get(path);
     if (streamed !== null && live?.kind === 'lane' && live.dev === info.dev && live.ino === info.ino && live.after === streamed && (size > streamed || live.mtimeMs === info.mtimeMs)) {
-      const append = await appendedRows(handle, streamed, size);
+      const append = size - streamed <= DETAIL_BYTES + MAX_ROW && await readRows(handle, streamed, size);
       if (append) {
         live.after = append.consumed;
         live.mtimeMs = info.mtimeMs;
@@ -884,7 +875,7 @@ export class ConversationParity {
     const kind = card.agent as 'claude' | 'codex';
     const source = this.board.conversationSource(id);
     const screen = await readScreen(this.config, pane.id, source, kind);
-    const status = await this.status(id);
+    const status = await this.status(id, false);
     const queuedAt = kind === 'claude' && source ? (await indexed((await bound(this.board, id)).path)).queue.map(item => item.at) : [];
     return { pane: pane.id, kind, screen, queued: status.queued || [], queuedAt, queuedCount: status.queuedCount ?? 0 };
   }
@@ -964,7 +955,7 @@ export class ConversationParity {
     return screen;
   }
 
-  async status(id: string) {
+  async status(id: string, includeHeld = true) {
     const card = this.board.card(id);
     if (card?.conversation && card.agent === 'codex') {
       const source = this.board.conversationSource(id);
@@ -981,7 +972,7 @@ export class ConversationParity {
       const pending = this.board.store.cards[id]?.pendingHarnessSetting;
       const desired = this.board.store.cards[id]?.pendingWakeSwitch;
       const setting = await currentSetting({ kind: 'codex', path: file.path, home: source.home, pid: source.pid, screen: shown, pending, desired, fallback: { model: card.model, effort: card.effort ?? null } });
-      return { cardId: id, sessionId: file.id, agent: 'codex', model: { configured: setting.model, actual: native.model }, effort: setting.effort, context: { usedTokens: null, sizeTokens: null, usedPercent: null }, usage: { fiveHourPercent: null, sevenDayPercent: null }, permissionMode: null, phase: working ? 'working' : 'idle', working: working ? { verb: null, elapsedMs: null, tokens: null } : null, branch: null, cwd: pane?.path || null, queuedCount: queued?.length ?? null, queued, screen: { kind, nonce }, observedAt: new Date().toISOString() };
+      return { cardId: id, sessionId: file.id, agent: 'codex', model: { configured: setting.model, actual: native.model }, effort: setting.effort, context: { usedTokens: null, sizeTokens: null, usedPercent: null }, usage: { fiveHourPercent: null, sevenDayPercent: null }, permissionMode: null, phase: working ? 'working' : 'idle', working: working ? { verb: null, elapsedMs: null, tokens: null } : null, branch: null, cwd: pane?.path || null, ...this.board.queueStatus(includeHeld ? id : undefined, queued), screen: { kind, nonce }, observedAt: new Date().toISOString() };
     }
     const file = await bound(this.board, id);
     const pane = this.board.pane(id);
@@ -993,7 +984,7 @@ export class ConversationParity {
     const desired = this.board.store.cards[id]?.pendingWakeSwitch;
     const choices = this.config.agents.claude?.models || [];
     const setting = await currentSetting({ kind: 'claude', path: file.path, home: file.home, pid: file.pid, choices, screen: { model: parsed.model, effort: parsed.effort }, pending, desired, fallback: { model: card?.model || index.model, effort: card?.effort ?? null } });
-    return { cardId: id, sessionId: file.sessionId, agent: 'claude', model: { configured: setting.model, actual: index.model }, effort: setting.effort, context: parsed.context, usage: parsed.usage, permissionMode: parsed.permissionMode, phase: parsed.phase, working: parsed.working, branch: parsed.branch, cwd: pane?.path || null, queuedCount: queued?.length ?? null, queued, screen: parsed.screen, observedAt: new Date().toISOString() };
+    return { cardId: id, sessionId: file.sessionId, agent: 'claude', model: { configured: setting.model, actual: index.model }, effort: setting.effort, context: parsed.context, usage: parsed.usage, permissionMode: parsed.permissionMode, phase: parsed.phase, working: parsed.working, branch: parsed.branch, cwd: pane?.path || null, ...this.board.queueStatus(includeHeld ? id : undefined, queued), screen: parsed.screen, observedAt: new Date().toISOString() };
   }
 
   /** Running tasks and one page of finished ones (newest first). */
@@ -1054,7 +1045,7 @@ export class ConversationParity {
         if (previous !== null && streamed !== null) throw new Error('invalid cursor');
         const live = liveDetails.get(path);
         if (streamed !== null && live?.kind === 'child' && live.dev === info.dev && live.ino === info.ino && live.after === streamed && live.claude && (size > streamed || live.mtimeMs === info.mtimeMs)) {
-          const append = await appendedRows(handle, streamed, size);
+          const append = size - streamed <= DETAIL_BYTES + MAX_ROW && await readRows(handle, streamed, size);
           if (append) {
             live.after = append.consumed;
             live.mtimeMs = info.mtimeMs;
@@ -1376,34 +1367,49 @@ async function submissionRows(config: Config, source: SendSource, kind: 'claude'
   const handle = await open(file.path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const { size } = await handle.stat();
-    return (await appendedRows(handle, Math.max(0, size - LONG_LINE), size))?.rows;
+    return (await readRows(handle, Math.max(0, size - LONG_LINE), size)).rows;
   } finally { await handle.close(); }
 }
 
-async function recorded(config: Config, source: SendSource, kind: 'claude' | 'codex', text: string, at: number) {
-  const rows = await submissionRows(config, source, kind);
-  return rows?.some(({ row }) => Date.parse(row.timestamp) >= at && userText(row, kind) === text);
-}
+// Progress belongs to one attempt. A restart, replacement or truncation starts a fresh search.
+type Progress = { partial: Buffer | null; size: number; mtimeMs: number; next: string | null };
+const answerOffsets = new WeakMap<object, Map<string, Progress>>();
 
-// A restart or a long tool result can move the input beyond the short post-Enter tail.
-// Reuse the cached transcript windows back to the attempt, including explicit continuations.
-export async function recordedLine(config: Config, source: SendSource, kind: 'claude' | 'codex', text: string, since: number) {
-  const { home, pid, id } = source;
-  const files = kind === 'codex' ? [await codexRollout(home, pid, id)] : await conversationFiles(config, home, pid, id);
-  for (const file of files.reverse()) {
-    if (!file) continue;
-    const handle = await open(file.path, constants.O_RDONLY | constants.O_NOFOLLOW);
-    try {
-      let end = (await handle.stat()).size;
-      while (end > 0) {
-        const { rows, start } = await detailRows(handle, file.path, end);
-        if (rows.some(({ row }) => Date.parse(row.timestamp) >= since && userText(row, kind) === text)) return true;
-        if (rows.some(({ row }) => Date.parse(row.timestamp) < since)) break;
-        end = start;
+export async function recordedLine(config: Config, source: SendSource, kind: 'claude' | 'codex', text: string, since: number, attempt?: object) {
+  const matches = ({ row }: DetailRow) => Date.parse(row.timestamp) >= since && userText(row, kind) === text;
+  if (!attempt) return (await submissionRows(config, source, kind))?.some(matches) ?? false;
+  const offsets = answerOffsets.get(attempt) ?? new Map<string, Progress>();
+  answerOffsets.set(attempt, offsets);
+  let found = false;
+  async function scan(handle: Awaited<ReturnType<typeof open>>) {
+    const { dev, ino, size, mtimeMs } = await handle.stat(), key = dev + ':' + ino;
+    const prior = offsets.get(key);
+    const last = prior && (size > prior.size || size === prior.size && mtimeMs === prior.mtimeMs) ? prior : undefined;
+    const from = last?.size ?? 0;
+    if (last && from === size) return last.next;
+    let partial: Buffer | null = Buffer.alloc(0), next = last?.next ?? null;
+    for (let end = size; end > from;) {
+      const { rows, start, tail } = await readWindow(handle, end, from, last ? last.partial : Buffer.alloc(0));
+      if (rows.some(matches)) { found = true; return null; }
+      if (end === size) {
+        partial = tail;
+        for (const { row } of rows) if (row.type === 'continued-in' && typeof row.continuedInSessionId === 'string' && validId(row.continuedInSessionId)) next = row.continuedInSessionId;
       }
-    } finally { await handle.close(); }
+      if (!last && rows.some(({ row }) => Date.parse(row.timestamp) < since)) break;
+      end = start;
+    }
+    offsets.set(key, { partial, size, mtimeMs, next });
+    return next;
   }
-  return false;
+  const { home, pid, id } = source;
+  if (kind === 'claude') await conversationFiles(config, home, pid, id, scan);
+  else {
+    const file = await codexRollout(home, pid, id);
+    if (!file) return false;
+    const handle = await open(file.path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try { await scan(handle); } finally { await handle.close(); }
+  }
+  return found;
 }
 
 // Claude uses the same numbered selector for local commands and AskUserQuestion.
@@ -1429,7 +1435,7 @@ export async function confirmedSubmission(config: Config, pane: string, text: st
   for (;;) {
     // Read the record before the last capture so a retry never acts on a stale draft.
     const expired = Date.now() >= end;
-    if ((dialog || expired) && source && await recorded(config, source, kind, text, at).catch(() => false)) return true;
+    if ((dialog || expired) && source && await recordedLine(config, source, kind, text, at).catch(() => false)) return true;
     const screen = await readScreen(config, pane, null, kind).catch(() => null);
     if (screen && ['permission', 'planApproval'].includes(screen.screen.kind)) approval = true;
     if (approval || screen?.screen.kind === 'question') dialog = true;

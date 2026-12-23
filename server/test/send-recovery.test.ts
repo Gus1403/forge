@@ -422,6 +422,7 @@ for (const notice of ['stale', 'republish', 'nudge']) test('recovery: recorded '
   const pass = () => notice === 'republish' ? board['requestRepublish']('sample') : notice === 'stale' ? board['staleRecheckPass']() : board['autoNudgePass']();
   await pass();
   assert.equal(sent.length, 1);
+  assert.ok(notice === 'republish' ? store.questions[q.id].republishRequestedAt : notice === 'stale' ? store.questions[q.id].recheckedAt : board['stuckCounter'].entry(card.id)?.nudgedAt);
   await appendFile(f.transcript, userRow(sent[0]));
   const later = Date.now() + 86400000;
   board['clock'] = () => new Date(later);
@@ -449,4 +450,122 @@ test('recovery: lowercase dialog hint blocks a box-shaped option', () => {
   for (const hint of ['enter to select · esc to cancel', 'esc to cancel · tab to amend']) {
     assert.equal(parseClaudeScreen('─────\n Which color?\n   1. Red\n   2. Blue\n─────\n❯ Type something\n─────\n  ' + hint).draft, null);
   }
+});
+
+for (const field of ['text', 'optionIds', 'message']) test('last pass: recorded answer conflicts with changed ' + field, async t => {
+  const { board, store, id, transcript, base } = await uncertainAnswer(t);
+  const q = store.questions[id];
+  const input: Record<string, unknown> = { text: 'Second' };
+  if (field !== 'text') {
+    q.options = [{ id: 'o1', label: 'Send' }, { id: 'o2', label: 'Skip' }];
+    q.pendingAnswer!.optionIds = ['o1'];
+    input.text = 'First';
+    input.optionIds = field === 'message' ? ['o1'] : ['o2'];
+    if (field === 'message') {
+      q.message = { to: 'Example', channel: 'chat', bubbles: ['Original'] };
+      input.message = ['Edited'];
+    }
+  }
+  const { line, answerText } = board['answerDelivery'](q);
+  await appendFile(transcript, userRow(line));
+  const send = t.mock.method(board, 'sendMessageToPane', async () => {});
+  const res = await fetch(base + '/api/questions/' + id + '/answer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) });
+  assert.deepEqual([res.status, await res.json()], [409, { error: 'already delivered' }]);
+  assert.equal(q.closeReason, 'answered');
+  assert.equal(q.pendingAnswer, undefined);
+  assert.deepEqual(store.answers.map(a => a.text), [answerText]);
+  assert.equal(send.mock.callCount(), 0);
+});
+
+test('last pass: identical resend retries the original pending answer', async t => {
+  const { board, id, store, post } = await uncertainAnswer(t);
+  const pending = store.questions[id].pendingAnswer!;
+  Object.assign(pending, { via: 'page', attempts: 2, deliveredText: 'First with attachment' });
+  const delivery = t.mock.method(board, 'sendMessageToPane', async () => { throw new Error('screen blocked'); });
+  assert.equal((await post('answer')).status, 200);
+  const end = Date.now() + 3000;
+  while (!delivery.mock.callCount() && Date.now() < end) await wait(20);
+  assert.equal(delivery.mock.callCount(), 1);
+  assert.equal(store.questions[id].pendingAnswer, pending);
+  assert.equal(pending.uncertain, undefined);
+  assert.equal(pending.attempts, 3);
+});
+
+test('last pass: refresh parses only newly appended complete answer records', async t => {
+  const { board, id, store, transcript } = await uncertainAnswer(t);
+  const marker = 'already scanned tool output';
+  await appendFile(transcript, userRow(marker, 'assistant'));
+  await board['reconcileAnswer'](store.questions[id]);
+  const parse = JSON.parse;
+  let reparsed = 0;
+  t.mock.method(JSON, 'parse', (line: string, reviver?: Parameters<typeof parse>[1]) => {
+    if (line.includes(marker)) reparsed++;
+    return parse(line, reviver);
+  });
+  const row = userRow(answerLine);
+  await appendFile(transcript, row.slice(0, -4));
+  await board['reconcileAnswer'](store.questions[id]);
+  assert.equal(store.questions[id].closedAt, undefined);
+  assert.equal(reparsed, 0);
+  await appendFile(transcript, row.slice(-4));
+  await board['reconcileAnswer'](store.questions[id]);
+  assert.equal(store.questions[id].closeReason, 'answered');
+});
+
+for (const [layout, body] of [
+  ['wrapped title', ' Do you want to make this edit to\n conversation-parity-long-name.ts?\n   1. Yes\n   2. Yes, allow all edits during this session\n   3. No'],
+  ['long options', " Do you want to proceed?\n   1. Yes\n   2. Yes, and don't ask again for:\n      a\n      b\n      c\n      d\n      e\n      f\n   3. No"],
+  ['other title', ' Claude needs your permission to use Fetch\n   1. Yes\n   2. No'],
+]) test('last pass: pending permission with ' + layout, () => {
+  const rule = '─'.repeat(45);
+  const parsed = parseClaudeScreen([rule, body, '', '  Send or clear your message to answer · ctrl+s to stash', '', rule, '❯ sample', rule, '  ⏸ manual mode on'].join('\n'));
+  assert.deepEqual([parsed.screen.kind, parsed.draft], ['permission', null]);
+});
+
+for (const action of ['open', 'draft', 'submit', 'notice', 'route', 'conflict']) test('last pass: uncertain page ' + action, async t => {
+  const { board, store, id, base, transcript } = await uncertainAnswer(t);
+  const q = store.questions[id];
+  Object.assign(q, { storedPage: true, pageDrafts: true, notifyId: 'sample-notice', savedAnswers: 'First' });
+  const send = t.mock.method(board, 'sendMessageToPane', async () => {});
+  if (action === 'open') return board.openStoredPage(id);
+  if (action === 'draft') {
+    await board.draftPage(id, 'Draft');
+    assert.equal(q.savedAnswers, 'Draft');
+    assert.equal(q.pendingAnswer?.uncertain, true);
+    return;
+  }
+  if (action === 'notice') await board.answerByNotice(undefined, q.notifyId, 'Second');
+  else if (action === 'route') assert.deepEqual(await board.routePageAnswers([{ questionId: id, text: 'Second' }]), [{ questionId: id, ok: true }]);
+  else {
+    if (action === 'conflict') await appendFile(transcript, userRow(answerLine));
+    const res = await fetch(base + '/api/pages/' + id + '/answers', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: 'Second' }) });
+    if (action === 'conflict') {
+      assert.deepEqual([res.status, await res.json()], [409, { error: 'already delivered' }]);
+      assert.equal(q.savedAnswers, 'First');
+      assert.equal(send.mock.callCount(), 0);
+      assert.equal(q.closeReason, 'answered');
+      return;
+    }
+    assert.equal(res.status, 200);
+    assert.equal(q.savedAnswers, 'Second');
+  }
+  const end = Date.now() + 3000;
+  while (!q.closedAt && Date.now() < end) await wait(20);
+  assert.deepEqual(store.answers.map(a => a.text), ['Second']);
+  assert.equal(send.mock.callCount(), 1);
+});
+
+test('last pass: owner cannot overtake the retained queue', async t => {
+  const f = await fixture(t, false, 'FAKE_TOGGLE_DIALOG=permission');
+  const { board, store, send } = await f.restart();
+  const queue = ['old one', 'old two'];
+  store.cards.sample.pendingHarnessMessages = [...queue];
+  const toggle = () => process.kill(board.pane('sample')!.pid, 'SIGUSR2');
+  toggle(); await f.waitScreen('permission');
+  assert.deepEqual(await send(), [409, { error: 'screen blocked' }]);
+  assert.deepEqual(store.cards.sample.pendingHarnessMessages, queue);
+  toggle(); await f.waitScreen('composer');
+  assert.deepEqual(await send(), ok);
+  assert.deepEqual((await readFile(f.log, 'utf8')).split('\n').filter(l => l.startsWith('line:')), [...queue, text].map(line => 'line:' + line));
+  assert.equal(store.cards.sample.pendingHarnessMessages, undefined);
 });
