@@ -1,3 +1,6 @@
+import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import { stopPolling } from './stop-polling.js';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
@@ -53,7 +56,12 @@ before(async () => {
   base = `http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}`;
   socket = await startAgentSocket(board);
 });
-after(async () => { await new Promise<void>(resolve => socket?.close(() => resolve())); await new Promise<void>(resolve => server?.close(() => resolve())); await tmux(config, ['kill-server']).catch(() => {}); if (dir) await rm(dir, { recursive: true, force: true }); });
+after(async () => {
+  if (server) await stopPolling(server, board);
+  if (socket) await new Promise<void>(resolve => socket.close(() => resolve()));
+  await tmux(config, ['kill-server']).catch(() => {});
+  if (dir) await rm(dir, { recursive: true, force: true });
+});
 
 test('Claude to Codex and back preserves one card and pages both native histories', async () => {
   const oldLaunch = config.agents.codex.launch;
@@ -574,4 +582,37 @@ test('retained queue wakes a sleeping thread on a board message and drains first
   const matches = (line: string) => line.includes('wake-queue ');
   assert.deepEqual((await agentLog('claude', matches, 2)).filter(matches), [older, '[OWNER] ' + newer]);
   assert.equal(board.store.cards[id].pendingHarnessMessages, undefined);
+});
+
+test('switch teardown drains an active poll writing state', async t => {
+  const store = new Store(join(dir, 'poll.json'));
+  const polling = new BoardService(config, store);
+  const http = createHttp(polling);
+  await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
+  const write = fs.writeFile;
+  let writing!: () => void;
+  const started = new Promise<void>(resolve => writing = resolve);
+  fs.writeFile = async (path, data, options) => {
+    if (String(path).startsWith(store.path + '.')) {
+      writing();
+      await new Promise(resolve => setTimeout(resolve, 300));
+    }
+    return write(path, data, options);
+  };
+  syncBuiltinESMExports();
+  t.after(() => { fs.writeFile = write; syncBuiltinESMExports(); });
+  // Pruning a stale column order makes this pass write the state file.
+  store.order['work:2'] = ['absent'];
+  const pass = polling.refresh();
+  try {
+    await Promise.race([pass, started]);
+    assert.equal(polling.refreshing(), true);
+    await stopPolling(http, polling);
+    assert.equal(polling.refreshing(), false);
+    assert.equal(polling['sleeperRunning'], false);
+    assert.deepEqual(JSON.parse(await readFile(store.path, 'utf8')).order, {});
+  } finally {
+    if (http.listening) await stopPolling(http, polling);
+    await pass;
+  }
 });

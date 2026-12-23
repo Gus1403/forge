@@ -1,3 +1,4 @@
+import { stopPolling } from './stop-polling.js';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -73,9 +74,10 @@ before(async () => {
 });
 after(async () => {
   await Promise.all(streams.map(close => close()));
+  if (http) await stopPolling(http, board);
+  if (socket) await new Promise<void>(resolve => socket.close(() => resolve()));
   for (const card of workers) await protocolRequest(store, card, { cmd: 'stop' }).catch(() => {});
   await Promise.all(workers.map(card => waitProtocolStopped(store, card).catch(() => {})));
-  await new Promise<void>(resolve => http?.close(() => resolve())); await new Promise<void>(resolve => socket?.close(() => resolve()));
   await tmux(config, ['kill-server']).catch(() => {});
   if (dir) await rm(dir, { recursive: true, force: true });
 });
@@ -490,7 +492,7 @@ test('new session: an upload is bound to the identity that sent it', async () =>
     const other = await call(two, '/api/sessions', 'POST', { name: 'first-files-stolen', agent: 'codex', model: 'fake-codex', account: 'codex-1', task: 'x', transport: 'terminal', uploadIds: [started.uploadId] });
     assert.equal(other.status, 409, 'nor start a session with it');
     assert.ok(!secureBoard.card('first-files-stolen'));
-  } finally { await new Promise<void>(resolve => secureHttp.close(() => resolve())); }
+  } finally { await stopPolling(secureHttp, secureBoard); }
 });
 
 test('N09: real Codex layout distinguishes composer draft, dim placeholder and startup choice', async () => {
@@ -792,7 +794,7 @@ test('a failed target handoff restores the old protocol agent and its queued own
 test('worker survives a Forge restart and replays ordered events from a sequence', async () => {
   const id = 'proto-codex', before = (await protocolStatus(store, id))!;
   for (const close of streams.splice(0)) await close();
-  await new Promise<void>(resolve => http.close(() => resolve())); await new Promise<void>(resolve => socket.close(() => resolve()));
+  await stopPolling(http, board); await new Promise<void>(resolve => socket.close(() => resolve()));
   store = new Store(join(dir, 'state.json')); await store.load(); board = new BoardService(config, store); await board.refresh();
   assert.equal(board.card(id)?.transport, 'protocol'); assert.equal((await protocolStatus(store, id))?.pid, before.pid);
   socket = await startAgentSocket(board); http = createHttp(board);
@@ -828,7 +830,7 @@ test('service token reads a protocol card but cannot mutate it', async t => {
     assert.equal((await call('/api/cards/proto-codex/sleep', 'POST', {})).status, 403);
     assert.equal((await call('/api/cards/proto-codex/conversation/control', 'POST', { op: 'interrupt' })).status, 403);
     assert.equal((await call('/api/sessions', 'POST', { name: 'forbidden', agent: 'codex', model: 'fake-codex', task: 'forbidden', transport: 'protocol' })).status, 403);
-  } finally { await new Promise<void>(resolve => secureHttp.close(() => resolve())); }
+  } finally { await stopPolling(secureHttp, secureBoard); }
 });
 
 test('protocol uploads use the composer IDs and reach each agent as an image', async () => {
