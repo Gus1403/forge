@@ -1,3 +1,4 @@
+import { chunkedUpload } from './upload.js';
 import { writeFault } from './write-fault.js';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
@@ -990,6 +991,77 @@ for (const rows of [5, 1]) test('uncertain switch clears only a complete wrapped
   assert.deepEqual(await lines(f.log), ['line:another message']);
 });
 
+async function sendState(base: string, clientKey = key) {
+  const response = await fetch(base + '/api/cards/sample/sends/' + clientKey);
+  assert.equal(response.status, 200);
+  const { keysSince, ...status } = await response.json();
+  assert.equal(new Date(keysSince).toISOString(), keysSince);
+  return status;
+}
+
+test('send status never submits an exact draft, even after restart', async t => {
+  const f = await fixture(t, false, 'FAKE_SWALLOW_ENTER=1');
+  const first = await f.restart();
+  assert.deepEqual(await first.send(), unknown);
+  const { base } = await f.restart();
+  assert.deepEqual(await sendState(base), { state: 'uncertain' });
+  assert.equal(parseClaudeScreen(await paneScreen(f.config, 'sample')).draft, text);
+  const missing = await fetch(base + '/api/cards/missing/sends/' + key);
+  assert.equal(missing.status, 404);
+  assert.deepEqual(await missing.json(), { error: 'card not found' });
+});
+
+test('send status distinguishes absent, refused, running, delivered and expired keys', async t => {
+  const { send, base, store } = await (await fixture(t)).restart();
+  assert.deepEqual(await sendState(base), { state: 'unknown' });
+  assert.deepEqual(Object.keys(store.sendKeys), []);
+  assert.equal((await send({ uploadIds: ['missing'] }))[0], 409);
+  assert.deepEqual(await sendState(base), { state: 'refused' });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => release = resolve);
+  const inflight = store.sendOnce('sample', key, { text }, async () => null, async () => { await gate; return { ok: true }; });
+  try { assert.deepEqual(await sendState(base), { state: 'sending' }); }
+  finally { release(); await inflight; }
+  assert.deepEqual(await sendState(base), { state: 'delivered' });
+  store.sendKeys['sample\0' + key].at -= 86400001;
+  assert.deepEqual(await sendState(base), { state: 'unknown' });
+});
+
+for (const protocol of [false, true]) test('send status requires the original upload and attempt, protocol=' + protocol, async t => {
+  const f = await fixture(t, protocol);
+  let token = '';
+  if (protocol) {
+    const worker = createServer(socket => socket.once('data', data => {
+      const req = JSON.parse(data.toString());
+      if (req.cmd === 'send') token = req.deliveryId;
+      socket.end(JSON.stringify({ id: req.id, ...req.cmd === 'send' ? { error: 'lost' }
+        : { result: { worker: 'original', state: 'idle', seq: 4, nativeId: 'native' } } }) + '\n');
+    }));
+    await new Promise<void>(resolve => worker.listen(join(f.journal, 'control.sock'), resolve));
+    t.after(() => worker.close());
+  }
+  const first = await f.restart();
+  const upload = async (value: string) => {
+    const result = await chunkedUpload(first.base, 'sample', 'image.png', Buffer.from(value), { composeOnly: true });
+    assert.equal(result.status, 200);
+    return result.data as { uploadId: string; path: string };
+  };
+  const a = await upload('red'), b = await upload('tan');
+  assert.notEqual(a.path, b.path);
+  first.board.assertLiveTerminal = async () => { throw new Error('session not running'); };
+  assert.deepEqual(await first.send({ text: '', uploadIds: [a.uploadId] }), unknown);
+  assert.deepEqual(await first.send({ text: '', uploadIds: [b.uploadId] }), reused);
+  const record = (file: string, deliveryId: string, seq: number) => protocol
+    ? appendFile(join(f.journal, 'events.jsonl'), JSON.stringify({ type: 'user', text: '', files: [file], deliveryId, at: new Date().toISOString(), seq }) + '\n')
+    : appendFile(f.transcript, userRow(file));
+  await record(b.path, 'another', 5);
+  const { base } = await f.restart();
+  assert.deepEqual(await sendState(base, 'never-sent'), { state: 'unknown' });
+  assert.deepEqual(await sendState(base), { state: 'uncertain' });
+  await record(a.path, token, 6);
+  assert.deepEqual(await sendState(base), { state: 'delivered' });
+});
+
 for (const recorded of [false, true]) test('answer restart between Enter and result save, recorded=' + recorded, async t => {
   const f = await fixture(t);
   const { board, store } = await f.restart();
@@ -1015,6 +1087,118 @@ for (const recorded of [false, true]) test('answer restart between Enter and res
     assert.equal(q.pendingAnswer?.uncertain, true);
     assert.equal(next.store.answers.length, 0);
   }
+});
+
+for (const legacy of [false, true]) for (const receipt of [false, true]) test('send status assigns one terminal row once across identical attempts, receipt=' + receipt + ', legacy=' + legacy, async t => {
+  const f = await fixture(t);
+  const first = await f.restart();
+  const fail = async () => { throw new Error('session not running'); };
+  if (!receipt) first.board.assertLiveTerminal = fail;
+  assert.deepEqual(await first.send({ text: 'ok' }), receipt ? ok : unknown);
+  first.board.assertLiveTerminal = fail;
+  const second = 'second-key';
+  assert.deepEqual(await first.send({ text: 'ok', idempotencyKey: second }), unknown);
+  if (legacy) {
+    for (const entry of Object.values(first.store.sendKeys)) delete entry.evidence;
+    await first.store.save();
+  }
+  await appendFile(f.transcript, userRow('ok'));
+  const { base } = await f.restart();
+  assert.deepEqual(await sendState(base, second), { state: 'uncertain' });
+  assert.deepEqual(await sendState(base), { state: 'delivered' });
+  const next = await f.restart();
+  assert.deepEqual(await sendState(next.base, second), { state: 'uncertain' });
+  assert.deepEqual(await next.send({ text: 'ok', idempotencyKey: second }), unknown);
+  await appendFile(f.transcript, userRow('ok'));
+  assert.deepEqual(await sendState(next.base, second), { state: 'delivered' });
+});
+
+test('send status follows the original session across a switch and recognizes held lines', async t => {
+  const f = await fixture(t);
+  const { base, board, send, store } = await f.restart();
+  board.assertLiveTerminal = async () => { throw new Error('session not running'); };
+  assert.deepEqual(await send(), unknown);
+  board.card('sample')!.agent = 'codex';
+  await writeFile(join(f.transcript, '..', 'next.jsonl'), userRow(text));
+  assert.deepEqual(await sendState(base), { state: 'uncertain' });
+  await appendFile(f.transcript, userRow(text));
+  assert.deepEqual(await sendState(base), { state: 'delivered' });
+  await assert.rejects(board['transferMessages']('sample', async (keep, detached) => {
+    await keep([{ text }]); detached(); throw new Error('start failed');
+  }), /start failed/);
+  assert.equal(store.cards.sample.held?.length, 1);
+  assert.deepEqual(await sendState(base), { state: 'delivered', held: true });
+});
+
+test('send status resets coverage after restoring an older snapshot, forgotten upload can be replaced', async t => {
+  const f = await fixture(t);
+  const first = await f.restart();
+  const url = '/api/cards/sample/sends/' + key;
+  await first.store.save();
+  const older = await readFile(first.store.path);
+  const start = (await (await fetch(first.base + url)).json()).keysSince;
+  const upload = async (base: string) => {
+    const response = await chunkedUpload(base, 'sample', 'image.png', Buffer.from('data'), { composeOnly: true });
+    assert.equal(response.status, 200);
+    return (response.data as { uploadId: string }).uploadId;
+  };
+  const id = await upload(first.base);
+  const next = await f.restart();
+  assert.deepEqual(await next.send({ uploadIds: [id] }), [409, { error: 'stale upload' }]);
+  assert.deepEqual(await next.send({ uploadIds: [await upload(next.base)] }), ok);
+  const lost = Date.now();
+  await writeFile(first.store.path, older);
+  const restored = await f.restart();
+  const after = await (await fetch(restored.base + url)).json();
+  assert.equal(after.state, 'unknown');
+  assert.ok(Date.parse(after.keysSince) > Date.parse(start) && Date.parse(after.keysSince) >= lost);
+});
+
+test('protocol send status parses only appended records and waits for a complete row', async t => {
+  const f = await fixture(t, true);
+  const { base, store } = await f.restart();
+  const file = join(f.journal, 'events.jsonl');
+  const attempt = { transport: 'protocol' as const, nativeId: 'native', token: 'delivery', seq: 1, files: [], text };
+  store.sendKeys['sample\0' + key] = { at: Date.now(), attempt };
+  await appendFile(file, JSON.stringify({ seq: 1, at: new Date().toISOString(), type: 'user', text: text + ' other', deliveryId: attempt.token }) + '\n');
+  assert.deepEqual(await sendState(base), { state: 'uncertain' });
+  const marker = 'already parsed journal event';
+  await writeFile(file, JSON.stringify({ type: 'item', seq: 1, text: marker }) + '\n');
+  assert.deepEqual(await sendState(base), { state: 'uncertain' });
+  const parse = JSON.parse;
+  let reparsed = 0;
+  t.mock.method(JSON, 'parse', (line: string, reviver?: Parameters<typeof parse>[1]) => {
+    if (line.includes(marker)) reparsed++;
+    return parse(line, reviver);
+  });
+  const row = JSON.stringify({ seq: 2, at: new Date().toISOString(), type: 'user', text, deliveryId: attempt.token }) + '\n';
+  await appendFile(file, row.slice(0, -6));
+  assert.deepEqual(await sendState(base), { state: 'uncertain' });
+  await appendFile(file, row.slice(-6));
+  assert.deepEqual(await sendState(base), { state: 'delivered' });
+  assert.equal(reparsed, 0);
+});
+
+test('send status rejects different bytes even at the original upload path', async t => {
+  const f = await fixture(t);
+  const { base, board, send } = await f.restart();
+  const response = await chunkedUpload(base, 'sample', 'image.png', Buffer.from('one'), { composeOnly: true });
+  const { uploadId, path } = response.data as { uploadId: string; path: string };
+  board.assertLiveTerminal = async () => { throw new Error('session not running'); };
+  assert.deepEqual(await send({ text: '', uploadIds: [uploadId] }), unknown);
+  await writeFile(path, 'two');
+  await appendFile(f.transcript, userRow(path));
+  assert.deepEqual(await sendState(base), { state: 'uncertain' });
+});
+
+test('only an owner may inspect send status', async t => {
+  const { base } = await (await fixture(t)).restart();
+  const { Auth } = await import('../src/auth.js');
+  const identity = t.mock.method(Auth.prototype, 'identity', async () => null);
+  const url = base + '/api/cards/sample/sends/' + key;
+  assert.equal((await fetch(url)).status, 401);
+  identity.mock.mockImplementation(async () => ({ email: 'service', owner: 'service:reader', exp: Infinity }));
+  assert.equal((await fetch(url)).status, 403);
 });
 
 test('restart treats a legacy first delivery without a receipt as uncertain', async t => {

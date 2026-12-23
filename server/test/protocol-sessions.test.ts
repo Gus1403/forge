@@ -1170,7 +1170,14 @@ test('protocol worker fences late writes and journals the accepted delivery id',
   const send = (deliveryId: string) => protocolRequest(store, card, { cmd: 'send', worker, nativeId, deliveryId, text: 'Once' });
   assert.equal((await probe('late')).refused, true);
   await assert.rejects(send('late'), /stale delivery/);
+  assert.ok(nativeId && worker);
+  const path = '/api/cards/' + card + '/sends/inspect-key';
+  store.sendKeys[card + '\0inspect-key'] = { at: Date.now(), attempt: {
+    transport: 'protocol', nativeId, worker, token: 'fresh', seq: 0, text: 'Once', files: [],
+  } };
+  assert.equal((await api(path)).value.state, 'uncertain');
   assert.deepEqual(await send('fresh'), { queued: false });
+  assert.equal((await api(path)).value.state, 'delivered');
   await assert.rejects(send('fresh'), /stale delivery/);
   assert.equal((await probe('fresh')).queued, false);
   const receipts = async () => (await readFile(join(protocolDir(store, card), 'events.jsonl'), 'utf8')).split('\n').filter(line => line.includes('"deliveryId"'));

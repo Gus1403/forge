@@ -20,7 +20,7 @@ import type { AskFormat } from './ask-format.js';
 import { parseQuestionOptions } from './question-options.js';
 import type { ExternalAsk, CustomerStatus, InboxItem, HistoryEntry } from './types.js';
 import { conversationCheck, purgeAt, resumeAgent, SESSION_CONFLICT } from './thread-life.js';
-import { Store, type BoardEdit } from './store.js';
+import { Store, sendDigest, type BoardEdit } from './store.js';
 import { runHook } from './hooks.js';
 import { addLink, conversationFiles, lastSentence, linkTitle as defaultLinkTitle, ownerSaid, ownerTyped, sessionId as claudeSessionId, transcriptActivity, transcriptById, transcriptFacts, codexTranscriptFacts, validManualLink } from './links.js';
 import { isSubswitchHandoff, isUsageLimitError } from '../../shared/transcript.mjs';
@@ -45,7 +45,7 @@ import { parseQuestionFacts, questionPriority } from './question-priority.js';
 import { messageAnswerText, messageOptions, parseBubbles, parseQuestionMessage, sameBubbles, sendsMessage } from './question-message.js';
 
 type ReserveAnswer = (target?: Attempt, check?: () => Promise<void>) => Promise<void>;
-type SwitchMessage = Pick<HeldMessage, 'text' | 'files'>;
+type SwitchMessage = Pick<HeldMessage, 'text' | 'files'> & { deliveryId?: string };
 type KeepQueue = (batch: SwitchMessage[]) => Promise<void>;
 export const composedLine = ({ text, files }: SwitchMessage) => [text, ...(files || []).map(file => `Attached file: ${file}`)].join('\n');
 const iso = () => new Date().toISOString();
@@ -2679,7 +2679,16 @@ export class BoardService {
     let sourceOwnsQueue = true;
     const card = await switchAgent(async batch => {
       if (!batch.length) return;
-      for (const message of batch) waiting.push({ ...message, id: randomUUID(), at: iso(), state: 'not_sent' });
+      const keys = Object.entries(this.store.sendKeys).filter(([key, entry]) => key.startsWith(id + '\0') && entry.evidence && this.store.sentWith(key))
+        .sort((a, b) => b[1].evidence!.at - a[1].evidence!.at);
+      // A queue is the tail of submissions. Match repeated lines from the end.
+      for (const message of batch.slice().reverse()) {
+        const digest = sendDigest(message.text, message.files);
+        const index = keys.findIndex(([, entry]) => entry.evidence!.digest === digest &&
+          (!message.deliveryId || entry.evidence!.token === message.deliveryId));
+        const sendKey = index < 0 ? undefined : keys.splice(index, 1)[0][0].slice(id.length + 1);
+        waiting.unshift({ text: message.text, files: message.files, sendKey, id: randomUUID(), at: iso(), state: 'not_sent' });
+      }
       await this.store.saveEdit(() => ({ card: { id, fields: { held: [...(this.store.cards[id].held || []), ...waiting] } }, publish: () => this.publishHeld(id) }));
     }, () => { sourceOwnsQueue = false; }).catch(async error => {
       // The source can still deliver these lines. Retire only this snapshot,

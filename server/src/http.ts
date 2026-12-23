@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { JWTVerifyGetKey } from 'jose';
 import type { BoardService } from './cards.js';
-import { protocolAttempt, recoverSend, terminalAttempt } from './send-recovery.js';
+import { protocolAttempt, recoverSend, inspectSend, terminalAttempt } from './send-recovery.js';
 import { SESSION_CONFLICT } from './thread-life.js';
 import { Auth } from './auth.js';
 import { bridge } from './term.js';
@@ -229,6 +229,8 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         if (!await devices!.revoke(revoked[1])) { json(res, 404, { error: 'not found' }); return; }
         closeDevice(revoked[1]); res.writeHead(204); res.end(); return;
       }
+      const sendStatus = req.method === 'GET' && path.match(/^\/api\/cards\/([^/]+)\/sends\/([^/]+)$/);
+      if (sendStatus && identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; }
       if (board.config.hostMode) {
         const prep = path.match(/^\/api\/host\/prepare\/([\w-]+)$/);
         const rollback = path.match(/^\/api\/host\/rollback\/([\w-]+)$/);
@@ -854,6 +856,13 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         }
         json(res, 404, { error: 'not found' }); return;
       }
+      if (sendStatus) {
+        const id = decodeURIComponent(sendStatus[1]), key = decodeURIComponent(sendStatus[2]);
+        if (!board.card(id) || board.store.cards[id]?.deletedAt) { json(res, 404, { error: 'card not found' }); return; }
+        res.setHeader('Cache-Control', 'no-store');
+        json(res, 200, await board.store.sendStatus(id, key, (attempt, at) => inspectSend(board, id, attempt, at)));
+        return;
+      }
       const match = path.match(/^\/api\/cards\/([^/]+)(?:\/(send|key|answer|message|close|end|move|order|reopen|restore|unread|missing|history|file|seen|wake|sleep|screen|give|give-options|conversation|harness|held|place))?$/);
       const preflight = path.match(/^\/api\/cards\/([^/]+)\/switch\/preflight$/);
       if (preflight && req.method === 'GET') {
@@ -933,7 +942,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
                 const files: string[] = [...(input.files || []), ...paths];
                 if (files.length > 20 || files.some(path => !path.startsWith('/'))) throw new Error('invalid files');
                 for (const path of files) if (!(await stat(path).catch(() => null))?.isFile()) throw new Error('invalid file');
-                const attempt = protocolAttempt(nativeId, files, status);
+                const attempt = { ...protocolAttempt(nativeId, files, status), text: input.text };
                 await reserve?.(attempt);
                 return protocolRequest(board.store, id, { cmd: 'send', text: input.text, files,
                   ...(reserve && status?.worker ? { deliveryId: attempt.token, worker: status.worker, nativeId } : {}) });
@@ -944,7 +953,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
               // `/model <name>` and `/effort <level>` rewrite the default of every new session of that Claude home; the
               // conversation control route changes them for this session only (the picker's `s`). Bare /model opens the picker.
               if (/^\s*\/(?:model|effort)\s+\S/.test(input.text)) throw new Error('use the model control');
-              let composed = input.text;
+              let composed = input.text, uploadPaths: string[] | undefined;
               if (input.uploadIds !== undefined) {
                 if (!Array.isArray(input.uploadIds) || input.uploadIds.length > 20 || input.uploadIds.some((value: unknown) => typeof value !== 'string')) throw new Error('invalid uploadIds');
                 const paths = input.uploadIds.map((uploadId: string) => {
@@ -953,12 +962,13 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
                   return item.path;
                 });
                 // images first: Claude Code 2.1.282 drops an image chip typed after another line (a file path); 2.1.337 keeps it
+                uploadPaths = paths;
                 const ordered: string[] = [...paths.filter(isImagePath), ...paths.filter((path: string) => !isImagePath(path))];
                 composed = `${ordered.join('\n')}${ordered.length && input.text ? '\n' : ''}${input.text}`;
               }
               const kind = board.card(id)?.agent;
               const source = board.conversationSource(id);
-              const beforeSubmit = reserve && (async (check?: () => Promise<void>) => reserve(await terminalAttempt(board, id, pane, composed), check));
+              const beforeSubmit = reserve && (async (check?: () => Promise<void>) => reserve({ ...await terminalAttempt(board, id, pane, composed), uploadPaths }, check));
               if (kind === 'claude' || kind === 'codex') {
                 const guard = sendGuard(board.config, pane.id, input, composed, source, kind);
                 if (guard) await guardedSend(board.config, pane.id, composed, {

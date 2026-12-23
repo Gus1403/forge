@@ -1,4 +1,4 @@
-import { open, readFile, stat } from 'node:fs/promises';
+import { open, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { join } from 'node:path';
 import type { Store } from '../store.js';
@@ -11,19 +11,41 @@ type Event = { deliveryId?: string; files?: string[]; seq: number; at?: string; 
 type Task = { id: string; kind: 'shell' | 'monitor' | 'agent' | 'lane'; toolEventId: string | null; label: string; status: 'running' | 'done' | 'failed' | 'stopped' | 'ended'; startedAt: string | null; endedAt: string | null; durationMs: number | null; elapsedMs: number | null; outputBytes: number | null; quietMs?: number | null; alive?: boolean; childId: string | null; processId?: number; outputPath?: string; outputUpdatedAt?: string; outputText?: string; header: string; result: string; updates: { seq: number; text: string }[]; childThreads: string[]; truncatedRuns: number; startedSeq: number };
 const valid = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(value);
 const title = (item: Record<string, any>) => [item.input?.description, item.description, item.input?.command, item.command, item.input?.prompt, item.prompt, item.input?.name, item.agent_name, typeof item.agentPath === 'string' ? item.agentPath.split('/').filter(Boolean).at(-1) : null].find(value => typeof value === 'string' && value.trim())?.replace(/\s+/g, ' ').trim().slice(0, 60) || '';
-const cache = new Map<string, { stamp: string; events: Event[] }>();
+type JournalPart = { ino: number; size: number; mtimeMs: number; tail: Buffer; events: Event[] };
+const cache = new Map<string, { parts: JournalPart[]; events: Event[] }>();
+async function journalPart(path: string, parts: JournalPart[]) {
+  const { ino, size, mtimeMs } = await stat(path);
+  // Rotation renames the current file to .1. Reuse its parsed rows there.
+  const prior = parts.find(part => part.ino === ino);
+  if (prior && size === prior.size && mtimeMs === prior.mtimeMs) return prior;
+  const previous = prior && size > prior.size ? prior : undefined;
+  const from = previous?.size ?? 0;
+  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const bytes = Buffer.alloc(size - from);
+    let read = 0;
+    while (read < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, read, bytes.length - read, from + read);
+      if (!bytesRead) return previous;
+      read += bytesRead;
+    }
+    const data = previous?.tail.length ? Buffer.concat([previous.tail, bytes]) : bytes;
+    const end = data.lastIndexOf(10) + 1;
+    const events = previous ? previous.events.slice() : [];
+    for (const line of data.toString('utf8', 0, end).split('\n')) if (line) {
+      try { const event = JSON.parse(line); if (Number.isSafeInteger(event.seq)) events.push(event); } catch { /* interrupted write */ }
+    }
+    return { ino, size, mtimeMs, events, tail: Buffer.from(data.subarray(end)) };
+  } finally { await handle.close(); }
+}
 export async function journal(store: Store, card: string): Promise<Event[]> {
-  const dir = protocolDir(store, card), files = ['events.jsonl.1', 'events.jsonl'].map(name => join(dir, name));
-  const info = await Promise.all(files.map(path => stat(path).catch(() => null)));
-  const stamp = info.map(value => value ? `${value.ino}:${value.size}:${value.mtimeMs}` : '-').join('|');
-  const prior = cache.get(dir);
-  if (prior?.stamp === stamp) return prior.events;
-  const events: Event[] = [];
-  for (const file of files) for (const line of (await readFile(file, 'utf8').catch(() => '')).split('\n')) if (line) {
-    try { const event = JSON.parse(line); if (Number.isSafeInteger(event.seq)) events.push(event); } catch { /* interrupted last write */ }
-  }
-  events.sort((a, b) => a.seq - b.seq);
-  cache.set(dir, { stamp, events });
+  const dir = protocolDir(store, card), prior = cache.get(dir);
+  const files = ['events.jsonl.1', 'events.jsonl'];
+  const parts = (await Promise.all(files.map(name => journalPart(join(dir, name), prior?.parts ?? []).catch(() => undefined))))
+    .filter((part): part is JournalPart => !!part);
+  if (prior && prior.parts.length === parts.length && parts.every((part, i) => part === prior.parts[i])) return prior.events;
+  const events = parts.flatMap(part => part.events).sort((a, b) => a.seq - b.seq);
+  cache.set(dir, { parts, events });
   return events;
 }
 export async function protocolUserAttachment(store: Store, card: string, eventId: string, index: number): Promise<string | null> {

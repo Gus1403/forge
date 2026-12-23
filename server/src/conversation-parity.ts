@@ -1389,8 +1389,8 @@ async function submissionRows(config: Config, source: SendSource, kind: 'claude'
 type Progress = { partial: Buffer | null; size: number; mtimeMs: number; next: string | null };
 const answerOffsets = new WeakMap<object, Map<string, Progress>>();
 
-export async function recordedLine(config: Config, source: SendSource, kind: 'claude' | 'codex', text: string, since: number, attempt?: object, accept?: (key: string) => boolean) {
-  const matches = ({ row, offset }: DetailRow) => Date.parse(row.timestamp) >= since && userText(row, kind) === text && (!accept || accept(row.timestamp + ':' + offset));
+export async function recordedLine(config: Config, source: SendSource, kind: 'claude' | 'codex', text: string, since: number, attempt?: object, accept?: (key: string, time: number) => boolean) {
+  const matches = ({ row, offset }: DetailRow) => Date.parse(row.timestamp) >= since && userText(row, kind) === text && (!accept || accept(row.timestamp + ':' + offset, Date.parse(row.timestamp)));
   if (!attempt) return (await submissionRows(config, source, kind))?.some(matches) ?? false;
   const offsets = answerOffsets.get(attempt) ?? new Map<string, Progress>();
   answerOffsets.set(attempt, offsets);

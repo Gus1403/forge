@@ -11,6 +11,10 @@ export type Launch = { kind: AgentKind; cwd: string; home: string; homeEnv: stri
 type Emit = (event: WireEvent) => void;
 const asObject = (value: unknown): Record<string, any> => value && typeof value === 'object' ? value as Record<string, any> : {};
 
+export function journalText(text: string, files: string[], kinds: (string | null)[]) {
+  return [text, ...files.filter((_, index) => !kinds[index]).map(path => `Attached file: ${basename(path).replace(/^[0-9a-f-]{36}-/i, '')}`)].filter(Boolean).join('\n');
+}
+
 export class WireAgent {
   private child: ChildProcessWithoutNullStreams | null = null;
   private pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
@@ -23,7 +27,7 @@ export class WireAgent {
   private blockTools = new Map<number, Record<string, unknown>>();
   private text = '';
   private busy = false;
-  private queue: { text: string; files?: string[] }[] = [];
+  private queue: { text: string; files?: string[]; deliveryId?: string }[] = [];
   private switching = false;
   private requests = new Map<string, Record<string, any>>();
   nativeId: string;
@@ -75,7 +79,7 @@ export class WireAgent {
   async send(text: string, files: string[] = [], deliveryId?: string) {
     if (!this.running) throw new Error('agent gone');
     if (this.switching) throw new Error('switch in progress');
-    if (this.busy) { this.queue.push({ text, files }); this.emit({ type: 'queued', text, deliveryId }); return { queued: true }; }
+    if (this.busy) { this.queue.push({ text, files, deliveryId }); this.emit({ type: 'queued', text, deliveryId }); return { queued: true }; }
     this.busy = true; this.text = ''; this.messageId = ''; this.lastTextEventId = ''; this.finalized.clear(); this.block = 0; this.blockTools.clear();
     this.emit({ type: 'status', state: 'busy' });
     const kinds = await Promise.all(files.map(imageType));
@@ -95,7 +99,7 @@ export class WireAgent {
       const result = await this.call('turn/start', { threadId: this.nativeId, input, model: this.launch.model, ...(this.launch.effort ? { effort: this.launch.effort } : {}) });
       this.turnId = result.turn?.id || this.turnId;
     }
-    this.emit({ type: 'user', deliveryId, text: [text, ...files.filter((_, index) => !kinds[index]).map(path => `Attached file: ${basename(path).replace(/^[0-9a-f-]{36}-/i, '')}`)].filter(Boolean).join('\n'), images: kinds.filter(Boolean).length, files });
+    this.emit({ type: 'user', deliveryId, text: journalText(text, files, kinds), images: kinds.filter(Boolean).length, files });
     return { queued: false };
   }
   private final(eventId: string, md: string) { if (!this.finalized.has(eventId)) { this.finalized.add(eventId); this.emit({ type: 'final', eventId, k: 'text', md }); } }

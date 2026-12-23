@@ -143,10 +143,11 @@ export async function runWorker(dir: string) {
         reply(socket, command.id, { seq: state.seq, partials: state.partials, state: state.state });
         peers.add(socket); return;
       }
+      case 'deliveryStatus':
       case 'delivery': {
         if (command.worker !== worker || !command.deliveryId) throw new Error('unknown delivery');
         const token = command.deliveryId;
-        if (!receipts.has(token)) receipts.set(token, { refused: true });
+        if (command.cmd === 'delivery' && !receipts.has(token)) receipts.set(token, { refused: true });
         reply(socket, command.id, { worker, nativeId: state.nativeId, ...receipts.get(token) }); return;
       }
       case 'send': {

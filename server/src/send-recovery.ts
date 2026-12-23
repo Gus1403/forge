@@ -1,4 +1,8 @@
+import { uploadHash } from './uploads.js';
+import { sendDigest, type SendEntry } from './store.js';
 import { randomUUID } from 'node:crypto';
+import { imageType } from './protocol/attachments.js';
+import { journalText } from './protocol/wire.js';
 import { journal } from './protocol/tasks.js';
 import type { BoardService } from './cards.js';
 import { sessionId } from './links.js';
@@ -10,8 +14,8 @@ import { parseClaudeScreen } from './claude-screen.js';
 import { parseCodexScreen } from './codex-screen.js';
 
 export type Attempt =
-  | { transport: 'protocol'; token: string; worker?: string; nativeId: string; seq: number; files: string[] }
-  | { transport: 'terminal'; pane: string; pid: number; session: string; created: string; kind?: string; home?: string; nativeId?: string; composed: string };
+  | { transport: 'protocol'; text?: string; token: string; worker?: string; nativeId: string; seq: number; files: string[] }
+  | { transport: 'terminal'; uploadPaths?: string[]; pane: string; pid: number; session: string; created: string; kind?: string; home?: string; nativeId?: string; composed: string };
 const uncertain = () => new Error('delivery uncertain');
 
 export async function terminalAttempt(board: BoardService, id: string, pane: Pane, composed: string): Promise<Extract<Attempt, { transport: 'terminal' }>> {
@@ -22,26 +26,97 @@ export async function terminalAttempt(board: BoardService, id: string, pane: Pan
     created: pane.sessionCreated, kind, home: source?.home, nativeId: nativeId || source?.id, composed };
 }
 
-// Only an exact draft in the same live box authorizes another Enter.
-// The normal delivery matcher also accepts suffixes and folded paste tokens.
-export async function recoverSend(board: BoardService, id: string, text: string, attempt: Attempt, at: number) {
-  if (attempt.transport === 'protocol') {
-    for (const row of await journal(board.store, id)) {
-      if (row.type !== 'user' && row.type !== 'queued' || !(Date.parse(row.at || '') >= at)) continue;
-      if (row.deliveryId === attempt.token || !attempt.worker && !row.deliveryId && row.seq > attempt.seq &&
-          board.card(id)?.sessionId === attempt.nativeId && row.text === text && JSON.stringify(row.files || []) === JSON.stringify(attempt.files)) return { queued: row.type === 'queued' };
+// A terminal has no delivery token. Allocate each matching row once, to
+// existing receipts first, then to outstanding attempts in submission order.
+function matchingRows(board: BoardService, id: string, attempt: Attempt, at: number, digest: string) {
+  const entries = Object.entries(board.store.sendKeys).filter(([key]) => key.startsWith(id + '\0')).map(([, entry]) => entry);
+  const own = entries.find(entry => entry.attempt === attempt);
+  // Include pre-upgrade reservations even when the last key is queried first.
+  // Old text-only receipts lack a session id. Conservatively reserve a match.
+  for (const entry of entries) {
+    if (entry.evidence) continue;
+    const prior = entry.attempt;
+    if (prior?.transport === 'terminal') {
+      entry.evidence = { at: entry.at, digest: sendDigest(prior.composed), nativeId: prior.nativeId };
+    } else if (prior === attempt || !prior && entry.fingerprint === digest && !entry.uploads?.length) {
+      entry.evidence = { at: entry.at, digest, nativeId: attempt.nativeId };
     }
-    if (!attempt.worker || board.card(id)?.transport !== 'protocol') throw uncertain();
-    const proof = await protocolRequest(board.store, id, { cmd: 'delivery', worker: attempt.worker, deliveryId: attempt.token }, 1200);
+  }
+  const group = entries.filter(entry => entry.evidence?.digest === digest && entry.evidence.nativeId === attempt.nativeId)
+    .sort((a, b) => Number(!!a.attempt) - Number(!!b.attempt) || a.evidence!.at - b.evidence!.at);
+  const accept = (row: string, time: number) => {
+    if (!own) return true;
+    const existing = group.find(entry => entry.evidence!.row === row);
+    if (existing) return existing === own;
+    const next = group.find(entry => !entry.evidence!.row && entry.evidence!.at <= time);
+    if (next) next.evidence!.row = row;
+    return next === own;
+  };
+  return { since: group.reduce((min, entry) => Math.min(min, entry.evidence!.at), at), accept, own };
+}
+
+// A path in the transcript is only evidence for the bytes originally uploaded.
+async function verifyUploads(attempt: Attempt, entry?: SendEntry) {
+  const uploads = entry?.uploads;
+  if (!uploads?.length) return;
+  const paths = attempt.transport === 'protocol' ? attempt.files.slice(-uploads.length) : attempt.uploadPaths;
+  if (!paths || paths.length !== uploads.length) throw uncertain();
+  for (const [i, [, content]] of uploads.entries()) {
+    if (!content || await uploadHash(paths[i]) !== JSON.parse(content)[2]) throw uncertain();
+  }
+}
+
+// This is also the read path. It must never enter or retype a draft.
+export async function inspectSend(board: BoardService, id: string, attempt: Attempt, at: number, text?: string) {
+  if (attempt.transport === 'protocol') {
+    const input = attempt.text ?? text;
+    const rows = matchingRows(board, id, attempt, at, sendDigest(input, attempt.files));
+    let formatted: string | undefined;
+    for (const row of await journal(board.store, id)) {
+      const time = Date.parse(row.at || '');
+      if (row.type !== 'user' && row.type !== 'queued' || !(time >= rows.since)) continue;
+      const sameFiles = JSON.stringify(row.files || []) === JSON.stringify(attempt.files);
+      if (input !== undefined && row.text !== input) {
+        if (row.type !== 'user' || !sameFiles || !attempt.files.length) continue;
+        formatted ??= journalText(input, attempt.files, await Promise.all(attempt.files.map(imageType)));
+        if (row.text !== formatted) continue;
+      }
+      const token = row.deliveryId === attempt.token && time >= at && (sameFiles || row.type === 'queued' && !row.files);
+      const legacy = !attempt.worker && !row.deliveryId && row.seq > attempt.seq && sameFiles &&
+        board.card(id)?.sessionId === attempt.nativeId && row.text === input && rows.accept('seq:' + row.seq, time);
+      if (token || legacy) {
+        await verifyUploads(attempt, rows.own);
+        return { queued: row.type === 'queued' };
+      }
+    }
+    if (!attempt.worker || board.card(id)?.transport !== 'protocol') return;
+    // Only an explicit retry can fence an outstanding worker request.
+    const cmd = text === undefined ? 'deliveryStatus' : 'delivery';
+    const proof = await protocolRequest(board.store, id, { cmd, worker: attempt.worker, deliveryId: attempt.token }, 1200);
     if (proof?.worker === attempt.worker && proof.nativeId === attempt.nativeId) {
       if (typeof proof.queued === 'boolean') return { queued: proof.queued };
       if (proof.refused === true) return null;
     }
-    throw uncertain();
+    return;
   }
   const { home, nativeId, kind, composed } = attempt;
-  if (home && nativeId && (kind === 'claude' || kind === 'codex') && await recordedLine(board.config, { home, id: nativeId }, kind, composed, at, attempt)) return { ok: true };
+  if (!home || !nativeId || kind !== 'claude' && kind !== 'codex') return;
+  const rows = matchingRows(board, id, attempt, at, sendDigest(composed));
+  if (rows.own?.evidence?.row || await recordedLine(board.config, { home, id: nativeId }, kind, composed, rows.since, attempt,
+    rows.accept)) {
+    await verifyUploads(attempt, rows.own);
+    return { ok: true };
+  }
+}
+
+// Only an exact draft in the same live box authorizes another Enter.
+export async function recoverSend(board: BoardService, id: string, text: string, attempt: Attempt, at: number) {
+  const proof = await inspectSend(board, id, attempt, at, text);
+  if (proof !== undefined) return proof;
+  if (attempt.transport === 'protocol') throw uncertain();
+  const { home, nativeId, kind, composed } = attempt;
   if (kind !== 'claude' && kind !== 'codex' || !composed) throw uncertain();
+  await verifyUploads(attempt, Object.values(board.store.sendKeys).find(entry => entry.attempt === attempt));
   await guardedEnter(board.config, attempt.pane, {
     before: async () => {
       const pane = board.pane(id);

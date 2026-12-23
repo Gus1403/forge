@@ -1,4 +1,4 @@
-export type HeldMessage = { id: string; text: string; files?: string[]; state: 'not_sent' | 'uncertain'; at: string;
+export type HeldMessage = { sendKey?: string; id: string; text: string; files?: string[]; state: 'not_sent' | 'uncertain'; at: string;
   attempt?: { id?: string; home?: string; kind: string; at: number; token?: string; used?: string[] } };
 import type { StuckMark } from './stuck.js';
 
