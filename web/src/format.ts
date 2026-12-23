@@ -179,8 +179,10 @@ export const cardSlug = (c: Card) =>
  * blue dot (finished, or a customer waiting, and not seen), `sleep` the moon, `rest` only the time.
  */
 export type ThreadStatus = 'work' | 'wait' | 'ask' | 'done' | 'sleep' | 'rest';
+/** It waits for him: not answered, or nothing proves that his answer arrived. */
+export const isOpen = (q: Pick<Question, 'answerPending' | 'answerUncertain'>) => !q.answerPending || !!q.answerUncertain;
 /** Every open question the owner has not just answered (old ones too: they still wait for him). */
-export const openQuestions = (c: Pick<Card, 'questions'>, hidden: (id: string) => boolean = () => false) => (c.questions ?? []).filter((q) => !hidden(q.id) && !q.answerPending);
+export const openQuestions = (c: Pick<Card, 'questions'>, hidden: (id: string) => boolean = () => false) => (c.questions ?? []).filter((q) => !hidden(q.id) && isOpen(q));
 /** The agent is in a turn now (the ring): `activity` says so; an older server without it, its `turn`. */
 export const inTurn = (c: Pick<Card, 'activity' | 'turn'>) => (c.activity ? c.activity.state === 'turn' : c.turn === 'working');
 /** WORKING (the ring in its row, its header and its folder's count): its turn, its own agents, or its command. */
@@ -194,7 +196,7 @@ export const sideJob = (c: Pick<Card, 'activity'>) => (c.activity && c.activity.
  */
 export function statusOf(c: Card, hidden?: (id: string) => boolean): ThreadStatus {
   // its own open questions, or those of the cards it asked for work (pinned in its thread too)
-  const waiting = (c.waiting ?? []).some((q) => !q.answerPending && !hidden?.(q.id));
+  const waiting = (c.waiting ?? []).some((q) => isOpen(q) && !hidden?.(q.id));
   if (!c.closedAt && (openQuestions(c, hidden).length || waiting)) return 'ask';
   if (c.closedAt) return c.dot ? 'done' : c.asleep ? 'sleep' : 'rest';
   if (sideJob(c)?.alive !== false) {
@@ -402,7 +404,7 @@ export function statusReason(c: Card, status: ThreadStatus, now: number, hidden?
     return for_ ? m.forge.reason.workingFor(for_) : g.work;
   }
   if (status === 'ask') {
-    const n = openQuestions(c, hidden).length + (c.waiting ?? []).filter((q) => !q.answerPending && !hidden?.(q.id)).length;
+    const n = openQuestions(c, hidden).length + (c.waiting ?? []).filter((q) => isOpen(q) && !hidden?.(q.id)).length;
     return n > 1 ? m.forge.reason.asks(n) : g.ask;
   }
   if (status === 'done') {

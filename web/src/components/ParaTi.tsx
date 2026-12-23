@@ -16,7 +16,7 @@ import { answerable, makeActs, resultOf, subjectFromItem, WaitsLine, type Acts }
 import { Glyph } from './Glyph';
 import { decisionRows, isNotice, oneByOne, placeInbox, rowKey, unitsOf, useUnitDrag, type DecisionRowItem, type Drop, type Unit } from './paraTiOrder';
 import { LevelBadge, PriorityLine, Reason } from './Priority';
-import { optionLabel, QuestionCard, sendFromCard, type Toast } from './QuestionCard';
+import { optionLabel, QuestionCard, sendFromCard, Unsure, type Toast } from './QuestionCard';
 
 interface Props {
   inbox: InboxItem[];
@@ -426,13 +426,14 @@ function Row({ r, card, onOpen, placed, under }: { r: DecisionRowItem; card: Car
 function RowAnswer({ r: { item, q }, card, acts, toast }: { r: DecisionRowItem; card: Card | undefined; acts: Acts; toast: Toast }) {
   if (!q) return null;
   const s = subjectFromItem(item, card, itemName(item, card));
+  if (q.answerUncertain) return <div className="ikb"><Unsure q={q} toast={toast} /></div>;
   if (q.answerPending || q.pendingAnswer) return <p className="small muted ikb">{m.answerSending}</p>;
   // a question with its own answers: each is one click here (with Deshacer); words and several picks open it one by one
   const options = !q.multi && answerable(s, q) ? q.options : undefined;
   return (
     <div className="btns ikb">
       {options?.map((o, i) => (
-        <button key={o.id} className={cx('b sm qor', o.recommended && 'p')} data-opt={o.id} onClick={() => void sendFromCard(q, [o.id], '', toast)}>
+        <button key={o.id} className={cx('b sm qor', o.recommended && 'p')} data-opt={o.id} onClick={() => void sendFromCard(q, item.cardId, [o.id], '', toast)}>
           <span className="qn" aria-hidden="true">{i + 1}</span>
           {optionLabel(q, o)}
         </button>

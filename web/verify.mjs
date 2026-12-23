@@ -4077,6 +4077,206 @@ async function aimStays() {
   await s.close();
 }
 
+// ---- an answer of his that may not have reached the session (`answerUncertain`, docs/ref-api.md): it says so where the
+// question is (Para ti one by one and in Todas, its thread), with what he answered, Enviar otra vez and Deshacer; it is
+// an open question in every number, and it goes by itself when the server confirms it
+async function unsureAnswer(view, scheme) {
+  const desk = view === 'desk';
+  const tag = `[${view} ${scheme} ${LANG} respuesta sin confirmar]`;
+  const s = await session(view, { context: { colorScheme: scheme } });
+  const { page, noOverflow } = s;
+  const C = L.forge.card;
+  const shot = (name) => s.shot(`${scheme}-sin-llegar-${name}`);
+  const box = page.locator('.qsent.unsure');
+  const cardOf = async (id) => (await apiState()).cards.find((c) => c.id === id);
+  const count = () => page.evaluate(() => Number(document.querySelector('[data-nav="inbox"] .cnt, .tabs [data-tab="inbox"] .cnt')?.textContent ?? document.title.match(/\((\d+)\)/)?.[1] ?? 0));
+  const posts = async (what) => (await log()).filter((e) => e.method === 'POST' && e.path.startsWith('/api/questions/') && e.path.endsWith(`/${what}`)).map((e) => ({ id: e.path.split('/')[3], body: e.body }));
+  /** The server cannot say whether the answer to that card's question arrived. */
+  const unsure = async (id, pick) => {
+    const c = await cardOf(id);
+    const q = c.questions.find(pick);
+    const answer = q.options?.length ? { optionIds: [q.options[0].id], text: 'con cuidado' } : { text: tr('Sí'), optionIds: [] };
+    const pendingAnswer = { ...answer, at: new Date().toISOString(), deliverAt: new Date(Date.now() - 1000).toISOString(), via: 'board', uncertain: true };
+    await mock('/__mock/scenario', { patch: { id, questions: c.questions.map((x) => (x.id === q.id ? { ...x, answerPending: true, answerUncertain: true, pendingAnswer } : x)) } });
+    return { q, answer, what: [q.options?.[0].label, answer.text].filter(Boolean).join(' — ') };
+  };
+  const [ID, Q] = ['prog-theme', 'qo1'];
+  const pick = (q) => q.id === Q;
+  const reset = async () => { await mock('/__mock/reset'); await mock('/__mock/scenario', { cards: true }); };
+  const says = async (where, what) => {
+    await box.waitFor({ timeout: 5000 }).catch(() => {});
+    const text = (await box.count()) ? await box.innerText() : '(nothing)';
+    check(text.includes(what) && text.includes(C.unsure) && (await box.locator('[data-act="resend"]').innerText()) === C.sendAgain && (await box.locator('[data-act="undo"]').innerText()) === C.undo, `${tag} ${where}: what he answered, that it may not have arrived, and his two ways on: ${text}`);
+    check(!(await page.getByText(L.answerSending).count()), `${tag} ${where}: it never says it will get there`);
+  };
+
+  await reset();
+  // it was open, he answered, and the server is not sure: still open in every number
+  await page.goto(`${WEB}/#/inbox`);
+  await page.waitForSelector('.dec, .ptv');
+  const before = await count();
+  const status = async () => (desk ? page.evaluate((id) => document.querySelector(`.side .row[data-id="${id}"]`)?.dataset.status, ID) : 'ask');
+  const first = await unsure(ID, pick);
+  await page.goto(`${WEB}/#/card/${ID}`);
+  await says('its thread', first.what);
+  check((await count()) === before && (await status()) === 'ask', `${tag} it counts as an open question: ${before} → ${await count()}, ${await status()}`);
+  await noOverflow('an answer that may not have arrived');
+  check(await box.locator('[data-act="undo"]').evaluate((b) => { const r = b.getBoundingClientRect(); return document.elementFromPoint(r.left + r.width / 2, r.bottom - 2)?.closest('button') === b; }), `${tag} both buttons are in sight in its thread`);
+  await shot('01-hilo');
+  // (nothing else answers it meanwhile: no box, no other option)
+  check(!(await page.locator(`[data-q="${Q}"] .qbox`).count()), `${tag} no second answer beside it`);
+  await box.locator('[data-act="resend"]').click();
+  await until(async () => (await posts('answer')).length === 1, `${tag} it is sent again`);
+  const sent = (await posts('answer'))[0];
+  check(sent.id === first.q.id && JSON.stringify(sent.body) === JSON.stringify({ optionIds: first.answer.optionIds, text: first.answer.text }), `${tag} the same answer to the same question: ${JSON.stringify(sent)}`);
+  await until(async () => !(await box.count()) && (await count()) === before - 1, `${tag} it arrived: the question leaves, and the number goes down: ${await count()}`);
+
+  // Deshacer: open again, with what he had chosen
+  await page.goto('about:blank');
+  await reset();
+  const second = await unsure(ID, pick);
+  await page.goto(`${WEB}/#/inbox/${encodeURIComponent(`c:${ID}`)}`);
+  await says('Para ti', second.what);
+  await noOverflow('an answer that may not have arrived, in Para ti');
+  await shot('02-para-ti');
+  await box.locator('[data-act="undo"]').click();
+  await until(async () => (await posts('undo')).length === 1 && !(await box.count()), `${tag} Deshacer takes it back`);
+  await page.locator(`[data-q="${Q}"] .qbox textarea`).waitFor();
+  check((await page.locator(`[data-q="${Q}"] .qbox textarea`).inputValue()) === second.answer.text && (await page.locator(`[data-q="${Q}"] [data-opt="${second.answer.optionIds[0]}"]`).getAttribute('aria-checked')) === 'true', `${tag} the question is open again with his answer in it`);
+  check((await count()) === before && !(await posts('answer')).length, `${tag} still one of the open ones, and nothing was sent`);
+
+  // confirmed by itself: it goes, whatever he was looking at
+  await page.goto('about:blank');
+  await reset();
+  await unsure(ID, pick);
+  await page.goto(`${WEB}/#/card/${ID}`);
+  await box.waitFor();
+  const c = await cardOf(ID);
+  await mock('/__mock/scenario', { patch: { id: ID, questions: c.questions.filter((q) => !q.answerUncertain) } });
+  await until(async () => !(await box.count()) && (await count()) === before - 1, `${tag} the server confirms it and it goes by itself`);
+  check(!(await posts('answer')).length && !(await posts('undo')).length, `${tag} with nothing pressed`);
+
+  // one he just answered here (it left his screen at once) comes back when the server cannot confirm it
+  await page.goto('about:blank');
+  await reset();
+  await page.goto(`${WEB}/#/card/${ID}`);
+  await page.locator(`[data-q="${Q}"] [data-opt="${second.answer.optionIds[0]}"]`).click();
+  await mock('/__mock/scenario', { patch: { id: ID, turn: (await cardOf(ID)).turn } });
+  const held = (await cardOf(ID)).questions;
+  await page.locator(`[data-q="${Q}"] .qsend`).click();
+  await until(async () => (await count()) === before - 1, `${tag} answered, it leaves`);
+  await mock('/__mock/scenario', { patch: { id: ID, why: 'question', questions: held } });
+  await unsure(ID, pick);
+  await says('answered here', second.what);
+
+  // he writes another answer (from a page that did not know yet) and the first one had arrived: the question closes with
+  // that one, what he just wrote waits in the thread, never as sent, and goes as a message when he says so
+  for (const where of ['para-ti', 'hilo']) {
+    await page.goto('about:blank');
+    await reset();
+    const closes = (await cardOf(ID)).questions.filter((q) => q.id !== Q);
+    const glob = `**/api/questions/${Q}/answer`;
+    page.expectedStatus = 409;
+    await page.route(glob, async (route) => {
+      await mock('/__mock/scenario', { patch: { id: ID, questions: closes } });
+      await route.fulfill({ status: 409, contentType: 'application/json', body: '{"error":"already delivered"}' });
+    });
+    await page.goto(where === 'hilo' ? `${WEB}/#/card/${ID}` : `${WEB}/#/inbox/${encodeURIComponent(`c:${ID}`)}`);
+    const other = 'Mejor otra cosa:\n  con su detalle';
+    await page.locator(`[data-q="${Q}"] .qbox textarea`).fill(other);
+    await page.locator(`[data-q="${Q}"] .qsend`).click();
+    await page.waitForFunction((t) => document.querySelector('.toast.show')?.textContent.startsWith(t), C.firstArrivedToast, { timeout: 5000 }).catch(() => {});
+    const toast = await page.locator('.toast').textContent();
+    check(toast === `${C.firstArrivedToast}${C.seeUnsent}`, `${tag} ${where}: the first one did arrive, and this one was not sent: ${toast}`);
+    await until(async () => !(await page.locator(`[data-q="${Q}"]`).count()) && (await count()) === before - 1, `${tag} ${where}: its question closes`);
+    if (where === 'para-ti') await page.locator('.toast .tact').click();
+    const line = page.locator('.cc .cnosent');
+    await until(async () => (await line.count()) === 1, `${tag} ${where}: it waits in the thread`);
+    const kept = `${await line.innerText()}\n${await page.locator('.ccb textarea').inputValue()}`;
+    check(kept.includes(other) && kept.includes(C.firstArrived) && !(await page.getByText(C.sentChoice(other)).count()) && !(await page.locator('.ccol .cbk.k-user', { hasText: 'Mejor otra cosa' }).count()), `${tag} ${where}: his words whole, and nothing looks sent: ${JSON.stringify(kept)}`);
+    await noOverflow(`${where}: what he wrote waits`);
+    await shot(`04-ya-habia-llegado-${where}`);
+    await page.reload();
+    await until(async () => (await line.count()) === 1 && `${await line.innerText()}\n${await page.locator('.ccb textarea').inputValue()}`.includes(other), `${tag} ${where}: also after a reload`);
+    check(!(await log()).some((e) => /\/api\/cards\/[^/]+\/send$/.test(e.path)), `${tag} ${where}: nothing was sent by itself`);
+    await line.locator('[data-act="resend"]').click();
+    await until(async () => (await log()).some((e) => e.path === `/api/cards/${ID}/send` && e.body.text === other) && !(await line.count()), `${tag} ${where}: he sends it, as a message`);
+    await page.unroute(glob);
+    page.expectedStatus = undefined;
+  }
+
+  // the same refusal while the first one is still on its way: it is not said to have arrived
+  await page.goto('about:blank');
+  await reset();
+  {
+    const c = await cardOf(ID);
+    const glob = `**/api/questions/${Q}/answer`;
+    page.expectedStatus = 409;
+    await page.route(glob, async (route) => {
+      await mock('/__mock/scenario', { patch: { id: ID, questions: c.questions.map((q) => (q.id === Q ? { ...q, answerPending: true, pendingAnswer: { optionIds: [q.options[0].id], text: '', at: new Date().toISOString(), deliverAt: new Date(Date.now() - 1000).toISOString(), via: 'board' } } : q)) } });
+      await route.fulfill({ status: 409, contentType: 'application/json', body: '{"error":"already delivered"}' });
+    });
+    await page.goto(`${WEB}/#/card/${ID}`);
+    await page.locator(`[data-q="${Q}"] .qbox textarea`).fill('Mejor mañana');
+    await page.locator(`[data-q="${Q}"] .qsend`).click();
+    const line = page.locator('.cc .cnosent');
+    await until(async () => (await line.count()) === 1, `${tag} on its way: what he wrote waits in the thread`);
+    const kept = `${await line.innerText()}\n${await page.locator('.ccb textarea').inputValue()}`;
+    check(kept.includes('Mejor mañana') && kept.includes(C.hadAnswer) && !kept.includes(C.firstArrived), `${tag} on its way: his words, and only what is known: ${JSON.stringify(kept)}`);
+    await until(async () => (await page.locator('.toast').textContent()) === `${C.hadAnswerToast}${C.seeUnsent}`, `${tag} on its way: the notice says so too`);
+    await page.unroute(glob);
+  }
+
+  // a page's answer that comes too late: the page hears why, and its text waits in the thread that asked
+  await page.goto('about:blank');
+  await mock('/__mock/reset');
+  {
+    const asks = (await apiState()).cards.find((c) => (c.questions ?? []).some((q) => q.id === 'q4'));
+    const closes = asks.questions.filter((q) => q.id !== 'q4');
+    await page.route('**/api/pages/q4/answers', async (route) => {
+      await mock('/__mock/scenario', { patch: { id: asks.id, questions: closes } });
+      // (from then on the server says the page's question is answered)
+      await page.route('**/api/pages/q4', async (r) => r.fulfill({ json: { ...(await (await r.fetch()).json()), state: 'answered' } }));
+      await route.fulfill({ status: 409, contentType: 'application/json', body: '{"error":"already delivered"}' });
+    });
+    await page.goto(`${WEB}/#/pagina/q4`);
+    await page.frameLocator('.pgscreen iframe').locator('h1').waitFor();
+    const reply = await page.frames().find((f) => f.url().endsWith('/pages/q4')).evaluate(() => new Promise((resolve) => {
+      window.stays = true;
+      addEventListener('message', (e) => e.source === parent && e.data?.type === 'forja-page-answered' && resolve(e.data));
+      parent.postMessage({ type: 'forja-page-answer', text: 'La primera: no' }, '*');
+    }));
+    check(reply.ok === false && reply.error === C.firstArrivedToast, `${tag} the page hears that the first answer arrived: ${JSON.stringify(reply)}`);
+    await until(async () => (await page.locator('.pgscreen .pgbar .ok').count()) === 1, `${tag} the page says its question is closed`);
+    check(await page.frames().find((f) => f.url().endsWith('/pages/q4'))?.evaluate(() => window.stays === true), `${tag} the page stays as he left it`);
+    await page.goto(`${WEB}/#/card/${asks.id}`);
+    const line = page.locator('.cc .cnosent');
+    await until(async () => (await line.count()) === 1 && `${await line.innerText()}\n${await page.locator('.ccb textarea').inputValue()}`.includes('La primera: no'), `${tag} the page's answer waits in its thread`);
+    check(!(await log()).some((e) => /\/api\/cards\/[^/]+\/send$/.test(e.path)), `${tag} the page's answer: nothing was sent by itself`);
+    await page.unroute('**/api/pages/q4/answers');
+    await page.unroute('**/api/pages/q4');
+    page.expectedStatus = undefined;
+  }
+  await page.goto('about:blank');
+  await reset();
+
+  // in Todas, inside a group of questions: the same, for a Sí
+  await page.goto('about:blank');
+  await mock('/__mock/reset');
+  const own = (await cardOf(ID)).questions.find((q) => !q.page && !q.options?.length);
+  const third = await unsure(ID, (q) => q.id === own.id);
+  await page.goto(`${WEB}/#/inbox`);
+  await page.locator('.ptv [role="tab"]').nth(1).click();
+  await page.waitForSelector('.grp');
+  await openGroups(page);
+  await says('Todas', third.what);
+  await noOverflow('an answer that may not have arrived, in Todas');
+  await shot('03-todas');
+  await box.locator('[data-act="resend"]').click();
+  await until(async () => (await posts('answer')).length === 1 && !(await box.count()), `${tag} Todas: sent again, it leaves`);
+  check(JSON.stringify((await posts('answer'))[0]) === JSON.stringify({ id: own.id, body: { text: third.answer.text } }), `${tag} Todas: the same Sí: ${JSON.stringify(await posts('answer'))}`);
+  await s.close();
+}
 // ---- the same thread in two tabs: each keeps what the other could not send, and what he sees again is there once
 async function twoTabs(view) {
   const tag = `[${view} ${LANG} dos pestañas]`;
@@ -9177,6 +9377,7 @@ try {
   for (const view of ['desk', 'phone']) if (want('steps')) await stepsConversation(view);
   // the question card and what he sent (contract §5, 2026-12-02)
   for (const view of ['desk', 'phone']) for (const scheme of ['light', 'dark']) if (want('cards')) await questionCards(view, scheme);
+  for (const view of ['desk', 'phone']) for (const scheme of ['light', 'dark']) if (want('cards') || want('unsure')) await unsureAnswer(view, scheme);
   for (const view of ['desk', 'phone']) for (const scheme of ['light', 'dark']) if (want('sent')) await sentFiles(view, scheme);
   for (const view of ['desk', 'phone']) for (const scheme of ['light', 'dark']) if (want('cards') || want('msgq')) await messageQuestion(view, scheme);
   // reading above while it streams (owner 2026-11-18)

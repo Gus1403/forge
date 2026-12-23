@@ -1142,10 +1142,12 @@ const server = http.createServer(async (req, res) => {
       const c = db.cards.find((x) => (x.questions ?? []).some((q) => q.id === qu[1]));
       const q = c?.questions.find((x) => x.id === qu[1]);
       if (!q) return send(res, 404, { error: 'question not found' });
-      if (!q.pendingAnswer || !holds.has(q.id)) return send(res, 409, { error: 'already delivered' });
+      if (!q.answerUncertain && (!q.pendingAnswer || !holds.has(q.id))) return send(res, 409, { error: 'already delivered' });
       clearTimeout(holds.get(q.id));
       holds.delete(q.id);
       delete q.pendingAnswer;
+      delete q.answerPending;
+      delete q.answerUncertain;
       touch(c);
       emit();
       // the real server's reply: the question as it is now (open, nothing held)
@@ -1162,7 +1164,10 @@ const server = http.createServer(async (req, res) => {
       // like the server: his own version of a message question's text, only with Enviar, kept byte for byte
       const version = body.message;
       if (version !== undefined && (!q.message || !optionIds.includes('o1') || !Array.isArray(version) || !version.length || version.some((b) => typeof b !== 'string' || !b.trim()))) return send(res, 400, { error: 'invalid message version' });
-      if (q.pendingAnswer) return send(res, 409, { error: 'already delivered' });
+      if (q.pendingAnswer && !q.answerUncertain) return send(res, 409, { error: 'already delivered' });
+      // (one that may not have arrived goes again: this time it does)
+      delete q.answerPending;
+      delete q.answerUncertain;
       const at = Date.now();
       q.pendingAnswer = { optionIds, text, at: new Date(at).toISOString(), deliverAt: new Date(at + HOLD_MS).toISOString() };
       holds.set(

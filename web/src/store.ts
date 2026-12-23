@@ -168,6 +168,22 @@ export function useForja() {
 
   const reloadOptions = useCallback(() => api.options().then(setOptions), []);
 
+  // Before the children render, too: what they hide
+  useMemo(() => {
+    uncertain = new Set([...(state?.cards ?? []), ...(state?.inbox ?? [])].flatMap((x) => (x.questions ?? []).filter((q) => q.answerUncertain).map((q) => q.id)));
+    askedBy = new Map((state?.cards ?? []).flatMap((c) => (c.questions ?? []).map((q) => [q.id, c.id] as const)));
+  }, [state]);
+  useEffect(() => {
+    refreshBoard = () =>
+      api.state().then(
+        (next) => {
+          setState((prev) => share(prev, next));
+          return next;
+        },
+        () => null,
+      );
+  }, []);
+
   const version = useHiddenVersion();
   // `version` changes whenever the owner acts on a row, so the list leaves out what he just did
   const inbox = useMemo(() => visibleInbox(state?.inbox ?? [], version), [state, version]);
@@ -175,6 +191,11 @@ export function useForja() {
   return { state, cards, inbox, phase, offline, options, reloadOptions, upsert, setInbox };
 }
 const EMPTY: Card[] = [];
+/** Reads the board now, without waiting for its next change; null when it could not. */
+export let refreshBoard: () => Promise<State | null> = async () => null;
+/** The card that asks an open question. */
+let askedBy = new Map<string, string>();
+export const cardOfQuestion = (id: string): string | null => askedBy.get(id) ?? null;
 
 // ---------- what the owner just acted on ----------
 // A question the owner answered (or a row he cleared) leaves at once; it comes back only if the action failed. Rows are
@@ -199,7 +220,9 @@ export const hide = {
     bump();
   },
 };
-export const isHiddenQuestion = (id: string) => hiddenQuestions.has(id);
+/** The ones he answered and the server cannot say arrived: they show, whatever he did with them before. */
+let uncertain = new Set<string>();
+export const isHiddenQuestion = (id: string) => hiddenQuestions.has(id) && !uncertain.has(id);
 export function useHiddenVersion(): number {
   return useSyncExternalStore(
     (fn) => {
@@ -214,7 +237,7 @@ function visibleInbox(items: InboxItem[], _version: number): InboxItem[] {
   const out: InboxItem[] = [];
   for (const item of items) {
     if (hiddenItems.has(inboxKey(item))) continue;
-    const questions = item.questions.filter((q) => !hiddenQuestions.has(q.id));
+    const questions = item.questions.filter((q) => !isHiddenQuestion(q.id));
     const emptied = item.questions.length > 0 && questions.length === 0;
     // `replied` with its questions answered is an answer on its way to the session, not a notice
     if (emptied && (item.why === 'replied' || (!item.awaitingReply && item.why === 'question'))) continue;

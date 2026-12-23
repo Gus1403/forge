@@ -980,6 +980,13 @@ html.resizing iframe, html.resizing .xterm { pointer-events: none !important; }
 .qsw { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; font-weight: 550; }
 .qsl { font-size: 12px; color: var(--tx2); font-variant-numeric: tabular-nums; }
 .qsent .qundo { flex: none; }
+/* it may not have arrived: the same quiet tone as a message Forge cannot confirm */
+.qsent.unsure { background: var(--bg2); border-color: var(--bd); padding: 10px 12px; }
+.qsent.unsure .qsw { margin: 0; flex-basis: 220px; white-space: pre-wrap; }
+.qsent.unsure small { display: block; margin-top: 2px; font-size: 13px; font-weight: 400; color: var(--tx2); }
+.qub { display: flex; flex: none; gap: 6px; }
+.phone .qub { flex: 1 0 100%; }
+.phone .qub .b { flex: 1; min-height: 40px; justify-content: center; }
 /* a question about sending a message: the chat as it looks, the exact text he can edit, Enviar / No enviar */
 .qmsg { display: flex; flex-direction: column; gap: 10px; margin: 0 0 12px; }
 .qmh { margin: 0; font-size: 13px; line-height: 1.45; color: var(--tx2); overflow-wrap: anywhere; }

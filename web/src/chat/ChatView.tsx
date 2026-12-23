@@ -1830,7 +1830,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     return true;
   };
   const sayOf = (x: Outgoing) => (risky(x) ? t.sendForgotten : x.held!.say);
-  const actLabel = (x: Outgoing, act = x.held!.act) => (risky(x) ? t.sendAnyway : act === 'check' ? t.checkAgain : act === 'new' ? t.sendAsNew : act === 'replace' ? t.termDraftReplace : t.resend);
+  const actLabel = (x: Outgoing, act = x.held!.act) => (risky(x) ? t.sendAnyway : act === 'check' ? t.checkAgain : act === 'new' ? t.sendAsNew : act === 'replace' ? t.termDraftReplace : act === 'send' ? m.forge.card.send : t.resend);
 
   // a control took effect: the terminal route answers `accepted`, a protocol worker `ok`. A protocol thread has no
   // terminal, so what went wrong points to its Registro

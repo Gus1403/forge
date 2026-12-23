@@ -31,10 +31,11 @@ export interface Outgoing {
   done?: true;
 }
 /** Why it is not taken, as he reads it, and what its button does: send it again, ask the server again, send it as a new
- * message, or in place of what the terminal's box holds. `maybe`: it may have arrived. */
+ * message, in place of what the terminal's box holds, or for the first time (words that were not a message: an answer to a
+ * question that had one already). `maybe`: it may have arrived. */
 export interface Held {
   say: string;
-  act: 'retry' | 'check' | 'new' | 'replace' | null;
+  act: 'retry' | 'check' | 'new' | 'replace' | 'send' | null;
   maybe: boolean;
 }
 
@@ -293,6 +294,10 @@ export function firstTry(cardId: string, said: Pick<Outgoing, 'text' | 'files'>,
   sendingNow.add(x.key);
   outbox.put(cardId, x);
   return x;
+}
+/** Words of his that nothing took and that are not in the thread's box: they wait there, on their own line, to be sent. */
+export function leaveUnsent(cardId: string, text: string, say: string) {
+  outbox.put(cardId, { key: newKey(), text, files: [], before: 0, at: Date.now(), held: { say, act: 'send', maybe: false } });
 }
 /** One that came back goes again: with its key, unless the server gave that to another version. What the conversation
  * shows for it counts from its first try that may have arrived; one that did not arrive starts now, or it would take
