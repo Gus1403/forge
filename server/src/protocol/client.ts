@@ -54,9 +54,26 @@ export async function protocolRequest(store: Store, card: string, command: Recor
   });
 }
 
+export function liveProtocolStatus(store: Store, card: string): Promise<ProtocolStatus> {
+  return protocolRequest(store, card, { cmd: 'status' }, 1200);
+}
+
 export async function protocolStatus(store: Store, card: string): Promise<ProtocolStatus | null> {
-  try { return await protocolRequest(store, card, { cmd: 'status' }, 1200); }
-  catch { try { return JSON.parse(await readFile(join(protocolDir(store, card), 'state.json'), 'utf8')); } catch { return null; } }
+  try { return await liveProtocolStatus(store, card); }
+  catch (error) {
+    let saved: ProtocolStatus;
+    try { saved = JSON.parse(await readFile(join(protocolDir(store, card), 'state.json'), 'utf8')); } catch { return null; }
+    // A crash leaves the last idle snapshot behind. Only offer a resume when
+    // both the listener and its worker are gone. A timeout alone proves neither.
+    const code = (error as NodeJS.ErrnoException).code;
+    if ((code === 'ENOENT' || code === 'ECONNREFUSED') && saved?.state === 'idle' && !saved.stopped && saved.pid && saved.pid > 0) {
+      try { process.kill(saved.pid, 0); }
+      catch (probe) {
+        if ((probe as NodeJS.ErrnoException).code === 'ESRCH') return { ...saved, state: 'gone', stopped: true };
+      }
+    }
+    return saved;
+  }
 }
 
 export async function startProtocol(store: Store, card: string, launch: Omit<Launch, 'card' | 'token'> & { token?: string }) {

@@ -2,7 +2,7 @@ import { stopPolling } from './stop-polling.js';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { appendFile, chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
@@ -1044,6 +1044,44 @@ test('a board pass started before terminal handoff cannot publish the old agent 
     assert.equal(store.cards[id]?.agent, 'codex');
     assert.equal(board.card(id)?.agent, 'codex');
   } finally { releaseStop(); releaseRead(); (board as any).stopSession = oldStop; (board as any).readScreen = oldRead; }
+});
+
+test('automatic sleeper ignores cached idle state and a dead worker can resume the same conversation', async () => {
+  const id = 'sleep-offline';
+  workers.push(id);
+  assert.equal((await api('/api/sessions', 'POST', { name: id, agent: 'claude', model: 'fake-claude', account: 'claude-1', task: 'context', transport: 'protocol' })).status, 201);
+  const path = protocolDir(store, id), control = join(path, 'control.sock');
+  await until(async () => {
+    const status = JSON.parse(await readFile(join(path, 'state.json'), 'utf8'));
+    return status.state === 'idle' && status.lastSaid === 'Context kept.';
+  });
+  const live = await protocolRequest(store, id, { cmd: 'status' });
+  assert.ok(live.pid > 1 && live.nativeId);
+  let now = Date.now() + 13 * 3600000;
+  const sleeper = new BoardService(validate({ ...config, sleeper: { mode: 'on', maxPerPass: 1, idleHours: 100000, sessionIdleHours: { [id]: 12 } } }), store, () => new Date(now));
+  const pass = async () => {
+    await sleeper.refresh();
+    await until(async () => !sleeper['sleeperRunning']);
+    now += 300000;
+    return sleeper.publicState().sleepy;
+  };
+  // Losing the socket alone does not mean the worker exited.
+  await rename(control, control + '.away');
+  let offline: number;
+  try {
+    offline = await pass();
+    assert.equal(sleeper.card(id)?.canWake, false);
+  } finally { await rename(control + '.away', control); }
+  process.kill(live.pid, 'SIGKILL');
+  await waitProtocolStopped(store, id);
+  const first = await pass(), second = await pass();
+  assert.deepEqual([offline, first, second], [0, 0, 0]);
+  assert.equal(store.cards[id].sleptAt, undefined);
+  assert.equal(sleeper.card(id)?.agentState, 'gone');
+  assert.equal(sleeper.card(id)?.canWake, true);
+  await sleeper.message(id, 'Resume work');
+  assert.equal((await protocolRequest(store, id, { cmd: 'status' })).nativeId, live.nativeId);
+  await until(async () => (await readFile(join(path, 'events.jsonl'), 'utf8')).includes('[OWNER] Resume work'));
 });
 
 test('automatic sleeper skips scheduled protocol work, stops idle worker, and wakes on owner message', async () => {

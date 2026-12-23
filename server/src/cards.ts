@@ -27,7 +27,7 @@ import { isSubswitchHandoff, isUsageLimitError } from '../../shared/transcript.m
 import { currentSetting } from './session-setting.js';
 import { column, place, type Facts } from './turns.js';
 import { checkTerminalDraft, terminalAttempt, protocolAttempt, type Attempt } from './send-recovery.js';
-import { WorkerRefusal, protocolStatus, protocolRequest, wakeProtocol, protocolDir, waitProtocolStopped, protocolBinding } from './protocol/client.js';
+import { WorkerRefusal, liveProtocolStatus, protocolStatus, protocolRequest, wakeProtocol, protocolDir, waitProtocolStopped, protocolBinding } from './protocol/client.js';
 import { handoffFile, handoffPrompt, switchProtocolToProtocol, switchProtocolToTerminal, switchTerminalToProtocol, verifyTerminalHandoff } from './protocol/switch.js';
 import { codexPrompt, createSession, waitForSessionReady } from './sessions.js';
 import { codexRollout } from './rollouts.js';
@@ -4291,7 +4291,9 @@ export class BoardService {
     if (card.kind !== 'session' && card.kind !== 'routine' || this.config.boards.find(board => board.id === card.board)?.customers) return null;
     if (card.transport === 'protocol') {
       if (card.agentState === 'gone' || !this.store.cards[card.id]?.resumeId) return null;
-      const saved = this.store.cards[card.id], status = await protocolStatus(this.store, card.id);
+      // A cached idle snapshot cannot answer a stop request or justify taking a batch slot.
+      const saved = this.store.cards[card.id], status = await liveProtocolStatus(this.store, card.id);
+      if (status.stopped || status.state === 'gone') return null;
       const activity = card.agent === 'claude' && saved.resumeHome ? await transcriptActivity(this.config, saved.resumeHome, undefined, saved.resumeId) : null;
       const journalChanged = (await stat(join(protocolDir(this.store, card.id), 'events.jsonl')).catch(() => null))?.mtimeMs || 0;
       const changed = Math.max(activity?.lastTurnAt || 0, journalChanged) || now;
@@ -4300,6 +4302,7 @@ export class BoardService {
       const base = { card: card.id, session: card.id, idleHours: Math.round(idleHours * 10) / 10 };
       const skip = (reason: string) => ({ ...base, action: 'skip' as const, reason });
       if (card.agentState === 'busy' || card.agentState === 'waiting') return skip(card.agentState);
+      if (status.state === 'busy' || status.state === 'waiting') return skip(status.state);
       if (card.workActive) return skip('workActive');
       if (this.questionsFor(card.id).length) return skip('question');
       if (status?.agentPid && (await liveChildren(status.agentPid)).length) return skip('children');
