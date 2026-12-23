@@ -26,7 +26,7 @@ import { addLink, conversationFiles, lastSentence, linkTitle as defaultLinkTitle
 import { isSubswitchHandoff, isUsageLimitError } from '../../shared/transcript.mjs';
 import { currentSetting } from './session-setting.js';
 import { column, place, type Facts } from './turns.js';
-import { terminalAttempt, protocolAttempt, type Attempt } from './send-recovery.js';
+import { checkTerminalDraft, terminalAttempt, protocolAttempt, type Attempt } from './send-recovery.js';
 import { WorkerRefusal, protocolStatus, protocolRequest, wakeProtocol, protocolDir, waitProtocolStopped, protocolBinding } from './protocol/client.js';
 import { handoffFile, handoffPrompt, switchProtocolToProtocol, switchProtocolToTerminal, switchTerminalToProtocol, verifyTerminalHandoff } from './protocol/switch.js';
 import { codexPrompt, createSession, waitForSessionReady } from './sessions.js';
@@ -44,7 +44,7 @@ import { finishedCardDecision } from './finished-cleanup.js';
 import { parseQuestionFacts, questionPriority } from './question-priority.js';
 import { messageAnswerText, messageOptions, parseBubbles, parseQuestionMessage, sameBubbles, sendsMessage } from './question-message.js';
 
-type ReserveAnswer = (target?: Attempt, check?: () => Promise<void>) => Promise<void>;
+type ReserveAnswer = (target?: Attempt, check?: () => Promise<void>) => Promise<void | (() => Promise<void>)>;
 type SwitchMessage = Pick<HeldMessage, 'text' | 'files'> & { deliveryId?: string };
 type KeepQueue = (batch: SwitchMessage[]) => Promise<void>;
 export const composedLine = ({ text, files }: SwitchMessage) => [text, ...(files || []).map(file => `Attached file: ${file}`)].join('\n');
@@ -3553,6 +3553,10 @@ export class BoardService {
       if (q.closedAt || q.pendingAnswer !== pending) throw new Error('question already answered');
       if (check) await check();
       dispatched = true;
+      if (target?.transport === 'terminal' && check) return () => {
+        if (q.closedAt || q.pendingAnswer !== pending || this.closing.has(q.id)) throw new Error('delivery uncertain');
+        return checkTerminalDraft(this, id, target);
+      };
     };
     try {
       if (q.externalId) {

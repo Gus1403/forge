@@ -1218,3 +1218,43 @@ test('restart treats a legacy first delivery without a receipt as uncertain', as
   assert.equal(next.store.questions[id].closeReason, 'answered');
   assert.deepEqual(await lines(f.log), []);
 });
+
+for (const change of ['none', 'text', 'session', 'dialog', 'late edit']) test('swallowed answer Enter, change: ' + change, async t => {
+  const f = await fixture(t, false, 'FAKE_SWALLOW_ENTER=1 FAKE_TOGGLE_DIALOG=permission');
+  const { board, store } = await f.restart();
+  const { id } = await board.ask('sample', 'Which sample?', undefined, undefined, undefined, undefined, { silent: true });
+  const pane = board.pane('sample')!;
+  const q = store.questions[id];
+  q.pendingAnswer = { text: 'First', via: 'board', at: board.now().toISOString() };
+  const delivery = board['deliverPendingAnswer'](id);
+  const end = Date.now() + 8000;
+  while (!(await readFile(f.log, 'utf8').catch(() => '')).includes('enter:swallowed')) {
+    assert.ok(Date.now() < end, 'waiting for swallowed Enter');
+    await wait(20);
+  }
+  if (change === 'text') await tmux(f.config, ['send-keys', '-t', pane.id, '-l', ' edit']);
+  if (change === 'late edit') {
+    const live = board.assertLiveTerminal.bind(board);
+    board.assertLiveTerminal = async card => {
+      await live(card);
+      await tmux(f.config, ['send-keys', '-t', pane.id, '-l', ' edit']);
+      while (parseClaudeScreen(await paneScreen(f.config, pane.id)).draft !== answerLine + ' edit') {
+        assert.ok(Date.now() < end, 'waiting for edit');
+        await wait(20);
+      }
+    };
+  }
+  if (change === 'session') await writeFile(join(f.dir, 'sessions', pane.pid + '.json'), JSON.stringify({ sessionId: 'another' }));
+  if (change === 'dialog') {
+    process.kill(pane.pid, 'SIGUSR2'); await f.waitScreen('permission');
+    await wait(400);
+    process.kill(pane.pid, 'SIGUSR2'); await f.waitScreen('composer');
+  }
+  await delivery;
+  const log = await readFile(f.log, 'utf8');
+  assert.equal(log.match(/^key:"\\r"$/gm)?.length, change === 'none' ? 2 : 1);
+  assert.deepEqual(log.match(/^line:.*$/gm) ?? [], change === 'none' ? ['line:' + answerLine] : []);
+  assert.equal(parseClaudeScreen(await paneScreen(f.config, pane.id)).draft, change === 'none' ? '' : answerLine + (change === 'text' || change === 'late edit' ? ' edit' : ''));
+  if (change === 'none') assert.equal(q.closeReason, 'answered');
+  else assert.equal(q.pendingAnswer?.uncertain, true);
+});
