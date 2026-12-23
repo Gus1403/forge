@@ -167,8 +167,8 @@ async function readDeleted() {
   // (an answer from before the last delete or restore says nothing new)
   if (!items || n !== reads) return;
   listed = items;
-  // (what was waiting to be sent to them has nowhere to go, and its files would hold a new build for good)
-  for (const x of items) if (!restoring.has(x.id)) outbox.forget(x.id);
+  // (the files that waited to be sent to them would hold a new build for good)
+  for (const x of items) if (!restoring.has(x.id)) outbox.letFilesGo(x.id);
   for (const x of items) added.delete(x.id);
   bump();
 }
@@ -204,7 +204,7 @@ export async function deleteCard(c: Card, toast: Toast, upsert: Upsert): Promise
   bump();
   try {
     await api.remove(c, true);
-    outbox.forget(c.id);
+    outbox.letFilesGo(c.id);
     toast(m.deleted, { label: m.forge.restore, run: () => void restoreCard(item, toast, upsert, c) });
     window.setTimeout(() => gone.delete(c.id) && bump(), HOLD_MS);
     void readDeleted();

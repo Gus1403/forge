@@ -4,7 +4,7 @@
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Spinner } from '../components/Glyph';
 import { createPortal, flushSync } from 'react-dom';
-import { before, forgotten, inHand, newKey, outbox, sendingNow, showing, useOutbox, type Held, type Outgoing } from './outbox';
+import { doubt, firstTry, forgotten, inHand, mayBeThere, nextTry, outbox, sendingNow, settleShown, useOutbox, type Held, type Outgoing } from './outbox';
 import { attach, Composer, draft, type Attachment, type SendOpts } from './Composer';
 import { useThreads } from './mention';
 import { useFileDrop } from './drop';
@@ -1547,7 +1547,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   useEffect(() => {
     let arrived = userCount;
     const keep = pending.filter((p) => {
-      if (p.state !== 'sending' && p.again && !mail.some((x) => x.key === p.key)) {
+      if (p.state !== 'sending' && p.again && (!mail.some((x) => x.key === p.key) || mayBeThere(p.again, events))) {
         for (const f of p.files) if (f.url) URL.revokeObjectURL(f.url);
         return false;
       }
@@ -1574,6 +1574,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   // round 4: the text the terminal's box already held when a send was refused (his message stays in the composer)
   const [termDraft, setTermDraft] = useState<string | null>(null);
   const sendRef = useRef<((opts?: SendOpts) => void) | null>(null);
+  const seenNow = () => ({ events: status === 'loading' ? null : events, queued: line?.queued ?? [] });
   /** Empties the box: its text, its files and what was coming back to it. */
   const clearBox = () => {
     draft.set(card.id, '');
@@ -1606,12 +1607,10 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   // The conversation shows one that may have arrived: its line goes, and the box empties if it was there. One a reload
   // cut on its way says it may have arrived, unless the conversation shows it.
   useEffect(() => {
-    if (status === 'loading') return;
-    const there = showing(mail, events, line?.queued ?? []).filter((x) => !sendingNow.has(x.key));
+    const { there, cut } = settleShown(card.id, seenNow());
     if (there.some((x) => x.key === boxedRef.current)) clearBox();
-    if (there.length) outbox.drop(card.id, ...there.map((x) => x.key));
-    for (const x of mail) {
-      if (!there.includes(x) && !sendingNow.has(x.key) && !x.held && !x.done) comesBack(x, x.files.length && !x.uploads ? { say: t.sendFilesGone, act: null, maybe: false } : { say: t.sendUnknown, act: 'retry', maybe: true });
+    for (const x of cut) {
+      comesBack(x, x.files.length && !x.uploads ? { say: t.sendFilesGone, act: null, maybe: false } : { say: t.sendUnknown, act: 'retry', maybe: true });
     }
   }, [mail, events, line?.queued, status]);
   // the file on its way (each send's files go one after another), and how to stop every send still uploading
@@ -1684,41 +1683,28 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     setFiles([]);
     setBoxed(null);
     if (back) {
-      deliver(back, opts);
+      again(back, opts);
       return true;
     }
     const said = { text, files: sending.map((a) => a.file.name || 'archivo') };
-    const x: Outgoing = {
-      ...said,
-      key: newKey(),
-      at: Date.now(),
-      ...(status === 'loading' ? {} : { after: events.filter((e) => e.k === 'user').at(-1)?.id ?? null }),
-      before: before(said, line?.queued ?? []),
-    };
-    if (sending.length) inHand.set(x.key, sending);
-    deliver(x, opts);
+    const x = firstTry(card.id, said, seenNow(), sending);
+    deliver(x, x, opts);
     return true;
   };
   /** Files first (each saved next to the session), then their paths, the text and Enter in one guarded send; a protocol
    * session takes the text through its worker. Sent again, it goes with the same key and the same uploads. */
-  const deliver = (was: Outgoing, opts?: SendOpts) => {
+  const again = (was: Outgoing, opts?: SendOpts) => {
     // (pressed twice: it is on its way already)
-    if (was.held && !outbox.get(card.id).includes(was)) return;
-    // (the server said its key belongs to another version: this one goes as a new message)
-    const x: Outgoing = { ...was, held: undefined, ...(was.held?.act === 'new' ? { key: newKey(), at: Date.now() } : {}) };
-    const its = inHand.get(was.key) ?? [];
-    if (x.key !== was.key) {
-      inHand.delete(was.key);
-      if (its.length) inHand.set(x.key, its);
-    }
+    if (outbox.get(card.id).includes(was)) deliver(nextTry(card.id, was, seenNow()), was, opts);
+  };
+  const deliver = (x: Outgoing, was: Outgoing, opts?: SendOpts) => {
+    const its = inHand.get(x.key) ?? [];
     const { text } = x;
     // (a message for the turn that runs leaves "Hasta aquí leíste" where it is: nothing on screen moves for it)
     if (!working) setUnreadId(null);
     // he sent: the view follows the end again
     follow.current = true;
     const command = claude && !protocol ? slashOf(text) : null;
-    sendingNow.add(x.key);
-    outbox.put(card.id, x, was.key);
     setPending((p) => [...p, { key: x.key, text, files: x.files.map((name, i) => ({ name, url: its[i]?.url })), state: 'sending', users: userCount, queued: working, ...(was.held ? { again: x } : {}) }]);
     // the files go with a bar over the composer; cancelling gives the text and the files back, like a refused send
     const stop = new AbortController();
@@ -1798,16 +1784,14 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         // the terminal's box already holds text: say what it is, and let him send his own in its place
         // (only real text: an empty or unknown draft is never shown as one)
         const occupied = status === 409 && reason === 'draft in composer' && holds?.trim() && !dialogRef.current ? holds : null;
-        // an earlier try may have arrived: only the server's own refusal, which comes after it looked for the key, says it
-        // did not
-        const proved = !late && (ruledOut || (posted && status === 409 && !!reason));
-        const earlier = was.held?.maybe && !proved ? was.held : null;
+        const unsure = doubt(was, { status, reason, posted, ruledOut, late });
+        const earlier = unsure === 'earlier' ? was.held! : null;
         const held =
           stop.signal.aborted ? (earlier ?? no(t.sendCancelled))
           : wakeFailed && reason === 'conversation gone' ? no(m.forge.conversationLost, null, !!earlier)
-          : reason === 'delivery uncertain' ? no(t.sendUncertain, 'check', true)
-          : reason === 'key reused' ? no(t.sendReused, 'new', true)
-          : posted && (!status || status >= 500) ? no(t.sendUnknown, 'retry', true)
+          : unsure === 'uncertain' ? no(t.sendUncertain, 'check', true)
+          : unsure === 'reused' ? no(t.sendReused, 'new', true)
+          : unsure === 'lost' ? no(t.sendUnknown, 'retry', true)
           : occupied ? no(t.termDraft(short(occupied)), 'replace', !!earlier)
           : earlier ? { ...earlier, say: t.retryFailed }
           : wakeFailed ? no(status === 404 ? m.wakeCannot : t.wakeFailed)
@@ -2267,7 +2251,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
                     {sayOf(x)}
                   </p>
                   {x.held!.act && (
-                    <button className="b" data-act="resend" disabled={dialog || !canWrite} onClick={() => !warnFirst(x) && deliver(x, x.held!.act === 'replace' ? { replaceDraft: true } : undefined)}>
+                    <button className="b" data-act="resend" disabled={dialog || !canWrite} onClick={() => !warnFirst(x) && again(x, x.held!.act === 'replace' ? { replaceDraft: true } : undefined)}>
                       {actLabel(x)}
                     </button>
                   )}

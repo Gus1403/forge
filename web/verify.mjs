@@ -122,6 +122,9 @@ async function session(view, { expect401 = false, expectOffline = false, initScr
   page.on('request', (r) => leaving && !r.isNavigationRequest() && late.add(r));
   page.on('framenavigated', (f) => { if (f === page.mainFrame()) leaving = false; });
   const leave = async (go) => {
+    // (what changed just before may still be bringing a read: a moment, and that one is waited for too)
+    await settled();
+    await new Promise((r) => setTimeout(r, 100));
     await settled();
     leaving = true;
     try { return await go(); } finally { leaving = false; }
@@ -4007,15 +4010,21 @@ async function stillUnderHim(view, scheme) {
 // and exactly his files, in every form the server gives them
 async function sameMessage() {
   const tag = '[outbox]';
-  const { createServer } = await import('vite');
-  const store = () => { const m = new Map(); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v), removeItem: (k) => void m.delete(k) }; };
-  Object.assign(globalThis, { window: globalThis, document: { querySelector: () => null, addEventListener() {}, hidden: false }, sessionStorage: store(), localStorage: store() });
-  globalThis.addEventListener ??= () => {};
-  const vite = await createServer({ root, server: { middlewareMode: true, hmr: false, ws: false, watch: null }, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true } });
+  const { loadModules, randomSequences } = await import('./outbox-random.mjs');
+  const { loaded: [M, fresh], close } = await loadModules('/src/chat/outbox.ts', '/src/fresh.ts');
   try {
-    const { landed, outbox, showing, taken } = await vite.ssrLoadModule('/src/chat/outbox.ts');
-    const sent = (text, files = [], more = {}) => ({ key: 'k-000001', text, files, before: 0, after: null, at: Date.now(), ...more });
-    const lands = (x, events, queued) => (showing ? showing([x], events, queued).length > 0 : landed(x, events, queued));
+    const { outbox, settleShown, inHand } = M;
+    const { unsent } = fresh;
+    /** The ones whose line goes when the conversation shows `events`. */
+    const goes = (list, events, queued = []) => {
+      const card = `card-${Math.random()}`;
+      for (const x of list) outbox.put(card, x);
+      const { there } = settleShown(card, { events, queued });
+      outbox.drop(card, ...list.map((x) => x.key));
+      return there;
+    };
+    const sent = (text, files = [], more = {}) => ({ key: 'k-000001', text, files, before: 0, after: null, at: Date.now(), held: { say: '', act: 'check', maybe: true }, ...more });
+    const lands = (x, events, queued) => goes([x], events, queued).length > 0;
     const said = (text, more = {}) => ({ id: `e${Math.random()}`, k: 'user', text, ...more });
     const pic = (name) => ({ kind: 'image', name });
     const doc = (name) => ({ kind: 'file', name });
@@ -4044,23 +4053,21 @@ async function sameMessage() {
     const event = () => said('ok', { images: 1, attachments: [pic('image')] });
     const kept = (events) => {
       const list = outbox.get('card');
-      const there = showing ? showing(list, events, []) : list.filter((x) => landed(x, events, []));
-      const left = list.filter((x) => !there.includes(x) || !x.held).map((x) => x.key.split('-')[1] + (x.held ? '' : '*'));
-      return left.join();
+      const there = goes(list, events).map((x) => x.key);
+      return list.filter((x) => !there.includes(x.key)).map((x) => x.key.split('-')[1]).join();
     };
-    const take = (x) => (outbox.settle ? outbox.settle('card', x.key) : taken('card', x));
-    const only = (...list) => { for (const x of [...outbox.get('card')]) outbox.drop('card', x.key); for (const x of list) outbox.put('card', x); };
+    const only = (...list) => { outbox.drop('card', ...outbox.get('card').map((x) => x.key)); for (const x of list) outbox.put('card', x); };
     // a: A may have arrived; B goes, and the conversation shows B before B's own answer comes
     const one = event();
-    only(photo('A', maybe), photo('B'));
+    only(photo('A', maybe), photo('B', { held: undefined }));
     check(kept([one]).split(',').includes('A'), `${tag} B's event before its answer does not clear A: ${kept([one])}`);
-    take(outbox.get('card')[1]);
+    outbox.settle('card', outbox.get('card')[1].key);
     check(kept([one]).split(',').includes('A'), `${tag} nor after its answer: ${kept([one])}`);
     // b: A was refused, B may have arrived; A goes again and arrives
     only(photo('A', refused), photo('B', maybe));
-    outbox.put('card', photo('A'));
+    outbox.put('card', photo('A', { held: undefined }));
     check(kept([one]).split(',').includes('B'), `${tag} A's retry on its way does not clear B: ${kept([one])}`);
-    take(outbox.get('card')[0]);
+    outbox.settle('card', outbox.get('card')[0].key);
     check(kept([one]).split(',').includes('B'), `${tag} nor once it is answered: ${kept([one])}`);
     // c: both may have arrived, and only one did
     only(photo('A', maybe), photo('B', maybe));
@@ -4072,18 +4079,17 @@ async function sameMessage() {
     only({ ...photo('A', maybe), text: '' }, { ...photo('B', maybe), text: '' });
     check(kept([said('', { images: 1 })]) === 'A,B', `${tag} two photos with no words: ${kept([said('', { images: 1 })])}`);
     // its thread deleted: a file on its line no longer holds a new build
-    const { inHand } = await vite.ssrLoadModule('/src/chat/outbox.ts');
-    const { unsent } = await vite.ssrLoadModule('/src/fresh.ts');
     only();
     inHand.set('k-A-000', [{}]);
     outbox.put('card', photo('A', maybe));
     check(unsent(), `${tag} its file holds a new build`);
-    outbox.forget?.('card');
-    check(!unsent() && !outbox.get('card').length, `${tag} not once its thread is deleted`);
+    outbox.letFilesGo('card');
+    check(!unsent() && outbox.get('card')[0]?.text === 'ok', `${tag} not once its thread is deleted, and its words stay`);
+    // any order of all of it, thousands of times (outbox-random.mjs prints the seed and the shortest one that breaks)
+    const { failed } = randomSequences(M);
+    check(!failed, `${tag} ${failed}`);
   } finally {
-    await vite.close();
-    delete globalThis.window;
-    delete globalThis.document;
+    await close();
   }
 }
 
@@ -4118,6 +4124,7 @@ async function unconfirmedSends(view, scheme) {
     if (mode === 'pass') return route.continue();
     if (mode === 'wait') await new Promise((r) => (release = r));
     failed.push(URL_);
+    if (mode === 'taken') await route.fetch();
     if (mode === 'late') { failed.pop(); const response = await route.fetch(); await new Promise((r) => (release = r)); return route.fulfill({ response }); }
     if (mode === 'forbidden') { failed.pop(); return route.fulfill({ status: 403, contentType: 'application/json', body: '{"error":"forbidden"}' }); }
     if (mode === 'uncertain') { failed.pop(); return route.fulfill({ status: 409, contentType: 'application/json', body: '{"error":"delivery uncertain"}' }); }
@@ -4208,6 +4215,24 @@ async function unconfirmedSends(view, scheme) {
   if (await own.count()) await again(own).click();
   await until(async () => (await mine('Mira')) === '1,1' && !(await own.count()), `${tag} sent again it arrives, and nothing is left: ${await mine('Mira')}`, 20000);
 
+  // one the server had taken goes again while its twin is still unconfirmed: it does not stay "written in the session"
+  await open();
+  mode = 'uncertain';
+  await box.fill('Va');
+  await submit(page, box);
+  await until(async () => (await line.count()) === 1, `${tag} the twin is unconfirmed`);
+  await box.fill('Va!');
+  await box.fill('');
+  mode = 'taken';
+  await box.fill('Va');
+  await submit(page, box);
+  await until(async () => (await mine('Va')) === '0' && (await line.count()) === 1, `${tag} the second one arrived, and its answer was lost`);
+  mode = 'pass';
+  await again(line).click();
+  await until(async () => (await sends('Va')).length === 2, `${tag} it goes again, with its key`);
+  await until(async () => !(await page.locator('.ccol .cbk.pend').count()), `${tag} its bubble goes: the conversation has it already`);
+  check((await mine('Va')) === '0', `${tag} and it arrived once: ${await mine('Va')}`);
+
   // its thread is deleted: refused, its line and its file are still there; accepted, they do not hold a new build
   await open();
   mode = 'wait';
@@ -4229,6 +4254,10 @@ async function unconfirmedSends(view, scheme) {
   await remove();
   await until(async () => !(await apiState()).cards.some((c) => c.id === CARD), `${tag} deleted`);
   await until(async () => (await unsent()) === false, `${tag} once its thread is deleted, nothing holds a new build`, 3000);
+  await page.locator('.toast .tact').click();
+  await until(async () => (await apiState()).cards.some((c) => c.id === CARD), `${tag} restored`);
+  await page.evaluate((id) => { location.hash = `#/card/${id}`; }, CARD);
+  await until(async () => (await text(own)).includes('Mira'), `${tag} restored, what he had not sent is there: ${await text(own)}`);
 
   // it may have arrived; sent again, the way there refuses it (a proxy, a session that expired): it says nothing about
   // the first one

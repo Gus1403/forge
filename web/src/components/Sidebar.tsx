@@ -757,7 +757,7 @@ function DeletedRow({ item: x, toast, upsert }: { item: DeletedThread; toast: (t
   // (a thread nobody named comes with its technical name)
   const name = cardName({ id: x.id, title: x.name, name: null });
   // (this clock ticks now and then: it may still be before the delete)
-  const days = Math.max(1, Math.ceil((Date.parse(x.purgeAt) - Math.max(now, Date.parse(x.deletedAt))) / 86400000));
+  const days = Math.max(1, Math.ceil((Date.parse(x.purgeAt) - Math.max(now, Date.parse(x.deletedAt))) / 86400000 - 0.001));
   return (
     <div className="drow" data-deleted-id={x.id}>
       <span className="dt">

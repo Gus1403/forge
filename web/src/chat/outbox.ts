@@ -53,11 +53,12 @@ function read(cardId: string): Outgoing[] {
   lists.set(cardId, list);
   return list;
 }
+/** A reload would lose the files: a new build waits for them, whatever thread is open. */
+const holdFiles = () => holdReload('outbox', [...lists.values()].some((l) => l.some((x) => inHand.has(x.key))));
 function write(cardId: string, list: Outgoing[]) {
   lists.set(cardId, list);
   kept.set(slot(cardId), list.length ? JSON.stringify(list) : '');
-  // (a reload would lose the files: a new build waits for them, whatever thread is open)
-  holdReload('outbox', [...lists.values()].some((l) => l.some((x) => inHand.has(x.key))));
+  holdFiles();
   for (const fn of listeners) fn();
 }
 
@@ -84,11 +85,19 @@ export const outbox = {
     inHand.delete(key);
     write(cardId, read(cardId).map((y) => (y.key === key ? { ...y, held: undefined, done: true as const } : y)));
   },
-  /** Its thread was deleted: nothing of it can be sent. */
-  forget(cardId: string) {
-    outbox.drop(cardId, ...read(cardId).map((y) => y.key));
+  /** Its thread was deleted: its files no longer hold a new build. The words stay, for when he restores it. */
+  letFilesGo(cardId: string) {
+    for (const y of read(cardId)) inHand.delete(y.key);
+    holdFiles();
   },
 };
+/** What the conversation shows since he sent it, and the messages like it among that. */
+function after(x: Outgoing, events: ChatEvent[]): ChatEvent[] {
+  const at = x.after === null ? 0 : events.findIndex((e) => e.id === x.after) + 1;
+  if (x.after === undefined || (x.after !== null && !at)) return [];
+  return events.slice(at);
+}
+const since = (x: Outgoing, events: ChatEvent[]) => after(x, events).filter((e) => e.k === 'user' && same(x, e));
 export function useOutbox(cardId: string): Outgoing[] {
   return useSyncExternalStore(
     (fn) => {
@@ -153,19 +162,80 @@ const alikeNames = (a: string[], b: string[]) => {
  * keeps no name for those). */
 const alike = (x: Pick<Outgoing, 'text' | 'files'>, y: Pick<Outgoing, 'text' | 'files'>) => words(x.text) === words(y.text) && alikeNames(x.files, y.files);
 /** How many of these waiting messages could be taken for it later. */
-export const before = (x: Pick<Outgoing, 'text' | 'files'>, queued: string[]) => queued.filter((q) => apart(q, x.files.map(saved)).rest === words(x.text)).length;
+const before = (x: Pick<Outgoing, 'text' | 'files'>, queued: string[]) => queued.filter((q) => apart(q, x.files.map(saved)).rest === words(x.text)).length;
 /** The ones the conversation shows. Of several just alike, whichever it shows, none is known to be there until it shows
  * enough for all of them that may be (on their way, unconfirmed, or taken and not seen yet): keeping one more is safe,
  * sent again it is the same message. */
-export function showing(list: Outgoing[], events: ChatEvent[], queued: string[]): Outgoing[] {
+function showing(list: Outgoing[], events: ChatEvent[], queued: string[]): Outgoing[] {
   return list.filter((x) => {
-    if (x.after === undefined || (x.held && !x.held.maybe)) return false;
-    const from = x.after === null ? 0 : events.findIndex((e) => e.id === x.after) + 1;
-    if (x.after !== null && !from) return false;
+    if (x.held && !x.held.maybe) return false;
     const twins = list.filter((y) => !(y.held && !y.held.maybe) && alike(x, y)).length;
-    // (the queue shows only words, and one read from it is for a moment in both places: it counts only for one alone)
-    const alone = !x.before && list.filter((y) => words(y.text) === words(x.text)).length === 1;
-    const seen = events.slice(from).filter((e) => e.k === 'user' && same(x, e)).length + (alone ? queued.filter((q) => same(x, { text: q })).length : 0);
+    // (the queue shows only words, never a picture, and one read from it is for a moment in both places: it counts only
+    // for one alone, with nothing in the conversation that it could be)
+    const said = (text: string) => words(text).includes(words(x.text));
+    const alone = !x.before && list.filter((y) => words(y.text) === words(x.text)).length === 1 && !after(x, events).some((e) => e.k === 'user' && said(e.text));
+    const seen = since(x, events).length + (alone && x.after !== undefined ? queued.filter((q) => same(x, { text: q })).length : 0);
     return seen >= x.before + twins;
   });
+}
+
+/** The conversation as the page has it now (`events` null: not read yet), and the words its queue shows. */
+export interface Seen {
+  events: ChatEvent[] | null;
+  queued: string[];
+}
+const from = (x: Pick<Outgoing, 'text' | 'files'>, seen: Seen) => ({
+  ...(seen.events ? { after: seen.events.filter((e) => e.k === 'user').at(-1)?.id ?? null } : {}),
+  before: before(x, seen.queued),
+});
+/** A message he sends for the first time. */
+export function firstTry(cardId: string, said: Pick<Outgoing, 'text' | 'files'>, seen: Seen, its: Attachment[] = []): Outgoing {
+  const x: Outgoing = { ...said, key: newKey(), at: Date.now(), ...from(said, seen) };
+  if (its.length) inHand.set(x.key, its);
+  sendingNow.add(x.key);
+  outbox.put(cardId, x);
+  return x;
+}
+/** One that came back goes again: with its key, unless the server gave that to another version. What the conversation
+ * shows for it counts from its first try that may have arrived; one that did not arrive starts now, or it would take
+ * for its own what others like it sent meanwhile. */
+export function nextTry(cardId: string, was: Outgoing, seen: Seen): Outgoing {
+  const asNew = was.held?.act === 'new';
+  const { held, after, ...rest } = was;
+  const x: Outgoing = held?.maybe && !asNew ? { ...was, held: undefined } : { ...rest, ...(asNew ? { key: newKey(), at: Date.now() } : {}), ...from(was, seen) };
+  const its = inHand.get(was.key);
+  if (asNew) {
+    // (what went with the old key can still show up)
+    outbox.settle(cardId, was.key);
+    if (its) inHand.set(x.key, its);
+  }
+  sendingNow.add(x.key);
+  outbox.put(cardId, x);
+  return x;
+}
+/** Sent again and taken: the conversation has one that may be it already (the server had taken an earlier try). */
+export const mayBeThere = (x: Outgoing, events: ChatEvent[]) => since(x, events).length > x.before;
+/** How a try that failed leaves its message: `uncertain` and `reused` as the server says it, `lost` without an answer,
+ * `earlier` when it says nothing about a try before it that may have arrived; null: it did not arrive. */
+export function doubt(was: Outgoing, a: { status: number; reason: string; posted: boolean; ruledOut: boolean; late: boolean }): 'uncertain' | 'reused' | 'lost' | 'earlier' | null {
+  if (a.reason === 'delivery uncertain') return 'uncertain';
+  if (a.reason === 'key reused') return 'reused';
+  if (a.posted && (!a.status || a.status >= 500)) return 'lost';
+  // only the server's own refusal, which comes after it looked for the key, says an earlier try did not arrive
+  return was.held?.maybe && (a.late || !(a.ruledOut || (a.posted && a.status === 409 && a.reason))) ? 'earlier' : null;
+}
+/** Settles what the conversation shows by now: `there`, the ones it shows (their lines go), and `cut`, the ones a reload
+ * left on their way. */
+export function settleShown(cardId: string, seen: Seen): { there: Outgoing[]; cut: Outgoing[] } {
+  const { events, queued } = seen;
+  if (!events) return { there: [], cut: [] };
+  const list = read(cardId);
+  const still = (x: Outgoing) => !sendingNow.has(x.key);
+  const there = showing(list, events, []).filter(still);
+  // (one only its queue shows leaves its line, and waits for the conversation to show it too)
+  const waits = showing(list, events, queued).filter((x) => still(x) && !x.done && !there.includes(x));
+  if (there.length) outbox.drop(cardId, ...there.map((x) => x.key));
+  for (const x of waits) outbox.settle(cardId, x.key);
+  there.push(...waits);
+  return { there, cut: list.filter((x) => !there.includes(x) && still(x) && !x.held && !x.done) };
 }
