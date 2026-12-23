@@ -47,31 +47,37 @@ export function nextRunAt(schedule: Schedule, after: Date): string | null {
   if (schedule.kind === 'once') return Date.parse(schedule.at) > after.getTime() ? schedule.at : null;
   const fields = parseCron(schedule.cron);
   const [minute, hour, day, month, weekday] = fields;
-  const pieces = schedule.cron.split(' ');
-  // Only a single wall-clock slot has once-per-date semantics. Interval
-  // schedules continue to match each real minute independently.
-  const single = hour.size === 1 && minute.size === 1;
-  const target = [...hour][0] * 60 + [...minute][0];
+  const pieces = schedule.cron.trim().split(/\s+/);
+  // Explicit times are appointments. Wildcards and steps count real minutes.
+  const appointments = !/[*\/]/.test(pieces[0] + pieces[1]);
   const localTime = (at: number) => {
     const [m, h, d, mo, , y] = localParts(new Date(at), schedule.timezone);
     return Date.UTC(y, mo - 1, d, h, m);
   };
   const start = Math.floor(after.getTime() / 60000) * 60000 + 60000;
   const end = start + 366 * 24 * 60 * 60000;
-  let previous = single ? localTime(start - 60000) : 0;
+  let previous = appointments ? localTime(start - 60000) : 0;
   for (let at = start; at < end; at += 60000) {
     const [m, h, d, mo, wd, y] = localParts(new Date(at), schedule.timezone);
     const dayMatch = pieces[2] === '*' ? weekday.has(wd) : pieces[4] === '*' ? day.has(d) : day.has(d) || weekday.has(wd);
-    if (single) {
-      // Crossing the slot also covers a gap, at the first minute after it.
-      const slot = Date.UTC(y, mo - 1, d, 0, target);
+    if (appointments) {
       const now = Date.UTC(y, mo - 1, d, h, m);
-      const crossed = previous < slot && slot <= now;
+      const last = previous;
       previous = now;
-      if (!crossed || !month.has(mo) || !dayMatch) continue;
+      if (!month.has(mo) || !dayMatch) continue;
+      // Only scan missing minutes on a forward jump. Catch up at the first
+      // real minute without losing later appointments on the same day.
+      if (now > last + 60000) {
+        const midnight = Date.UTC(y, mo - 1, d);
+        for (let slot = Math.max(midnight, last + 60000); slot < now; slot += 60000) {
+          const index = (slot - midnight) / 60000;
+          if (hour.has(Math.floor(index / 60)) && minute.has(index % 60)) return new Date(at).toISOString();
+        }
+      }
+      if (!minute.has(m) || !hour.has(h)) continue;
       // Try yesterday's offset too, even when the search began in the fold.
-      const earlier = at - 86400000 + slot - localTime(at - 86400000);
-      if (earlier < at && localTime(earlier) === slot) continue;
+      const earlier = at - 86400000 + now - localTime(at - 86400000);
+      if (earlier < at && localTime(earlier) === now) continue;
       return new Date(at).toISOString();
     }
     if (minute.has(m) && hour.has(h) && month.has(mo) && dayMatch) return new Date(at).toISOString();

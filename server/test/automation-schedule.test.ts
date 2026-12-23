@@ -18,3 +18,19 @@ for (const [timezone, hour, first, tomorrow, nextSunday] of [
     assert.equal(nextRunAt(schedule, at), new Date((weekday === '*' ? tomorrow : nextSunday) + 'Z').toISOString());
   });
 }
+
+for (const [day, first, afternoon] of [
+  ['2026-03-29', '01:00', '12:30'],
+  ['2026-10-25', '00:30', '13:30'],
+]) test('Berlin multiple times on ' + day, () => {
+  const schedule = { kind: 'cron', timezone: 'Europe/Berlin', cron: '30 2,14 * * *' } as const;
+  const time = (hm: string) => new Date(day + 'T' + hm + 'Z');
+  assert.equal(nextRunAt(schedule, time('00:00')), time(first).toISOString());
+  assert.equal(nextRunAt(schedule, time(first)), time(afternoon).toISOString());
+});
+
+test('Berlin interval schedules still match real minutes', () => {
+  const next = (cron: string, after: string) => nextRunAt({ kind: 'cron', timezone: 'Europe/Berlin', cron }, new Date(after));
+  assert.equal(next('0 */6 * * *', '2026-03-28T23:00Z'), '2026-03-29T04:00:00.000Z');
+  assert.equal(next('30 */2 * * *', '2026-10-25T00:30Z'), '2026-10-25T01:30:00.000Z');
+});
