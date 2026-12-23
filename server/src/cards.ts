@@ -21,7 +21,7 @@ import { parseQuestionOptions } from './question-options.js';
 import type { ExternalAsk, CustomerStatus, InboxItem, HistoryEntry } from './types.js';
 import { conversationCheck, purgeAt, resumeAgent, SESSION_CONFLICT } from './thread-life.js';
 import { Store, sendDigest, type BoardEdit } from './store.js';
-import { runHook } from './hooks.js';
+import { HookRefusal, runHook } from './hooks.js';
 import { addLink, conversationFiles, lastSentence, linkTitle as defaultLinkTitle, ownerSaid, ownerTyped, sessionId as claudeSessionId, transcriptActivity, transcriptById, transcriptFacts, codexTranscriptFacts, validManualLink } from './links.js';
 import { isSubswitchHandoff, isUsageLimitError } from '../../shared/transcript.mjs';
 import { currentSetting } from './session-setting.js';
@@ -3567,7 +3567,7 @@ export class BoardService {
         else await runHook(this.config.hooks!.messageSession!, [session, line], 20000);
       }
     } catch (error) {
-      if (dispatched && !(error instanceof WorkerRefusal)) throw new Error('delivery uncertain');
+      if (dispatched && !(error instanceof WorkerRefusal || error instanceof HookRefusal)) throw new Error('delivery uncertain');
       delete q.answerAttempt;
       throw error;
     }
