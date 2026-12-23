@@ -123,3 +123,21 @@ test('the CLI takes --relay and prints the refusal', async () => {
     await board.closeQuestion(q.id, 'test');
   } finally { await new Promise<void>(resolve => socket.close(() => resolve())); }
 });
+
+for (const scenario of ['retry', 'recorded', 'different']) test('uncertain relay ' + scenario, async () => {
+  const title = 'Relay sample ' + scenario;
+  const { id } = await board.ask('zz-owner', title, undefined, undefined, undefined, undefined, { silent: true });
+  const q = board.store.questions[id], text = 'Sí a las 3';
+  const line = `[OWNER] Sobre «${title}»: ${text}`;
+  q.pendingAnswer = { at: new Date().toISOString(), via: 'board', text, uncertain: true };
+  await board.store.save();
+  if (scenario !== 'retry') await writeFile(join(home, 'projects', 'p', 'conv-owner.jsonl'), JSON.stringify(user(line, Date.now())) + '\n');
+  const relay = (words: string) => board.relayAnswer('zz-relay', id, undefined, words);
+  if (scenario === 'different') await assert.rejects(relay('mándala hoy'), { message: 'already delivered' });
+  else await relay(text);
+  await until(() => !!q.closedAt);
+  await board.refresh();
+  assert.equal(q.closeReason, 'answered');
+  assert.deepEqual(board.store.answers.filter(answer => answer.questionId === id).map(answer => answer.text), [text]);
+  assert.deepEqual((await lines('zz-owner')).filter(item => item.includes(title)), scenario === 'retry' ? [line] : []);
+});

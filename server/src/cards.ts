@@ -3735,7 +3735,7 @@ export class BoardService {
   async relayAnswer(relayer: string, questionId: unknown, notifyId: unknown, words: unknown) {
     const q = typeof questionId === 'string' ? this.store.questions[questionId] : Object.values(this.store.questions).find(item => !item.closedAt && item.notifyId && item.notifyId === notifyId);
     if (!q) throw new Error('question not found');
-    if (q.closedAt || q.pendingAnswer || this.answering.has(q.id)) throw new Error('question already answered');
+    if (q.closedAt || !openForOwner(q) || this.answering.has(q.id)) throw new Error('question already answered');
     if (typeof words !== 'string' || !words.trim() || words.length > 65536) throw new Error('text required');
     const card = this.card(relayer);
     const source = this.conversationSource(relayer);
