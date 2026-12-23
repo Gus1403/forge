@@ -1,8 +1,7 @@
 import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { createConnection } from 'node:net';
 import { writeFault } from './write-fault.js';
-import { createServer } from 'node:net';
+import { createConnection, createServer } from 'node:net';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { startAgentSocket } from '../src/agent-socket.js';
@@ -688,9 +687,9 @@ for (const by of ['session', 'owner', 'archive'] as const) test('answer during c
   const { board, store } = await fixture(t);
   const { id } = await board.ask('sample', 'Continue?', undefined, undefined, undefined, undefined, { silent: true });
   const fault = writeFault(t, store), write = fs.writeFile;
-  let writing!: () => void, release!: () => void;
+  let writing: (() => void) | undefined, release!: () => void;
   fs.writeFile = async (path, data, options) => {
-    if (String(path).startsWith(store.path + '.')) { writing(); await new Promise<void>(resolve => release = resolve); }
+    if (writing && String(path).startsWith(store.path + '.')) { writing(); writing = undefined; await new Promise<void>(resolve => release = resolve); }
     return write(path, data, options);
   };
   syncBuiltinESMExports();
@@ -718,16 +717,50 @@ test('restore, delete, restore in one tick leaves one visible copy on disk', asy
   assert.equal(board.publicState().cards.filter(card => card.id === 'sample').length, 1);
 });
 
+test('restore, delete, restore during the first write preserves all three transitions', async t => {
+  const { board, store } = await fixture(t);
+  await board.deleteCard('sample');
+  const write = fs.writeFile;
+  let writing!: () => void;
+  const started = new Promise<void>(resolve => writing = resolve);
+  const changes: boolean[] = [];
+  fs.writeFile = async (path, data, options) => {
+    if (String(path).startsWith(store.path + '.')) {
+      changes.push(!!JSON.parse(String(data)).cards.sample.deletedAt);
+      writing();
+      await new Promise(resolve => setTimeout(resolve, 80));
+    }
+    return write(path, data, options);
+  };
+  syncBuiltinESMExports();
+  t.after(() => { fs.writeFile = write; syncBuiltinESMExports(); });
+  const first = board.restoreCard('sample');
+  await started;
+  const second = board.deleteCard('sample');
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await Promise.all([first, second, board.restoreCard('sample')]);
+  const disk = new Store(store.path); await disk.load();
+  assert.equal(disk.cards.sample.deletedAt, undefined);
+  assert.deepEqual(changes, [false, true, false]);
+  assert.ok(board.card('sample'));
+});
+
 test('a stalled removal probe does not hold a rename, note, unread or order', { timeout: 5000 }, async t => {
   const { board } = await fixture(t);
-  board['stopSession'] = () => new Promise<never>(() => {});
-  void board.endCard('sample');
-  await board.patch('sample', { name: 'Renamed' });
-  await board.patch('sample', { work: 'Next task' });
-  await board.unread('sample');
-  await board.order('sample', null);
-  await board.placeInList('sample', { position: 'top' });
-  assert.equal(board.card('sample')?.name, 'Renamed');
+  let release!: () => void;
+  const stalled = new Promise<void>(resolve => release = resolve);
+  board['stopSession'] = () => stalled;
+  const ending = board.endCard('sample');
+  const timeout = setTimeout(release, 3000);
+  try {
+    await board.patch('sample', { name: 'Renamed' });
+    await board.patch('sample', { work: 'Next task' });
+    await board.unread('sample');
+    await board.order('sample', null);
+    await board.placeInList('sample', { position: 'top' });
+    assert.equal(board.card('sample')?.name, 'Renamed');
+    assert.ok(!board.card('sample')?.closedAt);
+  } finally { clearTimeout(timeout); release(); await ending; }
 });
 
 test('agent socket acknowledges a saved ask if subsequent state writes fail', async t => {
