@@ -2,12 +2,15 @@
 import { openSync, writeSync, closeSync, readFileSync } from 'node:fs';
 let fd = openSync(process.env.FAKE_CODEX_ROLLOUT, 'a+');
 let count = 0, input = '', buffer = '', paste = false, model = 'gpt-6-sol', running = false;
-const render = () => process.stdout.write(`\x1b[2J\x1b[H• ${running ? 'Working · esc to interrupt' : 'Ready'}\r\n\r\n\x1b[1m›\x1b[0m ${input || '\x1b[2mAsk Codex to do anything\x1b[0m'}\r\n\r\n  ${model} · f2 to view`);
+let last = '';
+const wrapped = () => input.match(new RegExp(`.{1,${process.stdout.columns - 3}}`, 'gu'))?.join('\r\n  ');
+const render = () => process.stdout.write(`\x1b[2J\x1b[H${last}• ${running ? 'Working · esc to interrupt' : 'Ready'}\r\n\r\n\x1b[1m›\x1b[0m ${wrapped() || '\x1b[2mAsk Codex to do anything\x1b[0m'}\r\n\r\n  ${model} · f2 to view`);
 function submit(text) {
   if (text === ':run') { running = true; writeSync(fd, JSON.stringify({ type: 'event_msg', timestamp: new Date().toISOString(), payload: { type: 'task_started' } }) + '\n'); render(); return; }
   if (text.startsWith(':model ')) { model = text.slice(7); render(); return; }
   if (text.startsWith(':switch ')) { closeSync(fd); fd = openSync(text.slice(8), 'a+'); render(); return; }
   if (text.startsWith(':screen ')) { process.stdout.write(readFileSync(text.slice(8), 'utf8')); return; }
+  last = `ECHO:${text}\r\n`;
   writeSync(fd, JSON.stringify({ type: 'event_msg', timestamp: new Date().toISOString(), payload: { type: 'item_completed', item: { type: 'UserMessage', id: `sent-${++count}`, content: [{ type: 'text', text }] } } }) + '\n');
   render();
 }

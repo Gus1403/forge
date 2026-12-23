@@ -1,6 +1,6 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
@@ -155,8 +155,10 @@ test('unknown note and target return the contract errors without consuming a not
 });
 
 test('configured Claude uses Opus 5.6 for a new note session', async () => {
-  const claude = join(dir, 'claudeagent'); await copyFile(fake, claude); await chmod(claude, 0o755);
-  config.agents.claude = { label: 'Claude', process: 'claudeagent', models: ['claude-sonnet-5-6', 'claude-opus-5-5', 'claude-opus-5-6'], homesGlob: home, homeEnv: 'FAKE_HOME', launch: `${claude} --model {model}`, readyPattern: 'READY' };
+  const claude = join(dir, 'claudeagent');
+  await writeFile(claude, `#!${process.execPath}\n` + await readFile(new URL('./fixtures/fake-claude.mjs', import.meta.url), 'utf8'));
+  await chmod(claude, 0o755);
+  config.agents.claude = { label: 'Claude', process: 'claudeagent', models: ['claude-sonnet-5-6', 'claude-opus-5-5', 'claude-opus-5-6'], homesGlob: home, homeEnv: 'FAKE_HOME', launch: `env FAKE_START_MODEL={model} ${claude} --model {model}`, readyPattern: '❯' };
   const note = await board.note('Use chosen model', 'Run the approved work.');
   const started = await request({ noteId: note.id });
   assert.equal(started.ok, true);

@@ -53,6 +53,8 @@ function inputBox(lines: string[], raw: string[]) {
     const footer = lines.slice(bottom + 1);
     // a dialog's own hint line under a box-like shape means it is not the input box
     if (footer.some(line => /^\s*(?:Enter to select|Esc to cancel)\b/.test(line))) continue;
+    // While a permission prompt takes focus, Claude may still draw the draft beneath unselected options.
+    if (lines.slice(Math.max(0, i - 5), i - 1).some(line => /^  (?:Send or clear your message to answer · ctrl\+s to stash|You can answer in a moment)$/.test(line))) return null;
     const typed = [scrolled ? lines[i] : strip((raw[i] ?? '').replace(DIM, '')).replace(/^❯ ?/, ''), ...lines.slice(i + 1, bottom)].map(line => line.trim()).filter(Boolean).join('\n');
     // tmux can return Claude's empty placeholder without its dim SGR attribute after a redraw.
     const draft = /^(?:Try "[^"\n]+"|Press up to edit queued messages)$/.test(typed) ? '' : typed;
@@ -87,12 +89,21 @@ function dialog(lines: string[]) {
   for (let i = end - 1; i > selectedAt; i--) if (lines[i].trim() && !RULE.test(lines[i])) { hint = lines[i]; break; }
   const above = lines.slice(Math.max(top + 1, first - 3), first).map(line => line.trim()).filter(Boolean).at(-1) || '';
   let kind: ScreenKind = 'menu';
-  if (/^\s*Esc to cancel(?: · Tab to amend)?$/.test(hint) && /^(?:Do you want to|Would you like to) .+\?$/.test(above) && /^Yes\b/.test(options[0]?.label || '')) kind = 'permission';
-  else if (/^Enter to select\b.*\bEsc to cancel\b/.test(hint)) kind = 'question';
+  if (/\besc to cancel(?: · tab to amend)?$/i.test(hint) && /^(?:Do you want to|Would you like to) .+\?$/.test(above) && /^Yes\b/.test(options[0]?.label || '')) kind = 'permission';
+  else if (/^\s*enter to select\b.*\besc to cancel\b/i.test(hint)) kind = 'question';
   else if (/\bctrl\+g to edit\b/.test(hint) && /\?$/.test(above)) kind = 'planApproval';
   const region = lines.slice(top >= 0 ? top : Math.max(from, first - 10)).map(line => line.trimEnd()).filter(Boolean);
   const title = lines.slice(top + 1, first).map(line => line.trim()).find(line => line && !/^[─▔╌]+$/.test(line)) || null;
   return { kind, options, selected: options.findIndex(option => option.selected), region, title, hint: hint.trim() };
+}
+
+// Local selectors without numbered choices stay unknown to dialog controls.
+function localSelector(lines: string[]) {
+  if (!/ · esc to (?:close|go back)$/.test(lines.at(-1) || '')) return false;
+  for (let i = lines.length - 2; i >= 0; i--) {
+    if (/^▔{3,}$/.test(lines[i])) return /^\s+(?:Settings  |MCP servers$|Resume session$|Permissions  |Help  )/.test(lines[i + 1]);
+  }
+  return false;
 }
 
 function statusLine(footer: string[]) {
@@ -161,6 +172,7 @@ export function parseClaudeScreen(screen: string, opts: { busy?: boolean } = {})
   return {
     ...line,
     effort: badge?.toLowerCase() || null,
+    commandMenu: kind === 'menu' || kind === 'unknown' && localSelector(lines),
     permissionMode: mode,
     phase: kind === 'running' ? 'working' : kind === 'composer' ? 'composing' : null,
     working: work,

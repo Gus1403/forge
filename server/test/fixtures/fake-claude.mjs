@@ -6,7 +6,7 @@
 // Flags: --mode <default|acceptEdits|plan|auto|bypassPermissions> (start mode; bypass joins the cycle only when the
 // session starts in it), --redraw <ms> (delay before a mode change shows), --work <ms> (how long a turn runs).
 // FAKE_CLAUDE_LOG names a file that gets one line per key or submitted line; FAKE_CLAUDE_TRANSCRIPT a JSONL file
-// that gets a user row for each submitted line. Opt-in races and layouts: FAKE_STATUS (the phrase of the live status
+// that gets user rows for messages, none for local menus. Opt-in races and layouts: FAKE_STATUS (the phrase of the live status
 // line, default "Working"), FAKE_STREAM (the status line hidden while working and a line of answer added every 250 ms, as while text streams),
 // FAKE_PICKER_DELAY (ms before a submitted /model opens the picker), FAKE_DIALOG_ON_PASTE (a question dialog opens
 // when a paste starts; the pasted text goes nowhere), FAKE_PASTE_MANGLE (a paste shows other text in the box).
@@ -45,7 +45,7 @@ function render() {
   if (state.screen === 'permission') {
     bottom = [rule, ' Bash command', ' Create empty file made3.txt', '╌'.repeat(cols), ' touch made3.txt', '╌'.repeat(cols), ' Permission rule Bash requires confirmation for this command.', ' Do you want to proceed?', ' ❯ 1. Yes', '   2. No', ' Esc to cancel · Tab to amend'];
   } else if (state.screen === 'settings') {
-    bottom = [rule, ' Settings', '', ' ❯ Auto-compact                 true', '   Show tips                    true', '   Theme                        Dark mode', '', ' Enter/Space to change · Esc to exit'];
+    bottom = ['▔'.repeat(cols), '  Settings  Status   Config   Usage   Stats', '', ' ❯ Auto-compact                 true', '   Show tips                    true', '   Theme                        Dark mode', '', ' ↓ to navigate · ↑ to switch tabs · esc to go back'];
   } else if (state.screen === 'login') {
     // the real 2.1.352 dialog, opened by a message when the account's login expired
     bottom = ['∷ Login expired · Sign in again to continue', '▔'.repeat(cols), '  Login', '', '  Your login expired. Sign in again to continue.', '', '  Select login method:', '', '  ❯ 1. Claude account with subscription · Individual, Team, or Enterprise', '    2. Anthropic Console account · API usage billing', '    3. 3rd-party platform · Bedrock, Microsoft Foundry, Google Vertex AI', '', '  esc to cancel'];
@@ -82,17 +82,17 @@ function submit(text) {
     if (process.env.FAKE_CLAUDE_TRANSCRIPT) appendFileSync(process.env.FAKE_CLAUDE_TRANSCRIPT, JSON.stringify({ type: 'user', uuid: `fake-${Date.now()}`, timestamp: new Date().toISOString(), message: { content: text } }) + '\n');
   };
   if (process.env.FAKE_DIALOG_ON_ENTER) {
-    state.screen = 'permission';
+    state.screen = process.env.FAKE_DIALOG_ON_ENTER === 'question' ? 'question' : 'permission';
     render();
     if (process.env.FAKE_DIALOG_ON_ENTER === 'record') setTimeout(record, 350);
     return;
   }
   if (text === '/exit') process.exit(0);
   if (text === '/model' && process.env.FAKE_PICKER_DELAY && !state.delayed) { state.delayed = true; log('picker:delayed'); setTimeout(() => submit('/model'), Number(process.env.FAKE_PICKER_DELAY)); return; }
-  record();
   if (text === '/config') { state.screen = 'settings'; return render(); }
   if (text === '/model') { state.delayed = false; state.screen = 'picker'; state.row = MODELS.findIndex(([name]) => name === state.model); state.level = state.effort; return render(); }
-  state.history.push(`❯ ${text}`, `● Escribo: ${text}`);
+  record();
+  state.history.push(...`❯ ${text}`.split('\n'), ...`● Escribo: ${text}`.split('\n'));
   if (process.env.CLAUDE_CONFIG_DIR && existsSync(`${process.env.CLAUDE_CONFIG_DIR}/signed-out`)) {
     if (readFileSync(`${process.env.CLAUDE_CONFIG_DIR}/signed-out`, 'utf8') === 'line') state.history.push('∷ Login reached its time limit · Please run /login'); else state.screen = 'login';
     return render();

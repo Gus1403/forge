@@ -140,6 +140,14 @@ for (const kind of ['permission', 'question']) test('Enter race during reservati
   assert.deepEqual((await readFile(f.log, 'utf8')).split('\n').filter(line => line.startsWith('line:')), ['line:' + text]);
 });
 
+for (const kind of ['permission', 'question']) test('a slash command cannot use a ' + kind + ' as submission evidence', async t => {
+  const f = await fixture(t, false, 'FAKE_DIALOG_ON_ENTER=' + kind);
+  const { send } = await f.restart();
+  assert.deepEqual(await send({ text: '/model' }), unknown);
+  await f.waitScreen(kind);
+  assert.deepEqual((await readFile(f.log, 'utf8')).split('\n').filter(line => line.startsWith('key:')), ['key:"\\r"']);
+});
+
 for (const record of [true, false]) test('Enter race after submit: record=' + record, async t => {
   const f = await fixture(t, false, 'FAKE_CLAUDE_TRANSCRIPT=$PWD/projects/sample/example.jsonl FAKE_DIALOG_ON_ENTER=' + (record ? 'record' : 'missing'));
   const { send } = await f.restart();

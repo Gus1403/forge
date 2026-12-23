@@ -13,7 +13,11 @@ export function parseCodexScreen(screen: string): ClaudeScreen {
   const tail = prompt < 0 ? [] : lines.slice(prompt + 1).filter(line => line.trim());
   const footer = tail.some(line => /(?:\bf2\b|\b(?:gpt|o\d|codex)[-\s\d]|\b(?:tokens|context)\b|handoff)/i.test(line));
   const option = prompt >= 0 && /^(?:Yes\b|No\b|Allow\b|Deny\b|Continue\b|Trust\b|Cancel\b|\d+\.\s)/i.test(lines[prompt].slice(1).trim());
-  const kind: ScreenKind = prompt >= 0 && footer && !option ? /\besc to interrupt\b/i.test(lines.slice(Math.max(0, prompt - 8), prompt).join('\n')) ? 'running' : 'composer' : 'unknown';
+  // /status can leave a previous prompt above its own model and context lines.
+  const hint = lines.filter(line => line.trim()).at(-1)?.trim() || '';
+  const commandMenu = hint === 'enter select · esc back' && option && lines.some(line => line.trim() === 'Select Model and Effort')
+    || /tabs · .* · esc close$/.test(hint) && lines.some(line => /^\s*>_ Session status\b/.test(line));
+  const kind: ScreenKind = commandMenu ? 'menu' : prompt >= 0 && footer && !option ? /\besc to interrupt\b/i.test(lines.slice(Math.max(0, prompt - 8), prompt).join('\n')) ? 'running' : 'composer' : 'unknown';
   // The box's own lines are indented and plain (typed text has no style). A blank line inside a multi-line message
   // stays part of it when a plain indented line follows that is not the footer (model, f2, context, a styled session
   // id). A capture without styles keeps the box to its first blank line.
@@ -32,9 +36,9 @@ export function parseCodexScreen(screen: string): ClaudeScreen {
   }
   const shown = prompt < 0 ? '' : [lines[prompt].slice(1).trim(), ...continuation].join('\n');
   const dimmed = prompt < 0 ? '' : raw[prompt].replace(DIM, '').replace(ANSI, '').slice(1).trim();
-  const draft = kind === 'unknown' ? null : shown === 'Ask Codex to do anything' || !dimmed && shown ? '' : shown;
+  const draft = kind === 'unknown' || commandMenu ? null : shown === 'Ask Codex to do anything' || !dimmed && shown ? '' : shown;
   const nonce = createHash('sha256').update(JSON.stringify({ kind, draft, tail: lines.slice(-5) })).digest('hex').slice(0, 16);
   const nativeStatus = lines.map(line => /^\s*│\s*model:\s*((?:gpt|o\d|codex)[\w.-]+)\s+(low|medium|high|xhigh|max)\s+\/model to change\s*│\s*$/i.exec(line)).find(Boolean);
   const model = nativeStatus?.[1]?.toLowerCase() || (kind === 'unknown' ? null : /\b((?:gpt|o\d|codex)[\w.-]+)\s*·\s*f2\b/i.exec(tail.join(' '))?.[1] || null);
-  return { model, effort: nativeStatus?.[2]?.toLowerCase() || null, context: { usedTokens: null, sizeTokens: null, usedPercent: null }, usage: { fiveHourPercent: null, sevenDayPercent: null }, branch: null, permissionMode: null, phase: kind === 'running' ? 'working' : kind === 'composer' ? 'composing' : null, working: null, screen: { kind, nonce }, draft, bodyHash: null, dialog: null };
+  return { commandMenu, model, effort: nativeStatus?.[2]?.toLowerCase() || null, context: { usedTokens: null, sizeTokens: null, usedPercent: null }, usage: { fiveHourPercent: null, sevenDayPercent: null }, branch: null, permissionMode: null, phase: kind === 'running' ? 'working' : kind === 'composer' ? 'composing' : null, working: null, screen: { kind, nonce }, draft, bodyHash: null, dialog: null };
 }

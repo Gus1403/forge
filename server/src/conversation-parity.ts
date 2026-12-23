@@ -73,7 +73,7 @@ const PASTE_SHOW_MS = 1500;
 const SUBMIT_SHOW_MS = 1500;
 // The CLI shows a long paste, an image path or a truncated paste as one of these tokens instead of the text; Codex
 // shows a paste over 1,000 characters as "[Pasted Content N chars]" and still sends the whole text.
-const PASTE_TOKEN = /\[(?:Pasted text #\d+(?: \+\d+ lines)?|Image #\d+|\.\.\.Truncated text #\d+ \+\d+ lines\.\.\.|Pasted Content \d+ chars)\]/;
+const PASTE_TOKEN = /\[(?:Pasted text #\d+(?: \+\d+ lines?)?|Image #\d+|\.\.\.Truncated text #\d+ \+\d+ lines\.\.\.|Pasted Content \d+ chars)\]/;
 
 /** The pane's screen. A composer while the session's own registry (validated: pid, process start, pane) says busy is
  * a running turn whose status line Claude hides while text streams (claude-screen.ts). */
@@ -1384,9 +1384,12 @@ async function recorded(config: Config, source: SendSource, kind: 'claude' | 'co
 export async function confirmedSubmission(config: Config, pane: string, text: string, kind: 'claude' | 'codex', at: number, retryEnter = false, source?: SendSource | null) {
   const end = Date.now() + SUBMIT_SHOW_MS;
   const proof = () => source && recorded(config, source, kind, text, at).catch(() => false);
+  // Local slash commands can open a selector without writing a user turn.
+  const slash = /^\/[\w:-]+(?:[ \t].*)?$/.test(text.trim());
   let checkedRecord = false;
   for (;;) {
     const screen = await readScreen(config, pane, null, kind).catch(() => null);
+    if (slash && screen?.commandMenu) return true;
     if (!screen || !SENDABLE.includes(screen.screen.kind) || screen.draft === null || screen.draft && !ownTyped(screen.draft, text)) {
       // Once the box is lost, a later redraw cannot prove what Enter did.
       while (source) {

@@ -116,12 +116,9 @@ export function paste(config: Config, pane: string, value: string) { return enqu
 async function leaveMode(config: Config, pane: string) { if ((await tmux(config, ['display-message', '-p', '-t', pane, '#{pane_in_mode}'])).trim() === '1') await tmux(config, ['send-keys', '-t', pane, '-X', 'cancel']); }
 async function sendNow(config: Config, pane: string, value: string, beforeEnter?: () => Promise<void>, submitted?: (at: number) => Promise<boolean>, delivery: Delivery = 'paste') {
   await leaveMode(config, pane);
-  const pieces = delivery === 'typed' ? typedPieces(value) : null;
-  if (pieces) { for (const piece of pieces) await (piece === null ? tmux(config, ['send-keys', '-t', pane, 'C-j']) : pasteBuffer(config, pane, piece)); }
+  if (delivery === 'typed') { for (const piece of typedPieces(value)) await (piece === null ? tmux(config, ['send-keys', '-t', pane, 'C-j']) : pasteBuffer(config, pane, piece)); }
   else await pasteBuffer(config, pane, value);
-  // A guard waits for the actual draft. Keep the settling time for raw sends, Codex
-  // and multipart input, where a folded chip may appear before the last piece.
-  if (!beforeEnter || pieces?.length !== 1) await new Promise(resolve => setTimeout(resolve, 400));
+  await new Promise(resolve => setTimeout(resolve, 400));
   if (beforeEnter) await beforeEnter();
   await enter(config, pane, submitted);
 }

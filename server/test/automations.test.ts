@@ -413,7 +413,7 @@ async function signedOut(name: string, threadMode: 'same' | 'new' = 'same', show
   await writeFile(chooser, `#!/bin/sh\ncat '${picked}'\n`); await chmod(chooser, 0o755);
   await writeFile(picked, homes[0]); await writeFile(join(homes[0], 'signed-out'), shows);
   f.config.agents.claude = { label: 'Claude', process: 'fakeclaude', models: ['test'], homesGlob: join(f.dir, 'home-*'), homeEnv: 'CLAUDE_CONFIG_DIR', workingPattern: 'esc to interrupt',
-    launch: `env FAKE_SESSION_ID=conv-1 FAKE_CLAUDE_LOG='${join(f.dir, 'first.log')}' '${claude}'`, resume: `env FAKE_CLAUDE_LOG='${join(f.dir, 'resumed.log')}' '${claude}' --resume {id}` };
+    launch: `env FAKE_SESSION_ID=conv-1 FAKE_CLAUDE_TRANSCRIPT='${join(homes[0], 'projects/p/conv-1.jsonl')}' FAKE_CLAUDE_LOG='${join(f.dir, 'first.log')}' '${claude}'`, resume: `env FAKE_CLAUDE_TRANSCRIPT='${join(homes[1], 'projects/p/conv-1.jsonl')}' FAKE_CLAUDE_LOG='${join(f.dir, 'resumed.log')}' '${claude}' --resume {id}` };
   f.config.hooks = { pickAccount: chooser };
   const id = (await f.board.automations.create({ ...input(`Out ${name}`, { kind: 'cron', cron: '1 12 * * *', timezone: 'UTC' }), agent: 'claude', threadMode })).id;
   await f.board.automations.run(id, 'agent', null, 'informe del dia');
@@ -925,7 +925,11 @@ test('life: pause cancels a durable retry and resume does not resurrect it', asy
 
 for (const state of ['missing', 'dead', 'shell']) test(`fresh automation after lost rollout with ${state} pane`, async () => {
   const { config, board, dir } = await fixture('fresh-' + state);
-  config.agents.codex = { ...config.agents.fake, readyPattern: 'READY', resume: 'false {id}' };
+  const codex = join(dir, 'fakecodex');
+  await writeFile(codex, `#!${process.execPath}\n` + await readFile(new URL('./fixtures/fake-codex.mjs', import.meta.url), 'utf8'));
+  await chmod(codex, 0o755);
+  config.agents.codex = { ...config.agents.fake, process: 'fakecodex', readyPattern: '›', resume: 'false {id}',
+    launch: `env FAKE_CODEX_ROLLOUT='${join(dir, 'fresh.jsonl')}' '${codex}'` };
   config.agents.fake.process = 'different';
   const { id, session } = await board.automations.create({ ...input('Fresh ' + state), agent: 'codex' });
   const card = 'routine-' + id;
@@ -1069,10 +1073,13 @@ for (const state of ['idle', 'shell', 'dead', 'question', 'blocked', 'codex', 'w
     }
     assert.equal(a.runs(id).filter(row => row.status === 'timeout').length, 14);
     await a.pause(id);
+    // Editing refreshes the board and can start the new session for a stale question before run().
+    const prompts: string[] = [];
+    captureStart(f.board, prompts);
     await a.edit(id, { session: 'fresh-' + state });
-    captureStart(f.board, []);
     await a.run(id);
     assert.equal(a.runs(id)[0].status, 'running');
+    assert.equal(prompts.filter(prompt => prompt.startsWith('Automatización: ')).length, 1);
     console.log(state, '14 timeouts, pause + session change + manual start OK');
   });
 }
