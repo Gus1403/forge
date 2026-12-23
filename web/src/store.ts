@@ -172,6 +172,7 @@ export function useForja() {
   useMemo(() => {
     uncertain = new Set([...(state?.cards ?? []), ...(state?.inbox ?? [])].flatMap((x) => (x.questions ?? []).filter((q) => q.answerUncertain).map((q) => q.id)));
     askedBy = new Map((state?.cards ?? []).flatMap((c) => (c.questions ?? []).map((q) => [q.id, c.id] as const)));
+    if (state) boardSays(state);
   }, [state]);
   useEffect(() => {
     refreshBoard = () =>
@@ -200,7 +201,17 @@ export const cardOfQuestion = (id: string): string | null => askedBy.get(id) ?? 
 // ---------- what the owner just acted on ----------
 // A question the owner answered (or a row he cleared) leaves at once; it comes back only if the action failed. Rows are
 // keyed with `since`, so a new turn of the same card is never hidden by an old action. One store for Para ti and the open card.
-const hiddenQuestions = new Set<string>();
+// Once the board has shown a question answered or gone, the board says how it is: open again after that, it was taken back
+// or reopened (here or on another device), and what he did before hides it no more, however late that ends.
+const mine = new Map<string, { hidden: boolean; left: boolean }>();
+let openNow = new Set<string>();
+function boardSays(state: State) {
+  openNow = new Set([...state.cards, ...state.inbox].flatMap((x) => (x.questions ?? []).filter((q) => !q.answerPending).map((q) => q.id)));
+  for (const [id, q] of mine) {
+    if (!openNow.has(id)) q.left = true;
+    else if (q.left) mine.delete(id);
+  }
+}
 const hiddenItems = new Set<string>();
 let hiddenVersion = 0;
 const hiddenListeners = new Set<() => void>();
@@ -209,9 +220,17 @@ function bump() {
   for (const fn of hiddenListeners) fn();
 }
 export const hide = {
+  /** He is answering it: it shows as it is until `answered`. */
+  answering: (id: string) => void mine.set(id, { hidden: false, left: !openNow.has(id) }),
+  /** His answer is in: it leaves, unless it was open again before he heard of it. */
+  answered: (id: string) => {
+    const q = mine.get(id);
+    if (q) q.hidden = true;
+    bump();
+  },
   question: (id: string, on: boolean) => {
-    if (on) hiddenQuestions.add(id);
-    else hiddenQuestions.delete(id);
+    if (on) mine.set(id, { hidden: true, left: mine.get(id)?.left ?? !openNow.has(id) });
+    else mine.delete(id);
     bump();
   },
   /** What he did changed the list in another way: it shows at once. */
@@ -224,7 +243,9 @@ export const hide = {
 };
 /** The ones he answered and the server cannot say arrived: they show, whatever he did with them before. */
 let uncertain = new Set<string>();
-export const isHiddenQuestion = (id: string) => hiddenQuestions.has(id) && !uncertain.has(id);
+export const isHiddenQuestion = (id: string) => !!mine.get(id)?.hidden && !uncertain.has(id);
+/** What he did here with that question still stands: the board has not shown it open again since. */
+export const isMine = (id: string) => mine.has(id);
 export function useHiddenVersion(): number {
   return useSyncExternalStore(
     (fn) => {

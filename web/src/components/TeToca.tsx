@@ -3,6 +3,7 @@ import { Spinner } from './Glyph';
 import { ArrowLeft, ArrowUp, Check, ChevronDown, ExternalLink, FileText, FileX2 } from 'lucide-react';
 import { api, ApiError, UPLOAD_MAX, type PageRouted, type PageUpload } from '../api';
 import { leaveUnsent } from '../chat/outbox';
+import { Unsure } from './QuestionCard';
 import { writeClipboard } from '../clipboard';
 import { cx, framable, pageName, saidOn, since } from '../format';
 import { m } from '../messages';
@@ -198,6 +199,7 @@ export function makeActs(toast: (t: string, action?: ToastAction) => void, upser
     // the question leaves the screen only after the page heard back (PageFrame), so its frame is still there to tell it
     page: async (q, text, done, routes, uploads) => {
       const cardId = cardOfQuestion(q.id);
+      hide.answering(q.id);
       try {
         const { routed } = await api.answerPage(q.id, text, routes, uploads);
         toast(done ?? m.answered(text));
@@ -467,8 +469,8 @@ export function PageFrame({ q, url, title, acts, onStatus, readOnly = false }: {
         return void writeClipboard(data.text).then(copied);
       }
       if (latest.current.readOnly) {
-        if (data.type === 'forja-page-draft') source.postMessage({ type: 'forja-page-drafted', ok: false, error: m.pageGone }, '*');
-        else source.postMessage({ type: 'forja-page-answered', ok: false, error: m.pageGone }, '*');
+        const error = latest.current.q.answerUncertain ? m.forge.card.unsure : latest.current.q.answerPending ? m.answerSending : m.pageGone;
+        source.postMessage({ type: data.type === 'forja-page-draft' ? 'forja-page-drafted' : 'forja-page-answered', ok: false, error }, '*');
         return;
       }
       const text = typeof data.text === 'string' ? data.text.trim() : '';
@@ -507,7 +509,7 @@ export function PageFrame({ q, url, title, acts, onStatus, readOnly = false }: {
       busy = false;
       reply(ok, ok ? undefined : (error ?? m.answerFailed), routed);
       status?.(ok ? 'ok' : 'failed');
-      if (ok) hide.question(question.id, true);
+      if (ok) hide.answered(question.id);
     };
     window.addEventListener('message', onMessage);
     const id = latest.current.q.id;
@@ -586,7 +588,7 @@ function SendSaved({ q, acts, busy, onStatus }: { q: Question; acts: Acts; busy:
     if (text === null) return onStatus(null);
     const { ok } = await acts.page(q, text, m.pageAnswered);
     onStatus(ok ? 'ok' : 'failed');
-    if (ok) hide.question(q.id, true);
+    if (ok) hide.answered(q.id);
   };
   return (
     <div className="pgsend">
@@ -601,7 +603,7 @@ function SendSaved({ q, acts, busy, onStatus }: { q: Question; acts: Acts; busy:
  * `#/pagina/<questionId>` ("Abrir en otra pestaña"): the question's stored page on the whole screen, in the same
  * sandboxed frame and relay, so it can still be answered. After its answer the page stays, saying so.
  */
-export function PageScreen({ id, cards, inbox, acts }: { id: string; cards: Card[]; inbox: InboxItem[]; acts: Acts }) {
+export function PageScreen({ id, cards, inbox, acts, toast }: { id: string; cards: Card[]; inbox: InboxItem[]; acts: Acts; toast: (t: string, action?: ToastAction) => void }) {
   const found = cards.flatMap((c) => c.questions ?? []).find((q) => q.id === id) ?? inbox.flatMap((i) => i.questions).find((q) => q.id === id);
   // the question leaves the state once answered; the page it showed stays on screen
   const seen = useRef<Question | null>(null);
@@ -614,7 +616,18 @@ export function PageScreen({ id, cards, inbox, acts }: { id: string; cards: Card
     else { setDetail(undefined); timer = setTimeout(() => { void fetch(`/api/pages/${encodeURIComponent(id)}`, { credentials: 'same-origin' }).then(res => res.ok ? res.json() : null).then(value => { if (live) setDetail(value); }).catch(() => { if (live) setDetail(null); }); }, 150); }
     return () => { live = false; if (timer) clearTimeout(timer); };
   }, [id, !!found, status === 'ok']);
-  const answered = status === 'ok';
+  // the server cannot tell whether the answer arrived (or it still waits for the session): the same as on the board, never
+  // "Reply sent", and nothing else answers it meanwhile. Taken back, the page hears that it can answer again.
+  const unsure = !!found?.answerUncertain;
+  const wasUnsure = useRef(false);
+  useEffect(() => {
+    // (the board can say it before the answer's own reply comes)
+    if (unsure && status === 'ok') setStatus(null);
+    if (!unsure && wasUnsure.current && found && !found.answerPending) pageFrames.get(id)?.postMessage({ type: 'forja-page-answered', ok: false, error: m.forge.card.undone }, '*');
+    wasUnsure.current = unsure;
+  }, [unsure, status, !!found, !!found?.answerPending, id]);
+  const answered = status === 'ok' && !unsure;
+  const waits = !!found?.answerPending && !unsure && !answered;
   if (found) seen.current = found;
   const q = found || (detail && { id, label: detail.label || undefined, text: detail.text, askedAt: '', old: false, via: 'board' as const, answerable: detail.state === 'open', page: { url: detail.pageUrl, state: 'tablero' as const, drafts: detail.drafts } }) || seen.current;
   const url = q?.page?.url;
@@ -659,8 +672,15 @@ export function PageScreen({ id, cards, inbox, acts }: { id: string; cards: Card
           </span>
         )}
       </div>
-      <PageFrame q={q} url={url} title={`${m.pageFor}: ${name}`} acts={acts} onStatus={setStatus} readOnly={!!closedState} />
-      {q.page?.drafts && !closedState && <SendSaved q={q} acts={acts} busy={status === 'sending'} onStatus={setStatus} />}
+      {found && unsure ? (
+        <div className="pgsure" data-q={id}>
+          <Unsure q={found} toast={toast} />
+        </div>
+      ) : (
+        waits && status !== 'sending' && <p className="pgsure small muted">{m.answerSending}</p>
+      )}
+      <PageFrame q={q} url={url} title={`${m.pageFor}: ${name}`} acts={acts} onStatus={setStatus} readOnly={!!closedState || unsure || waits} />
+      {q.page?.drafts && !closedState && !unsure && !waits && <SendSaved q={q} acts={acts} busy={status === 'sending'} onStatus={setStatus} />}
     </div>
   );
 }
