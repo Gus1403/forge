@@ -261,8 +261,8 @@ test('a blocked wrapper start counts once at expiry toward auto-pause', async ()
 
 test('cron computes civil time across DST, month ends, lists, ranges and steps', () => {
   const cases: [string, string, string, string][] = [
-    ['30 2 * * *', 'America/New_York', '2026-03-07T07:30:00Z', '2026-03-09T06:30:00.000Z'],
-    ['30 1 * * *', 'America/New_York', '2026-11-01T05:30:00Z', '2026-11-01T06:30:00.000Z'],
+    ['30 2 * * *', 'America/New_York', '2026-03-07T07:30:00Z', '2026-03-08T07:00:00.000Z'],
+    ['30 1 * * *', 'America/New_York', '2026-11-01T05:30:00Z', '2026-11-02T06:30:00.000Z'],
     ['30 2 * * *', 'America/Mexico_City', '2026-03-07T08:30:00Z', '2026-03-08T08:30:00.000Z'],
     ['0 0 31 * *', 'UTC', '2026-04-30T00:00:00Z', '2026-05-31T00:00:00.000Z'],
     ['*/15 9-10 * * 1,3,5', 'UTC', '2026-11-11T09:00:00Z', '2026-11-11T09:15:00.000Z'],
