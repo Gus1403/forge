@@ -348,7 +348,8 @@ function MenuPop({ at: anchor, card: c, cards, boards, agents, toast, upsert }: 
         </p>
       ),
       life.canEnd && item('archive', Archive, m.forge.archive, () => archiveCard(c, toast, upsert, () => focusThread(c.id, where))),
-      life.canReopen && item('reopen', RotateCcw, m.forge.reopen, () => void reopenCard(c, toast, upsert)),
+      // (its conversation went meanwhile: nothing can open it; its place stays, so nothing else comes under his pointer)
+      life.canReopen && (cannotStart(c) ? <button key="reopen" className="mgone" disabled aria-hidden="true" /> : item('reopen', RotateCcw, m.forge.reopen, () => void reopenCard(c, toast, upsert))),
       life.canDelete && item('delete', Trash2, m.forge.remove, () => askThread({ card: c, action: 'delete', back: () => focusThread(c.id, where) }), { className: 'danger' }),
     ],
   ];

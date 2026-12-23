@@ -82,6 +82,8 @@ export function createEngine(opts) {
     c.updatedAt = iso();
     return c;
   }
+  /** Not answered, or nothing proves that the answer arrived. */
+  const isOpen = (q) => !q.answerPending || !!q.answerUncertain;
   const isOld = (q) => now() - Date.parse(q.askedAt) > OLD_AFTER;
   /** All open questions, newest first, with `old` computed. */
   function questionsOf(c) {
@@ -195,7 +197,7 @@ export function createEngine(opts) {
     // Iteration 13: who waits for each question and since when (a customer, the card that gave the work, else the asking
     // session, blocked unless it works)
     for (const c of shown) for (const q of c.questions) { q.waits = waitsOf(c, q, shown); q.priority = questionPriority(q, new Date(now())); }
-    for (const c of shown) c.waiting = shown.filter((x) => x.id !== c.id).flatMap((x) => x.questions.filter((q) => !q.answerPending && q.for === c.id).map((q) => ({ ...q, cardId: x.id })));
+    for (const c of shown) c.waiting = shown.filter((x) => x.id !== c.id).flatMap((x) => x.questions.filter((q) => isOpen(q) && q.for === c.id).map((q) => ({ ...q, cardId: x.id })));
     const rank = (c) => (c.questionsOpen ? 0 : DONE.has(c.why) ? 1 : 2);
     const result = [];
     for (const board of boards) {
@@ -271,7 +273,8 @@ export function createEngine(opts) {
         // an item with only old questions dates from its newest question
         since: live ? c.since : c.questions[0].askedAt,
         ...(c.why === 'finished' && c.delivery?.result ? { url: c.delivery.result } : {}),
-        ...(live ? {} : { old: true }),
+        // (`mockOld`, a test control: every question of it is old, as the server says it)
+        ...(live && !c.mockOld ? {} : { old: true }),
       });
     }
     // outside questions whose session has no card: one item each
@@ -292,14 +295,14 @@ export function createEngine(opts) {
     const rank = (a, b) => level[a.priority.level] - level[b.priority.level] || less(ms(a.due), ms(b.due)) || mxn(b) - mxn(a);
     for (const i of items) {
       for (const q of i.questions) q.priority = questionPriority(q, when);
-      i.questions = [...i.questions].sort((a, b) => Number(!!a.answerPending) - Number(!!b.answerPending) || rank(a, b) || ms(b.askedAt) - ms(a.askedAt) || a.id.localeCompare(b.id));
+      i.questions = [...i.questions].sort((a, b) => Number(!isOpen(a)) - Number(!isOpen(b)) || rank(a, b) || ms(b.askedAt) - ms(a.askedAt) || a.id.localeCompare(b.id));
       const c = i.cardId ? find(i.cardId) : null;
       i.group = c?.customer?.name ? { key: `customer:${c.customer.name.toLowerCase()}`, label: c.customer.name } : { key: `card:${i.cardId ?? i.id}`, label: i.title };
     }
     // one comparison and the owner's placements, at two grains like the server: the items and every decision question
-    const of = ({ i, q }) => (q?.answerPending ? 4 : i.priority === 'notice' ? 2 : level[(q?.priority ?? i.computedPriority).level]);
+    const of = ({ i, q }) => (q && !isOpen(q) ? 4 : i.priority === 'notice' ? 2 : level[(q?.priority ?? i.computedPriority).level]);
     const compare = (a, b) => of(a) - of(b) || less(ms(a.q?.due), ms(b.q?.due)) || mxn(b.q) - mxn(a.q) || less(waited(a.q), waited(b.q)) || ms(a.q?.askedAt ?? a.i.since) - ms(b.q?.askedAt ?? b.i.since) || a.i.id.localeCompare(b.i.id) || (a.q?.id ?? '').localeCompare(b.q?.id ?? '');
-    const best = (i) => i.questions.filter((q) => !q.answerPending).map((q) => ({ i, q })).sort(compare)[0]?.q;
+    const best = (i) => i.questions.filter(isOpen).map((q) => ({ i, q })).sort(compare)[0]?.q;
     for (const i of items) i.computedPriority = i.priority === 'decision' ? best(i)?.priority ?? questionPriority({}, when) : questionPriority(i.priority === 'customer' ? { waits: { who: 'customer', since: i.since } } : {}, when);
     // what the owner placed (the server's rule: the top and the bottom hold; in the middle above its neighbour)
     const { anchors, ids } = eng.placedInbox;

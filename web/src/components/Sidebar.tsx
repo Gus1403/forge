@@ -15,9 +15,9 @@ import { taskTitle } from '../chat/Controls';
 import { Splitter } from './Splitter';
 import { CardMenu, focusThread, lifecycle, openMenuAt } from './CardMenu';
 import { CrossFade, Glyph, Logo, Spinner } from './Glyph';
-import { archiveCard, broughtBack, deletedThreads, isArchiving, isGone, patchCard, restoreCard, useMoves, withPatch } from './actions';
+import { actedNow, archiveCard, broughtBack, deletedThreads, isArchiving, isGone, patchCard, restoreCard, spent, useMoves, withPatch } from './actions';
 import { shownTasks, useCardTasks, useTaskPoller } from './tasks';
-import { holdFolders, useListHold, useStillTasks, type Row } from './listHold';
+import { holdFolders, placesOf, useListHold, useStillTasks, type Row } from './listHold';
 import { openPalette } from './Palette';
 import { useAutomationSync } from './Automations';
 import { needingYou, useAutomations } from '../automations';
@@ -281,9 +281,11 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
   const [archOpen, setArchOpen] = useState<Set<string>>(() => new Set());
   const [delOpen, setDelOpen] = useState<Set<string>>(() => new Set());
   const [kids, setKids] = useState<Set<string>>(() => new Set());
-  const { held, handlers } = useListHold();
+  const slides = useRef<Animation[]>([]);
+  const { held, handlers } = useListHold(slides);
   const still = useRef<FolderView[]>([]);
   const stillMore = useRef(more);
+  const stillOrder = useRef(new Map<string, { ids?: string[]; mode?: ListMode }>());
   const list = useRef<HTMLDivElement>(null);
   // the same board objects while the boards do not change, so a state frame re-renders only the rows that changed
   const boardsKey = JSON.stringify(state.boards);
@@ -331,11 +333,24 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
     }
   }, [dragging]);
   const now = buildFolders(cards, boards, selected, more, state.lists, dragging);
+  // what he did moves the list once: the threads he acted on, and the folders whose order, or how many they show, he just
+  // chose (what comes after, the server's answer too, waits like the rest)
+  const acts = actedNow();
+  const chosen = new Map(now.map((f) => [f.list, { ids: orderOverride(f.list), mode: modeOverride(f.list) }]));
+  const chose = (list: string) => {
+    const [was, is] = [stillOrder.current.get(list), chosen.get(list)];
+    return (!!is?.ids && is.ids !== was?.ids) || (!!is?.mode && is.mode !== was?.mode);
+  };
+  const was = placesOf(still.current, acts);
   const folders = holdFolders(now, held && still.current.length ? still.current : null, {
     selected,
     dragging,
-    mine: (f) => !!orderOverride(f.list) || !!modeOverride(f.list) || more.has(f.id) !== stillMore.current.has(f.id),
+    acted: (id) => acts.includes(id),
+    mine: (f) => chose(f.list) || more.has(f.id) !== stillMore.current.has(f.id),
   });
+  const is = placesOf(folders, acts);
+  for (const id of acts) if (is.get(id) !== was.get(id)) spent(id);
+  stillOrder.current = chosen;
   still.current = folders.filter((f) => f.id !== 'pin' || f.rows.length || !dragging);
   stillMore.current = more;
   const shown = folders.flatMap((f) => (closed.has(f.id) ? [] : [...f.rows, ...(archOpen.has(f.id) ? f.archived : [])]));
@@ -399,10 +414,11 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
     const now = new Map(rows.map((r) => [r.dataset.id!, r.offsetTop]));
     const order = rows.map((r) => r.dataset.id).join('|');
     if (order !== sig.current && sig.current && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      slides.current = slides.current.filter((a) => a.playState === 'running');
       for (const r of rows) {
         const was = tops.current.get(r.dataset.id!);
         const d = was === undefined ? 0 : was - now.get(r.dataset.id!)!;
-        if (Math.abs(d) > 1 && Math.abs(d) < 900) r.animate([{ transform: `translateY(${d}px)` }, { transform: 'none' }], { duration: 220, easing: 'cubic-bezier(.2,.7,.3,1)' });
+        if (Math.abs(d) > 1 && Math.abs(d) < 900) slides.current.push(r.animate([{ transform: `translateY(${d}px)` }, { transform: 'none' }], { duration: 220, easing: 'cubic-bezier(.2,.7,.3,1)' }));
       }
     }
     sig.current = order;
@@ -690,6 +706,7 @@ const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, ki
         className={cx('row', selected && 'sel', strong && 'strong', archived && 'arch', dragging && 'dragged', left && 'left')}
         {...(left ? { inert: '' as unknown as boolean } : {})}
         data-id={c.id}
+        data-place={c.id}
         data-status={status}
         onPointerDown={!archived && !renaming && onDragStart ? (e) => onDragStart(e, c.id) : undefined}
         onDoubleClick={(e) => {
@@ -759,7 +776,7 @@ function DeletedRow({ item: x, toast, upsert }: { item: DeletedThread; toast: (t
   // (this clock ticks now and then: it may still be before the delete)
   const days = Math.max(1, Math.ceil((Date.parse(x.purgeAt) - Math.max(now, Date.parse(x.deletedAt))) / 86400000 - 0.001));
   return (
-    <div className="drow" data-deleted-id={x.id}>
+    <div className="drow" data-deleted-id={x.id} data-place={`deleted ${x.id}`}>
       <span className="dt">
         <span className="dn" title={name}>
           {name}

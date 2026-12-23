@@ -65,6 +65,8 @@ export interface QuestionOption {
 export interface PendingAnswer {
   optionIds?: string[];
   text?: string;
+  /** His own version of a message question's text. */
+  message?: string[];
   at: string;
   deliverAt?: string;
 }
@@ -87,6 +89,9 @@ export interface Question {
   answerable: boolean;
   /** Answered; Forge delivers it as soon as the session can take it (docs/ref-api.md, owner answers). */
   answerPending?: boolean;
+  /** Nothing proves that answer reached the session (docs/ref-api.md): it is open until the server confirms it, he sends
+   * it again or he undoes it. `answerPending` is true too. */
+  answerUncertain?: boolean;
   /** Contract §1: the answers the card offers; `multi` lets the owner pick several. */
   options?: QuestionOption[];
   multi?: boolean;
@@ -131,7 +136,6 @@ export interface DeletedThread {
 }
 
 export interface Card {
-  heldCount?: number;
   /** Protocol sessions (docs/ref-api.md): absent means `terminal`. */
   transport?: 'terminal' | 'protocol';
   id: string;
@@ -330,6 +334,8 @@ export interface ClosedQuestion {
 }
 
 export interface InboxItem {
+  /** Set here: he just answered all it asked, and the server has not said yet what is left of it. */
+  answered?: true;
   id: string;
   cardId: string | null;
   title: string;

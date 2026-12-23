@@ -332,7 +332,10 @@ a { color: inherit; text-decoration: none; }
 .list.dragging .row .acts { display: none !important; }
 .row.dragged { opacity: .35; }
 /* it left this place while he points at the list: it keeps it, and takes no press, until the pointer leaves */
-.row.left { opacity: .4; pointer-events: none; }
+.row.left, .ptb .un.left, .ptb .ik .left, .ptb .ntc.left, .ptb .old.left, .pal .pi.left { opacity: .4; pointer-events: none; }
+/* (the question shown alone: Omitir still goes on to the next) */
+.dec.left > * { opacity: .4; }
+.dec.left :is(a, button, textarea, input):not(.skip) { pointer-events: none; }
 .dropline { position: absolute; left: 12px; right: 12px; height: 2px; margin-top: -1px; border-radius: 2px; background: var(--pri); pointer-events: none; z-index: 3; }
 .dropline::before { content: ""; position: absolute; left: -4px; top: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--pri); }
 .dghost { position: fixed; z-index: 70; max-width: 260px; padding: 4px 10px; border-radius: 7px; background: var(--sf); border: 1px solid var(--bd2); box-shadow: 0 8px 24px var(--shadow2); font-size: 13px; color: var(--tx); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
@@ -423,6 +426,7 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 .cmpop button[data-act="move-host"]:disabled { opacity: 1; }
 .cmpop button:disabled .ml small { color: var(--tx2); }
 .cmpop button:disabled:hover { background: transparent; }
+.cmpop button.mgone { visibility: hidden; }
 .cmpop hr { border: 0; border-top: 1px solid var(--bd); margin: 4px 0; width: 100%; }
 .cmpop .mh { font-size: 11px; color: var(--tx3); padding: 6px 9px 3px; letter-spacing: .05em; text-transform: uppercase; font-weight: 600; }
 .cmpop .chev { margin-left: auto; color: var(--tx3); transition: transform .15s; }
@@ -979,6 +983,13 @@ html.resizing iframe, html.resizing .xterm { pointer-events: none !important; }
 .qsw { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; font-weight: 550; }
 .qsl { font-size: 12px; color: var(--tx2); font-variant-numeric: tabular-nums; }
 .qsent .qundo { flex: none; }
+/* it may not have arrived: the same quiet tone as a message Forge cannot confirm */
+.qsent.unsure { background: var(--bg2); border-color: var(--bd); padding: 10px 12px; }
+.qsent.unsure .qsw { margin: 0; flex-basis: 220px; white-space: pre-wrap; }
+.qsent.unsure small { display: block; margin-top: 2px; font-size: 13px; font-weight: 400; color: var(--tx2); }
+.qub { display: flex; flex: none; gap: 6px; }
+.phone .qub { flex: 1 0 100%; }
+.phone .qub .b { flex: 1; min-height: 40px; justify-content: center; }
 /* a question about sending a message: the chat as it looks, the exact text he can edit, Enviar / No enviar */
 .qmsg { display: flex; flex-direction: column; gap: 10px; margin: 0 0 12px; }
 .qmh { margin: 0; font-size: 13px; line-height: 1.45; color: var(--tx2); overflow-wrap: anywhere; }

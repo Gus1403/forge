@@ -977,6 +977,24 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/deleted' && req.method === 'GET') return send(res, 200, { items: db.engine.deletedList() });
     if (p === '/api/health' && req.method === 'GET') return send(res, 200, { ...(db.healthStuck !== undefined ? (db.healthStuck ? { stuck: db.healthStuck } : {}) : { stuck: { today: { entered: 3, cleared: 2, nudges: 2, medianDetectMs: 95000 }, last7: Array.from({ length: 7 }, (_, i) => ({ day: new Date(Date.now() - (6 - i) * 86400000).toISOString().slice(0, 10), entered: [1, 0, 2, 4, 1, 0, 3][i], nudges: [1, 0, 1, 3, 0, 0, 2][i] })) } }), state: { checkedAt: null, mismatches24h: 0 }, terminal: { opens7d: db.terminalOpens.filter((at) => Date.now() - at < 7 * 86400000).length }, dictation: { configured: db.dictation.configured, requests7d: db.dictation.log.length, seconds7d: db.dictation.log.reduce((n, x) => n + (x.seconds || 0), 0) } });
     if (p === '/api/metrics/terminal-open' && req.method === 'POST') { if (find(body.cardId)) db.terminalOpens.push(Date.now()); return send(res, 200, { ok: true }); }
+    // what a switch between agents gave back (`status.held`): his own send or his discard takes the line away; one that may
+    // have arrived is not sent when the conversation already shows it, and otherwise only with `again`
+    const hl = p.match(/^\/api\/cards\/([^/]+)\/held$/);
+    if (hl && req.method === 'POST') {
+      const c = find(decodeURIComponent(hl[1]));
+      const lines = () => (c ? conv.get(c).status.held : null) ?? [];
+      await new Promise((r) => setTimeout(r, 150));
+      const one = lines().find((x) => x.id === body.id);
+      if (!one) return send(res, 404, { error: 'not held' });
+      const there = one.state === 'uncertain' && conv.get(c).events.some((e) => e.k === 'user' && e.text === one.text);
+      if (body.action === 'send' && one.state === 'uncertain' && !there && body.again !== true) return send(res, 409, { error: 'may have arrived' });
+      if (body.action === 'send' && !there && !['composer', 'running'].includes(conv.get(c).status.screen?.kind)) return send(res, 409, { error: 'screen blocked' });
+      const left = lines().filter((x) => x !== one);
+      conv.setStatus(c, { held: left.length ? left : undefined });
+      // (as it would have gone: with who wrote it, and its files)
+      if (body.action === 'send' && !there) conv.said(c, one.from ? `[${one.from}] ${one.text}` : one.text, one.files?.map((name) => ({ kind: 'file', name })));
+      return send(res, 200, { ok: true });
+    }
     const pageDetail = p.match(/^\/api\/pages\/([^/]+)$/);
     if (pageDetail && req.method === 'GET') { const page = db.pages.get(decodeURIComponent(pageDetail[1])); return page ? send(res, 200, { questionId: page.question.id, state: page.state, label: page.question.label || null, text: page.question.text, pageUrl: `/pages/${page.question.id}`, drafts: !!page.question.page?.drafts }) : send(res, 404, { error: 'page not found' }); }
     if (p === '/api/state' && req.method === 'GET') {
@@ -1142,10 +1160,12 @@ const server = http.createServer(async (req, res) => {
       const c = db.cards.find((x) => (x.questions ?? []).some((q) => q.id === qu[1]));
       const q = c?.questions.find((x) => x.id === qu[1]);
       if (!q) return send(res, 404, { error: 'question not found' });
-      if (!q.pendingAnswer || !holds.has(q.id)) return send(res, 409, { error: 'already delivered' });
+      if (!q.answerUncertain && (!q.pendingAnswer || !holds.has(q.id))) return send(res, 409, { error: 'already delivered' });
       clearTimeout(holds.get(q.id));
       holds.delete(q.id);
       delete q.pendingAnswer;
+      delete q.answerPending;
+      delete q.answerUncertain;
       touch(c);
       emit();
       // the real server's reply: the question as it is now (open, nothing held)
@@ -1162,7 +1182,10 @@ const server = http.createServer(async (req, res) => {
       // like the server: his own version of a message question's text, only with Enviar, kept byte for byte
       const version = body.message;
       if (version !== undefined && (!q.message || !optionIds.includes('o1') || !Array.isArray(version) || !version.length || version.some((b) => typeof b !== 'string' || !b.trim()))) return send(res, 400, { error: 'invalid message version' });
-      if (q.pendingAnswer) return send(res, 409, { error: 'already delivered' });
+      if (q.pendingAnswer && !q.answerUncertain) return send(res, 409, { error: 'already delivered' });
+      // (one that may not have arrived goes again: this time it does)
+      delete q.answerPending;
+      delete q.answerUncertain;
       const at = Date.now();
       q.pendingAnswer = { optionIds, text, at: new Date(at).toISOString(), deliverAt: new Date(at + HOLD_MS).toISOString() };
       holds.set(

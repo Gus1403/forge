@@ -50,7 +50,6 @@ export interface Feed {
   /** Reads the newest page again and merges it (what the server adds to its pages but not to its stream: the owner's
    * `stopped` notice after Detener). */
   refresh: () => void;
-  refreshStatus: () => void;
 }
 
 // Routes of the parity contract a server answered 404 to: asked once per page load, then left alone.
@@ -92,7 +91,8 @@ export function upsert(list: ChatEvent[], incoming: ChatEvent[]): ChatEvent[] {
  * The newest page into what is on screen. The page is the truth for the range it covers; what is before it stays,
  * and what arrived by the stream after it was read stays too. `fresher` holds ids the stream updated after the page
  * was asked for: their streamed version wins over the page's. A page that shares nothing with the list (a long
- * disconnection) replaces it: older pages are read again on scroll, so nothing is skipped.
+ * disconnection) replaces it: older pages are read again on scroll, so nothing is skipped; what the stream brought
+ * after that page stays.
  */
 export function mergeNewest(list: ChatEvent[], page: ChatEvent[], fresher: Map<string, ChatEvent> = new Map()): { events: ChatEvent[]; replaced: boolean } {
   const pageIds = new Set(page.map((e) => e.id));
@@ -104,7 +104,10 @@ export function mergeNewest(list: ChatEvent[], page: ChatEvent[], fresher: Map<s
     if (first < 0) first = i;
     last = i;
   });
-  if (first < 0 && list.length && page.length) return { events: page.map(take), replaced: true };
+  if (first < 0 && list.length && page.length) {
+    const end = Date.parse(page.at(-1)!.at ?? '');
+    return { events: [...page.map(take), ...list.filter((e) => fresher.has(e.id) && !(Date.parse(e.at ?? '') < end))], replaced: true };
+  }
   const head = first < 0 ? [] : list.slice(0, first).filter((e) => !pageIds.has(e.id));
   const tail = (first < 0 ? list : list.slice(last + 1)).filter((e) => !pageIds.has(e.id));
   return { events: [...head, ...page.map(take), ...tail], replaced: false };
@@ -400,10 +403,6 @@ export function useConversationFeed(cardId: string, readable = true): Feed {
 
   const watchTask = useCallback((taskId: string | null) => setWatched(taskId), []);
 
-  const refreshStatus = useCallback(() => {
-    const gen = generation.current;
-    void api.conversationStatus(cardId).then((s) => { if (gen === generation.current) setStatus(newer(s)); }, () => {});
-  }, [cardId]);
   const refresh = useCallback(() => refreshNow.current?.(), []);
-  return { events, live, phase, status, tasks, tasksNext, taskCounts, onTask, watchTask, reconnecting, hasOlder: !!before, loadingOlder, loadOlder, retry, partials, streamed, streamKeys, refresh, refreshStatus };
+  return { events, live, phase, status, tasks, tasksNext, taskCounts, onTask, watchTask, reconnecting, hasOlder: !!before, loadingOlder, loadOlder, retry, partials, streamed, streamKeys, refresh };
 }

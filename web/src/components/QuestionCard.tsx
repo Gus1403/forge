@@ -11,11 +11,12 @@ import { Check, ChevronDown, CircleHelp, ExternalLink, FileText, Mic, Pencil, Ro
 import { api, ApiError } from '../api';
 import { cx, saidOn } from '../format';
 import { m } from '../messages';
-import { docs, hide, useNow, type ToastAction } from '../store';
+import { docs, hide, refreshBoard, useNow, type ToastAction } from '../store';
 import type { PendingAnswer, Question, QuestionMessage, QuestionOption } from '../types';
 import { clock, useDictation, useDictationReady } from '../chat/dictation';
 import { LevelBadge, Reason } from './Priority';
-import { answerable, type Acts, type Subject } from './TeToca';
+import { noAnswer, quiet } from './actions';
+import { alreadyAnswered, answerable, type Acts, type Subject } from './TeToca';
 
 export type Toast = (text: string, action?: ToastAction) => void;
 
@@ -49,8 +50,11 @@ function useHeldVersion() {
   );
 }
 
+/** He answered it in this page and it is on its way: its leaving is his doing. */
+export const answeredHere = (id: string) => heldAnswers.has(id);
 /** The question's answer on its way, ours (this tab) or the server's (another device, a reload). */
 function heldOf(q: Question): Held | null {
+  if (q.answerUncertain) return null;
   const mine = heldAnswers.get(q.id);
   if (mine) return mine;
   const p = q.pendingAnswer;
@@ -100,7 +104,7 @@ function armDelivery(id: string, deliverAt: number) {
  * Sends an answer from a card: the card says "Enviado" at once, the toast offers Deshacer until the server delivers it.
  * An older server that answers at once (no `pendingAnswer`) just takes the question away. False when it was refused.
  */
-export async function sendFromCard(q: Question, picked: string[], words: string, toast: Toast, message?: string[]): Promise<boolean> {
+export async function sendFromCard(q: Question, cardId: string | null, picked: string[], words: string, toast: Toast, message?: string[]): Promise<boolean> {
   const text = words.trim();
   if (!picked.length && !text) return false;
   const what = choiceText(q, picked, text, !!message);
@@ -125,7 +129,9 @@ export async function sendFromCard(q: Question, picked: string[], words: string,
     return true;
   } catch (err) {
     setHeld(q.id, null);
-    if (!(err instanceof ApiError && err.status === 401)) toast(m.answerFailed);
+    // (his words exactly as he wrote them; with an answer picked, its name first)
+    if (await alreadyAnswered(err, q, cardId, message ? message.join('\n\n') : picked.length ? what : words, toast)) drafts.delete(q.id);
+    else if (!(err instanceof ApiError && err.status === 401)) toast(m.answerFailed);
     return false;
   }
 }
@@ -149,6 +155,37 @@ export async function undoFromCard(q: Question, toast: Toast): Promise<boolean> 
     if (!(err instanceof ApiError && err.status === 401)) toast(m.forge.card.undoLate);
     return false;
   }
+}
+/** One whose answer may not have arrived: the same answer again (the server closes it if it had it all along). */
+async function sendAgain(q: Question, toast: Toast): Promise<void> {
+  const p = q.pendingAnswer;
+  try {
+    await api.answerCard(q.id, { ...(p?.optionIds?.length ? { optionIds: p.optionIds } : {}), ...(p?.text ? { text: p.text } : {}), ...(p?.message?.length ? { message: p.message } : {}) });
+  } catch (err) {
+    // (without an answer, or with it closed or on its way meanwhile, the board says how it is)
+    if (!noAnswer(err) && !quiet(err) && (err as ApiError).status !== 409) toast(m.answerFailed);
+  }
+  await refreshBoard();
+  hide.changed();
+}
+/** Or his answer back, to decide again. */
+async function takeBack(q: Question, toast: Toast): Promise<void> {
+  const p = q.pendingAnswer;
+  // (ready before the board opens it again, which can be before the reply)
+  restored.set(q.id, { picked: p?.optionIds ?? [], text: p?.text ?? '' });
+  if (p?.message?.length) versions.set(q.id, p.message);
+  try {
+    await api.undoAnswer(q.id);
+    setHeld(q.id, null);
+    hide.question(q.id, false);
+    toast(m.forge.card.undone);
+  } catch (err) {
+    restored.delete(q.id);
+    if (err instanceof ApiError && err.status === 409) toast(m.forge.card.undoLate);
+    else if (!noAnswer(err) && !quiet(err)) toast(m.actionFailed);
+  }
+  await refreshBoard();
+  hide.changed();
 }
 /** What an Undo gives back to a card that did not keep it itself (another card, a reload in the window). */
 const restored = new Map<string, { picked: string[]; text: string }>();
@@ -252,13 +289,13 @@ export function QuestionCard({ q, subject, acts, toast, keys: wantKeys, touch, y
   const [more, setMore] = useState(contextOpen);
   // an Undo from somewhere else (the toast, another card) gives back what was chosen
   useEffect(() => {
-    if (held) return;
+    if (held || q.answerUncertain) return;
     const back = restored.get(q.id);
     if (!back) return;
     restored.delete(q.id);
     setPicked(back.picked);
     setText(back.text);
-  }, [held, q.id]);
+  }, [held, q.id, q.answerUncertain]);
   // a held answer with its timer (another device's, or after a reload) leaves when it is delivered
   const deliverAt = held?.deliverAt ?? 0;
   useEffect(() => {
@@ -276,8 +313,8 @@ export function QuestionCard({ q, subject, acts, toast, keys: wantKeys, touch, y
     if (!can) return;
     const valid = picked.filter((id) => options?.some((o) => o.id === id));
     if (!valid.length && !text.trim()) return;
-    await sendFromCard(q, valid, text, toast);
-  }, [can, picked, text, options, q, toast]);
+    await sendFromCard(q, subject.cardId, valid, text, toast);
+  }, [can, picked, text, options, q, subject.cardId, toast]);
   const sendRef = useRef(send);
   sendRef.current = send;
 
@@ -321,7 +358,8 @@ export function QuestionCard({ q, subject, acts, toast, keys: wantKeys, touch, y
           </div>
         )}
       </div>
-      {options && (
+      {/* (his answer is said below; the others come back with Deshacer) */}
+      {options && !q.answerUncertain && (
         <div className="qopts" role={multi ? 'group' : 'radiogroup'} aria-label={q.text}>
           {multi && <p className="qmulti">{m.forge.card.pickSeveral}</p>}
           {options.map((o, i) => (
@@ -329,9 +367,11 @@ export function QuestionCard({ q, subject, acts, toast, keys: wantKeys, touch, y
           ))}
         </div>
       )}
-      {q.message && <MessageProposal q={q} message={q.message} can={can} toast={toast} />}
+      {q.message && <MessageProposal key={q.answerUncertain ? 'unsure' : 'open'} q={q} cardId={subject.cardId} message={q.message} can={can} toast={toast} />}
       {held ? (
         <Sent q={q} held={held} toast={toast} />
+      ) : q.answerUncertain ? (
+        <Unsure q={q} toast={toast} />
       ) : q.answerPending ? (
         <p className="small muted">{m.answerSending}</p>
       ) : (
@@ -364,7 +404,7 @@ export function QuestionCard({ q, subject, acts, toast, keys: wantKeys, touch, y
           </button>
         )}
         <span className="sp" />
-        {!held && (
+        {!held && !q.answerUncertain && (
           <button className="b quiet" aria-label={m.notApplicable} aria-keyshortcuts={escHint ? 'Escape' : undefined} onClick={() => void acts.dismiss(subject, q)}>
             {m.notApplicable}
             {escHint && <kbd>Esc</kbd>}
@@ -372,7 +412,7 @@ export function QuestionCard({ q, subject, acts, toast, keys: wantKeys, touch, y
         )}
         {/* nothing to answer here (no box): Skip still goes on */}
         {onSkip && !(can && !held) && (
-          <button className="skip linkb" aria-keyshortcuts="ArrowRight" onClick={onSkip}>
+          <button className="skip linkb" data-place="skip" aria-keyshortcuts="ArrowRight" onClick={onSkip}>
             {m.forge.card.skip}
           </button>
         )}
@@ -431,6 +471,33 @@ function Sent({ q, held }: { q: Question; held: Held; toast?: Toast }) {
   );
 }
 
+/** His answer may not have arrived (a dialog opened in the session as it went): what he answered, and his two ways on. It
+ * goes by itself when the server confirms it. */
+export function Unsure({ q, toast }: { q: Question; toast: Toast }) {
+  const [busy, setBusy] = useState(false);
+  const p = q.pendingAnswer;
+  const run = (fn: typeof sendAgain) => () => {
+    setBusy(true);
+    void fn(q, toast).finally(() => setBusy(false));
+  };
+  return (
+    <div className="qsent unsure" role="status">
+      <p className="qsw">
+        {choiceText(q, p?.optionIds ?? [], p?.text ?? '', !!p?.message?.length)}
+        <small>{m.forge.card.unsure}</small>
+      </p>
+      <span className="qub">
+        <button className="b sm" data-act="resend" disabled={busy} onClick={run(sendAgain)}>
+          {m.forge.card.sendAgain}
+        </button>
+        <button className="b sm quiet" data-act="undo" disabled={busy} onClick={run(takeBack)}>
+          {m.forge.card.undo}
+        </button>
+      </span>
+    </div>
+  );
+}
+
 /** The card's own box: his words, the microphone, Skip and Send. Enter sends on a desk; a new line on a phone. */
 function AnswerBox({ text, setText, touch, ready, onSend, onSkip, other = false }: { text: string; setText: (t: string) => void; touch: boolean; ready: boolean; onSend: () => void; onSkip?: () => void; /** a message question: words to the session besides Enviar / No enviar */ other?: boolean }) {
   const area = useRef<HTMLTextAreaElement>(null);
@@ -479,7 +546,7 @@ function AnswerBox({ text, setText, touch, ready, onSend, onSkip, other = false 
             </button>
           ))}
         {onSkip && (
-          <button className="b quiet skip qskip" aria-keyshortcuts="ArrowRight" onClick={onSkip}>
+          <button className="b quiet skip qskip" data-place="skip" aria-keyshortcuts="ArrowRight" onClick={onSkip}>
             {m.forge.card.skip}
           </button>
         )}
@@ -496,23 +563,24 @@ function AnswerBox({ text, setText, touch, ready, onSend, onSkip, other = false 
  * proposal (the exact text, each bubble editable) with its files, "Por qué" in one line, and Enviar / No enviar. Editing
  * any bubble turns Enviar into "Enviar mi versión", which sends his text exactly as he left it.
  */
-function MessageProposal({ q, message, can, toast }: { q: Question; message: QuestionMessage; can: boolean; toast: Toast }) {
+function MessageProposal({ q, cardId, message, can, toast }: { q: Question; cardId: string | null; message: QuestionMessage; can: boolean; toast: Toast }) {
   const now = useNow();
   const x = m.forge.msg;
-  const [bubbles, setBubbles] = useState<string[]>(() => versions.get(q.id) ?? message.bubbles);
+  const [bubbles, setBubbles] = useState<string[]>(() => (q.answerUncertain ? q.pendingAnswer?.message : versions.get(q.id)) ?? message.bubbles);
   const edited = bubbles.length !== message.bubbles.length || bubbles.some((b, i) => b !== message.bubbles[i]);
   const blank = bubbles.some((b) => !b.trim());
   useEffect(() => {
+    if (q.answerUncertain) return;
     if (edited) versions.set(q.id, bubbles);
     else versions.delete(q.id);
-  }, [q.id, bubbles, edited]);
+  }, [q.id, bubbles, edited, q.answerUncertain]);
   const channel = x.channel[message.channel.toLowerCase()] ?? message.channel;
   const said = [message.theirs && { side: 'them' as const, ...message.theirs }, message.ours && { side: 'us' as const, ...message.ours }].filter(Boolean) as { side: 'them' | 'us'; text: string; at?: string }[];
   // the two last messages in the order they were said (theirs first when a date is missing)
   if (said.length === 2 && said[0].at && said[1].at && Date.parse(said[1].at) < Date.parse(said[0].at)) said.reverse();
   const send = (ids: string[], mine?: string[]) => {
     if (!can) return;
-    void sendFromCard(q, ids, '', toast, mine).then((ok) => ok && versions.delete(q.id));
+    void sendFromCard(q, cardId, ids, '', toast, mine).then((ok) => ok && versions.delete(q.id));
   };
   return (
     <div className="qmsg" data-msg="">

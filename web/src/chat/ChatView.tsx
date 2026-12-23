@@ -4,7 +4,8 @@
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Spinner } from '../components/Glyph';
 import { createPortal, flushSync } from 'react-dom';
-import { doubt, firstTry, forgotten, inHand, mayBeThere, nextTry, outbox, sendingNow, settleShown, useOutbox, type Held, type Outgoing } from './outbox';
+import { UnsentLine, useHeldLines } from './HeldLines';
+import { doubt, elsewhere, firstTry, forgotten, inHand, isTagged, mayBeThere, nextTry, outbox, sendingNow, settleShown, unchanged, useOutbox, type Held, type Outgoing } from './outbox';
 import { attach, Composer, draft, type Attachment, type SendOpts } from './Composer';
 import { useThreads } from './mention';
 import { useFileDrop } from './drop';
@@ -894,7 +895,6 @@ function openingBox(cardId: string): string | null {
   if (!x) return null;
   if (x.files.length && !inHand.has(x.key)) {
     if (x.uploads) draft.set(cardId, '');
-    else outbox.drop(cardId, x.key);
     return null;
   }
   draft.set(cardId, x.text);
@@ -1221,7 +1221,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     const mine = pending.filter((p) => p.queued);
     const left = mine.map((p) => p.text.trim());
     const last = turns[turns.length - 1];
-    const read = new Set([last?.start, ...(last?.body ?? [])].flatMap((b) => (b && b.t === 'one' && b.ev.k === 'user' ? [b.ev.text.trim()] : [])));
+    const read = new Set([last?.start, ...(last?.body ?? [])].flatMap((b) => (b && b.t === 'one' && (b.ev.k === 'user' || b.ev.k === 'event') ? [b.ev.text.trim()] : [])));
     const theirs = (line?.queued ?? []).filter((text) => {
       const i = left.indexOf(text.trim());
       if (i >= 0) {
@@ -1549,7 +1549,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     const keep = pending.filter((p) => {
       // (one that went while a turn ran waits in the queue until the session reads it: one like it is not it yet)
       const waits = p.queued && working;
-      if (p.state !== 'sending' && p.again && (!mail.some((x) => x.key === p.key) || (!waits && mayBeThere(p.again, events, line?.queued ?? [])))) {
+      if (p.state !== 'sending' && (p.again || isTagged(p.text)) && (!mail.some((x) => x.key === p.key) || (p.again && !waits && mayBeThere(p.again, events, line?.queued ?? [])))) {
         for (const f of p.files) if (f.url) URL.revokeObjectURL(f.url);
         return false;
       }
@@ -1587,7 +1587,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   };
   /** One comes back: into the box when nothing is written there and its files are at hand, else on its own line. */
   const comesBack = (x: Outgoing, held: Held) => {
-    outbox.put(card.id, { ...x, held });
+    if (!outbox.back(card.id, x, held)) return;
     const its = inHand.get(x.key) ?? [];
     if (!shownHere.current || boxedRef.current || !boxEmpty.current) return;
     if (its.length === x.files.length) {
@@ -1609,10 +1609,16 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   // The conversation shows one that may have arrived: its line goes, and the box empties if it was there. One a reload
   // cut on its way says it may have arrived, unless the conversation shows it.
   useEffect(() => {
-    const { there, cut } = settleShown(card.id, seenNow());
-    if (there.some((x) => x.key === boxedRef.current)) clearBox();
-    for (const x of cut) {
-      comesBack(x, x.files.length && !x.uploads ? { say: t.sendFilesGone, act: null, maybe: false } : { say: t.sendUnknown, act: 'retry', maybe: true });
+    const { there, cut, bare } = settleShown(card.id, seenNow());
+    // (or another tab sent it, or let go of it)
+    if (boxedRef.current && (there.some((x) => x.key === boxedRef.current) || !outbox.get(card.id).some((x) => x.key === boxedRef.current && x.held))) clearBox();
+    for (const x of [...cut, ...bare]) {
+      if (!x.files.length || x.uploads) comesBack(x, { say: t.sendUnknown, act: 'retry', maybe: true });
+      else if (!boxedRef.current && draft.get(card.id).trim() === x.text) {
+        // (its words are in the box already)
+        outbox.drop(card.id, x.key);
+        setAside(t.sendFilesGone);
+      } else comesBack(x, { say: t.sendFilesGone, act: null, maybe: false });
     }
   }, [mail, events, line?.queued, status]);
   // the file on its way (each send's files go one after another), and how to stop every send still uploading
@@ -1696,8 +1702,19 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   /** Files first (each saved next to the session), then their paths, the text and Enter in one guarded send; a protocol
    * session takes the text through its worker. Sent again, it goes with the same key and the same uploads. */
   const again = (was: Outgoing, opts?: SendOpts) => {
-    // (pressed twice: it is on its way already)
-    if (outbox.get(card.id).includes(was)) deliver(nextTry(card.id, was, seenNow()), was, opts);
+    // (pressed twice, here or in another tab: it is on its way already)
+    if (unchanged(card.id, was)) deliver(nextTry(card.id, was, seenNow()), was, opts);
+  };
+  const wakeUp = async () => {
+    setWaking(true);
+    try {
+      wakeCall.current ??= api.wake(card.id, true).finally(() => {
+        wakeCall.current = null;
+      });
+      await wakeCall.current;
+    } finally {
+      setWaking(false);
+    }
   };
   const deliver = (x: Outgoing, was: Outgoing, opts?: SendOpts) => {
     const its = inHand.get(x.key) ?? [];
@@ -1739,17 +1756,11 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     void (async () => {
       try {
         if (wake) {
-          setWaking(true);
           try {
-            wakeCall.current ??= api.wake(card.id, true).finally(() => {
-              wakeCall.current = null;
-            });
-            await wakeCall.current;
+            await wakeUp();
           } catch (err) {
             wakeFailed = true;
             throw err;
-          } finally {
-            setWaking(false);
           }
         }
         // the files are saved without typing anything; their paths, the text and Enter go in one guarded step that the
@@ -1812,26 +1823,25 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       }
     })();
   };
-  const inBox = mail.find((x) => x.key === boxed && x.held);
-  const [acting, setActing] = useState<Set<string>>(new Set());
-  const held = line?.held ?? [];
-  const { refreshStatus } = feed;
+  // what a switch between agents could not hand over is his again: its line stands for the bubble this page still had
+  const back = useHeldLines(card.id, line?.held, {
+    ready: async () => {
+      follow.current = true;
+      if (asleep) await wakeUp();
+    },
+    refused: dialog ? t.blockedMenu : protocol ? t.sendRefusedLog : t.sendRefused,
+    failed: protocol ? t.sendFailedLog : t.sendFailed,
+    toast,
+  });
   useEffect(() => {
-    if ((card.heldCount ?? 0) !== held.length) refreshStatus();
-  }, [card.heldCount, held.length, refreshStatus]);
-  const resolveHeld = async (item: (typeof held)[number], action: 'send' | 'discard') => {
-    setActing((prev) => new Set(prev).add(item.id));
-    try {
-      await api.held(card.id, item.id, action, action === 'send' && item.state === 'uncertain');
-      if (action === 'send') feed.refresh();
-    } catch (error) {
-      if (!(error instanceof ApiError && error.reason === 'not held')) toast(t.controlFailed);
-    } finally {
-      refreshStatus();
-      setActing((prev) => { const next = new Set(prev); next.delete(item.id); return next; });
-    }
-  };
-  const waiting = mail.filter((x) => x.held && x.key !== boxed);
+    const mine = [...outbox.get(card.id)].filter((x) => !sendingNow.has(x.key));
+    const gone = (line?.held ?? []).flatMap((h) => mine.find((x) => x.key === h.id) ?? (h.from ? undefined : mine.find((x) => x.done && x.text.trim() === h.text.trim())) ?? []).map((x) => x.key);
+    if (!gone.length) return;
+    outbox.drop(card.id, ...gone);
+    setPending((p) => p.filter((x) => !gone.includes(x.key)));
+  }, [line?.held, mail, card.id]);
+  const inBox = mail.find((x) => x.key === boxed && x.held);
+  const waiting = mail.filter((x) => x.held && x.key !== boxed && !elsewhere(card.id, x));
   // one that may have arrived, once the server no longer remembers its key: sending it again could deliver it twice
   const [warned, setWarned] = useState(0);
   const now = Math.max(useNow(), warned);
@@ -1843,7 +1853,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     return true;
   };
   const sayOf = (x: Outgoing) => (risky(x) ? t.sendForgotten : x.held!.say);
-  const actLabel = (x: Outgoing, act = x.held!.act) => (risky(x) ? t.sendAnyway : act === 'check' ? t.checkAgain : act === 'new' ? t.sendAsNew : act === 'replace' ? t.termDraftReplace : t.resend);
+  const actLabel = (x: Outgoing, act = x.held!.act) => (risky(x) ? t.sendAnyway : act === 'check' ? t.checkAgain : act === 'new' ? t.sendAsNew : act === 'replace' ? t.termDraftReplace : act === 'send' ? m.forge.card.send : t.resend);
 
   // a control took effect: the terminal route answers `accepted`, a protocol worker `ok`. A protocol thread has no
   // terminal, so what went wrong points to its Registro
@@ -2259,47 +2269,20 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
           />
         }
         above={
-          bottom || termDraft !== null || inBox || aside || waiting.length || held.length ? (
+          bottom || termDraft !== null || inBox || aside || waiting.length || back.length ? (
             <>
               {bottom}
-              {held.length > 0 && (
-                <div className="held-messages">
-                  {held.map((item) => (
-                    <div className="cdraft cnosent own" key={item.id}>
-                      <p>
-                        {item.from && <span className="fn">{item.from}</span>}
-                        <b>{item.text}</b>
-                        {item.files && <span className="fn">{item.files.join(', ')}</span>}
-                        {item.state === 'uncertain' ? t.heldUncertain : t.heldMessage}
-                      </p>
-                      <button className="b" disabled={acting.has(item.id)} onClick={() => void resolveHeld(item, 'send')}>
-                        {item.state === 'uncertain' ? t.sendAnyway : m.send}
-                      </button>
-                      <button className="ib" disabled={acting.has(item.id)} aria-label={t.sendDiscard} title={t.sendDiscard} onClick={() => void resolveHeld(item, 'discard')}>
-                        <X size={14} />
-                      </button>
-                    </div>
+              {/* one that did not go while he wrote another: its own line, its own button */}
+              {waiting.length + back.length > 0 && (
+                <div className="cunsent">
+                  {waiting.map((x) => (
+                    <UnsentLine key={x.key} id={x.key} text={x.text} files={x.files} say={sayOf(x)} action={x.held!.act && actLabel(x)} disabled={dialog || !canWrite} onSend={() => !warnFirst(x) && again(x, x.held!.act === 'replace' ? { replaceDraft: true } : undefined)} onDiscard={() => letGo(x)} />
+                  ))}
+                  {back.map((x) => (
+                    <UnsentLine key={x.id} id={x.id} text={x.text} files={x.files} author={x.author} say={x.say} action={x.action} disabled={dialog || !canWrite} busy={x.busy} onSend={x.send} onDiscard={x.discard} />
                   ))}
                 </div>
               )}
-              {/* one that did not go while he wrote another: its own line, its own button */}
-              {waiting.map((x) => (
-                <div key={x.key} className="cdraft cnosent own" role="alert" data-key={x.key}>
-                  <p>
-                    <b>{x.text || x.files.join(', ')}</b>
-                    {x.text && x.files.length > 0 && <span className="fn">{x.files.join(', ')}</span>}
-                    {sayOf(x)}
-                  </p>
-                  {x.held!.act && (
-                    <button className="b" data-act="resend" disabled={dialog || !canWrite} onClick={() => !warnFirst(x) && again(x, x.held!.act === 'replace' ? { replaceDraft: true } : undefined)}>
-                      {actLabel(x)}
-                    </button>
-                  )}
-                  <button className="ib" data-act="discard" aria-label={t.sendDiscard} title={t.sendDiscard} onClick={() => letGo(x)}>
-                    <X size={14} />
-                  </button>
-                </div>
-              ))}
               {/* the one in the box: why it came back, until he sends or edits it */}
               {inBox && termDraft === null && inBox.held!.say !== t.sendCancelled && (
                 <div className="cdraft cnosent" role="alert">

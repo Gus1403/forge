@@ -31,6 +31,8 @@ interface Item {
   label: string;
   sub: string;
   icon: React.ReactNode;
+  /** A thread, not an action, a folder or an automation. */
+  thread?: true;
   go: () => void;
 }
 
@@ -59,7 +61,7 @@ function PaletteBox({ cards, boards, phone }: { cards: Card[]; boards: Board[]; 
     const b = boards.find((x) => x.id === c.board);
     return b ? (b.customers ? m.forge.customersFolder : b.name) : '';
   };
-  const items = useMemo<Item[]>(() => {
+  const all = useMemo<Item[]>(() => {
     const text = q.trim().toLowerCase();
     const actions: Item[] = [
       { key: 'a:new', label: m.forge.newSession, sub: m.forge.action, icon: <Plus size={15} />, go: () => go(href.create()) },
@@ -94,16 +96,25 @@ function PaletteBox({ cards, boards, phone }: { cards: Card[]; boards: Board[]; 
         return { c, archived, status: archived ? ('rest' as const) : statusOf(c, isHiddenQuestion) };
       })
       .sort((a, b) => Number(a.archived) - Number(b.archived) || compareThreads(a.c, b.c, a.status, b.status))
-      .slice(0, 50)
-      .map(({ c, archived, status }) => ({ key: c.id, label: cardName(c), sub: archived ? `${folder(c)} · ${m.forge.archivedTag}` : folder(c), icon: <span className="pgy">{status === 'rest' ? <span className="pgdot" /> : <Glyph status={status} />}</span>, go: () => go(href.card(c.id)) }));
+      .map(({ c, archived, status }) => ({ key: c.id, thread: true as const, label: cardName(c), sub: archived ? `${folder(c)} · ${m.forge.archivedTag}` : folder(c), icon: <span className="pgy">{status === 'rest' ? <span className="pgdot" /> : <Glyph status={status} />}</span>, go: () => go(href.card(c.id)) }));
     return [...actions, ...folders.filter(() => !!text), ...autoScreen, ...automations, ...found];
   }, [q, cards, boards, autos.list, phone, sidebarClosed]);
+  // While he writes nothing else, each result keeps its place (a thread that works or rests would move, and his click or
+  // his Enter would open another): one that left stays, and does nothing; the automations, read after it opened, go last
+  const found = useRef<{ q: string; items: (Item & { left?: true })[]; known: Set<string> }>();
+  if (found.current?.q !== q) found.current = { q, items: all.slice(0, all.findIndex((x) => x.thread) < 0 ? all.length : all.findIndex((x) => x.thread) + 50), known: new Set(all.map((x) => x.key)) };
+  else {
+    const { items: was, known } = found.current;
+    found.current.items = [...was.map((x) => all.find((y) => y.key === x.key) ?? { ...x, left: true as const }), ...all.filter((x) => !x.thread && !known.has(x.key) && !was.some((y) => y.key === x.key))];
+  }
+  const items = found.current.items;
   const index = Math.min(at, Math.max(0, items.length - 1));
   useEffect(() => {
     listRef.current?.querySelector('.pi.on')?.scrollIntoView({ block: 'nearest' });
   }, [index]);
   const pick = (i: number) => {
     const it = items[i];
+    if (it?.left) return;
     closePalette();
     it?.go();
   };
@@ -145,7 +156,7 @@ function PaletteBox({ cards, boards, phone }: { cards: Card[]; boards: Board[]; 
         <div className="palr" id="palr" role="listbox" ref={listRef}>
           {items.length === 0 && <p className="pnone">{m.forge.paletteNone}</p>}
           {items.map((it, i) => (
-            <button key={it.key} id={`pal-${i}`} role="option" aria-selected={i === index} className={cx('pi', i === index && 'on')} data-key={it.key} onPointerMove={() => i !== index && setAt(i)} onClick={() => pick(i)}>
+            <button key={it.key} id={`pal-${i}`} role="option" aria-selected={i === index} className={cx('pi', i === index && 'on', it.left && 'left')} data-key={it.key} onPointerMove={() => i !== index && setAt(i)} onClick={() => pick(i)}>
               {it.icon}
               <span className="pl">{it.label}</span>
               <small>{it.sub}</small>

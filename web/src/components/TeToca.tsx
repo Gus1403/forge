@@ -2,10 +2,11 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Spinner } from './Glyph';
 import { ArrowLeft, ArrowUp, Check, ChevronDown, ExternalLink, FileText, FileX2 } from 'lucide-react';
 import { api, ApiError, UPLOAD_MAX, type PageRouted, type PageUpload } from '../api';
+import { leaveUnsent } from '../chat/outbox';
 import { writeClipboard } from '../clipboard';
 import { cx, framable, pageName, saidOn, since } from '../format';
 import { m } from '../messages';
-import { hide, href, isHiddenQuestion, useNow } from '../store';
+import { cardOfQuestion, go, hide, href, isHiddenQuestion, refreshBoard, useNow, type ToastAction } from '../store';
 import type { Card, GiveOption, InboxItem, Question, QuestionPage, ThreadEntry, Turn, Why } from '../types';
 
 /**
@@ -109,7 +110,7 @@ export interface Acts {
   seen: (s: Subject) => Promise<boolean>;
   /** A stored page's own answer, relayed by the board (the page runs sandboxed and cannot call the API); its `routes`
    * answer other sessions' questions in the same call, and `routed` says which went through. */
-  page: (q: Question, text: string, done?: string, routes?: unknown[], uploads?: PageUpload[]) => Promise<{ ok: boolean; routed?: PageRouted[] }>;
+  page: (q: Question, text: string, done?: string, routes?: unknown[], uploads?: PageUpload[]) => Promise<{ ok: boolean; routed?: PageRouted[]; /** why not, when the page should say something of its own */ error?: string }>;
   /** The files a stored page attached to its answer, uploaded one after another on its question's routes; `onSent`
    * gets the bytes sent across all of them. A failure says why (a toast and `error`) and drops what went up. */
   pageFiles: (q: Question, files: PageFile[], onSent: (sent: number) => void, signal: AbortSignal) => Promise<{ uploads: PageUpload[] } | { error: string }>;
@@ -132,8 +133,28 @@ const quiet401 = (err: unknown) => err instanceof ApiError && err.status === 401
 /** The session's terminal holds text nobody sent: the server refuses rather than add to it (409 'draft in composer'). */
 const draftRefused = (err: unknown) => err instanceof ApiError && err.status === 409 && err.reason === 'draft in composer';
 
+/**
+ * The question had an answer of his already (409; the server closes it with the one that arrived): what he just wrote
+ * was not sent. It waits in the thread as an unsent message; without a thread, he can copy it. The first one is said to
+ * have arrived only when the board shows the question closed: it can still be on its way. Resolves to what it said.
+ */
+export async function alreadyAnswered(err: unknown, q: Question, cardId: string | null, text: string, toast: (t: string, action?: ToastAction) => void, files = false): Promise<string | null> {
+  if (!(err instanceof ApiError && err.status === 409 && ANSWERED.has(err.reason ?? ''))) return null;
+  hide.question(q.id, true);
+  const board = await refreshBoard();
+  const closed = !!board && ![...board.cards, ...board.inbox].some((x) => (x.questions ?? []).some((it) => it.id === q.id));
+  // (a page's files stay in the page: only its text waits in the thread)
+  const [line, said] = (closed ? [m.forge.card.firstArrived, m.forge.card.firstArrivedToast] : [m.forge.card.hadAnswer, m.forge.card.hadAnswerToast]).map((x) => (files ? `${x} ${m.forge.card.filesLeft}` : x));
+  if (cardId) leaveUnsent(cardId, text, line);
+  // (one still on its way shows itself)
+  if (!closed) hide.question(q.id, false);
+  toast(said, cardId ? { label: m.forge.card.seeUnsent, run: () => go(href.card(cardId)), ms: 12000 } : { label: m.chat.copy, run: () => void writeClipboard(text), ms: 12000 });
+  return said;
+}
+const ANSWERED = new Set(['already delivered', 'question already answered']);
+
 /** Every action leaves the screen at once and comes back only if the server refused it. */
-export function makeActs(toast: (t: string) => void, upsert: (c: Card) => void): Acts {
+export function makeActs(toast: (t: string, action?: ToastAction) => void, upsert: (c: Card) => void): Acts {
   return {
     answer: async (s, q, text, affirm = false) => {
       hide.question(q.id, true);
@@ -145,6 +166,7 @@ export function makeActs(toast: (t: string) => void, upsert: (c: Card) => void):
         toast(m.answered(text));
         return true;
       } catch (err) {
+        if (await alreadyAnswered(err, q, s.cardId, text, toast)) return false;
         hide.question(q.id, false);
         if (!quiet401(err)) toast(draftRefused(err) ? m.draftInTerminal : m.answerFailed);
         return false;
@@ -175,14 +197,17 @@ export function makeActs(toast: (t: string) => void, upsert: (c: Card) => void):
     },
     // the question leaves the screen only after the page heard back (PageFrame), so its frame is still there to tell it
     page: async (q, text, done, routes, uploads) => {
+      const cardId = cardOfQuestion(q.id);
       try {
         const { routed } = await api.answerPage(q.id, text, routes, uploads);
         toast(done ?? m.answered(text));
         return { ok: true, routed };
       } catch (err) {
-        if (!quiet401(err)) toast(draftRefused(err) ? m.draftInTerminal : m.answerFailed);
         // the files that went up for this answer are not sent: the page keeps its own and may send again
         for (const u of uploads ?? []) void api.cancelPageUpload(q.id, u.uploadId).catch(() => {});
+        const error = await alreadyAnswered(err, q, cardId, text, toast, !!uploads?.length);
+        if (error) return { ok: false, error };
+        if (!quiet401(err)) toast(draftRefused(err) ? m.draftInTerminal : m.answerFailed);
         return { ok: false };
       }
     },
@@ -478,9 +503,9 @@ export function PageFrame({ q, url, title, acts, onStatus, readOnly = false }: {
         uploads = up.uploads;
       }
       // the server checks each route's shape and question; the board only passes them on
-      const { ok, routed } = await now.page(question, text, undefined, Array.isArray(data.routes) ? data.routes : undefined, uploads);
+      const { ok, routed, error } = await now.page(question, text, undefined, Array.isArray(data.routes) ? data.routes : undefined, uploads);
       busy = false;
-      reply(ok, ok ? undefined : m.answerFailed, routed);
+      reply(ok, ok ? undefined : (error ?? m.answerFailed), routed);
       status?.(ok ? 'ok' : 'failed');
       if (ok) hide.question(question.id, true);
     };
@@ -593,8 +618,10 @@ export function PageScreen({ id, cards, inbox, acts }: { id: string; cards: Card
   if (found) seen.current = found;
   const q = found || (detail && { id, label: detail.label || undefined, text: detail.text, askedAt: '', old: false, via: 'board' as const, answerable: detail.state === 'open', page: { url: detail.pageUrl, state: 'tablero' as const, drafts: detail.drafts } }) || seen.current;
   const url = q?.page?.url;
+  // (an answer refused because the question had one: the page stays as he left it while its state is read)
+  const refused = status === 'failed' && detail === undefined;
   const closedState = detail?.state && detail.state !== 'open' ? detail.state : answered ? 'answered' : null;
-  if (!q || !url || !framable(url) || (!found && !detail && status !== 'sending' && !answered)) {
+  if (!q || !url || !framable(url) || (!found && !detail && status !== 'sending' && !answered && !refused)) {
     return (
       <div className="full">
         <div className="bx">

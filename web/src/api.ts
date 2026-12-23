@@ -270,7 +270,8 @@ export const api = {
   end: (c: Card, force = false) => request<Card>('POST', `${card(c.id)}/end`, { sessionId: c.sessionId, sessionCreated: c.sessionCreated, force }),
   /** Borrar: the thread leaves every list and is kept 30 days (`deleted`, `restore`). */
   remove: (c: Card, force = false) => request<void>('DELETE', card(c.id), c.kind === 'session' ? { sessionId: c.sessionId, sessionCreated: c.sessionCreated, force } : {}),
-  deleted: () => request<{ items: DeletedThread[] }>('GET', '/api/deleted'),
+  /** (one that hangs is given up, so the next one can go) */
+  deleted: () => request<{ items: DeletedThread[] }>('GET', '/api/deleted', undefined, undefined, AbortSignal.timeout(15000)),
   restore: (id: string) => request<Card>('POST', `${card(id)}/restore`, {}),
   /** Its dot shows until he opens it (`seen`). */
   unread: (id: string) => request<unknown>('POST', `${card(id)}/unread`, {}),
@@ -285,6 +286,8 @@ export const api = {
    * with `composeOnly` types nothing: its `uploadId` goes with the text in one guarded `/send`. */
   upload: (id: string, file: File, options: UploadOptions = {}) => uploadFile(id, file, options),
   /** Iteration 8: writes to the session without closing any question; the card shows "Pensando…" until it answers. */
+  /** A message a switch gave back: `send` goes with its own key, so twice is once; `again`, one that may have arrived. */
+  held: (id: string, line: string, action: 'send' | 'discard', again = false) => request<{ ok: true }>('POST', `${card(id)}/held`, { id: line, action, ...(again ? { again } : {}) }),
   message: (id: string, text: string) => request<unknown>('POST', `${card(id)}/message`, { text }),
   /** "Ya no aplica": closes a question without sending anything to the session. */
   // the colon of an outside ask ("x:<id>") stays literal: the server matches /api/questions/[\w:-]+/dismiss
@@ -348,7 +351,6 @@ export const api = {
    * dialog (Enter would pick one of its options). */
   /** `replaceDraft`: the owner chose to empty the terminal's box first (iteración 16); never sent on its own. */
   /** `idempotencyKey`: the message's own key (chat/outbox.ts); the server delivers it once however often it is sent. */
-  held: (cardId: string, id: string, action: 'send' | 'discard', again: boolean) => request<{ ok: true }>('POST', `${card(cardId)}/held`, { id, action, ...(again ? { again } : {}) }),
   compose: (id: string, text: string, uploadIds: string[], idempotencyKey: string, replaceDraft = false) => request<{ ok: true }>('POST', `${card(id)}/send`, { text, idempotencyKey, ...(uploadIds.length ? { uploadIds } : {}), requireComposer: true, ...(replaceDraft ? { replaceDraft: true } : {}) }),
   /** Iteration 9: the card's own Conversación switch (owner only; 409 while the server's general switch is off). */
   /** Iteration 9: one page of the conversation, newest first page when `before` is empty (docs/ref-api.md). */
