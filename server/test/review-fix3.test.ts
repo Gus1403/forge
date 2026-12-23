@@ -126,3 +126,23 @@ for (const next of ['draft', 'page answer', 'option answer']) test('overlapping 
     assert.equal(q.pendingAnswer?.text, next === 'draft' ? undefined : 'two');
   }
 });
+
+test('already answered hook closes immediately without recording a local answer', async () => {
+  const { dir, store, board } = await service('outside');
+  const hook = join(dir, 'answer.sh');
+  await writeFile(hook, '#!/bin/sh\necho "ask $1 was already answered" >&2\nexit 1\n', { mode: 0o700 });
+  board.config.hooks = { answerExternalAsk: hook };
+  board.refresh = async () => board.state;
+  board['externalAsks'] = [ask('other')];
+  await board['syncQuestions']();
+  const id = 'x:other';
+  await board.answerCardQuestion(id, { text: 'Second' });
+  await until(() => !board['answering'].has(id));
+  await board['syncQuestions'](); // The cached list predates the hook refusal.
+  const disk = new Store(store.path); await disk.load();
+  assert.equal(disk.questions[id].closeReason, 'answered outside');
+  assert.ok(disk.questions[id].closedAt);
+  assert.equal(disk.questions[id].pendingAnswer, undefined);
+  assert.equal(disk.questions[id].answerAttempt, undefined);
+  assert.deepEqual(disk.answers, []);
+});

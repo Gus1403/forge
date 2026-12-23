@@ -3773,12 +3773,21 @@ export class BoardService {
       await this.finishAnswer(q, answerText);
     } catch (error) {
       if (q.closedAt || q.pendingAnswer !== pending) return;
-      const reason = error instanceof Error && ['screen blocked', 'draft in composer', 'text not confirmed', 'delivery uncertain', 'session not running', 'hook unavailable', 'hook failed'].includes(error.message) ? error.message : 'delivery failed';
-      pending.attempts = (pending.attempts || 0) + 1;
-      if (reason === 'delivery uncertain') { pending.uncertain = true; delete pending.nextAt; }
-      else pending.nextAt = new Date(this.clock().getTime() + ([10_000, 30_000, 60_000][pending.attempts - 1] ?? 120_000)).toISOString();
-      await this.store.save();
-      console.error(`answer ${id} to ${q.session} pending: ${reason}`);
+      if (q.externalId && error instanceof HookRefusal && (error.message === 'already answered' || error.message === `ask ${q.externalId} was already answered`)) {
+        // The cached list predates the refusal. Only a fresh listing can reopen this ask.
+        this.externalAsks = this.externalAsks.filter(ask => ask.id !== q.externalId);
+        q.closedAt = this.clock().toISOString(); q.closeReason = 'answered outside';
+        delete q.pendingAnswer; delete q.answerAttempt;
+        this.updateVisibleAnswer(q);
+        await this.store.save();
+      } else {
+        const reason = error instanceof Error && ['screen blocked', 'draft in composer', 'text not confirmed', 'delivery uncertain', 'session not running', 'hook unavailable', 'hook failed'].includes(error.message) ? error.message : 'delivery failed';
+        pending.attempts = (pending.attempts || 0) + 1;
+        if (reason === 'delivery uncertain') { pending.uncertain = true; delete pending.nextAt; }
+        else pending.nextAt = new Date(this.clock().getTime() + ([10_000, 30_000, 60_000][pending.attempts - 1] ?? 120_000)).toISOString();
+        await this.store.save();
+        console.error(`answer ${id} to ${q.session} pending: ${reason}`);
+      }
     } finally {
       this.answering.delete(id);
       const retry = q.pendingAnswer?.nextAt;
