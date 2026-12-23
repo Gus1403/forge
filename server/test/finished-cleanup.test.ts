@@ -1,3 +1,5 @@
+import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -82,3 +84,40 @@ test('shadow log, on archive, off silence, and reopening a nonwakeable thread', 
     }
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+for (const mode of ['empty', 'finished'] as const) {
+  for (const action of ['pin', 'rename', 'seen']) test(`${mode} cleanup yields to ${action} during the audit write`, async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'cleanup-'));
+    const store = new Store(join(dir, 'state.json'));
+    const cfg = config('off');
+    const board = new BoardService(cfg, store);
+    await store.set(mode === 'finished' ? saved() : { id: 'finished', kind: 'session', board: 'work', updatedAt: old, goneSince: old });
+    await board.refresh();
+    cfg.cleanup![mode] = 'on';
+    const append = fs.appendFile;
+    let edited = false;
+    fs.appendFile = async (path, data, options) => {
+      if (path === join(dir, 'audit.log')) {
+        const before = store.cards.finished;
+        if (action === 'seen') await board.seen('finished');
+        else await board.patch('finished', action === 'pin' ? { pinned: true } : { name: 'Keep' });
+        assert.equal(before, store.cards.finished);
+        edited = true;
+      }
+      return append(path, data, options);
+    };
+    syncBuiltinESMExports();
+    t.after(async () => { fs.appendFile = append; syncBuiltinESMExports(); await rm(dir, { recursive: true, force: true }); });
+    await board.refresh();
+    assert.equal(edited, true);
+    assert.match(await readFile(join(dir, 'audit.log'), 'utf8'), /finished/);
+    const disk = new Store(store.path); await disk.load();
+    for (const row of [board.card('finished'), store.cards.finished, disk.cards.finished]) {
+      assert.ok(row);
+      assert.ok(!row.closedAt);
+      if (action === 'pin') assert.equal(row.pinned, true);
+      if (action === 'rename') assert.equal(row.name, 'Keep');
+      if (action === 'seen') assert.ok(row.seenAt);
+    }
+  });
+}

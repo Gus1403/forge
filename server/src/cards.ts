@@ -1570,6 +1570,15 @@ export class BoardService {
       card.awaitingReply = false; card.replyWorkSeen = false; card.replyEchoText = undefined; card.repliedAt = this.clock().toISOString();
     }
   }
+  // Owner edits update the same object. Capture values before the probe and
+  // audit write, including changes made earlier in this pass on a stale row.
+  private cleanupGuard({ id, updatedAt, seenAt, pinned }: StoredCard) {
+    return () => {
+      const current = this.store.cards[id];
+      return !current || current.deletedAt || this.removedDuringRefresh.has(id) || this.changedDuringRefresh.has(id) ||
+        current.updatedAt !== updatedAt || current.seenAt !== seenAt || current.pinned !== pinned;
+    };
+  }
   private async cleanupEmptyCards(cards: Card[]) {
     const mode = this.config.cleanup?.empty ?? 'log';
     if (mode === 'off') return false;
@@ -1582,15 +1591,17 @@ export class BoardService {
       if (!saved || saved.deletedAt || this.removedDuringRefresh.has(card.id) || card.kind !== 'session') continue;
       const marker = `${card.id}\0${saved.sessionCreated || ''}\0${saved.goneSince || ''}`;
       if (this.emptyLogged.has(marker)) continue;
+      const changedSince = this.cleanupGuard(saved);
       const decision = await emptyCardDecision(this.config, saved, this.store.cards, this.store.questions, this.store.answers, this.clock().getTime(), this.livePanes.has(card.id), automated.has(card.id));
-      if (!decision.remove || this.store.cards[card.id] !== saved) continue;
+      if (!decision.remove || changedSince()) continue;
       const action = mode === 'on' ? 'remove empty session' : 'would remove empty session';
       try {
         await appendFile(join(dirname(this.store.path), 'audit.log'), JSON.stringify({ at: this.clock().toISOString(), action, card: card.id, reason: decision.why }) + '\n', { mode: 0o600 });
       } catch { console.error('empty cleanup audit log failed'); continue; }
+      if (changedSince()) continue;
       this.emptyLogged.add(marker);
       if (this.emptyLogged.size > 2048) this.emptyLogged.delete(this.emptyLogged.values().next().value!);
-      if (mode !== 'on' || this.store.cards[card.id] !== saved) continue;
+      if (mode !== 'on') continue;
       delete this.store.cards[card.id];
       delete this.store.customerDismissed[card.id];
       for (const key of Object.keys(this.store.order)) this.store.order[key] = this.store.order[key].filter(id => id !== card.id);
@@ -1609,15 +1620,16 @@ export class BoardService {
       if (++rows % 128 === 0) await new Promise<void>(resolve => setImmediate(resolve));
       const saved = this.store.cards[card.id];
       if (!saved || saved.deletedAt || this.removedDuringRefresh.has(card.id) || card.kind !== 'session') continue;
+      const changedSince = this.cleanupGuard(saved);
       const decision = finishedCardDecision(this.config, card, saved, this.store.cards, this.store.questions, this.clock().getTime(), this.livePanes.has(card.id), automated.has(card.id));
-      if (!decision.archive || this.store.cards[card.id] !== saved) continue;
+      if (!decision.archive || changedSince()) continue;
       const marker = `finished\0${card.id}\0${saved.goneSince || ''}\0${saved.reopenedAt || ''}`;
       if (this.emptyLogged.has(marker)) continue;
       const at = this.clock().toISOString();
       const action = mode === 'on' ? 'archive finished session' : 'would archive finished session';
       try { await appendFile(join(dirname(this.store.path), 'audit.log'), JSON.stringify({ at, action, card: card.id, reason: decision.why }) + '\n', { mode: 0o600 }); }
       catch { console.error('finished cleanup audit log failed'); continue; }
-      if (mode === 'on' && this.store.cards[card.id] !== saved) continue; // an owner action won while the audit line was written
+      if (changedSince()) continue;
       this.emptyLogged.add(marker);
       if (this.emptyLogged.size > 2048) this.emptyLogged.delete(this.emptyLogged.values().next().value!);
       if (mode !== 'on') continue;
