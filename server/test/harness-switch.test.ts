@@ -557,3 +557,21 @@ test('last pass: retained messages are visible and survive a switch and back', a
   assert.deepEqual((await agentLog('claude', matches, 2)).filter(matches), messages);
   assert.ok(await until(async () => (await queued())[1] === 0));
 });
+
+test('retained queue wakes a sleeping thread on a board message and drains first', async () => {
+  const id = 'wake-queue';
+  await createSession(board, { name: id, task: 'Original request', agent: 'claude', model: 'claude-test', account: 'auto' });
+  await tmux(config, ['kill-session', '-t', id]);
+  await board.refresh();
+  assert.equal(board.card(id)?.agentState, 'gone');
+  assert.equal(board.pane(id), undefined);
+  const older = 'wake-queue older', newer = 'wake-queue newer';
+  board.store.cards[id].pendingHarnessMessages = [older];
+  await board.store.save();
+  const result = await post('/api/cards/' + id + '/message', { text: newer });
+  assert.equal(result.status, 200, JSON.stringify(result.data));
+  assert.ok(board.pane(id));
+  const matches = (line: string) => line.includes('wake-queue ');
+  assert.deepEqual((await agentLog('claude', matches, 2)).filter(matches), [older, '[OWNER] ' + newer]);
+  assert.equal(board.store.cards[id].pendingHarnessMessages, undefined);
+});

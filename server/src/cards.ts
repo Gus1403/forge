@@ -2649,6 +2649,8 @@ export class BoardService {
   }
   async beforeOwnerMessage(id: string) {
     if (this.switchJobs.has(id)) throw new Error('switch in progress');
+    const card = this.card(id);
+    if (this.harnessPending(id) && card && (card.agentState === 'gone' || card.transport !== 'protocol' && !this.pane(id))) await this.wakeReady(id);
     await this.drainHarness(id);
     if (this.harnessPending(id) || this.switchJobs.has(id)) throw new Error('screen blocked');
   }
