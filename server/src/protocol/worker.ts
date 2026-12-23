@@ -35,6 +35,7 @@ export async function runWorker(dir: string) {
     } finally { await handle.close(); }
   }
   state.uncertain = !!state.uncertain || state.state === 'busy' || state.state === 'waiting';
+  state.pending = undefined; // Only the original agent could answer that request.
   state.stopped = false; state.pid = process.pid; state.permissionMode = config.permissionMode || 'bypassPermissions';
   let settingPending = false;
   const peers = new Set<Socket>();

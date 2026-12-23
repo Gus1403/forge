@@ -14,7 +14,7 @@ import { BoardService } from '../src/cards.js';
 import { startAgentSocket } from '../src/agent-socket.js';
 import { createHttp } from '../src/http.js';
 import { protocolDir, protocolRequest, protocolStatus, waitProtocolStopped } from '../src/protocol/client.js';
-import { subscribeProtocol } from '../src/protocol/client.js';
+import { subscribeProtocol, wakeProtocol } from '../src/protocol/client.js';
 import { createSession } from '../src/sessions.js';
 import { tmux } from '../src/tmux.js';
 import { parseCodexScreen } from '../src/codex-screen.js';
@@ -1046,6 +1046,73 @@ test('a board pass started before terminal handoff cannot publish the old agent 
   } finally { releaseStop(); releaseRead(); (board as any).stopSession = oldStop; (board as any).readScreen = oldRead; }
 });
 
+async function crashWorker(id: string, state: 'busy' | 'waiting' | 'idle') {
+  workers.push(id);
+  const task = { busy: 'long turn', waiting: 'approve', idle: 'context' }[state];
+  assert.equal((await api('/api/sessions', 'POST', { name: id, agent: 'claude', model: 'fake-claude', account: 'claude-1', task, transport: 'protocol' })).status, 201);
+  const path = protocolDir(store, id), snapshot = join(path, 'state.json');
+  const live = await protocolRequest(store, id, { cmd: 'status' });
+  const transcript = join(dir, 'claude-1', 'projects', 'fake', live.nativeId + '.jsonl');
+  await until(async () => JSON.parse(await readFile(snapshot, 'utf8')).state === state &&
+    (await readFile(transcript, 'utf8').catch(() => '')).includes(task));
+  if (state === 'waiting') assert.ok(JSON.parse(await readFile(snapshot, 'utf8')).pending);
+  process.kill(live.pid, 'SIGKILL');
+  await waitProtocolStopped(store, id);
+  return { path, snapshot, transcript, live };
+}
+
+for (const state of ['busy', 'waiting'] as const) test(`dead ${state} worker reconciles once when two wakes race a send`, async () => {
+  const id = 'resume-' + state;
+  const { path, transcript, live } = await crashWorker(id, state);
+  await board.refresh();
+  const status = await protocolStatus(store, id);
+  assert.deepEqual([status?.state, status?.stopped, status?.pending, board.card(id)?.canWake], ['gone', true, undefined, true]);
+  const post = (action: string, data = {}) => api(`/api/cards/${id}/${action}`, 'POST', data);
+  const replies = await Promise.all([post('wake'), post('wake'), post('send', { text: 'new context', idempotencyKey: 'resume-once' })]);
+  assert.deepEqual(replies.map(r => r.status), [200, 200, 200]);
+  await until(async () => (await protocolStatus(store, id))?.lastSaid === 'Context kept.');
+  const resumed = await protocolRequest(store, id, { cmd: 'status' });
+  assert.equal(resumed.nativeId, live.nativeId);
+  assert.notEqual(resumed.worker, live.worker);
+  assert.equal(resumed.pending, undefined);
+  const journal = (await readFile(join(path, 'events.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(journal.filter(row => row.type === 'ready').length, 2);
+  assert.deepEqual(journal.filter(row => row.type === 'reconciled').map(row => row.status), ['abandoned']);
+  const rows = (await readFile(transcript, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(rows.filter(row => row.type === 'user').map(row => row.message.content), [state === 'busy' ? 'long turn' : 'approve', 'new context']);
+});
+
+test('a saved pid reused by a different thread does not block resume', async () => {
+  const id = 'reuse', other = 'reuse-other';
+  const { snapshot, live } = await crashWorker(id, 'idle');
+  workers.push(other);
+  assert.equal((await api('/api/sessions', 'POST', { name: other, agent: 'claude', model: 'fake-claude', account: 'claude-1', task: 'context', transport: 'protocol' })).status, 201);
+  const peer = await protocolRequest(store, other, { cmd: 'status' });
+  await writeFile(snapshot, JSON.stringify({ ...JSON.parse(await readFile(snapshot, 'utf8')), pid: peer.pid }));
+  await board.refresh();
+  assert.equal((await api(`/api/cards/${id}/send`, 'POST', { text: 'resume' })).status, 200);
+  assert.equal((await protocolRequest(store, id, { cmd: 'status' })).nativeId, live.nativeId);
+  assert.equal((await protocolRequest(store, other, { cmd: 'status' })).worker, peer.worker);
+});
+
+test('a dead waiting worker can switch on wake without stopping a missing listener', async () => {
+  const id = 'resume-switch';
+  await crashWorker(id, 'waiting');
+  await board.refresh();
+  const switched = await api(`/api/cards/${id}/harness`, 'POST', { agent: 'codex', model: 'fake-codex', transport: 'protocol' });
+  assert.equal(switched.value.applied, 'on-wake');
+  await board.wakeReady(id);
+  assert.equal(board.card(id)?.agent, 'codex');
+  assert.equal((await protocolStatus(store, id))?.pending, undefined);
+});
+
+test('a dead busy worker can be archived', async () => {
+  const id = 'resume-end';
+  const { live } = await crashWorker(id, 'busy');
+  await board.refresh();
+  assert.equal((await api(`/api/cards/${id}/end`, 'POST', { sessionId: live.nativeId, force: true })).status, 200);
+});
+
 test('automatic sleeper ignores cached idle state and a dead worker can resume the same conversation', async () => {
   const id = 'sleep-offline';
   workers.push(id);
@@ -1071,6 +1138,7 @@ test('automatic sleeper ignores cached idle state and a dead worker can resume t
   try {
     offline = await pass();
     assert.equal(sleeper.card(id)?.canWake, false);
+    await assert.rejects(wakeProtocol(store, id), { code: 'ENOENT' });
   } finally { await rename(control + '.away', control); }
   process.kill(live.pid, 'SIGKILL');
   await waitProtocolStopped(store, id);

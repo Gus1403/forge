@@ -58,7 +58,7 @@ export async function switchProtocolToProtocol(board: BoardService, card: Card, 
   const handoff = await handoffFile(board, card, context, interrupted);
   const dir = protocolDir(board.store, card.id), priorState = JSON.parse(await readFile(join(dir, 'state.json'), 'utf8'));
   const priorLaunch = JSON.parse(await readFile(join(dir, 'launch.json'), 'utf8'));
-  if (!priorState.stopped) { await protocolRequest(board.store, card.id, { cmd: 'stop' }); await waitProtocolStopped(board.store, card.id); }
+  if (!(await protocolStatus(board.store, card.id))?.stopped) { await protocolRequest(board.store, card.id, { cmd: 'stop' }); await waitProtocolStopped(board.store, card.id); }
   const segment: HarnessSegment = { agent: card.agent!, home: old.resumeHome, id: old.resumeId, startedAt: old.segments?.at(-1)?.endedAt || old.createdAt || new Date().toISOString(), endedAt: new Date().toISOString(), interrupted, ...(card.model ? { model: card.model } : {}) };
   try {
     await privateWrite(join(dir, 'state.json'), JSON.stringify({ ...priorState, nativeId: undefined, nativePath: undefined, state: 'idle', model, lastSaid: '', partials: {}, stopped: true }));
@@ -84,10 +84,9 @@ export async function switchProtocolToTerminal(board: BoardService, card: Card, 
   if (!target || !old.resumeId || !old.resumeHome) throw new Error('conversation unavailable');
   const home = await pickHome(board.config, targetKind); if (!home) throw new Error('no account home');
   const handoff = await handoffFile(board, card, context, interrupted), dir = protocolDir(board.store, card.id);
-  const priorState = JSON.parse(await readFile(join(dir, 'state.json'), 'utf8'));
   const priorLaunch = JSON.parse(await readFile(join(dir, 'launch.json'), 'utf8'));
   const segment: HarnessSegment = { agent: card.agent!, home: old.resumeHome, id: old.resumeId, startedAt: old.segments?.at(-1)?.endedAt || old.createdAt || new Date().toISOString(), endedAt: new Date().toISOString(), interrupted, ...(card.model ? { model: card.model } : {}) };
-  if (!priorState.stopped) { await protocolRequest(board.store, card.id, { cmd: 'stop' }); await waitProtocolStopped(board.store, card.id); }
+  if (!(await protocolStatus(board.store, card.id))?.stopped) { await protocolRequest(board.store, card.id, { cmd: 'stop' }); await waitProtocolStopped(board.store, card.id); }
   const cwd = old.resumeCwd || priorLaunch.cwd;
   let created = '';
   try {

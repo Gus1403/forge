@@ -1,7 +1,7 @@
 // Manual only. Run from server/: node --import tsx test/manual-protocol-followup.mjs claude|codex
 // Each run owns a new loopback Forge, private scratch state, and one real CLI worker.
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { start } from '../src/main.ts';
@@ -25,7 +25,14 @@ const api = async (path, method = 'GET', value) => { const response = await fetc
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const until = async (check, timeout = 120000) => { const end = Date.now() + timeout; while (Date.now() < end) { const value = await check(); if (value) return value; await pause(150); } throw new Error('smoke timeout'); };
 const exists = async path => !!await stat(path).catch(() => null);
-const unit = `forja-protocol-${card}`;
+// Resolve the exact unit from the live PID before deletion removes the worker.
+const workerUnit = async () => {
+  const pid = (await protocolStatus(board.store, card))?.pid;
+  if (!pid) return;
+  const group = await readFile(`/proc/${pid}/cgroup`, 'utf8').catch(() => '');
+  return group.match(new RegExp(`/(forja-protocol-${card}(?:-[a-f0-9]{8})?[.]service)$`, 'm'))?.[1];
+};
+let unit;
 let deleted = false;
 try {
   await api('/api/sessions', 'POST', { name: card, agent: kind, model, account: 'auto', task: 'Reply READY in one word. No tools.', transport: 'protocol' });
@@ -43,6 +50,8 @@ try {
   const taskDetail = await api(`/api/cards/${card}/conversation/tasks/${task.id}`);
   await board.refresh();
   const before = await protocolStatus(board.store, card);
+  unit = await workerUnit();
+  if (!unit) throw new Error('worker unit missing');
   const response = await fetch(`${url}/api/cards/${card}`, { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId: board.card(card)?.sessionId, force: true }) });
   if (response.status !== 204) throw new Error(`delete: ${response.status} ${await response.text()}`);
   deleted = true;
@@ -57,8 +66,9 @@ try {
   console.log(JSON.stringify(result));
   if (!pathGone || result.workerStopped === false || unitState !== 'inactive') throw new Error('cleanup failed');
 } finally {
+  if (!deleted) unit ||= await workerUnit();
   if (!deleted) await protocolRequest(board.store, card, { cmd: 'stop' }).catch(() => {});
-  if (!deleted) try { execFileSync('systemctl', ['--user', 'stop', unit], { stdio: 'ignore' }); } catch { /* worker may not have a unit */ }
+  if (!deleted && unit) try { execFileSync('systemctl', ['--user', 'stop', unit], { stdio: 'ignore' }); } catch { /* worker may not have a unit */ }
   await new Promise(resolve => server.close(resolve)); await new Promise(resolve => socket.close(resolve));
   console.log(JSON.stringify({ agent: kind, serverStopped: !server.listening, scratch: dir }));
 }

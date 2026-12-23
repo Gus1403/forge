@@ -1,14 +1,16 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createConnection, type Socket } from 'node:net';
 import { randomBytes } from 'node:crypto';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import type { Store } from '../store.js';
 import type { Launch } from './wire.js';
 
 export type ProtocolStatus = { worker?: string; seq: number; nativeId?: string; nativePath?: string; state: 'busy' | 'waiting' | 'idle' | 'gone'; model: string; effort?: string; permissionMode?: Launch['permissionMode']; lastSaid: string; partials: Record<string, string>; partialKinds?: Record<string, 'text' | 'thinking'>; queued?: string[] | null; pending?: { requestId: string; type: 'permission' | 'question'; params: unknown }; uncertain?: boolean; stopped?: boolean; pid?: number; agentPid?: number; background?: number; limit?: unknown };
 export type ProtocolEvent = { seq: number; type: string; [key: string]: unknown };
+const exec = promisify(execFile);
 const workerFile = fileURLToPath(new URL('./worker.ts', import.meta.url));
 const socketOf = (store: Store, card: string) => join(dirname(store.path), 'protocol', card, 'control.sock');
 export const protocolDir = (store: Store, card: string) => dirname(socketOf(store, card));
@@ -20,12 +22,32 @@ export async function protocolBinding(store: Store, card: string): Promise<Pick<
   catch { return null; }
 }
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+// A PID can belong to another thread after a restart. Only a positive
+// mismatch or ESRCH proves this worker is gone.
+async function workerAlive(pid: number, dir: string) {
+  try { process.kill(pid, 0); }
+  catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
+  try {
+    const args = await readFile(`/proc/${pid}/cmdline`, 'utf8');
+    return !args || args.split('\0').includes(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return true;
+    // No procfs (macOS). Use a fresh, untruncated ps row. A cached
+    // process inventory could describe a previous owner of this PID.
+    try {
+      const { stdout } = await exec('ps', ['-ww', '-p', String(pid), '-o', 'args='], { timeout: 1200 });
+      return !stdout.trim() || stdout.trimEnd().endsWith(' ' + dir);
+    } catch { return true; }
+  }
+}
+
 export async function waitProtocolStopped(store: Store, card: string) {
   const status = await protocolStatus(store, card);
   if (!status?.pid) return;
   const deadline = Date.now() + 5000;
   while (Date.now() < deadline) {
-    try { process.kill(status.pid, 0); } catch { return; }
+    if (!await workerAlive(status.pid, protocolDir(store, card))) return;
     await wait(50);
   }
   throw new Error('worker did not stop');
@@ -63,14 +85,12 @@ export async function protocolStatus(store: Store, card: string): Promise<Protoc
   catch (error) {
     let saved: ProtocolStatus;
     try { saved = JSON.parse(await readFile(join(protocolDir(store, card), 'state.json'), 'utf8')); } catch { return null; }
-    // A crash leaves the last idle snapshot behind. Only offer a resume when
-    // both the listener and its worker are gone. A timeout alone proves neither.
+    // Keep the original snapshot for reconciliation on resume. A timeout
+    // alone proves neither the listener nor its worker is gone.
     const code = (error as NodeJS.ErrnoException).code;
-    if ((code === 'ENOENT' || code === 'ECONNREFUSED') && saved?.state === 'idle' && !saved.stopped && saved.pid && saved.pid > 0) {
-      try { process.kill(saved.pid, 0); }
-      catch (probe) {
-        if ((probe as NodeJS.ErrnoException).code === 'ESRCH') return { ...saved, state: 'gone', stopped: true };
-      }
+    if ((code === 'ENOENT' || code === 'ECONNREFUSED') && saved?.state !== 'gone' && saved?.pid && saved.pid > 0 &&
+        !await workerAlive(saved.pid, protocolDir(store, card))) {
+      return { ...saved, state: 'gone', stopped: true, pending: undefined };
     }
     return saved;
   }
@@ -83,7 +103,10 @@ export async function startProtocol(store: Store, card: string, launch: Omit<Lau
   await chmod(dir, 0o700);
   const existing = await protocolStatus(store, card);
   if (existing && !existing.stopped) {
-    try { await protocolRequest(store, card, { cmd: 'status' }, 500); return existing; } catch { /* stale socket */ }
+    try { return await protocolRequest(store, card, { cmd: 'status' }, 500); }
+    catch (error) {
+      if (existing.state !== 'gone' || existing.pid && await workerAlive(existing.pid, dir)) throw error;
+    }
   }
   if (existing?.stopped) await waitProtocolStopped(store, card);
   const token = launch.token || randomBytes(32).toString('hex');
@@ -91,15 +114,23 @@ export async function startProtocol(store: Store, card: string, launch: Omit<Lau
   await writeFile(join(dir, 'launch.json'), JSON.stringify(config), { mode: 0o600 });
   await chmod(join(dir, 'launch.json'), 0o600);
   const argv = [process.execPath, '--import', fileURLToPath(import.meta.resolve('tsx')), workerFile, dir];
-  let started = false;
+  let fallback = 'FORJA_PROTOCOL_NO_SYSTEMD=1';
   if (process.env.FORJA_PROTOCOL_NO_SYSTEMD !== '1') {
-    const unit = `forja-protocol-${card.replace(/[^A-Za-z0-9_-]/g, '-')}`;
-    started = await new Promise<boolean>(done => {
-      const child = spawn('systemd-run', ['--user', '--quiet', `--unit=${unit}`, '--property=Restart=no', '--working-directory', resolve(dir), ...argv], { stdio: 'ignore' });
-      child.on('error', () => done(false)); child.on('exit', code => done(code === 0));
-    });
+    // The previous unit can still be stopping after its main PID exits.
+    const unit = `forja-protocol-${card}-${randomBytes(4).toString('hex')}`;
+    try {
+      await exec('systemd-run', ['--user', '--quiet', `--unit=${unit}`, '--collect', '--property=Restart=no', '--working-directory', resolve(dir), ...argv]);
+      fallback = '';
+    } catch (error) {
+      const failure = error as NodeJS.ErrnoException & { stderr?: string };
+      fallback = `systemd-run: ${failure.stderr?.trim().split('\n')[0] || failure.code || failure.message}`;
+    }
   }
-  if (!started) { const child = spawn(argv[0], argv.slice(1), { cwd: resolve(dir), detached: true, stdio: 'ignore' }); child.unref(); }
+  if (fallback) {
+    console.warn(`protocol ${card}: starting detached worker (${fallback})`);
+    const child = spawn(argv[0], argv.slice(1), { cwd: resolve(dir), detached: true, stdio: 'ignore' });
+    child.unref();
+  }
   const deadline = Date.now() + 10000;
   while (Date.now() < deadline) { await wait(100); try { const status = await protocolRequest(store, card, { cmd: 'status' }, 500); if (status.nativeId && status.state === 'idle') return status; } catch { /* startup */ } }
   throw new Error('worker did not start');

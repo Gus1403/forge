@@ -154,6 +154,10 @@ For a separate persistent session, use `forge automation edit daily-report --ses
 
 Both `forge automation done` and `forge routine done` accept `--status needs` only with an open question on that card or a question asked there during this run. Use `forge ask "Which result should I use?"` first, or finish with `--status ok`. Rejection leaves the run open. Once no answer is outstanding, the card drops the request and list/detail show the completed run as `ok`. Run history retains the reported status.
 
+If a live-text worker dies while idle, working or waiting for input, Forge offers to resume the conversation once the control socket has no listener and the saved PID is gone or belongs to another process. A timeout or an unreadable command line alone cannot establish that. The old permission or question expires. On resume the worker checks the native transcript and records the interrupted turn as `completed` or `abandoned`. It never resends the original message. Work held only in memory can be lost.
+
+With systemd each start gets a separate user unit named `forja-protocol-<thread>-<8 hex digits>.service`. Older workers can still run as `forja-protocol-<thread>.service`. Status and stop use the thread's socket. For manual inspection use the exact unit in `/proc/<worker-pid>/cgroup`. If systemd-run is disabled or fails, Forge logs the reason and starts the worker in a detached session. This keeps it outside the server's process group, which launchd normally cleans up on exit. Detaching cannot protect it from a whole-cgroup stop or container shutdown.
+
 A Claude protocol session whose last answer is Claude's own sign-in error (`Failed to authenticate…`, `OAuth token has expired…`, `Please run /login`) is treated as asleep: the next message, `/wake` or `forge thread wake` stops its worker and resumes the same conversation under the account `hooks.pickAccount` selects.
 
 The server stores question, page and notification identifiers unchanged when an installation gains or removes an add-on. An external page provider is optional; stored pages remain readable without it. See [ref-addons.md](ref-addons.md) for provider fields.
