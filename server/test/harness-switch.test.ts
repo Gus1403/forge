@@ -460,3 +460,99 @@ test('a bound routine switches in its persistent card and pane', async () => {
     await board.refresh();
   }
 });
+
+test('first Codex prompt starting with No reaches its new thread once', async () => {
+  const task = 'No changes needed';
+  await createSession(board, { name: 'first-no', task, agent: 'codex', model: 'codex-test' });
+  assert.equal((await agentLog('codex', line => line === task)).filter(line => line === task).length, 1);
+  assert.ok(board.pane('first-no'));
+});
+
+test('first prompt survives a blank redraw after submission', async () => {
+  const agent = config.agents.claude, launch = agent.launch;
+  agent.launch = launch.replace('FAKE_KIND=claude', 'FAKE_KIND=claude FAKE_BLANK=600');
+  try {
+    await createSession(board, { name: 'first-blank', task: 'Start blank', agent: 'claude', model: 'claude-test' });
+    assert.equal((await agentLog('claude', line => line === 'Start blank')).filter(line => line === 'Start blank').length, 1);
+    assert.ok(board.pane('first-blank'));
+  } finally { agent.launch = launch; }
+});
+
+for (const action of ['archive', 'switch']) test('slow Claude /exit during ' + action, async () => {
+  const name = 'slow-' + action, log = join(dir, name + '.log');
+  await launchFake(name, `FAKE_BLANK=2400 FAKE_LOG='${log}'`);
+  const pane = board.pane(name)!;
+  await send(config, pane.id, 'Ready for exit');
+  await board.refresh();
+  if (action === 'switch') {
+    const reply = await post(`/api/cards/${name}/harness`, { agent: 'codex' });
+    assert.equal(reply.status, 200, JSON.stringify(reply.data));
+    assert.equal(board.card(name)?.agent, 'codex');
+  } else {
+    const group = config.boards[0].groups;
+    group.push('archived');
+    try {
+      await board.endCard(name, false, pane);
+      assert.ok(board.store.cards[name].closedAt);
+    } finally { group.pop(); }
+  }
+  assert.deepEqual((await readFile(log, 'utf8')).trim().split('\n'), ['Ready for exit', '/exit']);
+});
+
+test('existing Codex thread accepts an option-like draft', async () => {
+  const name = 'codex-draft';
+  await createSession(board, { name, task: 'Ready to review', agent: 'codex', model: 'codex-test' });
+  const text = 'Continue the review';
+  const reply = await post(`/api/cards/${name}/send`, { text, requireComposer: true, idempotencyKey: 'draft-1234' });
+  assert.equal(reply.status, 200, JSON.stringify(reply.data));
+  assert.equal((await agentLog('codex', line => line === text)).filter(line => line === text).length, 1);
+});
+
+test('recovery: terminal switch keeps the tail after an uncertain queued message', async t => {
+  const id = 'uncertain-queue';
+  await launchFake(id, 'FAKE_BUSY=1 FAKE_INTERRUPTIBLE=1');
+  const messages = ['first', 'second', 'third'].map(word => id + ' ' + word);
+  for (const message of messages) await send(config, board.pane(id)!.id, message);
+  const deliver = board.sendMessageToPane.bind(board);
+  let blocked = true;
+  t.mock.method(board, 'sendMessageToPane', async (...args: Parameters<typeof deliver>) => {
+    if (args[1] === messages[1] && blocked) throw new Error('screen blocked');
+    await deliver(...args);
+    if (args[1] === messages[0]) throw new Error('delivery uncertain');
+  });
+  const result = await post('/api/cards/' + id + '/harness', { agent: 'codex' });
+  assert.deepEqual([result.status, result.data.error], [409, 'delivery uncertain']);
+  blocked = false;
+  await board.refresh();
+  const matches = (line: string) => messages.includes(line);
+  assert.deepEqual((await agentLog('codex', matches, 3)).filter(matches), messages);
+});
+
+test('last pass: retained messages are visible and survive a switch and back', async t => {
+  const id = 'blocked-switch', path = '/api/cards/' + id;
+  await launchFake(id, '');
+  const messages = ['held first', 'held second'];
+  board.store.cards[id].pendingHarnessMessages = [...messages];
+  const deliver = board.sendMessageToPane.bind(board);
+  let blocked = true;
+  t.mock.method(board, 'sendMessageToPane', async (...args: Parameters<typeof deliver>) => {
+    if (blocked && messages.includes(args[1])) throw new Error('screen blocked');
+    await deliver(...args);
+  });
+  const queued = async () => {
+    const { data } = await api(path + '/conversation/status');
+    return [data.queued, data.queuedCount];
+  };
+  const initial = await queued();
+  for (const agent of ['codex', 'claude']) {
+    const result = await post(path + '/harness', { agent });
+    assert.equal(result.status, 200, JSON.stringify(result.data));
+    assert.deepEqual(await queued(), [messages, 2]);
+  }
+  assert.deepEqual(initial, [messages, 2]);
+  blocked = false;
+  await board.refresh();
+  const matches = (line: string) => messages.includes(line);
+  assert.deepEqual((await agentLog('claude', matches, 2)).filter(matches), messages);
+  assert.ok(await until(async () => (await queued())[1] === 0));
+});

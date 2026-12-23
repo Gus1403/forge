@@ -108,13 +108,13 @@ export function typedPieces(value: string, limit = TYPED_CHUNK): Array<string | 
 export function send(config: Config, pane: string, value: string, delivery: Delivery = 'paste') { return enqueuePane(pane, () => sendNow(config, pane, value, undefined, undefined, delivery)); }
 /** A send checked twice inside one step of the pane's queue: `before` ahead of the paste, `beforeEnter` between the
  * paste and the Enter (it throws, and may clear what was pasted, when the screen no longer takes the text). */
-export function guardedSend(config: Config, pane: string, value: string, guard: { before: () => Promise<void>; beforeEnter: () => Promise<void>; submitted?: () => Promise<boolean>; delivery?: Delivery }) { return enqueuePane(pane, async () => { await guard.before(); await sendNow(config, pane, value, guard.beforeEnter, guard.submitted, guard.delivery); }); }
+export function guardedSend(config: Config, pane: string, value: string, guard: { before: () => Promise<void>; beforeEnter: () => Promise<void>; submitted?: (at: number) => Promise<boolean>; delivery?: Delivery }) { return enqueuePane(pane, async () => { await guard.before(); await sendNow(config, pane, value, guard.beforeEnter, guard.submitted, guard.delivery); }); }
 /** Enter on text already in the box (Forge's own text left by an Enter that did not submit). */
-export function guardedEnter(config: Config, pane: string, guard: { before: () => Promise<void>; submitted: () => Promise<boolean> }) { return enqueuePane(pane, async () => { await guard.before(); await leaveMode(config, pane); await enter(config, pane, guard.submitted); }); }
+export function guardedEnter(config: Config, pane: string, guard: { before: () => Promise<void>; submitted: (at: number) => Promise<boolean> }) { return enqueuePane(pane, async () => { await leaveMode(config, pane); await guard.before(); await enter(config, pane, guard.submitted); }); }
 export function paste(config: Config, pane: string, value: string) { return enqueuePane(pane, async () => { await leaveMode(config, pane); await pasteBuffer(config, pane, value); await claimFitClient(config, pane); }); }
 // A pane left in copy or view mode (a mouse wheel does that) would swallow the Enter that submits the text.
 async function leaveMode(config: Config, pane: string) { if ((await tmux(config, ['display-message', '-p', '-t', pane, '#{pane_in_mode}'])).trim() === '1') await tmux(config, ['send-keys', '-t', pane, '-X', 'cancel']); }
-async function sendNow(config: Config, pane: string, value: string, beforeEnter?: () => Promise<void>, submitted?: () => Promise<boolean>, delivery: Delivery = 'paste') {
+async function sendNow(config: Config, pane: string, value: string, beforeEnter?: () => Promise<void>, submitted?: (at: number) => Promise<boolean>, delivery: Delivery = 'paste') {
   await leaveMode(config, pane);
   if (delivery === 'typed') { for (const piece of typedPieces(value)) await (piece === null ? tmux(config, ['send-keys', '-t', pane, 'C-j']) : pasteBuffer(config, pane, piece)); }
   else await pasteBuffer(config, pane, value);
@@ -123,10 +123,13 @@ async function sendNow(config: Config, pane: string, value: string, beforeEnter?
   await enter(config, pane, submitted);
 }
 // An Enter the CLI did not take leaves the text in the box: press it again, up to 3 times, like fleet-say.
-async function enter(config: Config, pane: string, submitted?: () => Promise<boolean>) {
-  await tmux(config, ['send-keys', '-t', pane, 'Enter']);
-  let done = !submitted || await submitted();
-  for (let i = 0; i < 3 && !done; i++) { await tmux(config, ['send-keys', '-t', pane, 'Enter']); done = await submitted!(); }
+async function enter(config: Config, pane: string, submitted?: (at: number) => Promise<boolean>) {
+  const at = Date.now();
+  let done = false;
+  for (let i = 0; i < 4 && !done; i++) {
+    await tmux(config, ['send-keys', '-t', pane, 'Enter']);
+    done = !submitted || await submitted(at);
+  }
   await claimFitClient(config, pane);
   if (!done) throw new Error('draft in composer');
 }

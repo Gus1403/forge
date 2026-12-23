@@ -12,7 +12,8 @@ import { validate, type Config } from '../src/config.js';
 import { Store } from '../src/store.js';
 import { createHttp } from '../src/http.js';
 import { tmux } from '../src/tmux.js';
-import { automaticSend, ConversationParity, ownTyped, parseClaudeScreen, sendGuard } from '../src/conversation-parity.js';
+import { parseCodexScreen } from '../src/codex-screen.js';
+import { automaticSend, confirmedSubmission, ConversationParity, ownTyped, parseClaudeScreen, sendGuard } from '../src/conversation-parity.js';
 import { handleAgentRequest } from '../src/agent-socket.js';
 import { normalizeClaude } from '../../shared/transcript.mjs';
 import { procStart } from '../src/agents.js';
@@ -23,6 +24,26 @@ process.env.FORJA_ALLOW_NO_AUTH = '1';
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const line = (row: object) => JSON.stringify(row) + '\n';
 const screens = join(import.meta.dirname, 'fixtures', 'claude-screens');
+
+test('local menus are distinct from approval prompts and a draft under a pending permission', () => {
+  const model = parseCodexScreen('  Select Model and Effort\n› 1. Example\n  enter select · esc back');
+  const status = parseCodexScreen('› old prompt\n  >_ Session status\n  Context window: 99%\n  ←/→ tabs · c copy all · esc close');
+  for (const screen of [model, status]) {
+    assert.equal(screen.commandMenu, true);
+    assert.equal(screen.draft, null);
+  }
+  const approval = parseCodexScreen('  Would you like to run the following command?\n› 1. Yes, proceed (y)\n  Press enter to confirm or esc to cancel');
+  assert.equal(approval.commandMenu, false);
+  assert.equal(approval.draft, null);
+  const prompt = '─────\n Do you want to proceed?\n';
+  const permission = parseClaudeScreen(prompt + ' ❯ 1. Yes\n   2. No\n tab to amend · ctrl+x r to report unwanted prompt · esc to cancel');
+  assert.equal(permission.screen.kind, 'permission');
+  assert.equal(permission.commandMenu, false);
+  const pending = parseClaudeScreen(prompt + '   1. Yes\n   2. No\n\n  Send or clear your message to answer · ctrl+s to stash\n\n─────\n❯ sample\n─────');
+  assert.equal(pending.draft, null);
+  assert.equal(pending.commandMenu, false);
+  assert.ok(ownTyped('[Pasted text #1 +1 line]', 'first\n' + 'x'.repeat(1000)));
+});
 
 test('real Claude empty Try placeholder is not a draft during harness switch', () => {
   const screen = ['  Sonnet 5.5 | ctx: 0.0k/1000.0k', '────────────────────────────────────────────────────────────────────────────────', '❯ Try "fix lint errors"', '────────────────────────────────────────────────────────────────────────────────', '  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents'].join('\n');
@@ -297,9 +318,10 @@ test('bypass uses the mode picker when the live Claude process already has the b
 });
 
 test('P2-10 /send for a conversation client is refused while the pane shows a dialog', async () => {
-  await session('dialog');
+  await session('dialog', '', [], `FAKE_CLAUDE_TRANSCRIPT='${join(home, 'projects', 'sample', 's-dialog.jsonl')}'`);
   assert.equal((await api('/api/cards/dialog/send', 'POST', { text: '/model' })).status, 200);
   assert.ok(await until(async () => (await status('dialog')).screen.kind === 'menu'));
+  await assert.rejects(confirmedSubmission(config, board.pane('dialog')!.id, 'ordinary text', 'claude', Date.now()), /delivery uncertain/);
   const before = await logOf('dialog');
   assert.equal((await api('/api/cards/dialog/send', 'POST', { text: '2 dudas', requireComposer: true })).status, 409);
   await wait(300);
@@ -829,12 +851,13 @@ test('R3 P1-1 a fleet pane working under a multi-word status, or streaming with 
 });
 
 test('R3 P1-2 /send never types /model or /effort with a value (they rewrite the home default); bare /model opens the picker', async () => {
-  await session('slash');
+  await session('slash', '', [], `FAKE_CLAUDE_TRANSCRIPT='${join(home, 'projects', 'sample', 's-slash.jsonl')}'`);
   for (const text of ['/model claude-sonnet-5-5', '/effort high', '  /model sonnet']) assert.equal((await api('/api/cards/slash/send', 'POST', { text, requireComposer: true })).status, 400, text);
   assert.equal((await api('/api/cards/slash/send', 'POST', { text: '/effort high' })).status, 400, 'the unguarded send too');
   await wait(300);
   assert.equal(await logOf('slash'), '', 'nothing reached the pane');
   assert.equal((await api('/api/cards/slash/send', 'POST', { text: '/model', requireComposer: true })).status, 200);
+  assert.equal((await readFile(join(home, 'projects', 'sample', 's-slash.jsonl'), 'utf8')).trim().split('\n').length, 1, 'opening a menu writes no user row');
   assert.ok(await until(async () => (await status('slash')).screen.kind === 'menu'));
   assert.doesNotMatch(await logOf('slash'), /^set:/m);
 });
@@ -842,7 +865,7 @@ test('R3 P1-2 /send never types /model or /effort with a value (they rewrite the
 test('R3 P2-a the screen is checked before Enter: a dialog gets no key and mismatched text is refused', async () => {
   await session('race', '--mode bypassPermissions', [], 'FAKE_DIALOG_ON_PASTE=1');
   assert.equal((await api('/api/cards/race/send', 'POST', { text: 'sigue con lo tuyo', requireComposer: true })).status, 409);
-  await wait(300);
+  assert.ok(await until(async () => (await status('race')).screen.kind === 'question'));
   const log = await logOf('race');
   assert.match(log, /^dialog:shown$/m);
   assert.doesNotMatch(log, /^key:/m, 'no Enter (nor any other key) into the dialog');
@@ -885,8 +908,9 @@ test('R3 P2-d a draft that starts with a numbered item is still the input box', 
 });
 
 test('R3 P2-g /send takes text only on the input box (idle or running): an un-numbered selector is refused', async () => {
-  await session('selector');
+  await session('selector', '', [], `FAKE_CLAUDE_TRANSCRIPT='${join(home, 'projects', 'sample', 's-selector.jsonl')}'`);
   assert.equal((await api('/api/cards/selector/send', 'POST', { text: '/config' })).status, 200);
+  assert.equal((await readFile(join(home, 'projects', 'sample', 's-selector.jsonl'), 'utf8')).trim().split('\n').length, 1, 'opening a menu writes no user row');
   assert.ok(await until(async () => (await status('selector')).screen.kind === 'unknown'));
   const before = await logOf('selector');
   assert.equal((await api('/api/cards/selector/send', 'POST', { text: 'hola', requireComposer: true })).status, 409);
@@ -1021,4 +1045,24 @@ test('the owner\u2019s messages replace a draft left in the terminal; a direct s
   assert.equal((await api('/api/cards/owner-draft/send', 'POST', { text: 'Composed message', requireComposer: true })).status, 200);
   assert.ok(await until(async () => (await lines()).length === 2));
   assert.deepEqual(await lines(), ['line:[OWNER] Board message', 'line:Composed message']);
+});
+
+// Cropped capture-pane -pe output, with the working directory replaced.
+test('Codex 0.179 distinguishes styled composer drafts from selected permission options', async () => {
+  const { draft, permission } = JSON.parse(await readFile(join(screens, '../composers.json'), 'utf8'));
+  for (const prefix of ['No', 'Yes', 'Continue', 'Allow', 'Deny', 'Trust', 'Cancel', '1.']) {
+    const screen = parseCodexScreen(draft.replace('No', prefix));
+    assert.equal(screen.screen.kind, 'composer', prefix);
+    assert.equal(screen.draft, prefix + ' changes. Reply only ok.');
+  }
+  assert.equal(parseCodexScreen(permission).screen.kind, 'permission');
+  assert.equal(parseCodexScreen(permission.replace('date', 'context')).draft, null);
+});
+
+test('Claude 2.1.354 suggestion versus the same typed draft with and without color', async () => {
+  const { ghost, typed, color, colortyped } = JSON.parse(await readFile(join(screens, '../composers.json'), 'utf8'));
+  assert.equal(parseClaudeScreen(color).draft, '');
+  assert.equal(parseClaudeScreen(colortyped).draft, 'Test 5.');
+  assert.equal(parseClaudeScreen(ghost).draft, '');
+  assert.equal(parseClaudeScreen(typed).draft, 'Test 7.');
 });

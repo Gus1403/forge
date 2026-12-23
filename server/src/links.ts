@@ -57,7 +57,7 @@ async function homeSubdir(config: Config, home: string, name: 'sessions' | 'proj
   }
   throw new Error('agent directory outside home');
 }
-async function readBounded(handle: FileHandle, length: number, start = 0) {
+export async function readBounded(handle: FileHandle, length: number, start = 0) {
   const buffer = Buffer.alloc(length);
   let offset = 0;
   while (offset < length) {
@@ -118,9 +118,20 @@ async function transcriptHandle(config: Config, home: string, id: string) {
   }
   return null;
 }
+async function nextTranscript(handle: FileHandle, size: number): Promise<string | null> {
+  const length = Math.min(size, 256 * 1024);
+  let tail = (await readBounded(handle, length, size - length)).toString('utf8');
+  if (size > length) tail = tail.slice(tail.indexOf('\n') + 1);
+  let next: string | null = null;
+  for (const line of tail.split('\n')) {
+    if (!line.includes('continued-in')) continue;
+    try { const row = JSON.parse(line); if (row.type === 'continued-in' && typeof row.continuedInSessionId === 'string' && /^[\w-]+$/.test(row.continuedInSessionId)) next = row.continuedInSessionId; } catch { /* incomplete line */ }
+  }
+  return next;
+}
 // Reuse the same verified PID registry and project index as card facts. A continuation is a new main JSONL;
 // only an explicit `continued-in` record may extend this conversation.
-export async function conversationFiles(config: Config, home: string, pid?: number, knownId?: string) {
+export async function conversationFiles(config: Config, home: string, pid?: number, knownId?: string, continuation = nextTranscript) {
   let id = pid ? await sessionId(config, home, pid) : null;
   if (!pid) id = knownId && /^[\w-]+$/.test(knownId) ? knownId : null;
   if (id && !(await projectIndex(home)).has(id)) projectIndexes.delete(home);
@@ -133,14 +144,7 @@ export async function conversationFiles(config: Config, home: string, pid?: numb
     try {
       const path = await openedPath(found.handle, found.path);
       files.push({ path, id });
-      const length = Math.min(found.size, 256 * 1024);
-      let tail = (await readBounded(found.handle, length, found.size - length)).toString('utf8');
-      if (found.size > length) tail = tail.slice(tail.indexOf('\n') + 1);
-      let next: string | null = null;
-      for (const line of tail.split('\n')) {
-        if (!line.includes('continued-in')) continue;
-        try { const row = JSON.parse(line); if (row.type === 'continued-in' && typeof row.continuedInSessionId === 'string' && /^[\w-]+$/.test(row.continuedInSessionId)) next = row.continuedInSessionId; } catch { /* incomplete line */ }
-      }
+      const next = await continuation(found.handle, found.size);
       if (next && !(await projectIndex(home)).has(next)) projectIndexes.delete(home);
       id = next;
     } finally { await found.handle.close(); }

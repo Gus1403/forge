@@ -6,7 +6,7 @@ import { conversationFiles, sessionId } from './links.js';
 import { codexRollout } from './rollouts.js';
 import { protocolDir, protocolRequest } from './protocol/client.js';
 import { guardedEnter, paneScreen, type Pane } from './tmux.js';
-import { confirmedSubmission } from './conversation-parity.js';
+import { confirmedSubmission, userText } from './conversation-parity.js';
 import { parseClaudeScreen } from './claude-screen.js';
 import { parseCodexScreen } from './codex-screen.js';
 
@@ -30,20 +30,6 @@ async function* records(path: string) {
       try { yield JSON.parse(line); } catch { /* Partial final line */ }
     }
   } finally { await file.close(); }
-}
-
-function userText(row: any, kind: string) {
-  if (row.isSidechain || row.isMeta) return;
-  if (kind === 'codex') {
-    if (row.type === 'event_msg' && row.payload?.type === 'user_message') return row.payload.message;
-    if (row.type !== 'response_item' || row.payload?.role !== 'user') return;
-    return row.payload.content?.filter((part: any) => part.type === 'input_text').map((part: any) => part.text).join('\n');
-  }
-  if (row.type === 'queue-operation' && row.operation === 'enqueue') return row.content;
-  if (row.type !== 'user') return;
-  const content = row.message?.content;
-  if (typeof content === 'string') return content;
-  if (Array.isArray(content) && content.every(part => part.type === 'text')) return content.map(part => part.text).join('\n');
 }
 
 // Only an exact draft in the same live box authorizes another Enter.
@@ -88,7 +74,7 @@ export async function recoverSend(board: BoardService, id: string, text: string,
       const screen = (kind === 'claude' ? parseClaudeScreen : parseCodexScreen)(await paneScreen(board.config, pane.id));
       if (!['composer', 'running'].includes(screen.screen.kind) || screen.draft !== composed) throw uncertain();
     },
-    submitted: () => confirmedSubmission(board.config, attempt.pane, composed, kind),
+    submitted: at => confirmedSubmission(board.config, attempt.pane, composed, kind, at, false, home ? { home, id: nativeId, pid: nativeId ? undefined : attempt.pid } : null),
   });
   await board.assertLiveTerminal(id);
   return { ok: true };

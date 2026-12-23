@@ -431,6 +431,16 @@ export class Automations {
     } catch (error) {
       if (run.finishedAt) return this.detail(id);
       const message = error instanceof Error ? error.message : String(error);
+      const cardId = `routine-${id}`;
+      const live = message === 'delivery uncertain' && this.board.pane(cardId);
+      if (live && !live.dead) {
+        // Enter may have started this run. Keep its identity for the normal deadline and numbered result.
+        Object.assign(run, this.board.agentIdentity(cardId), { paneId: live.id, sessionId: live.sessionId,
+          sessionCreated: live.sessionCreated, threadId: this.store.cards[cardId]?.resumeId || live.sessionId });
+        run.lastAttemptError = message;
+        await this.store.save();
+        throw error;
+      }
       const pane = /screen blocked/i.test(message) && this.board.pane(`routine-${id}`);
       const reason = pane ? blockedReason(await paneText(this.board.config, pane.id).catch(() => '')) : '';
       if (!reason && (trigger === 'schedule' || trigger === 'agent') && transientStart(message) && this.board.now().getTime() <= Date.parse(scheduledAt || run.startedAt) + item.maxRunMinutes * 60000) {
@@ -441,6 +451,7 @@ export class Automations {
         throw error;
       }
       this.finished(item, run, 'failed', `No inició: ${reason || message}`.slice(0, 240), '', !!reason || trigger !== 'manual' || !transientStart(message));
+      if (message === 'delivery uncertain') this.clearRetry(item);
       await this.saveResult(item, run);
       await this.board.routine('done', id, 'failed', run.summary, '').catch(() => {});
       throw error;

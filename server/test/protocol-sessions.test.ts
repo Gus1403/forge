@@ -1171,3 +1171,38 @@ test('protocol worker fences late writes and journals the accepted delivery id',
   await until(async () => (await receipts()).length > 0);
   assert.deepEqual((await receipts()).map(line => JSON.parse(line).deliveryId), ['fresh']);
 });
+
+test('uncertain handoff leaves the new terminal alive', async t => {
+  const id = 'uncertain-handoff'; workers.push(id);
+  const started = await api('/api/sessions', 'POST', { name: id, agent: 'codex', model: 'fake-codex', account: 'codex-1', task: 'Original request', transport: 'protocol' });
+  assert.equal(started.status, 201);
+  await until(async () => (await protocolStatus(store, id))?.state === 'idle');
+  const send = board.sendMessageToPane.bind(board);
+  t.mock.method(board, 'sendMessageToPane', async (...args: Parameters<typeof send>) => {
+    await send(...args);
+    throw new Error('delivery uncertain');
+  });
+  const result = await api(`/api/cards/${id}/harness`, 'POST', { agent: 'claude', model: 'fake-claude', transport: 'terminal' });
+  assert.deepEqual([result.status, result.value.error], [409, 'delivery uncertain']);
+  assert.equal(store.cards[id].transport, 'terminal');
+  assert.equal((await tmux(config, ['display-message', '-p', '-t', '=' + id + ':', '#{pane_dead}'])).trim(), '0');
+});
+
+test('recovery: protocol to terminal keeps both queued messages after uncertain handoff', async t => {
+  const id = 'handoff-tail'; workers.push(id);
+  assert.equal((await api('/api/sessions', 'POST', { name: id, agent: 'codex', model: 'fake-codex', account: 'codex-1', task: 'context', transport: 'protocol' })).status, 201);
+  await until(async () => (await protocolStatus(store, id))?.state === 'idle');
+  assert.equal((await api(`/api/cards/${id}/send`, 'POST', { text: 'long answer' })).status, 200);
+  await until(async () => (await protocolStatus(store, id))?.state === 'busy');
+  const messages = ['owner one', 'owner two'];
+  for (const text of messages) assert.equal((await api(`/api/cards/${id}/send`, 'POST', { text })).value.queued, true);
+  const lines: string[] = [];
+  t.mock.method(board, 'sendMessageToPane', async (_id: string, line: string) => {
+    lines.push(line);
+    if (lines.length === 1) throw new Error('delivery uncertain');
+  });
+  const result = await api(`/api/cards/${id}/harness`, 'POST', { agent: 'claude', model: 'fake-claude', transport: 'terminal' });
+  assert.deepEqual([result.status, result.value.error], [409, 'delivery uncertain']);
+  assert.match(lines[0], /^\[FORGE_HARNESS_HANDOFF\]/);
+  assert.deepEqual(lines.slice(1), messages);
+});

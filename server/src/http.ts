@@ -37,7 +37,7 @@ function json(res: ServerResponse, status: number, value: unknown) { res.writeHe
 function protocolConversationStatus(board: BoardService, id: string, status: ProtocolStatus | null) {
   const card = board.card(id), state = status?.state || 'gone';
   const desired = board.store.cards[id]?.pendingWakeSwitch;
-  return { cardId: id, sessionId: status?.nativeId || card?.sessionId || null, agent: card?.agent || null, model: { configured: desired?.model || status?.model || card?.model || null, actual: status?.model || null }, effort: desired?.effort || status?.effort || card?.effort || null, context: { usedTokens: null, sizeTokens: null, usedPercent: null }, usage: { fiveHourPercent: null, sevenDayPercent: null }, permissionMode: status?.permissionMode || card?.permissionMode || (card?.agent === 'claude' ? 'bypassPermissions' : null), phase: state === 'busy' ? 'working' : state === 'waiting' ? 'waiting' : 'idle', working: state === 'busy' ? { verb: null, elapsedMs: null, tokens: null } : null, branch: null, cwd: board.store.cards[id]?.resumeCwd || null, queuedCount: status?.queued?.length ?? null, queued: status?.queued ?? null, screen: { kind: state === 'waiting' ? status?.pending?.type || 'permission' : state === 'busy' ? 'running' : state === 'idle' ? 'composer' : 'unknown', nonce: String(status?.seq || 0) }, requestId: status?.pending?.requestId, observedAt: new Date().toISOString() };
+  return { cardId: id, sessionId: status?.nativeId || card?.sessionId || null, agent: card?.agent || null, model: { configured: desired?.model || status?.model || card?.model || null, actual: status?.model || null }, effort: desired?.effort || status?.effort || card?.effort || null, context: { usedTokens: null, sizeTokens: null, usedPercent: null }, usage: { fiveHourPercent: null, sevenDayPercent: null }, permissionMode: status?.permissionMode || card?.permissionMode || (card?.agent === 'claude' ? 'bypassPermissions' : null), phase: state === 'busy' ? 'working' : state === 'waiting' ? 'waiting' : 'idle', working: state === 'busy' ? { verb: null, elapsedMs: null, tokens: null } : null, branch: null, cwd: board.store.cards[id]?.resumeCwd || null, ...board.queueStatus(id, status?.queued ?? null), screen: { kind: state === 'waiting' ? status?.pending?.type || 'permission' : state === 'busy' ? 'running' : state === 'idle' ? 'composer' : 'unknown', nonce: String(status?.seq || 0) }, requestId: status?.pending?.requestId, observedAt: new Date().toISOString() };
 }
 function protocolQuestion(event: ProtocolEvent) {
   const params = event.params && typeof event.params === 'object' ? event.params as Record<string, any> : {};
@@ -909,6 +909,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
               delivered = true;
               sessionMatches(board, id, req.headers['x-forja-session-id']);
               sessionMatches(board, id, input.sessionId);
+              await board.beforeOwnerMessage(id);
               if (board.card(id)?.transport === 'protocol') {
                 if (board.card(id)?.agentState === 'gone' || await board.protocolSignInLost(id)) await board.wakeReady(id, `mensaje: ${String(input.text || '').slice(0, 80)}`);
                 if (input.uploadIds !== undefined && (!Array.isArray(input.uploadIds) || input.uploadIds.length > 20 || input.uploadIds.some((value: unknown) => typeof value !== 'string'))) throw new Error('invalid uploadIds');
@@ -947,16 +948,17 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
                 const ordered: string[] = [...paths.filter(isImagePath), ...paths.filter((path: string) => !isImagePath(path))];
                 composed = `${ordered.join('\n')}${ordered.length && input.text ? '\n' : ''}${input.text}`;
               }
-              // a conversation client asks for a guard: nothing is typed while the pane shows a dialog (Enter would pick)
               const kind = board.card(id)?.agent;
-              const guard = kind === 'claude' || kind === 'codex' ? sendGuard(board.config, pane.id, input, composed, board.conversationSource(id), kind) : null;
-              const beforeSubmit = reserve && (async () => reserve(await terminalAttempt(board, id, pane, composed)));
-              if (guard) await guardedSend(board.config, pane.id, composed, {
-                ...guard, submitted: (kind === 'claude' || kind === 'codex') ? () => confirmedSubmission(board.config, pane.id, composed, kind) : undefined,
-                beforeEnter: async () => { await guard.beforeEnter(); await beforeSubmit?.(); },
-              });
-              else if (kind === 'claude' || kind === 'codex') await automaticSend(board.config, pane.id, composed, board.conversationSource(id), 0, false, kind, beforeSubmit);
-              else { await beforeSubmit?.(); await send(board.config, pane.id, composed); }
+              const source = board.conversationSource(id);
+              const beforeSubmit = reserve && (async (check?: () => Promise<void>) => reserve(await terminalAttempt(board, id, pane, composed), check));
+              if (kind === 'claude' || kind === 'codex') {
+                const guard = sendGuard(board.config, pane.id, input, composed, source, kind);
+                if (guard) await guardedSend(board.config, pane.id, composed, {
+                  ...guard, submitted: at => confirmedSubmission(board.config, pane.id, composed, kind, at, false, source),
+                  beforeEnter: () => beforeSubmit ? beforeSubmit(guard.beforeEnter) : guard.beforeEnter(),
+                });
+                else await automaticSend(board.config, pane.id, composed, source, 0, false, kind, beforeSubmit);
+              } else { await beforeSubmit?.(); await send(board.config, pane.id, composed); }
               if (kind === 'claude' || kind === 'codex') await board.assertLiveTerminal(id);
               return { ok: true };
             }, uploadId => { const item = pendingUploads.get(uploadId); return item?.cardId === id ? item.content : undefined; });
@@ -1031,7 +1033,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       catch { file = resolve(dist, 'index.html'); }
       try { const content = await readFile(file); res.writeHead(200, { 'Content-Type': mime[extname(file)] || 'application/octet-stream', 'Cache-Control': /[\\/]assets[\\/]/.test(file) ? 'public, max-age=31536000, immutable' : 'no-cache', 'X-Content-Type-Options': 'nosniff' }); res.end(req.method === 'HEAD' ? undefined : content); }
       catch { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(req.method === 'HEAD' ? undefined : 'Forge server running'); }
-    } catch (error) { if (!res.headersSent) { const reason = error instanceof Error ? error.message : ''; if (systemError(error) || path === '/api/events') console.error(`${req.method} ${path} failed: ${reason}`); else if (path.endsWith('/send') && badRequest(error) === 409) console.error(`${req.method} ${path} refused: ${reason}${typeof (error as { screen?: unknown })?.screen === 'string' ? ` (${(error as { screen?: string }).screen})` : ''}`); json(res, badRequest(error), { error: path.endsWith('/send') && ['session not running', 'stale screen'].includes(reason) || reason.startsWith('automation already running') || reason.startsWith('automation running:') || path.endsWith('/harness') || path.endsWith('/wake') && ['cannot wake', 'agent did not start', 'worker did not start', 'session running', 'no account home'].includes(reason) || reason === 'page not found' || reason.startsWith('invalid uploads:') || reason.startsWith('agent startup blocked:') || reason.startsWith('first message not delivered:') || [SESSION_CONFLICT, 'delivery uncertain', 'key reused', 'conversation gone', 'derived board', 'working', 'agent working', 'no account home', 'target path exists with different content', 'already on host', 'invalid host', 'has open questions', 'different column', 'invalid column', 'invalid move', 'only the session decides it is working', 'cannot archive', 'cannot delete', 'stale session', 'stale upload', 'draft in composer', 'text not confirmed', 'screen blocked', 'different folder'].includes(reason) ? reason : 'request failed', ...(reason === 'draft in composer' && typeof (error as { draft?: unknown }).draft === 'string' ? { draft: (error as { draft: string }).draft } : {}) }); } else res.end(); }
+    } catch (error) { if (!res.headersSent) { const reason = error instanceof Error ? error.message : ''; if (systemError(error) || path === '/api/events') console.error(`${req.method} ${path} failed: ${reason}`); else if (path.endsWith('/send') && badRequest(error) === 409) console.error(`${req.method} ${path} refused: ${reason}${typeof (error as { screen?: unknown })?.screen === 'string' ? ` (${(error as { screen?: string }).screen})` : ''}`); json(res, badRequest(error), { error: path.endsWith('/send') && ['session not running', 'stale screen'].includes(reason) || reason.startsWith('automation already running') || reason.startsWith('automation running:') || path.endsWith('/harness') || path.endsWith('/wake') && ['cannot wake', 'agent did not start', 'worker did not start', 'session running', 'no account home'].includes(reason) || reason === 'page not found' || reason.startsWith('invalid uploads:') || reason.startsWith('agent startup blocked:') || reason.startsWith('first message not delivered:') || [SESSION_CONFLICT, 'already delivered', 'delivery uncertain', 'key reused', 'conversation gone', 'derived board', 'working', 'agent working', 'no account home', 'target path exists with different content', 'already on host', 'invalid host', 'has open questions', 'different column', 'invalid column', 'invalid move', 'only the session decides it is working', 'cannot archive', 'cannot delete', 'stale session', 'stale upload', 'draft in composer', 'text not confirmed', 'screen blocked', 'different folder'].includes(reason) ? reason : 'request failed', ...(reason === 'draft in composer' && typeof (error as { draft?: unknown }).draft === 'string' ? { draft: (error as { draft: string }).draft } : {}) }); } else res.end(); }
   });
   server.on('upgrade', async (req, socket, head) => {
     try {
@@ -1138,6 +1140,6 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
   const runAudit = () => { void board.audit().catch(() => console.error('audit failed')); };
   const firstAudit = setTimeout(runAudit, 60000);
   const audit = setInterval(runAudit, 5 * 60000);
-  server.on('close', () => { board.stopPendingAnswerTimers(); hosts.close(); clearInterval(heartbeat); clearInterval(poll); clearInterval(questions); clearInterval(audit); clearInterval(pluginsTimer); clearTimeout(firstAudit); unsubscribe(); conversation.close(); namer.close(); push?.close(); wss.close(); });
+  server.on('close', () => { hosts.close(); clearInterval(heartbeat); clearInterval(poll); clearInterval(questions); clearInterval(audit); clearInterval(pluginsTimer); clearTimeout(firstAudit); unsubscribe(); conversation.close(); namer.close(); push?.close(); wss.close(); });
   return server;
 }

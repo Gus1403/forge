@@ -5,7 +5,7 @@ import { basename, dirname, join, extname, isAbsolute } from 'node:path';
 import { getuid } from 'node:process';
 import type { BoardService } from './cards.js';
 import type { Config } from './config.js';
-import { conversationFiles, transcriptLaunchedUnits, type Launch } from './links.js';
+import { conversationFiles, readBounded, transcriptLaunchedUnits, type Launch } from './links.js';
 import { laneUnitEvidence } from './work-active.js';
 import { openCodexTurn, stopVerifiedOutput } from './work-active.js';
 import { codexRollout } from './rollouts.js';
@@ -73,7 +73,7 @@ const PASTE_SHOW_MS = 1500;
 const SUBMIT_SHOW_MS = 1500;
 // The CLI shows a long paste, an image path or a truncated paste as one of these tokens instead of the text; Codex
 // shows a paste over 1,000 characters as "[Pasted Content N chars]" and still sends the whole text.
-const PASTE_TOKEN = /\[(?:Pasted text #\d+(?: \+\d+ lines)?|Image #\d+|\.\.\.Truncated text #\d+ \+\d+ lines\.\.\.|Pasted Content \d+ chars)\]/;
+const PASTE_TOKEN = /\[(?:Pasted text #\d+(?: \+\d+ lines?)?|Image #\d+|\.\.\.Truncated text #\d+ \+\d+ lines\.\.\.|Pasted Content \d+ chars)\]/;
 
 /** The pane's screen. A composer while the session's own registry (validated: pid, process start, pane) says busy is
  * a running turn whose status line Claude hides while text streams (claude-screen.ts). */
@@ -129,19 +129,23 @@ export function ownTyped(draft: string, text: string) {
   }
   return true;
 }
-async function confirmTyped(config: Config, pane: string, source: { home: string; pid?: number } | null | undefined, text: string, prior: string, kinds = SENDABLE, exact = false, kind: 'claude' | 'codex' = 'claude') {
-  const landed = (screen: Awaited<ReturnType<typeof readScreen>>) => !!screen.draft && (exact ? ownTyped(screen.draft, text) : PASTE_TOKEN.test(screen.draft) || squash(screen.draft).endsWith(squash(text)));
+async function confirmTyped(config: Config, pane: string, source: SendSource | null | undefined, text: string, kind: 'claude' | 'codex', idleOnly = false) {
+  const kinds = idleOnly ? ['composer'] : SENDABLE;
   const deadline = Date.now() + PASTE_SHOW_MS;
-  let screen = await readScreen(config, pane, source, kind);
-  while ((kinds.includes(screen.screen.kind) || screen.screen.kind === 'unknown') && !landed(screen) && Date.now() < deadline) { await wait(50); screen = await readScreen(config, pane, source, kind); }
-  if (!kinds.includes(screen.screen.kind)) throw screenBlocked(screen.screen.kind);
-  if (landed(screen)) return;
-  // A redraw may alter the pasted text; never submit a message that differs from the owner's words.
-  // Forge's own text that the box does not show as typed: not a draft someone left, so never reported as one.
-  if (exact && screen.draft) { await clearBox(config, pane, source, screen, kinds, kind); throw new Error('text not confirmed'); }
-  if (exact) throw new Error('text not confirmed');
-  if (prior === '') await clearBox(config, pane, source, screen, kinds, kind);
-  throw new Error('screen blocked');
+  for (;;) {
+    // Only the model picker needs an idle turn. Finish any registry read before capturing the pane.
+    const busy = idleOnly && source?.pid && await claudeRegistry(source.home, source.pid, { id: pane }) === 'busy';
+    const raw = await paneScreen(config, pane);
+    const screen = kind === 'codex' ? parseCodexScreen(raw) : parseClaudeScreen(raw, { busy: !!busy });
+    if (kinds.includes(screen.screen.kind)) {
+      if (screen.draft && (idleOnly ? screen.draft === text : ownTyped(screen.draft, text))) return;
+      if (Date.now() >= deadline) {
+        if (screen.draft) await clearBox(config, pane, source, screen, kinds, kind);
+        throw new Error(idleOnly ? 'screen blocked' : 'text not confirmed');
+      }
+    } else if (screen.screen.kind !== 'unknown' || Date.now() >= deadline) throw screenBlocked(screen.screen.kind);
+    await wait(50);
+  }
 }
 
 /** Empties the input box with the CLI's own Ctrl+U, checking the screen after each. One press takes a visual row or a
@@ -211,22 +215,30 @@ async function detailRows(handle: Awaited<ReturnType<typeof open>>, path: string
   const key = `${path}:${end}`;
   const cached = detailWindows.get(key);
   if (cached && cached.size === size && cached.dev === info.dev && cached.ino === info.ino && cached.mtimeMs === info.mtimeMs) return cached;
-  let start = Math.max(0, end - DETAIL_BYTES);
+  const result = { dev: info.dev, ino: info.ino, mtimeMs: info.mtimeMs, size, end, ...await readWindow(handle, end) };
+  detailWindows.set(key, result);
+  if (detailWindows.size > 4) detailWindows.delete(detailWindows.keys().next().value as string);
+  return result;
+}
+
+async function readWindow(handle: Awaited<ReturnType<typeof open>>, end: number, minimum = 0, partial?: Buffer | null) {
+  let start = Math.max(minimum, end - DETAIL_BYTES);
   let oversizedAtEdge = false;
-  if (start) {
+  if (start > minimum) {
     // Seek back to the start of the record crossing the window edge. A 150 KB Read result must not erase its call.
     let at = start, found = false;
-    while (at > 0 && start - at < MAX_ROW) {
-      const from = Math.max(0, at - 65536);
+    while (at > minimum && start - at < MAX_ROW) {
+      const from = Math.max(minimum, at - 65536);
       const probe = Buffer.alloc(at - from);
       await handle.read(probe, 0, probe.length, from);
       const nl = probe.lastIndexOf(10);
       if (nl >= 0) { start = from + nl + 1; found = true; break; }
       at = from;
     }
-    if (!found) { start = Math.max(0, end - DETAIL_BYTES); oversizedAtEdge = true; }
+    if (!found && at === minimum && end - at <= DETAIL_BYTES + MAX_ROW) start = minimum;
+    else if (!found) oversizedAtEdge = true;
   }
-  if (start && !oversizedAtEdge) {
+  if (partial === undefined && start && !oversizedAtEdge) {
     // A result can be the first record in the byte window. Keep nearby preceding calls so the normalizer can
     // attach that result; stop at a bounded context budget even if the preceding record is very large.
     const floor = Math.max(0, start - Math.min(1024 * 1024, DETAIL_BYTES + MAX_ROW - (end - start)));
@@ -243,28 +255,27 @@ async function detailRows(handle: Awaited<ReturnType<typeof open>>, path: string
       start = previous;
     }
   }
-  const length = Math.min(end - start, DETAIL_BYTES + MAX_ROW);
-  const buffer = Buffer.alloc(length);
-  let read = 0;
-  while (read < length) { const part = await handle.read(buffer, read, length - read, start + read); if (!part.bytesRead) break; read += part.bytesRead; }
+  return { start, ...await readRows(handle, start, end, oversizedAtEdge ? null : start === minimum ? partial : undefined) };
+}
+
+async function readRows(handle: Awaited<ReturnType<typeof open>>, start: number, end: number, partial?: Buffer | null) {
+  let buffer = await readBounded(handle, end - start, start);
+  if (partial?.length) { buffer = Buffer.concat([partial, buffer]); start -= partial.length; }
+  let oversizedAtEdge = partial === null;
   const rows: DetailRow[] = [];
-  if (oversizedAtEdge) rows.push({ row: { type: 'assistant', uuid: `oversized-${start}`, message: { content: [{ type: 'text', text: 'Registro demasiado grande para mostrar' }] } }, offset: start });
   let pos = 0;
-  if (oversizedAtEdge) { const nl = buffer.indexOf(10); pos = nl < 0 ? read : nl + 1; }
-  let consumed = start + pos;
-  while (pos < read) {
-    let nl = buffer.indexOf(10, pos);
+  while (pos < buffer.length) {
+    const nl = buffer.indexOf(10, pos);
     if (nl < 0) break;
-    const bytes = nl - pos;
-    if (bytes > MAX_ROW) rows.push({ row: { type: 'assistant', uuid: `oversized-${start + pos}`, message: { content: [{ type: 'text', text: 'Registro demasiado grande para mostrar' }] } }, offset: start + pos });
-    else if (bytes) { try { rows.push({ row: JSON.parse(buffer.subarray(pos, nl).toString('utf8')), offset: start + pos }); } catch { /* incomplete record */ } }
+    if (oversizedAtEdge || nl - pos > MAX_ROW) {
+      rows.push({ row: { type: 'assistant', uuid: `oversized-${start + pos}`, message: { content: [{ type: 'text', text: 'Registro demasiado grande para mostrar' }] } }, offset: start + pos });
+      oversizedAtEdge = false;
+    } else if (nl > pos) { try { rows.push({ row: JSON.parse(buffer.subarray(pos, nl).toString('utf8')), offset: start + pos }); } catch { /* invalid record */ } }
     pos = nl + 1;
-    consumed = start + pos;
   }
-  const result = { dev: info.dev, ino: info.ino, mtimeMs: info.mtimeMs, size, end, start, consumed, rows };
-  detailWindows.set(key, result);
-  if (detailWindows.size > 4) detailWindows.delete(detailWindows.keys().next().value as string);
-  return result;
+  // A null tail skips the rest of an oversized record on the next append.
+  const tail = oversizedAtEdge || buffer.length - pos > MAX_ROW ? null : Buffer.from(buffer.subarray(pos));
+  return { rows, consumed: start + pos, tail };
 }
 
 const cursor = (n: number) => Buffer.from(String(n)).toString('base64url');
@@ -323,22 +334,6 @@ async function lastShellRun(handle: Awaited<ReturnType<typeof open>>, path: stri
 function rememberLive(path: string, state: LiveDetail) {
   liveDetails.delete(path); liveDetails.set(path, state);
   if (liveDetails.size > 16) liveDetails.delete(liveDetails.keys().next().value as string);
-}
-async function appendedRows(handle: Awaited<ReturnType<typeof open>>, from: number, size: number): Promise<{ rows: DetailRow[]; consumed: number } | null> {
-  if (size - from > DETAIL_BYTES + MAX_ROW) return null;
-  const buffer = Buffer.alloc(size - from);
-  let read = 0;
-  while (read < buffer.length) { const part = await handle.read(buffer, read, buffer.length - read, from + read); if (!part.bytesRead) break; read += part.bytesRead; }
-  const rows: DetailRow[] = [];
-  let pos = 0;
-  while (pos < read) {
-    const nl = buffer.indexOf(10, pos);
-    if (nl < 0) break;
-    if (nl - pos > MAX_ROW) rows.push({ row: { type: 'assistant', uuid: `oversized-${from + pos}`, message: { content: [{ type: 'text', text: 'Registro demasiado grande para mostrar' }] } }, offset: from + pos });
-    else if (nl > pos) { try { rows.push({ row: JSON.parse(buffer.subarray(pos, nl).toString('utf8')), offset: from + pos }); } catch { /* invalid record */ } }
-    pos = nl + 1;
-  }
-  return { rows, consumed: from + pos };
 }
 async function firstPrompt(handle: Awaited<ReturnType<typeof open>>) {
   const size = (await handle.stat()).size;
@@ -484,7 +479,7 @@ async function laneDetail(task: Task, after: string | null, before: string | nul
     if (previous !== null && streamed !== null) throw new Error('invalid cursor');
     const live = liveDetails.get(path);
     if (streamed !== null && live?.kind === 'lane' && live.dev === info.dev && live.ino === info.ino && live.after === streamed && (size > streamed || live.mtimeMs === info.mtimeMs)) {
-      const append = await appendedRows(handle, streamed, size);
+      const append = size - streamed <= DETAIL_BYTES + MAX_ROW && await readRows(handle, streamed, size);
       if (append) {
         live.after = append.consumed;
         live.mtimeMs = info.mtimeMs;
@@ -880,7 +875,7 @@ export class ConversationParity {
     const kind = card.agent as 'claude' | 'codex';
     const source = this.board.conversationSource(id);
     const screen = await readScreen(this.config, pane.id, source, kind);
-    const status = await this.status(id);
+    const status = await this.status(id, false);
     const queuedAt = kind === 'claude' && source ? (await indexed((await bound(this.board, id)).path)).queue.map(item => item.at) : [];
     return { pane: pane.id, kind, screen, queued: status.queued || [], queuedAt, queuedCount: status.queuedCount ?? 0 };
   }
@@ -960,7 +955,7 @@ export class ConversationParity {
     return screen;
   }
 
-  async status(id: string) {
+  async status(id: string, includeHeld = true) {
     const card = this.board.card(id);
     if (card?.conversation && card.agent === 'codex') {
       const source = this.board.conversationSource(id);
@@ -977,7 +972,7 @@ export class ConversationParity {
       const pending = this.board.store.cards[id]?.pendingHarnessSetting;
       const desired = this.board.store.cards[id]?.pendingWakeSwitch;
       const setting = await currentSetting({ kind: 'codex', path: file.path, home: source.home, pid: source.pid, screen: shown, pending, desired, fallback: { model: card.model, effort: card.effort ?? null } });
-      return { cardId: id, sessionId: file.id, agent: 'codex', model: { configured: setting.model, actual: native.model }, effort: setting.effort, context: { usedTokens: null, sizeTokens: null, usedPercent: null }, usage: { fiveHourPercent: null, sevenDayPercent: null }, permissionMode: null, phase: working ? 'working' : 'idle', working: working ? { verb: null, elapsedMs: null, tokens: null } : null, branch: null, cwd: pane?.path || null, queuedCount: queued?.length ?? null, queued, screen: { kind, nonce }, observedAt: new Date().toISOString() };
+      return { cardId: id, sessionId: file.id, agent: 'codex', model: { configured: setting.model, actual: native.model }, effort: setting.effort, context: { usedTokens: null, sizeTokens: null, usedPercent: null }, usage: { fiveHourPercent: null, sevenDayPercent: null }, permissionMode: null, phase: working ? 'working' : 'idle', working: working ? { verb: null, elapsedMs: null, tokens: null } : null, branch: null, cwd: pane?.path || null, ...this.board.queueStatus(includeHeld ? id : undefined, queued), screen: { kind, nonce }, observedAt: new Date().toISOString() };
     }
     const file = await bound(this.board, id);
     const pane = this.board.pane(id);
@@ -989,7 +984,7 @@ export class ConversationParity {
     const desired = this.board.store.cards[id]?.pendingWakeSwitch;
     const choices = this.config.agents.claude?.models || [];
     const setting = await currentSetting({ kind: 'claude', path: file.path, home: file.home, pid: file.pid, choices, screen: { model: parsed.model, effort: parsed.effort }, pending, desired, fallback: { model: card?.model || index.model, effort: card?.effort ?? null } });
-    return { cardId: id, sessionId: file.sessionId, agent: 'claude', model: { configured: setting.model, actual: index.model }, effort: setting.effort, context: parsed.context, usage: parsed.usage, permissionMode: parsed.permissionMode, phase: parsed.phase, working: parsed.working, branch: parsed.branch, cwd: pane?.path || null, queuedCount: queued?.length ?? null, queued, screen: parsed.screen, observedAt: new Date().toISOString() };
+    return { cardId: id, sessionId: file.sessionId, agent: 'claude', model: { configured: setting.model, actual: index.model }, effort: setting.effort, context: parsed.context, usage: parsed.usage, permissionMode: parsed.permissionMode, phase: parsed.phase, working: parsed.working, branch: parsed.branch, cwd: pane?.path || null, ...this.board.queueStatus(includeHeld ? id : undefined, queued), screen: parsed.screen, observedAt: new Date().toISOString() };
   }
 
   /** Running tasks and one page of finished ones (newest first). */
@@ -1050,7 +1045,7 @@ export class ConversationParity {
         if (previous !== null && streamed !== null) throw new Error('invalid cursor');
         const live = liveDetails.get(path);
         if (streamed !== null && live?.kind === 'child' && live.dev === info.dev && live.ino === info.ino && live.after === streamed && live.claude && (size > streamed || live.mtimeMs === info.mtimeMs)) {
-          const append = await appendedRows(handle, streamed, size);
+          const append = size - streamed <= DETAIL_BYTES + MAX_ROW && await readRows(handle, streamed, size);
           if (append) {
             live.after = append.consumed;
             live.mtimeMs = info.mtimeMs;
@@ -1288,7 +1283,7 @@ export class ConversationParity {
     let submitted = false;
     let opened = false;
     try {
-      await io.type('/model', () => confirmTyped(this.config, pane, source, '/model', '', ['composer']));
+      await io.type('/model', () => confirmTyped(this.config, pane, source, '/model', 'claude', true));
       submitted = true;
       let screen = await this.settle(pane, source, isPicker, PICKER_OPEN_MS);
       if (!isPicker(screen)) throw new Error('screen blocked');
@@ -1344,16 +1339,112 @@ export class ConversationParity {
   }
 }
 
-// Keyed sends get exactly one Enter. Leave a swallowed Enter for
-// reconciliation so the transcript is checked before pressing it again.
-export async function confirmedSubmission(config: Config, pane: string, text: string, kind: 'claude' | 'codex', retryEnter = false, source?: { home: string; pid?: number } | null) {
+type SendSource = { home: string; pid?: number; id?: string };
+
+export function userText(row: any, kind: string) {
+  if (row.isSidechain || row.isMeta) return;
+  if (kind === 'codex') {
+    if (row.type === 'event_msg' && row.payload?.type === 'item_completed' && row.payload.item?.type === 'UserMessage') {
+      return row.payload.item.content?.map((part: Row) => part.text).join('\n');
+    }
+    if (row.type === 'event_msg' && row.payload?.type === 'user_message') return row.payload.message;
+    if (row.type !== 'response_item' || row.payload?.role !== 'user') return;
+    return row.payload.content?.filter((part: any) => part.type === 'input_text').map((part: any) => part.text).join('\n');
+  }
+  if (row.type === 'queue-operation' && row.operation === 'enqueue') return row.content;
+  if (row.type !== 'user') return;
+  const content = row.message?.content;
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content) && content.every(part => part.type === 'text')) return content.map(part => part.text).join('\n');
+}
+
+// A dialog can appear on the very first frame after Enter. Look only in the
+// bound session, and only for fresh user input, never a reply or an old echo.
+async function submissionRows(config: Config, source: SendSource, kind: 'claude' | 'codex') {
+  const { home, pid, id } = source;
+  const file = kind === 'codex' ? await codexRollout(home, pid, id) : (await conversationFiles(config, home, pid, id)).at(-1);
+  if (!file) return;
+  const handle = await open(file.path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const { size } = await handle.stat();
+    return (await readRows(handle, Math.max(0, size - LONG_LINE), size)).rows;
+  } finally { await handle.close(); }
+}
+
+// Progress belongs to one attempt. A restart, replacement or truncation starts a fresh search.
+type Progress = { partial: Buffer | null; size: number; mtimeMs: number; next: string | null };
+const answerOffsets = new WeakMap<object, Map<string, Progress>>();
+
+export async function recordedLine(config: Config, source: SendSource, kind: 'claude' | 'codex', text: string, since: number, attempt?: object) {
+  const matches = ({ row }: DetailRow) => Date.parse(row.timestamp) >= since && userText(row, kind) === text;
+  if (!attempt) return (await submissionRows(config, source, kind))?.some(matches) ?? false;
+  const offsets = answerOffsets.get(attempt) ?? new Map<string, Progress>();
+  answerOffsets.set(attempt, offsets);
+  let found = false;
+  async function scan(handle: Awaited<ReturnType<typeof open>>) {
+    const { dev, ino, size, mtimeMs } = await handle.stat(), key = dev + ':' + ino;
+    const prior = offsets.get(key);
+    const last = prior && (size > prior.size || size === prior.size && mtimeMs === prior.mtimeMs) ? prior : undefined;
+    const from = last?.size ?? 0;
+    if (last && from === size) return last.next;
+    let partial: Buffer | null = Buffer.alloc(0), next = last?.next ?? null;
+    for (let end = size; end > from;) {
+      const { rows, start, tail } = await readWindow(handle, end, from, last ? last.partial : Buffer.alloc(0));
+      if (rows.some(matches)) { found = true; return null; }
+      if (end === size) {
+        partial = tail;
+        for (const { row } of rows) if (row.type === 'continued-in' && typeof row.continuedInSessionId === 'string' && validId(row.continuedInSessionId)) next = row.continuedInSessionId;
+      }
+      if (!last && rows.some(({ row }) => Date.parse(row.timestamp) < since)) break;
+      end = start;
+    }
+    offsets.set(key, { partial, size, mtimeMs, next });
+    return next;
+  }
+  const { home, pid, id } = source;
+  if (kind === 'claude') await conversationFiles(config, home, pid, id, scan);
+  else {
+    const file = await codexRollout(home, pid, id);
+    if (!file) return false;
+    const handle = await open(file.path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try { await scan(handle); } finally { await handle.close(); }
+  }
+  return found;
+}
+
+// Claude uses the same numbered selector for local commands and AskUserQuestion.
+// Give a late tool call the full confirmation window. Missing records prove nothing.
+async function localSlashMenu(config: Config, source: SendSource) {
+  const rows = await submissionRows(config, source, 'claude');
+  if (!rows?.length) return false;
+  const pending = new Set<string>();
+  for (const { row } of rows) {
+    if (row.isSidechain || !Array.isArray(row.message?.content)) continue;
+    for (const part of row.message.content) {
+      if (row.type === 'assistant' && part.type === 'tool_use' && part.name === 'AskUserQuestion') pending.add(part.id);
+      if (row.type === 'user' && part.type === 'tool_result') pending.delete(part.tool_use_id);
+    }
+  }
+  return !pending.size;
+}
+
+export async function confirmedSubmission(config: Config, pane: string, text: string, kind: 'claude' | 'codex', at: number, retryEnter = false, source?: SendSource | null) {
   const end = Date.now() + SUBMIT_SHOW_MS;
+  const slash = /^\/[\w:-]+(?:[ \t].*)?$/.test(text.trim());
+  let dialog = false, approval = false;
   for (;;) {
-    const screen = await readScreen(config, pane, source, kind);
-    if (!screen.draft || !ownTyped(screen.draft, text)) return true;
-    if (Date.now() >= end) {
-      if (retryEnter) return false;
-      throw new Error('delivery uncertain');
+    // Read the record before the last capture so a retry never acts on a stale draft.
+    const expired = Date.now() >= end;
+    if ((dialog || expired) && source && await recordedLine(config, source, kind, text, at).catch(() => false)) return true;
+    const screen = await readScreen(config, pane, null, kind).catch(() => null);
+    if (screen && ['permission', 'planApproval'].includes(screen.screen.kind)) approval = true;
+    if (approval || screen?.screen.kind === 'question') dialog = true;
+    if (!dialog && (screen?.draft === '' || slash && screen?.commandMenu)) return true;
+    if (expired) {
+      if (slash && !approval && kind === 'claude' && screen?.screen.kind === 'question' && source &&
+          await localSlashMenu(config, source).catch(() => false)) return true;
+      if (dialog || !retryEnter) throw new Error('delivery uncertain');
+      return !screen?.draft || !ownTyped(screen.draft, text);
     }
     await wait(100);
   }
@@ -1387,7 +1478,7 @@ export function sendGuard(config: Config, pane: string, input: Row, text: string
       if (screen.draft) screen = await clearBox(config, pane, source, screen, SENDABLE, kind);
       if (screen.draft) throw Object.assign(new Error('draft in composer'), { draft: screen.draft.slice(0, 200) });
     },
-    beforeEnter: async () => { await closeCodexSkillCompletion(config, pane, text, kind); await confirmTyped(config, pane, source, text, '', SENDABLE, true, kind); },
+    beforeEnter: async () => { await closeCodexSkillCompletion(config, pane, text, kind); await confirmTyped(config, pane, source, text, kind); },
     delivery: deliveryFor(kind),
   };
 }
@@ -1403,7 +1494,7 @@ export function routineDraftWait() {
  * automatic line (a routine run, a delivery notice) waits (routineDraftWait). */
 /** `replace` (the owner's own answer or board message): text another hand left in the box is emptied first, as the
  * conversation's composer does; automatic lines never replace. */
-export async function automaticSend(config: Config, pane: string, text: string, source?: { home: string; pid?: number } | null, waitMs = 0, replace = false, kind: 'claude' | 'codex' = 'claude', reserve?: () => Promise<void>) {
+export async function automaticSend(config: Config, pane: string, text: string, source?: SendSource | null, waitMs = 0, replace = false, kind: 'claude' | 'codex' = 'claude', reserve?: (check: () => Promise<void>) => Promise<void>) {
   const deadline = Date.now() + waitMs;
   const check = async () => {
     const screen = await settledScreen(config, pane, source, kind);
@@ -1411,15 +1502,19 @@ export async function automaticSend(config: Config, pane: string, text: string, 
     if (screen.draft) return ownTyped(screen.draft, text) ? 'own text' : 'draft in composer';
     return null;
   };
-  // After Enter the box no longer holds this text (it is empty, or the CLI took it and shows something else).
-  const submitted = () => confirmedSubmission(config, pane, text, kind, !reserve, source);
+  const submitted = (at: number) => confirmedSubmission(config, pane, text, kind, at, !reserve, source);
+  const beforeEnter = (verify: () => Promise<void>) => reserve ? reserve(verify) : verify();
   let blocked = await check();
   while (blocked && blocked !== 'own text' && Date.now() < deadline) {
     await wait(Math.min(2000, deadline - Date.now()));
     blocked = await check();
   }
   if (blocked === 'own text') {
-    await guardedEnter(config, pane, { before: async () => { const reason = await check(); if (reason !== 'own text') throw new Error(reason || 'screen blocked'); await reserve?.(); }, submitted });
+    await guardedEnter(config, pane, { before: () => beforeEnter(async () => {
+      const screen = await readScreen(config, pane, null, kind);
+      if (!SENDABLE.includes(screen.screen.kind) || !screen.draft) throw screenBlocked(screen.screen.kind);
+      if (!ownTyped(screen.draft, text)) throw new Error('draft in composer');
+    }), submitted });
     return;
   }
   if (blocked && !(replace && blocked === 'draft in composer')) throw new Error(blocked);
@@ -1429,7 +1524,7 @@ export async function automaticSend(config: Config, pane: string, text: string, 
       if (replace && reason === 'draft in composer') { await clearBox(config, pane, source, await readScreen(config, pane, source, kind), SENDABLE, kind); reason = await check(); }
       if (reason) throw new Error(reason === 'own text' ? 'draft in composer' : reason);
     },
-    beforeEnter: async () => { await closeCodexSkillCompletion(config, pane, text, kind); await confirmTyped(config, pane, source, text, '', SENDABLE, true, kind); await reserve?.(); },
+    beforeEnter: async () => { await closeCodexSkillCompletion(config, pane, text, kind); await beforeEnter(() => confirmTyped(config, pane, source, text, kind)); },
     submitted,
     delivery: deliveryFor(kind),
   });
