@@ -886,3 +886,20 @@ for (const action of ['delete', 'end']) test('HTTP live stop reports unsaved rem
   assert.equal(disk.cards.sample[action === 'end' ? 'closedAt' : 'deletedAt'], start);
   assert.deepEqual(disk.tombstones.sample, store.tombstones.sample);
 });
+
+test('archive through the move route also waits on a restore', async t => {
+  const { board, store } = await fixture(t, { deletedAt: start, pinned: false });
+  const base = await localApi(t, board) + 'cards/sample';
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => release = resolve);
+  const write = store.saveEdit.bind(store);
+  t.mock.method(store, 'saveEdit', async (prepare: Parameters<typeof write>[0]) => { await gate; await write(prepare); });
+  const restore = board.restoreCard('sample');
+  const move = fetch(base + '/move', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"to":"archived"}' });
+  await Promise.race([move, new Promise(resolve => setTimeout(resolve, 150))]);
+  release();
+  await restore;
+  assert.equal((await move).status, 200);
+  const disk = new Store(store.path); await disk.load();
+  assert.equal(disk.cards.sample.closedAt, start);
+});

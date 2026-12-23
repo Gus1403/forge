@@ -267,6 +267,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         if (req.method === 'POST' && move) {
           if (identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; }
           const id = decodeURIComponent(move[1]), input = JSON.parse((await body(req)).toString());
+          if (board.store.cards[id]?.deletedAt) await board.waitForRestore(id);
           if (input.host !== undefined) { json(res, 200, await hosts.move(id, input.host)); return; }
           const remote = hosts.cardHost(id);
           if (remote) { json(res, 200, await hosts.call(remote, 'POST', path, input)); return; }
