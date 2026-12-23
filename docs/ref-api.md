@@ -95,7 +95,7 @@ Uploads use `POST /api/cards/:id/uploads` to announce a file, `PUT /api/cards/:i
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `POST` | `/api/questions/:id/answer`, `/undo`, `/dismiss`, `/reopen` | Answer from the card, undo within five seconds, or change a question's state. |
+| `POST` | `/api/questions/:id/answer`, `/undo`, `/dismiss`, `/reopen` | Answer immediately, undo an uncertain answer, dismiss or reopen a question. |
 | `POST` | `/api/questions/:id/options` | Set, replace, or clear an open question's options. |
 | `GET` | `/api/questions/closed` | Recently closed questions. |
 | `POST` | `/api/inbox/dismiss`, `/api/inbox/:id/answer` | Handle an imported outside item. |
@@ -149,7 +149,7 @@ The server stores question, page and notification identifiers unchanged when an 
 
 A question may include `options` (two to four `{id,label,consequence?,recommended?}` entries), `multi`, and `optionsBy`. IDs are assigned `o1` through `o4` in order. `POST /api/questions/:id/options` accepts `{options:[{label,consequence?}],recommended?:1..4,multi?:boolean}`; `{options:null}` clears them. The owner can set `optionsBy:"backfill"` when backfilling an existing question. The owning session can set options through socket `ask-options` with `questionId` and the same option fields; like `ask-facts`, a socket caller outside tmux (a host-side backfill) may set them too and is recorded as `optionsBy:"backfill"`, while another session is refused. Labels are at most 80 characters, consequences at most 140, and duplicate labels are refused.
 
-`POST /api/questions/:id/answer` accepts `{optionIds?:string[],text?:string}` with at least one choice or nonempty text. Multiple option IDs require `multi:true`. A card answer returns `pendingAnswer` with `at` and `deliverAt` five seconds later. Another answer during the hold replaces it. `POST /api/questions/:id/undo` clears it until `deliverAt`; later Undo returns 409. The board pass resumes overdue deliveries after a restart. Existing text-only answers to cardless questions without options keep their immediate delivery path.
+`POST /api/questions/:id/answer` accepts `{optionIds?:string[],text?:string}` with at least one choice or nonempty text. Multiple option IDs require `multi:true`. A card answer returns `pendingAnswer` with `deliverAt` equal to `at`. Delivery starts immediately. Acceptance means the answer was saved for delivery. Once delivery starts, Undo returns 409. If delivery is uncertain, the owner can use `POST /api/questions/:id/undo` to clear the pending answer or submit an answer again. Undo cannot recall text that already reached the agent.
 
 ### Message questions
 
