@@ -84,9 +84,11 @@ export function forgetPatch(id: string, ...fields: (keyof Patch)[]) {
 }
 
 export const quiet = (err: unknown) => err instanceof ApiError && err.status === 401;
-/** No answer came (the connection dropped, or what is in between gave up; 520 to 524 are Cloudflare's): the server may
- * have done it. */
-export const noAnswer = (err: unknown) => !(err instanceof ApiError) || [0, 502, 504, 520, 521, 522, 523, 524].includes(err.status);
+/** The server stopped a live thread and could not save it yet: it is done, and the state shows it. */
+const NOT_SAVED = 'stopped, but not saved yet';
+/** No answer came (the connection dropped, or what is in between gave up; 520 to 524 are Cloudflare's), or one that does
+ * not say how it ends: the server may have done it. */
+export const noAnswer = (err: unknown) => !(err instanceof ApiError) || (err.status === 503 && err.reason === NOT_SAVED) || [0, 502, 504, 520, 521, 522, 523, 524].includes(err.status);
 /** How long the next states may take to show it. */
 const CONFIRM_MS = 6000;
 const nextState = new Set<() => void>();

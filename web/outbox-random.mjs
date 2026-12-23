@@ -350,8 +350,37 @@ export function lostKey([first]) {
   return is === 'maybe' && end === 'lost' && !again.forgot ? null : `a message whose key the server lost, sent again: ${is}, ${end}`;
 }
 
+/** Refused, sent again, and its tab is frozen before the server has that try: what the server says is of the one before. */
+export function refusedThenFrozen([first, second]) {
+  const card = `refused-then-frozen-${++cards}`;
+  const x = first.firstTry(card, { text: 'ok', files: [] });
+  first.sendingNow.delete(x.key);
+  first.outbox.back(card, x, { say: '', act: 'retry', maybe: false });
+  first.nextTry(card, first.outbox.get(card)[0]);
+  const is = second.heard(card, second.outbox.get(card)[0], 'refused');
+  first.sendingNow.clear();
+  first.outbox.drop(card, x.key);
+  second.outbox.drop(card, x.key);
+  return is === 'maybe' ? null : `a message that a frozen tab sends again after a refusal: ${is}`;
+}
+
+/** Two tabs send it, one after the other, and only the first one's try fails: it does not decide for the second one. */
+export function takenOver([first, second]) {
+  const card = `taken-over-${++cards}`;
+  const x = first.firstTry(card, { text: 'ok', files: [] });
+  second.outbox.back(card, { ...second.outbox.get(card)[0], older: true }, { say: '', act: 'retry', maybe: true });
+  second.nextTry(card, second.outbox.get(card)[0]);
+  first.sendingNow.delete(x.key);
+  const back = first.outbox.back(card, x, { say: '', act: 'retry', maybe: false });
+  const lines = [first, second].map((t) => t.outbox.get(card).filter((y) => y.held).length).join();
+  second.sendingNow.clear();
+  first.outbox.drop(card, x.key);
+  second.outbox.drop(card, x.key);
+  return back || lines !== '0,0' ? `one tab's failure decides for another tab that is sending it: ${lines}` : null;
+}
+
 export function randomSequences(tabs, seed = Math.floor(Math.random() * 1e9), count = 6000) {
-  const fixed = process.env.WITHOUT?.includes('fixed') ? null : (sameName(tabs) ?? lateFailure(tabs) ?? pressedInBoth(tabs) ?? oldAnswer(tabs) ?? lostKey(tabs));
+  const fixed = process.env.WITHOUT?.includes('fixed') ? null : (sameName(tabs) ?? lateFailure(tabs) ?? pressedInBoth(tabs) ?? oldAnswer(tabs) ?? lostKey(tabs) ?? refusedThenFrozen(tabs) ?? takenOver(tabs));
   if (fixed) return { seed, count, failed: fixed };
   const next = random(seed);
   let worst = null;

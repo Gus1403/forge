@@ -4107,7 +4107,7 @@ async function movesUnderHim(view, scheme) {
 async function lostActions(view) {
   const desk = view === 'desk';
   const tag = `[${view} ${LANG} sin respuesta]`;
-  const s = await session(view, { ignoreConsole: /ERR_FAILED|status of 500/, expectOffline: true });
+  const s = await session(view, { ignoreConsole: /ERR_FAILED|status of 50[03]/, expectOffline: true });
   const { page } = s;
   const F = L.forge;
   const ID = 'prog-reporte';
@@ -4144,6 +4144,32 @@ async function lostActions(view) {
     check(calls === 1 && !heard.length, `${tag} ${name}: its answer was lost and the state shows it: nothing is said: ${calls} ${heard[0] ?? ''}`);
     if (shows) await until(shows, `${tag} ${name}: and it shows done`);
     await page.unroute(glob);
+  }
+  // the server stopped it and could not save it yet (503): it is done, so nothing is said; any other 503 did not do it
+  for (const [name, path, done, no] of [
+    ['archive', '/end', async () => !!(await cardOf()).closedAt, F.notDone.archive('Reporte')],
+    ['delete', '', async () => !(await cardOf()), F.notDone.remove('Reporte')],
+  ]) for (const stopped of [true, false]) {
+    await page.goto('about:blank');
+    await mock('/__mock/reset');
+    const glob = `**/api/cards/${ID}${path}`;
+    page.expectedStatus = 503;
+    await page.route(glob, async (route) => {
+      if (route.request().method() === 'GET') return route.continue();
+      if (stopped) await route.fetch();
+      return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: stopped ? 'stopped, but not saved yet' : 'request failed' }) });
+    });
+    await page.goto(`${WEB}/#/card/${ID}`);
+    await page.waitForSelector(`.thead[data-id="${ID}"]`);
+    await press(name);
+    if (name === 'delete') await page.locator('.cdlg .danger').click();
+    if (stopped) await until(done, `${tag} ${name}: stopped`);
+    const heard = [];
+    for (let i = 0; i < 16; i++) { const t = await says(); if (t) heard.push(t); await page.waitForTimeout(100); }
+    if (stopped) check(!heard.length && !(await page.locator(`.side .row[data-id="${ID}"]:not(.arch)`).count()), `${tag} ${name}: stopped and not saved yet, nothing is said, and it shows done: ${heard[0] ?? ''}`);
+    else check(!!heard[0]?.startsWith(no) && !(await done()), `${tag} ${name}: another 503 says that it was not done: ${heard[0] ?? '(nothing)'}`);
+    await page.unroute(glob);
+    page.expectedStatus = undefined;
   }
   // it never reached the server: it says nobody knows, never that it failed, and the list says what is true
   await page.goto('about:blank');
@@ -5363,7 +5389,7 @@ async function sameMessage() {
       ...[maybe, sure, undefined].map((held) => ['delivered', { held }, 'delivered']),
       // (another tab was sending it, and does not answer: it can be frozen, and still send it)
       ['unknown', { held: undefined, by: 'another-tab' }, 'maybe'],
-      ['refused', { held: undefined, by: 'another-tab' }, 'not'],
+      ['refused', { held: undefined, by: 'another-tab' }, 'maybe'],
       ...['unknown', 'refused'].flatMap((w) => [[w, { held: maybe }, 'not'], [w, { held: undefined }, 'not'], [w, { held: sure }, null]]),
       ...['uncertain', 'sending'].flatMap((w) => [[w, { held: maybe }, null], [w, { held: undefined }, 'maybe'], [w, { held: sure }, 'maybe']]),
       ['held', { held: maybe }, 'held'],
