@@ -1,3 +1,4 @@
+import { writeFault } from './write-fault.js';
 import { createServer } from 'node:net';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -517,4 +518,122 @@ test('a different wake marker cannot claim an interrupted restoration', async t 
   assert.deepEqual(next.state.others, [{ session: 'sample' }]);
   await assert.rejects(next.wake('sample'), /session running.*rename/);
   assert.equal(next.card('sample')?.work, 'Notes');
+});
+
+test('failed save leaves the board and the next unrelated write intact', async t => {
+  const { store, board } = await fixture(t, { sleptAt: start });
+  store.questions.q = { id: 'q', cardId: 'sample', session: 'sample', text: 'Ready?', askedAt: start, via: 'board' };
+  const note = await board.note('Keep', '', 'work');
+  const fault = writeFault(t, store);
+  const fail = async (action: () => Promise<unknown>) => {
+    const before = structuredClone(board.publicState());
+    const row = store.cards.sample, question = store.questions.q;
+    const saved = JSON.parse(await readFile(store.path, 'utf8'));
+    let frame;
+    const unsubscribe = board.subscribe(state => { frame = state; });
+    fault.fail();
+    await assert.rejects(action(), { code: 'EISDIR' });
+    unsubscribe();
+    assert.deepEqual(board.publicState(), before);
+    assert.deepEqual(frame, before);
+    assert.equal(store.cards.sample, row);
+    assert.equal(store.questions.q, question);
+    await board.patch('other', { name: board.card('other')!.name === 'One' ? 'Two' : 'One' });
+    const disk = JSON.parse(await readFile(store.path, 'utf8'));
+    assert.notEqual(disk.cards.other.name, saved.cards.other.name);
+    Object.assign(saved.cards.other, { name: disk.cards.other.name, nameSource: 'owner', updatedAt: disk.cards.other.updatedAt });
+    assert.deepEqual(disk, saved);
+  };
+  await fail(() => board.deleteCard('sample'));
+  await fail(() => board.endCard('sample'));
+  await fail(() => board.patch('sample', { pinned: false, name: 'New' }));
+  await fail(() => board.unread('sample'));
+  await fail(() => board.placeInList('sample', { list: 'work' }));
+  await fail(() => board.order('sample', null));
+  await fail(() => board.setListMode('work', 'manual'));
+  await fail(() => board.placeInbox({ id: 'c:sample', position: 'top' }));
+  await fail(() => board.note('Another', '', 'work'));
+  await fail(() => board.patch(note.id, { work: 'Changed' }));
+  await fail(() => board.closeNote(note.id, 'Done'));
+  await fail(() => board.removeNote(note.id));
+  await board.deleteCard('sample');
+  await fail(() => board.restoreCard('sample'));
+});
+
+test('failed save cannot leak into a queued write or erase a different field', async t => {
+  const { store, board } = await fixture(t);
+  const row = store.cards.sample;
+  const fault = writeFault(t, store);
+  fault.fail();
+  const failed = board.patch('sample', { name: 'Discard' });
+  const queued = store.save().then(() => readFile(store.path, 'utf8'));
+  const pin = board.patch('sample', { pinned: false });
+  await assert.rejects(failed, { code: 'EISDIR' });
+  const [snapshot] = await Promise.all([queued, pin]);
+  assert.equal(JSON.parse(snapshot).cards.sample.name, 'Example');
+  assert.equal(store.cards.sample, row);
+  const disk = new Store(store.path); await disk.load();
+  for (const card of [disk.cards.sample, row, board.card('sample')!]) {
+    assert.equal(card.name, 'Example');
+    assert.equal(card.pinned, false);
+  }
+  assert.deepEqual(disk.order['list:pinned'], ['other']);
+});
+
+test('failed save on HTTP delete returns 503 and keeps the thread visible after a pin', async t => {
+  const { board, store } = await fixture(t, { sleptAt: start });
+  const http = createHttp(board);
+  await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
+  t.after(() => http.close());
+  const base = 'http://127.0.0.1:' + (http.address() as import('node:net').AddressInfo).port;
+  const fault = writeFault(t, store);
+  fault.fail(Infinity);
+  const response = await fetch(base + '/api/cards/sample', { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: '{}' });
+  assert.equal(response.status, 503);
+  assert.ok(fault.failures() > 0);
+  assert.ok(board.publicState().cards.some(card => card.id === 'sample'));
+  fault.reset();
+  await board.patch('other', { pinned: false });
+  const disk = new Store(store.path); await disk.load();
+  assert.equal(disk.cards.sample.deletedAt, undefined);
+  assert.equal(disk.cards.other.pinned, false);
+});
+
+test('write failure after stopping a live session keeps the closure and tombstone', async t => {
+  const { board, store, config } = await fixture(t);
+  const dir = store.cards.sample.resumeHome!;
+  const script = join(dir, 'fixture');
+  await writeFile(script, '#!/bin/sh\nwhile read line; do [ "$line" = /exit ] && exit 0; done\n', { mode: 0o700 });
+  config.agents.fixture = { ...config.agents.claude, launch: script, process: 'fixture' };
+  delete config.agents.claude;
+  await tmux(config, ['new-session', '-d', '-s', 'sample', '-c', dir, `exec '${script}'`]);
+  await board.refresh();
+  const card = board.card('sample')!;
+  const fault = writeFault(t, store);
+  fault.fail(Infinity);
+  await assert.rejects(board.endCard('sample', true, { sessionId: card.sessionId!, sessionCreated: card.sessionCreated! }), { code: 'EISDIR' });
+  assert.deepEqual(await panes(config), []);
+  assert.equal(board.card('sample')?.closedAt, start);
+  assert.equal(store.tombstones.sample.sessionId, card.sessionId);
+  fault.reset();
+  await board.patch('other', { pinned: false });
+  const disk = new Store(store.path); await disk.load();
+  assert.equal(disk.cards.sample.closedAt, start);
+  assert.deepEqual(disk.tombstones.sample, store.tombstones.sample);
+});
+
+test('the first refresh after exit keeps the last screen while updating the same row', async t => {
+  const { board, store, config, clock } = await fixture(t);
+  const row = store.cards.sample;
+  delete row.goneSince;
+  const screen = { text: 'Finished', at: start };
+  board['screens'].set('sample', screen);
+  await board.refresh();
+  assert.equal(store.cards.sample, row);
+  assert.equal(row.goneSince, start);
+  const next = new BoardService(config, store, clock);
+  await next.refresh();
+  const end = Date.now() + 2000;
+  while (!(await next.screen('sample')).text && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(await next.screen('sample'), screen);
 });

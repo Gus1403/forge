@@ -11,6 +11,14 @@ import type { DeviceRecord, PairCode } from './devices.js';
 
 export const SEND_KEY_MS = 24 * 60 * 60 * 1000;
 
+// Only board edits with no external effect can wait for disk before becoming visible.
+export type BoardEdit = {
+  card?: { id: string; fields: Partial<StoredCard> | null };
+  order?: Record<string, string[]>;
+  mode?: { list: string; manual: boolean };
+  close?: { questions: StoredQuestion[]; fields: Partial<StoredQuestion> };
+};
+
 export class Store {
   restoredWakes: Record<string, { token: string; home: string }> = Object.create(null);
   /** `uploads`: the ids a message's files had and what each file was, so the same files uploaded again are the same message. */
@@ -40,21 +48,55 @@ export class Store {
   private pending: Promise<void> = Promise.resolve();
   constructor(path = statePath()) { this.path = path; }
   async load() { try { const data = JSON.parse(await readFile(this.path, 'utf8')); this.cards = Object.assign(Object.create(null), data.cards || {}); this.questions = Object.assign(Object.create(null), data.questions || {}); this.walkPages = Object.assign(Object.create(null), data.walkPages || {}); this.answers = data.answers || []; this.subscriptions = Array.isArray(data.subscriptions) ? data.subscriptions.slice(-20) : []; this.devices = Array.isArray(data.devices) ? data.devices : []; this.pairCodes = Array.isArray(data.pairCodes) ? data.pairCodes : []; this.routineDay = data.routineDay || ''; this.dismissed = Array.isArray(data.dismissed) ? data.dismissed : []; this.sessionAliases = Object.assign(Object.create(null), data.sessionAliases || {}); this.order = Object.assign(Object.create(null), data.order || {}); this.recheckEvents = Array.isArray(data.recheckEvents) ? data.recheckEvents : []; this.listModes = Object.assign(Object.create(null), data.listModes || {}); this.tombstones = Object.assign(Object.create(null), data.tombstones || {}); this.customerDismissed = Object.assign(Object.create(null), data.customerDismissed || {}); this.automations = Object.assign(Object.create(null), data.automations || {}); this.automationRuns = Object.assign(Object.create(null), data.automationRuns || {}); this.deletedAutomations = Array.isArray(data.deletedAutomations) ? data.deletedAutomations : []; this.restoredWakes = Object.assign(Object.create(null), data.restoredWakes || {}); this.sendKeys = Object.assign(Object.create(null), data.sendKeys || {}); this.lastHost = typeof data.lastHost === 'string' ? data.lastHost : 'local'; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } }
-  save() {
-    // Stringify synchronously for a consistent snapshot. Most rows already
-    // lack the derived collections and need no copy on every single edit.
+  private snapshot(edit: BoardEdit) {
     const cards: Record<string, StoredCard> = Object.create(null);
     for (const [id, card] of Object.entries(this.cards)) {
       cards[id] = card.questions || card.waiting || card.tasks
         ? { ...card, questions: undefined, waiting: undefined, tasks: undefined } : card;
     }
-    const data = JSON.stringify({ cards, questions: this.questions, walkPages: this.walkPages, answers: this.answers, subscriptions: this.subscriptions, devices: this.devices, pairCodes: this.pairCodes, routineDay: this.routineDay, dismissed: this.dismissed, sessionAliases: this.sessionAliases, order: this.order, recheckEvents: this.recheckEvents, listModes: this.listModes, tombstones: this.tombstones, customerDismissed: this.customerDismissed, automations: this.automations, automationRuns: this.automationRuns, deletedAutomations: this.deletedAutomations, lastHost: this.lastHost, restoredWakes: this.restoredWakes, sendKeys: this.sendKeys });
-
+    if (edit.card) {
+      const { id, fields } = edit.card;
+      if (!fields) delete cards[id];
+      else cards[id] = { ...cards[id], ...fields, questions: undefined, waiting: undefined, tasks: undefined };
+    }
+    const { close, mode } = edit;
+    const questions = close ? { ...this.questions } : this.questions;
+    const dismissed = close ? [...this.dismissed] : this.dismissed;
+    if (close) for (const q of close.questions) {
+      questions[q.id] = { ...q, ...close.fields };
+      if (q.externalId && !dismissed.includes(q.externalId)) dismissed.push(q.externalId);
+    }
+    const order = edit.order ? { ...this.order, ...edit.order } : this.order;
+    const listModes = mode ? { ...this.listModes, [mode.list]: mode.manual ? 'manual' : undefined } : this.listModes;
+    return JSON.stringify({ cards, questions, walkPages: this.walkPages, answers: this.answers, subscriptions: this.subscriptions, devices: this.devices, pairCodes: this.pairCodes, routineDay: this.routineDay, dismissed, sessionAliases: this.sessionAliases, order, recheckEvents: this.recheckEvents, listModes, tombstones: this.tombstones, customerDismissed: this.customerDismissed, automations: this.automations, automationRuns: this.automationRuns, deletedAutomations: this.deletedAutomations, lastHost: this.lastHost, restoredWakes: this.restoredWakes, sendKeys: this.sendKeys });
+  }
+  // Serialize at the head of the queue. A later write sees a preceding edit
+  // only if its rename succeeded. Never rewind live delivery or run state.
+  save() { return this.saveEdit(() => ({})); }
+  saveEdit(prepare: () => BoardEdit) {
     this.pending = this.pending.catch(() => {}).then(async () => {
+      const edit = prepare();
+      const data = this.snapshot(edit);
       await mkdir(dirname(this.path), { recursive: true });
       const tmp = `${this.path}.${randomUUID()}.tmp`;
       await writeFile(tmp, data, { mode: 0o600 });
       await rename(tmp, this.path);
+      if (edit.card) {
+        const { id, fields } = edit.card;
+        if (!fields) delete this.cards[id];
+        else if (this.cards[id]) Object.assign(this.cards[id], fields);
+        else this.cards[id] = fields as StoredCard;
+      }
+      if (edit.order) Object.assign(this.order, edit.order);
+      if (edit.mode) {
+        if (edit.mode.manual) this.listModes[edit.mode.list] = 'manual';
+        else delete this.listModes[edit.mode.list];
+      }
+      if (edit.close) for (const q of edit.close.questions) {
+        if (q.closedAt) continue;
+        Object.assign(q, edit.close.fields);
+        if (q.externalId && !this.dismissed.includes(q.externalId)) this.dismissed.push(q.externalId);
+      }
     });
     return this.pending;
   }
@@ -64,7 +106,7 @@ export class Store {
     const previous = this.cards[card.id];
     // An outstanding task may finish with the snapshot it took before deletion.
     // Only restoreCard may clear the marker. Pending reassignment keeps it.
-    if (previous?.deletedAt && previous.deletedAt !== card.deletedAt) throw new Error('card not found');
+    if (previous?.deletedAt && (previous === card || previous.deletedAt !== card.deletedAt)) throw new Error('card not found');
     const kept = previous ? Object.fromEntries((['lastStartedAt', 'lastSeenAt', 'goneSince', 'unreadReason', 'restoredAt', 'pendingHarnessMessages'] as const).filter(key => !(key in card) && previous[key] !== undefined).map(key => [key, previous[key]])) : {};
     const { questions: _derived, waiting: _waiting, tasks: _tasks, ...saved } = card;
     this.cards[card.id] = { ...saved, ...kept }; return this.save();

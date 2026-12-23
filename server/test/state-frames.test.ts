@@ -1,3 +1,4 @@
+import { writeFault } from './write-fault.js';
 import { after, before, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -124,4 +125,18 @@ test('opening a working card writes nothing and waits for no pass', async () => 
     assert.equal(passes, 0);
     assert.equal(board.store.cards['prog-busy']?.seenAt ?? null, null);
   } finally { board.refresh = refresh; }
+});
+
+test('failed save sends the unchanged state to optimistic clients immediately', async t => {
+  publish(stamped('2026-10-23T17:16:00.000Z', { questions: [], thread: [], touches: [], activity: { state: 'none' }, name: 'Keep' }));
+  const s = await stream();
+  try {
+    await s.until(1);
+    const fault = writeFault(t, board.store);
+    fault.fail();
+    await assert.rejects(board.patch('prog-busy', { name: 'Discard' }), { code: 'EISDIR' });
+    await s.until(2);
+    assert.equal(s.frames.length, 2);
+    assert.deepEqual(s.frames[1], s.frames[0]);
+  } finally { s.close(); }
 });

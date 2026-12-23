@@ -1114,13 +1114,13 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
   });
   // A connection that died without a close event is dropped here, so it frees its slot and its watcher.
   const heartbeat = setInterval(() => { for (const [res, client] of clients) { if (res.destroyed || res.writableEnded) { client.cleanup?.(); clients.delete(res); continue; } res.write(': heartbeat\n\n'); } }, 20000);
-  const unsubscribe = board.subscribe(state => {
+  const unsubscribe = board.subscribe((state, force) => {
     if (![...clients.values()].some(client => !client.only)) return;
     const stable = stateChangeKey(state), stamps = stampsKey(state), now = Date.now();
     // one serialization per pass, whatever the number of pages
     let frame: string | undefined;
     for (const [res, client] of clients) {
-      if (client.only || stable === client.stable && (stamps === client.stamps || now - client.sentAt < STAMPS_MS)) continue;
+      if (client.only || !force && stable === client.stable && (stamps === client.stamps || now - client.sentAt < STAMPS_MS)) continue;
       frame ??= `event: state\ndata: ${JSON.stringify(state)}\n\n`;
       client.stable = stable; client.stamps = stamps; client.sentAt = now;
       res.write(frame);

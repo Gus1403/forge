@@ -1,3 +1,4 @@
+import { writeFault } from './write-fault.js';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
@@ -591,5 +592,110 @@ test('last pass: owner cannot overtake the retained queue', async t => {
   toggle(); await f.waitScreen('composer');
   assert.deepEqual(await send(), ok);
   assert.deepEqual((await readFile(f.log, 'utf8')).split('\n').filter(l => l.startsWith('line:')), [...queue, text].map(line => 'line:' + line));
+  assert.equal(store.cards.sample.pendingHarnessMessages, undefined);
+});
+
+for (const scenario of ['delivered', 'uncertain', 'unrelated edit']) test('write failure during answer: ' + scenario, async t => {
+  const { board, store } = await (await fixture(t)).restart();
+  const { id } = await board.ask('sample', 'Which sample?', undefined, undefined, undefined, undefined, { silent: true });
+  const q = store.questions[id], fault = writeFault(t, store);
+  const sent: string[] = [];
+  let editError: unknown;
+  t.mock.method(board, 'sendMessageToPane', async (_id: string, line: string) => {
+    sent.push(line);
+    if (scenario === 'unrelated edit') {
+      fault.fail();
+      await board.patch('sample', { name: 'Discard' }).catch(error => { editError = error.code; });
+    } else {
+      fault.fail(Infinity);
+      if (scenario === 'uncertain') throw new Error('delivery uncertain');
+    }
+  });
+  await board.answerQuestion(id, 'First');
+  const idle = async () => {
+    const end = Date.now() + 5000;
+    while (board['answering'].has(id) || board.refreshing()) {
+      assert.ok(Date.now() < end);
+      await wait(20);
+    }
+  };
+  await idle();
+  assert.ok(fault.failures() > 0);
+  if (scenario === 'unrelated edit') {
+    assert.equal(editError, 'EISDIR');
+    assert.notEqual(store.cards.sample.name, 'Discard');
+  }
+  if (scenario === 'delivered') {
+    assert.equal(q.pendingAnswer?.sent, true);
+    // Exercise every retry pass without waiting for the backoff.
+    delete q.pendingAnswer!.nextAt;
+  }
+  for (let i = 0; i < 6; i++) {
+    await board.refresh().catch(error => assert.equal(error.code, 'EISDIR'));
+    await idle();
+    assert.deepEqual(sent, [answerLine]);
+  }
+  fault.reset();
+  await board.refresh(); await idle(); await store.save();
+  const disk = new Store(store.path); await disk.load();
+  assert.equal(store.questions[id], q);
+  assert.deepEqual(sent, [answerLine]);
+  if (scenario === 'uncertain') assert.equal(disk.questions[id].pendingAnswer?.uncertain, true);
+  else {
+    assert.equal(disk.questions[id].closeReason, 'answered');
+    assert.deepEqual(disk.answers.map(answer => answer.text), ['First']);
+  }
+});
+
+test('write failure at reservation leaves no Enter and no key', async t => {
+  const f = await fixture(t);
+  const { send, store } = await f.restart();
+  const fault = writeFault(t, store);
+  fault.fail(Infinity);
+  assert.equal((await send())[0], 503);
+  assert.ok(fault.failures() > 0);
+  assert.deepEqual(Object.keys(store.sendKeys), []);
+  assert.equal(await readFile(f.log, 'utf8').catch(() => ''), '');
+  fault.reset();
+  await store.save();
+  assert.deepEqual(JSON.parse(await readFile(store.path, 'utf8')).sendKeys, {});
+});
+
+for (const release of [false, true]) test('write failure ' + (release ? 'releasing a refused key' : 'between reservation and receipt'), async t => {
+  const { store } = await (await fixture(t)).restart();
+  const fault = writeFault(t, store);
+  const attempt = { transport: 'terminal' as const, pane: '%1', pid: 1, session: 'sample', created: '1', composed: text };
+  const first = store.sendOnce('sample', key, { text }, async () => assert.fail(), async reserve => {
+    await reserve!(attempt, async () => {
+      fault.fail();
+      if (release) throw new Error('screen blocked');
+      await assert.rejects(store.save(), { code: 'EISDIR' });
+    });
+    return 'sent';
+  });
+  if (release) {
+    await assert.rejects(first, /screen blocked/);
+    assert.deepEqual(Object.keys(store.sendKeys), []);
+  } else assert.equal(await first, 'sent');
+  assert.equal(fault.failures(), 1);
+  await store.save();
+  const disk = new Store(store.path); await disk.load();
+  let calls = 0;
+  const retry = await disk.sendOnce('sample', key, { text }, async () => assert.fail(), async () => { calls++; return 'retry'; });
+  assert.deepEqual([retry, calls], release ? ['retry', 1] : ['sent', 0]);
+});
+
+test('write failure saving retained switch messages delivers each only once', async t => {
+  const { board, store } = await (await fixture(t)).restart();
+  const fault = writeFault(t, store);
+  store.cards.sample.pendingHarnessMessages = ['one', 'two'];
+  await store.save();
+  const sent: string[] = [];
+  t.mock.method(board, 'sendMessageToPane', async (_id: string, line: string) => { sent.push(line); });
+  fault.fail();
+  await assert.rejects(board.beforeOwnerMessage('sample'), { code: 'EISDIR' });
+  assert.deepEqual(store.cards.sample.pendingHarnessMessages, ['two']);
+  await board.beforeOwnerMessage('sample');
+  assert.deepEqual(sent, ['one', 'two']);
   assert.equal(store.cards.sample.pendingHarnessMessages, undefined);
 });

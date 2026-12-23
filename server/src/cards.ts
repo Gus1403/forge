@@ -20,7 +20,7 @@ import type { AskFormat } from './ask-format.js';
 import { parseQuestionOptions } from './question-options.js';
 import type { ExternalAsk, CustomerStatus, InboxItem, HistoryEntry } from './types.js';
 import { conversationCheck, purgeAt, resumeAgent, SESSION_CONFLICT } from './thread-life.js';
-import { Store } from './store.js';
+import { Store, type BoardEdit } from './store.js';
 import { runHook } from './hooks.js';
 import { addLink, conversationFiles, lastSentence, linkTitle as defaultLinkTitle, ownerSaid, ownerTyped, sessionId as claudeSessionId, transcriptActivity, transcriptById, transcriptFacts, codexTranscriptFacts, validManualLink } from './links.js';
 import { isSubswitchHandoff, isUsageLimitError } from '../../shared/transcript.mjs';
@@ -121,7 +121,7 @@ function mergePass(base: StoredCard | undefined, ours: StoredCard, latest: Store
   if (!base.closedAt && ours.closedAt && latest.seenAt !== base.seenAt) out.closedAt = latest.closedAt ?? null;
   if (JSON.stringify(ours.links) !== JSON.stringify(base.links) && JSON.stringify(latest.links) !== JSON.stringify(base.links)) out.links = [...(latest.links || []), ...(ours.links || []).filter(link => !(latest.links || []).some(item => item.url === link.url))];
   if (JSON.stringify(ours.thread) !== JSON.stringify(base.thread) && JSON.stringify(latest.thread) !== JSON.stringify(base.thread)) out.thread = [...(latest.thread || []), ...(ours.thread || []).filter(entry => !(latest.thread || []).some(item => item.at === entry.at && item.from === entry.from && item.text === entry.text))].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).slice(-20);
-  return out as StoredCard;
+  return Object.assign(latest, out);
 }
 function stored(card: Partial<StoredCard>) { return JSON.stringify(STORED.map(key => (card as Record<string, unknown>)[key] ?? null)); }
 // What a new session started from a note receives: the whole note, who asked and how to finish.
@@ -181,7 +181,7 @@ export class BoardService {
   private livePanes = new Map<string, Pane>();
   private activity = new Map<string, string>();
   private paneHints = new Map<string, { at: number; summary: string; said?: string; saidKey?: string; contextPct: number | null }>();
-  private listeners = new Set<(state: State) => void>();
+  private listeners = new Set<(state: State, force: boolean) => void>();
   private followers = new Map<string, string[]>();
   private answering = new Set<string>();
   private questionPoll: Promise<void> | null = null;
@@ -343,8 +343,8 @@ export class BoardService {
     const q = typeof questionId === 'string' ? this.store.questions[questionId] : Object.values(this.store.questions).find(item => !item.closedAt && item.notifyId && item.notifyId === notifyId);
     return q ? this.questionCard(q.id) : null;
   }
-  subscribe(listener: (state: State) => void) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
-  private publish() { const state = this.publicState(); for (const listener of this.listeners) listener(state); }
+  subscribe(listener: (state: State, force: boolean) => void) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
+  private publish(force = false) { const state = this.publicState(); for (const listener of this.listeners) listener(state, force); }
   // A pass already running may have read the store before the caller's write: callers wait for one more pass.
   private rerun: Promise<State> | null = null;
   async refresh(): Promise<State> {
@@ -851,6 +851,8 @@ export class BoardService {
         delete this.store.tombstones[pane.session]; dirty = true;
       }
       if (!agent && saved?.kind !== 'session') { others.push({ session: pane.session }); continue; }
+      // Keep the comparison base stable across awaits while edits update the live row in place.
+      if (saved) saved = { ...saved };
       const { lastSeenAt: _lastSeenAt, resumeId: _resumeId, resumeHome: _resumeHome, resumeCwd: _resumeCwd, sleptAt: _sleptAt, ...publicSaved } = saved || {};
       const board = boardFor(this.config, pane.session, this.customerMembers);
       const card: Card = { ...baseCard(pane.session, 'session', board, pane.session), ...publicSaved, id: pane.session, kind: 'session', board: board.id, session: pane.session, sessionId: pane.sessionId, sessionCreated: pane.sessionCreated, agent: agent?.kind || (saved && resumeAgent(saved, this.config.agents)) || null, model: saved?.model || agent?.model || null, account: agent?.account || saved?.account || null, size: { cols: pane.cols, rows: pane.rows } };
@@ -950,7 +952,7 @@ export class BoardService {
     }
     const routinesBoard = this.config.boards.find(board => board.routines);
     if (routinesBoard) for (const routine of this.config.routines || []) {
-      const id = `routine-${routine.id}`; const saved = this.store.cards[id];
+      const id = `routine-${routine.id}`; const saved = this.store.cards[id] && { ...this.store.cards[id] };
       const { lastStartedAt: _lastStartedAt, ...publicSaved } = saved || {};
       const card: Card = { ...baseCard(id, 'routine', routinesBoard, routine.name), ...publicSaved, id, kind: 'routine', session: null, cadence: routine.cadence, dueAt: routine.dueAt, lastRunAt: saved?.lastRunAt || null, runningSince: saved?.runningSince || null, lastStatus: saved?.lastStatus || null, lastSummary: saved?.lastSummary || '' };
       const pane = routine.session ? active.find(item => item.session === routine.session) : undefined;
@@ -1063,6 +1065,7 @@ export class BoardService {
       }
       if (saved.kind === 'session' && saved.transport !== 'protocol' && !this.hiddenSessions.has(saved.id) && !this.config.routines?.some(routine => routine.session === saved.id) && !discovered.has(saved.id)) {
         const board = boardFor(this.config, saved.id, this.customerMembers);
+        const base = { ...saved };
         const { lastSeenAt: _lastSeenAt, resumeId, resumeHome: _resumeHome, resumeCwd: _resumeCwd, sleptAt, ...publicSaved } = saved;
         const card = { ...baseCard(saved.id, 'session', board, saved.id), ...publicSaved, board: board.id, session: null, agent: resumeAgent(saved, this.config.agents) || null, agentState: 'gone' as const, size: null } as Card;
         const goneSince = saved.goneSince || this.clock().toISOString();
@@ -1081,8 +1084,8 @@ export class BoardService {
         card.asleep = board.customers === true || !!sleptAt;
         card.canWake = board.customers ? !!this.config.hooks?.wakeCustomer : !!(resumeId && card.agent && this.config.agents[card.agent]?.resume);
         const persisted = { ...card, thread: threadHistory, crosses: [], goneSince, lastSeenAt: saved.lastSeenAt, resumeId: saved.resumeId, resumeHome: saved.resumeHome, resumeCwd: saved.resumeCwd, sleptAt };
-        if (!saved.goneSince || stored(saved) !== stored(persisted)) { this.store.cards[card.id] = mergePass(saved, persisted as StoredCard, this.store.cards[card.id]); dirty = true; }
-        if (!saved.goneSince) void this.keepScreen(card.id);
+        if (!saved.goneSince || stored(saved) !== stored(persisted)) { this.store.cards[card.id] = mergePass(base, persisted as StoredCard, this.store.cards[card.id]); dirty = true; }
+        if (!base.goneSince) void this.keepScreen(card.id);
         cards.push(card);
       }
     }
@@ -1765,15 +1768,16 @@ export class BoardService {
     if (anchor !== undefined && anchor !== null && !order.includes(anchor)) throw new Error(anchor === id ? 'invalid place' : 'different folder');
     const at = input.before ? order.indexOf(input.before as string) : input.after ? order.indexOf(input.after as string) + 1 : input.position === 'top' ? 0 : order.length;
     order.splice(at, 0, id);
-    this.writeOrder(this.listKey(list), order);
-    if (!pinned) this.store.listModes[list] = 'manual';
-    if (!!card.pinned !== pinned) {
-      const stored = this.store.cards[id] || card;
-      next.updatedAt = this.clock().toISOString();
-      this.store.cards[id] = { ...stored, pinned, updatedAt: next.updatedAt };
-      if (!pinned) this.store.order[BoardService.PINNED] = (this.store.order[BoardService.PINNED] || []).filter(other => other !== id);
-    }
-    return this.publishRow(next);
+    const fields = !!card.pinned === pinned ? {} : { pinned, updatedAt: this.clock().toISOString() };
+    await this.saveEdit(() => ({
+      order: {
+        ...this.withHiddenSlots(this.listKey(list), order),
+        ...(!pinned && card.pinned ? { [BoardService.PINNED]: (this.store.order[BoardService.PINNED] || []).filter(other => other !== id) } : {}),
+      },
+      mode: pinned ? undefined : { list, manual: true },
+      card: { id, fields },
+    }));
+    return this.publishRow({ ...this.card(id)!, ...fields });
   }
   /** A folder's sort mode: Prioridad (Forge's rule) or Manual (the owner's order, seeded with `shown`). */
   async setListMode(list: string, mode: unknown, shown?: unknown) {
@@ -1781,20 +1785,21 @@ export class BoardService {
     if (!this.config.boards.some(board => board.id === list)) throw new Error('list not found');
     if (mode !== 'priority' && mode !== 'manual') throw new Error('invalid mode');
     if (shown !== undefined && (!Array.isArray(shown) || shown.length > 2000 || !shown.every(value => typeof value === 'string'))) throw new Error('invalid mode');
-    if (mode === 'priority') { delete this.store.listModes[list]; this.writeOrder(this.listKey(list), []); }
-    else {
-      const ids = new Set(this.members(this.state.cards, list).map(card => card.id));
-      if (this.store.listModes[list] !== 'manual' || shown) this.writeOrder(this.listKey(list), [...new Set(((shown as string[] | undefined) ?? []).filter(id => ids.has(id)))]);
-      this.store.listModes[list] = 'manual';
-    }
-    await this.publishSingleCardMutation(this.state.cards); return this.state.lists!;
+    const ids = new Set(this.members(this.state.cards, list).map(card => card.id));
+    const seed = [...new Set(((shown as string[] | undefined) ?? []).filter(id => ids.has(id)))];
+    await this.saveEdit(() => ({
+      mode: { list, manual: mode === 'manual' },
+      order: mode === 'priority' ? this.withHiddenSlots(this.listKey(list), [])
+        : this.store.listModes[list] !== 'manual' || shown ? this.withHiddenSlots(this.listKey(list), seed) : undefined,
+    }));
+    this.publishSingleCardMutation(this.state.cards); return this.state.lists!;
   }
-  private writeOrder(key: string, ids: string[]) {
+  private withHiddenSlots(key: string, ids: string[]) {
     // A reorder only sees visible rows. Leave hidden slots where they were.
     (this.store.order[key] || []).forEach((id, index) => {
-      if (this.store.cards[id]?.deletedAt) ids.splice(index, 0, id);
+      if (this.store.cards[id]?.deletedAt && !ids.includes(id)) ids.splice(index, 0, id);
     });
-    this.store.order[key] = ids;
+    return { [key]: ids };
   }
   async order(id: string, before: unknown) {
     const card = this.card(id); if (!card) throw new Error('card not found');
@@ -1804,8 +1809,8 @@ export class BoardService {
     if (before === id) return card;
     const ids = same.map(other => other.id).filter(other => other !== id);
     ids.splice(before === null ? ids.length : ids.indexOf(before), 0, id);
-    this.writeOrder(this.orderKey(card), ids);
-    return this.publishRow(card, true);
+    await this.saveEdit(() => ({ order: this.withHiddenSlots(this.orderKey(card), ids) }));
+    return this.publishRow(this.card(id)!, true);
   }
   next(after: string | null) {
     const ordered = this.state.inbox.filter(item => item.cardId && !item.old).map(item => item.cardId!);
@@ -1958,10 +1963,11 @@ export class BoardService {
     // Keep only the moved items as overrides (`auto` takes theirs away). Other rows continue following computed priority.
     const auto = input.position === 'auto', now = this.clock().toISOString();
     const kept = (key: string, idOf: (entry: string) => string) => (this.store.order[key] || []).filter(entry => !moved.includes(idOf(entry)) && ids.has(idOf(entry)));
-    this.store.order['list:inbox'] = [...kept('list:inbox', entry => entry), ...(auto ? [] : moved as string[])];
-    this.store.order['list:inbox:at'] = [...kept('list:inbox:at', entry => entry.slice(0, entry.lastIndexOf('@'))), ...(auto ? [] : (moved as string[]).map(id => `${id}@${now}`))];
-    this.store.order['list:inbox:anchors'] = auto ? kept('list:inbox:anchors', entry => entry) : order;
-    await this.store.save();
+    await this.saveEdit(() => ({ order: {
+      'list:inbox': [...kept('list:inbox', entry => entry), ...(auto ? [] : moved as string[])],
+      'list:inbox:at': [...kept('list:inbox:at', entry => entry.slice(0, entry.lastIndexOf('@'))), ...(auto ? [] : (moved as string[]).map(id => `${id}@${now}`))],
+      'list:inbox:anchors': auto ? kept('list:inbox:anchors', entry => entry) : order,
+    } }));
     this.state = { ...this.state, ...this.makeInbox(this.state.cards) }; this.publish();
     const { inbox, inboxQuestionOrder } = this.publicState();
     return { inbox, inboxQuestionOrder };
@@ -2078,12 +2084,12 @@ export class BoardService {
     const saved = this.store.cards[id];
     if (card.turn === 'working') {
       if (!saved?.unreadReason) return card;
-      this.store.cards[id] = { ...saved, unreadReason: undefined };
-      return this.publishRow({ ...card, dot: false, markedUnread: undefined });
+      await this.editCard(id, { unreadReason: undefined });
+      return this.publishRow({ ...this.card(id)!, dot: false, markedUnread: undefined });
     }
     const at = this.clock().toISOString();
-    this.store.cards[id] = { ...(saved || card), unreadReason: undefined, seenAt: at, repliedAt: undefined };
-    const next = { ...card, seenAt: at, repliedAt: undefined, markedUnread: undefined };
+    await this.editCard(id, { unreadReason: undefined, seenAt: at, repliedAt: undefined });
+    const next = { ...this.card(id)!, seenAt: at, repliedAt: undefined, markedUnread: undefined };
     // The same live facts the last pass placed it with: only the owner's seen moment changed.
     const live = this.placedFacts.get(id);
     if (live && this.config.boards.some(board => board.id === next.board)) this.placeCard(next, live);
@@ -2093,8 +2099,8 @@ export class BoardService {
   async unread(id: string) {
     const card = this.card(id);
     if (!card) throw new Error('card not found');
-    this.store.cards[id] = { ...(this.store.cards[id] || card), unreadReason: 'manual' };
-    return this.publishRow({ ...card, dot: true, markedUnread: true });
+    await this.editCard(id, { unreadReason: 'manual' });
+    return this.publishRow({ ...this.card(id)!, dot: true, markedUnread: true });
   }
   /** Despertar, `forge wake` for a customer, reopening: starts it and logs the wake (iteration 12, sleeper.jsonl). */
   async wake(id: string, reason = 'despertar') {
@@ -2826,41 +2832,76 @@ export class BoardService {
       }
     } finally { this.switching.delete(id); }
   }
-  private closeCardQuestions(id: string, reason: string) {
-    for (const q of this.questionsFor(id)) {
+  private async saveEdit(prepare: () => BoardEdit) {
+    try {
+      await this.store.saveEdit(() => {
+        const edit = prepare();
+        if (edit.card) {
+          const { id, fields } = edit.card;
+          if (this.store.cards[id]?.deletedAt && !fields?.restoredAt) throw new Error('card not found');
+          if (!this.store.cards[id] && fields && !fields.kind) {
+            const card = this.card(id);
+            if (!card) throw new Error('card not found');
+            edit.card.fields = { ...card, ...fields };
+          }
+        }
+        return edit;
+      });
+    } catch (error) {
+      // Reconcile optimistic clients immediately, even while disk is unavailable.
+      this.publish(true);
+      throw error;
+    }
+  }
+  private editCard(id: string, fields: Partial<StoredCard> | null) {
+    return this.saveEdit(() => ({ card: { id, fields } }));
+  }
+  private async saveRemoval(id: string, fields: Partial<StoredCard>, stopped: boolean) {
+    const reason = fields.deletedAt ? 'deleted' : 'closed';
+    const questions = this.questionsFor(id);
+    const close = { questions, fields: { closedAt: this.clock().toISOString(), closeReason: reason, closedBy: 'owner' as const, pendingAnswer: undefined } };
+    if (!stopped) await this.saveEdit(() => ({ card: { id, fields }, close }));
+    else {
+      // A real session stop cannot be undone. Retain the tombstone and closure
+      // even if the following save fails.
+      Object.assign(this.store.cards[id], fields);
+      for (const q of questions) {
+        Object.assign(q, close.fields);
+        if (q.externalId && !this.store.dismissed.includes(q.externalId)) this.store.dismissed.push(q.externalId);
+      }
+    }
+    for (const q of questions) {
       this.notifyAborts.get(q.id)?.abort();
       if (q.externalId && this.config.hooks?.answerExternalAsk) void runHook(this.config.hooks.answerExternalAsk, [q.externalId, '--close', reason], 20000).catch(() => {});
-      q.closedAt = this.clock().toISOString(); q.closeReason = reason; q.closedBy = 'owner'; delete q.pendingAnswer;
-      if (q.externalId && !this.store.dismissed.includes(q.externalId)) this.store.dismissed.push(q.externalId);
     }
+    if (this.refreshPromise) this.removedDuringRefresh.add(id);
+    this.forgetPane(id);
   }
   private updateCrosses(cards: Card[]) {
     const touching = cards.filter(card => card.touches?.length && !archivedColumn(this.config, card));
     for (const card of cards) card.crosses = card.touches?.length && !archivedColumn(this.config, card)
       ? touching.filter(other => other.id !== card.id && crosses(card.touches, other.touches)).map(other => other.title) : [];
   }
-  private async publishSingleCardMutation(cards: Card[], reorder = true) {
+  private publishSingleCardMutation(cards: Card[], reorder = true) {
     if (reorder) this.updateCrosses(cards);
     for (const card of cards) if (card.waiting?.length) card.waiting = card.waiting.filter(q => !this.store.questions[q.id]?.closedAt);
     const ordered = reorder ? this.orderCards(cards) : { cards };
     const lists = this.listsOf(ordered.cards);
-    const saving = this.store.save();
     const made = this.makeInbox(ordered.cards);
     this.state = { ...this.state, cards: ordered.cards, lists: lists.view, ...made, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString() };
     this.countActivity();
     const inboxIds = made.inbox.filter(item => item.cardId && !item.old).map(item => item.cardId!);
     inboxIds.forEach((id, index) => this.followers.set(id, inboxIds.slice(index + 1)));
     this.publish();
-    await saving;
   }
-  private async publishRow(next: Card, reorder = false) {
+  private publishRow(next: Card, reorder = false) {
     if (this.refreshPromise) this.changedDuringRefresh.add(next.id);
     const cards = this.state.cards.map(item => item.id === next.id ? next : item);
     if (next.kind === 'session' && !cards.includes(next)) cards.push(next);
     // Editing metadata never moves a row between columns. Keep the current
     // order, including provisional rows that have no measured column yet.
     const previous = this.state.cards.find(item => item.id === next.id);
-    await this.publishSingleCardMutation(cards, reorder || !previous || previous.column !== next.column);
+    this.publishSingleCardMutation(cards, reorder || !previous || previous.column !== next.column);
     return next;
   }
   private forgetPane(id: string) {
@@ -2885,13 +2926,14 @@ export class BoardService {
   private async stopForRemoval(id: string, force: boolean, expected?: { sessionId: string; sessionCreated: string }) {
     const card = this.archivable(id);
     const pane = this.pane(id);
+    let stopped = false;
     if (!this.store.cards[id]) throw new Error('stale session');
     if (this.switching.has(id) || this.wakeStarts.has(id)) throw new Error('switch in progress');
     if (card.transport === 'protocol') {
       const status = await protocolStatus(this.store, id);
       if (status?.nativeId && status.nativeId !== card.sessionId) throw new Error('stale session');
       if (!force && (card.workActive || status?.state === 'busy' || status?.state === 'waiting' || !!status?.background)) throw new Error('working');
-      if (!status?.stopped && (status || card.agentState !== 'gone')) await protocolRequest(this.store, id, { cmd: 'stop' });
+      if (!status?.stopped && (status || card.agentState !== 'gone')) { await protocolRequest(this.store, id, { cmd: 'stop' }); stopped = true; }
       await waitProtocolStopped(this.store, id);
     } else {
       if (expected ? card.sessionId !== expected.sessionId || card.sessionCreated !== expected.sessionCreated : !!card.sessionId || !!pane) throw new Error('stale session');
@@ -2905,6 +2947,7 @@ export class BoardService {
           agent.kind === 'codex' && await openCodexTurn(agent.pid) || await ownedLaneActive(agent.pid, all, new Map(), this.config, agent.home))) throw new Error('working');
       }
       await this.stopSession(card);
+      stopped = !!live;
       if (pane) {
         void this.keepScreen(id);
         // The last line may have arrived during exit, after the last poll.
@@ -2923,7 +2966,7 @@ export class BoardService {
     const current = this.card(id);
     if (!current || current.sessionId !== card.sessionId || current.sessionCreated !== card.sessionCreated || current.transport !== card.transport) throw new Error('stale session');
     if (pane && card.sessionId && card.sessionCreated) this.store.tombstones[id] = { sessionId: card.sessionId, sessionCreated: card.sessionCreated, panePid: pane.pid };
-    return card;
+    return { card, stopped };
   }
   private restingCard(saved: StoredCard, conversationKept: boolean): Card {
     const { deletedAt, unreadReason, restoredAt, pendingBriefs, resumeHome, resumeCwd, resumeId, sleptAt, lastSeenAt, pendingHarnessMessages, pendingHarnessSetting,
@@ -2941,14 +2984,13 @@ export class BoardService {
     return card;
   }
   async endCard(id: string, force = false, expected?: { sessionId: string; sessionCreated: string }) {
-    const card = await this.stopForRemoval(id, force, expected);
-    this.closeCardQuestions(id, 'closed');
+    const { card, stopped } = await this.stopForRemoval(id, force, expected);
     const at = this.clock().toISOString();
-    if (this.refreshPromise) this.removedDuringRefresh.add(id);
-    this.forgetPane(id);
-    const saved = this.store.cards[id] = { ...this.store.cards[id], board: card.board, sessionId: card.sessionId, sessionCreated: card.sessionCreated,
-      closedAt: at, goneSince: at, seenAt: at, delivery: null, repliedAt: undefined };
-    return this.publishRow(this.restingCard(saved, card.conversationKept ?? true));
+    await this.saveRemoval(id, { board: card.board, sessionId: card.sessionId, sessionCreated: card.sessionCreated,
+      closedAt: at, goneSince: at, seenAt: at, delivery: null, repliedAt: undefined }, stopped);
+    const result = this.publishRow(this.restingCard(this.store.cards[id], card.conversationKept ?? true));
+    if (stopped) await this.store.save();
+    return result;
   }
   async closeCard(id: string, force = false, expected?: { sessionId: string; sessionCreated: string }) { return this.endCard(id, force, expected); }
   async reopenCard(id: string) {
@@ -2962,7 +3004,7 @@ export class BoardService {
       await this.store.set({ ...this.store.cards[id], reopenedAt: at });
       return reopened;
     }
-    await this.store.set({ ...this.store.cards[id], closedAt: null, reopenedAt: at, seenAt: at });
+    await this.editCard(id, { closedAt: null, reopenedAt: at, seenAt: at });
     await this.refresh();
     return this.card(id)!;
   }
@@ -2981,7 +3023,7 @@ export class BoardService {
       await this.store.set({ ...(this.store.cards[id] || card), seenAt: this.clock().toISOString(), delivery: null, repliedAt: undefined });
       await this.refresh();
     } else if (to === 'archived' && card.kind === 'note') {
-      await this.store.set({ ...(this.store.cards[id] || card), closedAt: this.clock().toISOString() }); await this.refresh();
+      await this.editCard(id, { closedAt: this.clock().toISOString() }); await this.refresh();
     } else if (to === 'archived') { const ended = await this.endCard(id, false, expected); return before !== null ? this.order(ended.id, before) : ended; }
     else if (to === 'working') throw new Error('only the session decides it is working');
     else throw new Error('invalid move');
@@ -2991,19 +3033,19 @@ export class BoardService {
   async deleteCard(id: string, force = false, expected?: { sessionId: string; sessionCreated: string }) {
     const card = this.card(id); if (!card) return;
     if (card.kind === 'note') { await this.removeNote(id); return; }
-    try { await this.stopForRemoval(id, force, expected); }
+    let stopped: boolean;
+    try { ({ stopped } = await this.stopForRemoval(id, force, expected)); }
     catch (error) {
       // A concurrent delete can win while this call is checking the pane.
       if (this.store.cards[id]?.deletedAt) return;
       throw error;
     }
     if (this.store.cards[id]?.deletedAt) return;
-    this.closeCardQuestions(id, 'deleted');
-    if (this.refreshPromise) this.removedDuringRefresh.add(id);
-    this.forgetPane(id);
     const deletedAt = this.clock().toISOString();
-    this.store.cards[id] = { ...this.store.cards[id], board: card.board, closedAt: card.closedAt, deletedAt, goneSince: deletedAt };
-    await this.publishSingleCardMutation(this.state.cards.filter(item => item.id !== id));
+    try { await this.saveRemoval(id, { board: card.board, closedAt: card.closedAt, deletedAt, goneSince: deletedAt }, stopped); }
+    catch (error) { if (!stopped && this.store.cards[id]?.deletedAt) return; throw error; }
+    this.publishSingleCardMutation(this.state.cards.filter(item => item.id !== id));
+    if (stopped) await this.store.save();
   }
   private async remoteDeleted() {
     const hosts = this.hosts;
@@ -3039,13 +3081,12 @@ export class BoardService {
     }
     const kept = await conversationCheck(this.config)(saved);
     const occupied = (await panes(this.config)).some(pane => pane.session === id);
-    if (this.store.cards[id] !== saved) return this.restoreCard(id);
+    if (this.store.cards[id] !== saved || !saved.deletedAt) return this.restoreCard(id);
     const at = this.clock().toISOString();
     if (purgeAt(saved.deletedAt) <= at) throw new Error('card not found');
+    await this.editCard(id, { deletedAt: undefined, restoredAt: at, sleptAt: at, seenAt: at, repliedAt: undefined, reopenedAt: saved.closedAt ? saved.reopenedAt : at });
     if (this.refreshPromise) this.removedDuringRefresh.add(id);
-    const { deletedAt, ...record } = saved;
-    const restored = this.store.cards[id] = { ...record, restoredAt: at, sleptAt: at, seenAt: at, repliedAt: undefined, reopenedAt: saved.closedAt ? saved.reopenedAt : at };
-    const card = this.restingCard(restored, kept);
+    const card = this.restingCard(this.store.cards[id], kept);
     if (occupied) {
       this.flagSessionConflict(card);
       if (!this.state.others.some(other => other.session === id)) this.state = { ...this.state, others: [...this.state.others, { session: id }] };
@@ -3113,25 +3154,24 @@ export class BoardService {
     if (input.need !== undefined && input.need !== null && !['ask', 'stuck'].includes(String(input.need))) throw new Error('invalid need');
     if (input.need === 'stuck' && current.kind === 'session') throw new Error('invalid need');
     if (input.touches !== undefined && (!Array.isArray(input.touches) || input.touches.length > 100 || !input.touches.every(value => typeof value === 'string' && value.length <= 500))) throw new Error('invalid touches');
-    // Iteración 16: a new pin goes last in Fijados; unpinning takes it out of the owner's order there
-    if (typeof input.pinned === 'boolean' && input.pinned !== !!current.pinned) {
+    const { provisional, ...patch } = input;
+    const fields: Partial<StoredCard> = { ...patch, updatedAt: this.clock().toISOString() };
+    if (input.name !== undefined) fields.nameSource = provisional ? 'first-words' : 'owner';
+    if (input.work !== undefined || input.touches !== undefined || input.requestedBy !== undefined) fields.noteAt = fields.updatedAt;
+    await this.saveEdit(() => {
+      const latest = this.store.cards[id] || current;
+      if (provisional && (latest.nameSource === 'owner' || latest.nameSource === 'auto')) return {};
+      const card = { id, fields };
+      if (typeof input.pinned !== 'boolean' || input.pinned === !!latest.pinned) return { card };
       const pins = (this.store.order[BoardService.PINNED] || []).filter(other => other !== id);
-      this.store.order[BoardService.PINNED] = input.pinned ? [...(this.state.lists?.pinned ?? []).filter(other => other !== id && !pins.includes(other)), ...pins, id] : pins;
-    }
-    // The first-words title can arrive after an owner rename or an automatic name.
-    // Re-read the stored card at the point of mutation so the provisional write never wins that race.
-    const latest = this.store.cards[id] || current;
-    if (input.provisional && (latest.nameSource === 'owner' || latest.nameSource === 'auto')) return this.card(id)!;
-    const { provisional: _provisional, ...patch } = input;
-    const next = { ...current, ...latest, ...patch, updatedAt: this.clock().toISOString() } as Card;
-    if (input.name !== undefined) next.nameSource = input.provisional ? 'first-words' : 'owner';
+      return { card, order: { [BoardService.PINNED]: input.pinned ? [...(this.state.lists?.pinned ?? []).filter(other => other !== id && !pins.includes(other)), ...pins, id] : pins } };
+    });
     if (Object.keys(input).every(key => ['name', 'pinned', 'provisional'].includes(key))) {
-      const fields = { pinned: next.pinned, name: next.name, nameSource: next.nameSource, updatedAt: next.updatedAt };
-      this.store.cards[id] = { ...latest, ...fields };
-      return this.publishRow({ ...current, ...fields });
+      const { name, nameSource, pinned, updatedAt } = this.store.cards[id];
+      const live = this.card(id)!;
+      return this.publishRow({ ...live, name: name ?? null, nameSource: nameSource ?? live.nameSource, pinned: !!pinned, updatedAt });
     }
-    const note = input.work !== undefined || input.touches !== undefined || input.requestedBy !== undefined;
-    await this.store.set({ ...next, ...(note ? { noteAt: next.updatedAt } : {}), need: input.need === undefined ? this.store.cards[id]?.need || null : next.need, needReason: input.needReason === undefined ? this.store.cards[id]?.needReason || '' : next.needReason, crosses: [] }); await this.refresh(); return this.card(id)!;
+    await this.refresh(); return this.card(id)!;
   }
   async recordStartedBy(id: string, session: string) {
     const card = this.card(id); if (!card) throw new Error('card not found');
@@ -3143,7 +3183,7 @@ export class BoardService {
     if (boardId && !this.config.boards.some(board => board.id === boardId)) throw new Error('invalid board');
     const board = this.config.boards.find(b => b.id === boardId) || this.config.boards.find(b => b.default) || this.config.boards[0];
     const card = { ...baseCard(`note-${randomUUID()}`, 'note', board, title), work, createdBy, createdAt: this.clock().toISOString() };
-    await this.store.set(card); await this.refresh(); return this.card(card.id)!;
+    await this.editCard(card.id, card); await this.refresh(); return this.card(card.id)!;
   }
   async addRoutineNote(title: unknown, work: unknown, boardId: unknown, from: unknown, session?: string) {
     if (typeof title !== 'string' || !title.trim() || title.length > 200 || typeof work !== 'string' || work.length > 10000) throw new Error('invalid note');
@@ -3157,7 +3197,7 @@ export class BoardService {
       requestedBy = routine.name;
     }
     const card = { ...baseCard(`note-${randomUUID()}`, 'note', board, title.trim()), work, requestedBy, createdBy: requestedBy || session || 'una sesión', createdAt: this.clock().toISOString() };
-    await this.store.set(card); await this.refresh(); return this.card(card.id)!;
+    await this.editCard(card.id, card); await this.refresh(); return this.card(card.id)!;
   }
   async routine(action: unknown, id: unknown, status: unknown, summary: unknown, result: unknown) {
     if (typeof id !== 'string' || !this.config.routines?.some(item => item.id === id)) throw new Error('routine not found');
@@ -3196,7 +3236,7 @@ export class BoardService {
   }
   /** A note started into a new session stays archived with `givenTo`, like a given note, so its pending can be started again by id. */
   async archiveNote(id: string, givenTo: string) { const note = this.card(id); if (note?.kind !== 'note') throw new Error('not a note'); await this.store.set({ ...(this.store.cards[id] || note), givenTo, closedAt: this.clock().toISOString() }); await this.refresh(); }
-  async removeNote(id: string) { if (this.card(id)?.kind !== 'note') throw new Error('not a note'); await this.store.delete(id); await this.refresh(); }
+  async removeNote(id: string) { if (this.card(id)?.kind !== 'note') throw new Error('not a note'); await this.editCard(id, null); await this.refresh(); }
   private notifyQuestion(q: StoredQuestion) {
     if (!this.config.hooks?.notifyQuestion || q.closedAt || q.notifyId || q.notifyError?.startsWith('silent') || this.notifying.has(q.id) || (q.notifyAttempts || 0) >= 3 || q.notifyLastAttemptAt && this.clock().getTime() - Date.parse(q.notifyLastAttemptAt) < 600000) return;
     const wait = q.notifyAfter ? Date.parse(q.notifyAfter) - this.clock().getTime() : 0;
@@ -3893,7 +3933,9 @@ export class BoardService {
       if (!target || !['session', 'routine'].includes(target.kind)) throw new Error('card not found');
       await this.addPending(target.id, note, by);
     }
-    await this.store.set({ ...(this.store.cards[note.id] || note), closedAt: this.clock().toISOString(), closeReason: reason.trim(), ...(target ? { givenTo: target.id } : {}) });
+    const fields = { closedAt: this.clock().toISOString(), closeReason: reason.trim() };
+    if (target) await this.store.set({ ...(this.store.cards[note.id] || note), ...fields, givenTo: target.id });
+    else await this.editCard(note.id, fields);
     await this.refresh(); return this.card(note.id)!;
   }
   private stuckReason(card: Card): 'closed' | 'asleep' | 'gone' | 'idle' | null {

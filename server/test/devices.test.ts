@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { writeFault } from './write-fault.js';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -27,7 +28,7 @@ const configOf = (dir: string): Config => validate({
   sessionCwd: dir,
 });
 
-test('pairing grants only the device host, authenticates every transport, and revocation closes live streams', async () => {
+test('pairing grants only the device host, authenticates every transport, and revocation closes live streams', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'forja-devices-'));
   const config = configOf(dir), store = new Store(join(dir, 'state.json'));
   const board = new BoardService(config, store);
@@ -101,6 +102,19 @@ test('pairing grants only the device host, authenticates every transport, and re
     assert.equal((await device('/api/state', 'forge_device=invalid')).status, 401);
     assert.equal((await device('/api/state', cookie)).status, 200);
     assert.equal((await device('/', cookie)).status, 200);
+    // Even while writes fail, a paired phone must see the exact conflict on
+    // both surfaces and must never be allowed to send the answer again.
+    const fault = writeFault(t, store);
+    store.questions.choice = { id: 'choice', cardId: 'device-card', session: 'device-card', text: 'Ready?',
+      via: 'board', askedAt: store.devices[0].createdAt, storedPage: true, closedAt: store.devices[0].createdAt, closeReason: 'answered' };
+    fault.fail(Infinity);
+    await assert.rejects(store.save(), { code: 'EISDIR' });
+    for (const [path, reason] of [['/api/questions/choice/answer', 'already delivered'], ['/api/pages/choice/answers', 'question already answered']]) {
+      const conflict = await device(path, cookie, 'POST', { text: 'Changed' });
+      assert.deepEqual([conflict.status, await conflict.json()], [409, { error: reason }]);
+    }
+    fault.reset();
+    delete store.questions.choice;
     const uploadDir = join(dir, 'uploads', '20261203');
     await mkdir(uploadDir, { recursive: true });
     const image = join(uploadDir, 'pixel.png'); await writeFile(image, 'device image');
