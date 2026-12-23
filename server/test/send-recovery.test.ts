@@ -1277,6 +1277,10 @@ test('send coverage survives ordinary restarts and resets after key loss or a le
     assert.equal(await since(restarted), start);
   }
   const saved = JSON.parse(await readFile(path, 'utf8'));
+  const copy = new Store(join(dir, 'restored.json'));
+  await writeFile(copy.path, JSON.stringify(saved));
+  await copy.load();
+  assert.ok(await since(copy) > start);
   const { mtime } = await stat(path);
   for (const changed of [{ ...saved, sendKeys: {} }, { sendKeys: saved.sendKeys }]) {
     await writeFile(path, JSON.stringify(changed));

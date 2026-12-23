@@ -37,9 +37,10 @@ export class Store {
   /** `uploads`: the ids a message's files had and what each file was, so the same files uploaded again are the same message. */
   sendKeys: Record<string, SendEntry> = Object.create(null);
   private keysSince = Date.now();
-  // A restored snapshot can have an internally consistent but older key set.
-  // Bind coverage to both the keys and the modification time of our atomic write.
-  private keysStamp(time: number) { return sendDigest(Object.keys(this.sendKeys), time); }
+  private keysStamp() { return sendDigest(Object.keys(this.sendKeys)); }
+  // An ordinary copy can have equal creation and modification times. Mark our
+  // atomic writes one millisecond earlier so a copy or rewrite breaks coverage.
+  private coverageTime(birthtime: Date) { return new Date(birthtime.getTime() - 1); }
   private refused = new Map<string, number>();
   private sendsInFlight = new Map<string, { fingerprint: string; uploads: [string, string | null][]; send: Promise<unknown> }>();
   cards: Record<string, StoredCard> = Object.create(null);
@@ -87,9 +88,13 @@ export class Store {
       delete legacy.pendingHarnessMessages; delete legacy.pendingHarnessDraft; delete legacy.pendingHarnessKey;
     }
     if (data.sendKeys && Number.isSafeInteger(data.keysSince) && data.keysSince > 0 && data.keysSince <= this.keysSince &&
-        data.keysStamp === this.keysStamp(Math.round((await stat(this.path)).mtimeMs))) this.keysSince = data.keysSince;
+        data.keysStamp === this.keysStamp()) {
+      // An older snapshot written over the file can still have a consistent set of keys.
+      const { birthtime, mtime } = await stat(this.path);
+      if (this.coverageTime(birthtime).getTime() === mtime.getTime()) this.keysSince = data.keysSince;
+    }
   } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } }
-  private snapshot(edit: BoardEdit, time: number) {
+  private snapshot(edit: BoardEdit) {
     const cards: Record<string, StoredCard> = Object.create(null);
     for (const [id, card] of Object.entries(this.cards)) {
       cards[id] = card.questions || card.waiting || card.tasks
@@ -124,7 +129,7 @@ export class Store {
     }
     const order = edit.order ? { ...this.order, ...edit.order } : this.order;
     const listModes = mode ? { ...this.listModes, [mode.list]: mode.manual ? 'manual' : undefined } : this.listModes;
-    return JSON.stringify({ cards, questions, walkPages, answers: this.answers, subscriptions: this.subscriptions, devices: this.devices, pairCodes: this.pairCodes, routineDay: this.routineDay, dismissed, sessionAliases: this.sessionAliases, order, recheckEvents: this.recheckEvents, listModes, tombstones: this.tombstones, customerDismissed: this.customerDismissed, automations, automationRuns, deletedAutomations: this.deletedAutomations, lastHost: this.lastHost, restoredWakes: this.restoredWakes, sendKeys: this.sendKeys, keysSince: this.keysSince, keysStamp: this.keysStamp(time) });
+    return JSON.stringify({ cards, questions, walkPages, answers: this.answers, subscriptions: this.subscriptions, devices: this.devices, pairCodes: this.pairCodes, routineDay: this.routineDay, dismissed, sessionAliases: this.sessionAliases, order, recheckEvents: this.recheckEvents, listModes, tombstones: this.tombstones, customerDismissed: this.customerDismissed, automations, automationRuns, deletedAutomations: this.deletedAutomations, lastHost: this.lastHost, restoredWakes: this.restoredWakes, sendKeys: this.sendKeys, keysSince: this.keysSince, keysStamp: this.keysStamp() });
   }
   // Serialize at the head of the queue. A later write sees a preceding edit
   // only if its rename succeeded. Never rewind live delivery or run state.
@@ -133,12 +138,12 @@ export class Store {
     this.pending = this.pending.catch(() => {}).then(async () => {
       const edit = prepare();
       if (!edit) return;
-      const time = new Date();
-      const data = this.snapshot(edit, time.getTime());
+      const data = this.snapshot(edit);
       await mkdir(dirname(this.path), { recursive: true });
       const tmp = `${this.path}.${randomUUID()}.tmp`;
       await writeFile(tmp, data, { mode: 0o600 });
-      await utimes(tmp, time, time);
+      const { atime, birthtime } = await stat(tmp);
+      await utimes(tmp, atime, this.coverageTime(birthtime));
       await rename(tmp, this.path);
       if (edit.card) {
         const { id, fields } = edit.card;
