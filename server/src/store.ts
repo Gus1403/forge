@@ -18,6 +18,8 @@ export type BoardEdit = {
   card?: { id: string; fields: Partial<StoredCard> | null };
   order?: Record<string, string[]>;
   mode?: { list: string; manual: boolean };
+  automation?: Automation;
+  ask?: { question: StoredQuestion; superseded: StoredQuestion[] };
   close?: { questions: StoredQuestion[]; fields: Partial<StoredQuestion> };
 };
 
@@ -61,8 +63,14 @@ export class Store {
       if (!fields) delete cards[id];
       else cards[id] = { ...cards[id], ...fields, questions: undefined, waiting: undefined, tasks: undefined };
     }
-    const { close, mode } = edit;
-    const questions = close ? { ...this.questions } : this.questions;
+    const { ask, automation, close, mode } = edit;
+    const questions = close || ask ? { ...this.questions } : this.questions;
+    if (ask) {
+      questions[ask.question.id] = ask.question;
+      for (const q of ask.superseded) questions[q.id] = { ...q, notifyError: 'silent superseded' };
+    }
+    const automations = automation ? { ...this.automations, [automation.id]: automation } : this.automations;
+    const automationRuns = automation ? { ...this.automationRuns, [automation.id]: [] } : this.automationRuns;
     const dismissed = close ? [...this.dismissed] : this.dismissed;
     if (close) for (const q of close.questions) {
       questions[q.id] = { ...q, ...close.fields };
@@ -70,7 +78,7 @@ export class Store {
     }
     const order = edit.order ? { ...this.order, ...edit.order } : this.order;
     const listModes = mode ? { ...this.listModes, [mode.list]: mode.manual ? 'manual' : undefined } : this.listModes;
-    return JSON.stringify({ cards, questions, walkPages: this.walkPages, answers: this.answers, subscriptions: this.subscriptions, devices: this.devices, pairCodes: this.pairCodes, routineDay: this.routineDay, dismissed, sessionAliases: this.sessionAliases, order, recheckEvents: this.recheckEvents, listModes, tombstones: this.tombstones, customerDismissed: this.customerDismissed, automations: this.automations, automationRuns: this.automationRuns, deletedAutomations: this.deletedAutomations, lastHost: this.lastHost, restoredWakes: this.restoredWakes, sendKeys: this.sendKeys });
+    return JSON.stringify({ cards, questions, walkPages: this.walkPages, answers: this.answers, subscriptions: this.subscriptions, devices: this.devices, pairCodes: this.pairCodes, routineDay: this.routineDay, dismissed, sessionAliases: this.sessionAliases, order, recheckEvents: this.recheckEvents, listModes, tombstones: this.tombstones, customerDismissed: this.customerDismissed, automations, automationRuns, deletedAutomations: this.deletedAutomations, lastHost: this.lastHost, restoredWakes: this.restoredWakes, sendKeys: this.sendKeys });
   }
   // Serialize at the head of the queue. A later write sees a preceding edit
   // only if its rename succeeded. Never rewind live delivery or run state.
@@ -94,6 +102,15 @@ export class Store {
       if (edit.mode) {
         if (edit.mode.manual) this.listModes[edit.mode.list] = 'manual';
         else delete this.listModes[edit.mode.list];
+      }
+      if (edit.automation) {
+        this.automations[edit.automation.id] = edit.automation;
+        this.automationRuns[edit.automation.id] = [];
+      }
+      if (edit.ask) {
+        const { question, superseded } = edit.ask;
+        this.questions[question.id] = question;
+        for (const q of superseded) if (!q.notifyAttempts && !q.notifyId && !q.notifyError) q.notifyError = 'silent superseded';
       }
       if (edit.close) for (const q of edit.close.questions) {
         if (q.closedAt) continue;

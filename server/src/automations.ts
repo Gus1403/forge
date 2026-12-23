@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { appendFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, open, readFile, rename, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import type { BoardService } from './cards.js';
 import { expand, normalizeSessionName } from './config.js';
@@ -132,11 +132,30 @@ export class Automations {
     if (this.board.config.routines?.some(r => r.session === session) || this.board.state.cards.some(c => c.session === session || c.id === session)) throw new Error('session exists');
     const now = this.board.now().toISOString();
     const item: Automation = { id, ...values, session, dir, createdBy, createdAt: now, nextRunAt: values.enabled ? nextRunAt(values.schedule, new Date(now)) : null, lastRun: null, consecutiveFailures: 0 };
-    await mkdir(join(dir, 'runs'), { recursive: true });
-    await writeFile(join(dir, 'instructions.md'), String(input.instructions || ''), { flag: 'wx', mode: 0o600 });
-    await writeFile(join(dir, 'notes.md'), '', { flag: 'wx', mode: 0o600 });
-    this.store.automations[id] = item; this.store.automationRuns[id] = [];
-    await this.store.save(); this.sync(); await this.board.refresh();
+    const runs = join(dir, 'runs');
+    const created = await mkdir(dir, { recursive: true });
+    let createdRuns = false;
+    const files: string[] = [];
+    try {
+      for (const [file, text] of [['instructions.md', String(input.instructions || '')], ['notes.md', '']]) {
+        const path = join(dir, file);
+        const handle = await open(path, 'wx', 0o600);
+        files.push(path);
+        try { await handle.writeFile(text); } finally { await handle.close(); }
+      }
+      createdRuns = !!await mkdir(runs, { recursive: true });
+      await this.store.saveEdit(() => {
+        if (this.has(id) || Object.values(this.store.automations).some(a => a.session === session)) throw new Error('session exists');
+        return { automation: item };
+      });
+    } catch (error) {
+      // Only remove files this request created exclusively, never existing data.
+      if (createdRuns) await rmdir(runs).catch(() => {});
+      for (const path of files.reverse()) await unlink(path).catch(() => {});
+      if (created) await rmdir(dir).catch(() => {});
+      throw error;
+    }
+    this.sync(); await this.board.refresh();
     return this.detail(id);
   }
   async edit(id: string, input: Record<string, unknown>) {

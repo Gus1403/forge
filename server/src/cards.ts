@@ -3415,22 +3415,37 @@ export class BoardService {
     const choices = message ? { options: messageOptions(options.recommended) } : parseQuestionOptions(options.options, options.recommended, options.multi);
     const question: StoredQuestion = { id: randomUUID(), cardId: this.card(id) ? id : null, ...(forCard ? { for: forCard } : {}), session: this.card(id)?.session || id, text: text.trim(), recommendation, context, askedAt: new Date(askedAt).toISOString(), ...facts, ...choices, ...(choices.options ? { optionsBy: 'session' } : {}), ...(message ? { message } : {}), ...(Object.keys(facts).length ? { factsBy: options.factsBy || id, factsAt: this.clock().toISOString() } : {}), ...(page ? { storedPage: true, pageDrafts: pageBody!.includes(this.pageSyncObject()) && !pageBody!.includes('forja-page-answer') } : {}), ...(options.pageKey ? { pageKey: options.pageKey } : {}), ...(label ? { label } : {}), ...(options.silent ? { notifyError: 'silent migration' } : { notifyAfter: new Date(this.clock().getTime() + 60000).toISOString() }), ...(typeof options.notifyId === 'string' ? { notifyId: options.notifyId } : {}), ...(legacyId ? { legacyId } : {}), via: 'board' };
 
-
-    // reading a page awaited: a concurrent rerun with the same legacyId may have landed meanwhile
-    const landed = legacyId === undefined ? undefined : Object.values(this.store.questions).find(q => q.legacyId === legacyId);
-    if (landed) return this.publicQuestion(landed);
     if (page) {
       await mkdir(dirname(this.pagePath(question.id)), { recursive: true, mode: 0o700 });
       await writeFile(this.pagePath(question.id), pageBody!, { flag: 'wx', mode: 0o600 });
     }
-    if (!options.silent) for (const previous of Object.values(this.store.questions)) {
-      if (previous.session !== question.session || previous.closedAt || !previous.notifyAfter || previous.notifyAttempts || previous.notifyId || previous.notifyError) continue;
-      if (Date.parse(previous.notifyAfter) <= this.clock().getTime()) this.notifyQuestion(previous);
-      else { previous.notifyError = 'silent superseded'; const timer = this.noticeTimers.get(previous.id); if (timer) clearTimeout(timer); this.noticeTimers.delete(previous.id); }
+    let landed: StoredQuestion | undefined;
+    const due: StoredQuestion[] = [], superseded: StoredQuestion[] = [];
+    try {
+      await this.saveEdit(() => {
+        // Another import or deletion can finish during page I/O or a queued write.
+        const existing = Object.values(this.store.questions);
+        if (legacyId) landed = existing.find(q => q.legacyId === legacyId);
+        if (landed) return;
+        if (this.store.cards[id]?.deletedAt) throw new Error('card not found');
+        if (question.notifyId && existing.some(q => !q.closedAt && q.notifyId === question.notifyId)) throw new Error('notifyId in use');
+        if (!options.silent) for (const previous of existing) {
+          if (previous.session !== question.session || previous.closedAt || !previous.notifyAfter || previous.notifyAttempts || previous.notifyId || previous.notifyError) continue;
+          (Date.parse(previous.notifyAfter) <= this.clock().getTime() ? due : superseded).push(previous);
+        }
+        return { ask: { question, superseded } };
+      });
+    } finally {
+      if (page && !this.store.questions[question.id]) await unlink(this.pagePath(question.id)).catch(() => {});
     }
-    if (this.store.cards[id]?.deletedAt) throw new Error('card not found');
-    this.store.questions[question.id] = question;
-    await this.store.save(); await this.refresh();
+    if (landed) return this.publicQuestion(landed);
+    for (const previous of superseded) {
+      const timer = this.noticeTimers.get(previous.id);
+      if (timer) clearTimeout(timer);
+      this.noticeTimers.delete(previous.id);
+    }
+    for (const previous of due) this.notifyQuestion(previous);
+    await this.refresh();
     if (!options.silent) void this.notifyQuestion(question);
     return this.card(this.questionCard(question.id) || '')?.questions.find(item => item.id === question.id) || this.publicQuestion(question);
   }
@@ -3864,12 +3879,21 @@ export class BoardService {
       try { await runHook(this.config.hooks.answerExternalAsk, [q.externalId, '--close', reason.trim()], 20000); }
       catch (error) { if (!(error instanceof Error && /already answered|unknown ask id/.test(error.message))) throw error; }
     }
-    if (q.closedAt) throw new Error('question not found');
+    const fields = { closedAt: this.clock().toISOString(), closeReason: reason.trim(), closedBy: by, pendingAnswer: undefined };
+    if (q.externalId) {
+      // The hook already closed it. Keep that fact through a failed write.
+      if (q.closedAt) throw new Error('question not found');
+      Object.assign(q, fields);
+      if (!this.store.dismissed.includes(q.externalId)) this.store.dismissed.push(q.externalId);
+    } else {
+      await this.saveEdit(() => {
+        if (q.closedAt || this.store.questions[id] !== q) throw new Error('question not found');
+        return { close: { questions: [q], fields } };
+      });
+    }
     this.notifyAborts.get(id)?.abort();
     const timer = this.noticeTimers.get(id); if (timer) clearTimeout(timer); this.noticeTimers.delete(id);
-    q.closedAt = this.clock().toISOString(); q.closeReason = reason.trim(); q.closedBy = by; delete q.pendingAnswer;
-    if (q.externalId && !this.store.dismissed.includes(q.externalId)) this.store.dismissed.push(q.externalId);
-    await this.store.save();
+    if (q.externalId) await this.store.save();
     const cards = this.state.cards.map(card => {
       if (card.id !== q.cardId && card.id !== this.resolveSession(q.session)) return card;
       // Placed again with the live facts of the last pass, now without this question.

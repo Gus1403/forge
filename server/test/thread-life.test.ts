@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 import { startAgentSocket } from '../src/agent-socket.js';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { BoardService } from '../src/cards.js';
@@ -636,4 +636,47 @@ test('the first refresh after exit keeps the last screen while updating the same
   const end = Date.now() + 2000;
   while (!(await next.screen('sample')).text && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 20));
   assert.deepEqual(await next.screen('sample'), screen);
+});
+
+for (const action of ['automation', 'ask', 'page ask', 'close']) test(`failed ${action} cannot land in a later save`, async t => {
+  const { board, store, config } = await fixture(t);
+  config.boards.push({ id: 'jobs', name: 'Jobs', columns: ['You', 'Working', 'Rest'], groups: ['you', 'working', 'rest'], routines: true });
+  const dir = join(store.path, '..');
+  const page = join(dir, 'example.html');
+  await writeFile(page, '<p>Example</p>');
+  const previous = await board.ask('sample', 'Keep this question?');
+  const row = store.questions[previous.id];
+  const before = structuredClone(row);
+  const input = { name: 'Inspect', schedule: { kind: 'manual' }, agent: 'claude', model: 'test', instructions: 'Inspect' };
+  const fault = writeFault(t, store);
+  const http = createHttp(board);
+  await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
+  const base = 'http://127.0.0.1:' + (http.address() as import('node:net').AddressInfo).port;
+  try {
+    fault.fail(Infinity);
+    if (action.endsWith('ask')) {
+      await assert.rejects(board.ask('sample', 'Discard?', undefined, undefined, action === 'page ask' ? page : undefined), { code: 'EISDIR' });
+    } else {
+      const path = action === 'automation' ? '/api/automations' : '/api/questions/' + previous.id + '/dismiss';
+      const response = await fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) });
+      assert.equal(response.status, 503);
+    }
+    assert.ok(fault.failures() > 0);
+  } finally {
+    fault.reset();
+    await new Promise<void>(resolve => http.close(() => resolve()));
+  }
+  await board.patch('other', { pinned: false });
+  const disk = new Store(store.path); await disk.load();
+  assert.equal(disk.cards.other.pinned, false);
+  assert.equal(store.questions[previous.id], row);
+  for (const saved of [disk, store]) {
+    assert.deepEqual(Object.keys(saved.automations), []);
+    assert.deepEqual(Object.keys(saved.automationRuns), []);
+    assert.deepEqual(Object.keys(saved.questions), [previous.id]);
+    assert.deepEqual(JSON.parse(JSON.stringify(saved.questions[previous.id])), JSON.parse(JSON.stringify(before)));
+  }
+  assert.deepEqual(board.card('sample')?.questions.map(q => q.id), [previous.id]);
+  if (action === 'page ask') assert.deepEqual(await readdir(join(dir, 'pages')), []);
+  if (action === 'automation') assert.equal((await board.automations.create(input)).id, 'inspect');
 });
