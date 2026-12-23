@@ -4688,6 +4688,157 @@ async function stillUnderHim(view, scheme) {
   await s.close();
 }
 
+// ---- messages a switch between Claude and Codex could not hand over (`held` in the status): each is a line of its own,
+// like any unsent one, with Enviar and Descartar; none is said to be read later, and none stops what he writes
+async function heldLines(view, scheme) {
+  const tag = `[${view} ${scheme} ${LANG} de vuelta tras el cambio]`;
+  const T = L.chat;
+  const CARD = 'prog-tablero';
+  const s = await session(view, { ignoreConsole: /ERR_FAILED|status of (404|409)/, context: { colorScheme: scheme }, expectOffline: true });
+  const { page, noOverflow } = s;
+  const box = (p = page) => p.locator('.ccb textarea');
+  const line = (id, p = page) => p.locator(`.cc .cnosent.own[data-key="${id}"]`);
+  const posts = async () => (await log()).filter((e) => e.path === `/api/cards/${CARD}/held`).map((e) => `${e.body.id} ${e.body.action}${e.body.again ? ' again' : ''}`);
+  const mine = (t, p = page) => p.evaluate((x) => [...document.querySelectorAll('.ccol .cbk.k-user:not(.pend)')].filter((b) => b.querySelector('.cut')?.textContent.trim() === x).length, t);
+  const A = { id: 'held-line-a', text: 'Antes del cambio:\n  revisa el menú', state: 'not_sent', at: new Date().toISOString() };
+  const B = { id: 'held-line-b', text: 'Y luego los colores', state: 'uncertain', at: new Date().toISOString() };
+  const status = (patch) => mock('/__mock/conversation', { card: CARD, status: patch });
+  const open = async (held, p = page) => {
+    await p.goto('about:blank');
+    await mock('/__mock/reset');
+    await status({ working: null, phase: 'idle', screen: { kind: 'composer' }, held });
+    await p.goto(`${WEB}/#/card/${CARD}`);
+    await box(p).waitFor();
+    await p.waitForSelector('.ccol .cbk.k-text');
+  };
+  const queueSays = () => page.locator('.ccol .cbk.pend').count();
+
+  // both show, the oldest first, with what is known of each and its two buttons
+  await open([A, B]);
+  await until(async () => (await line(A.id).count()) === 1 && (await line(B.id).count()) === 1, `${tag} each has its line`);
+  const [a, b] = [await line(A.id).innerText(), await line(B.id).innerText()];
+  check(a.includes(A.text) && a.includes(T.heldNotSent) && b.includes(B.text) && b.includes(T.heldUncertain), `${tag} its words and what is known: ${JSON.stringify([a, b])}`);
+  check((await page.locator('.cc .cnosent.own').evaluateAll((x) => x.map((y) => y.dataset.key).join())) === `${A.id},${B.id}` && !(await queueSays()), `${tag} in order, and none waits to be read`);
+  check((await line(A.id).locator('[data-act="resend"]').innerText()) === L.forge.card.send && (await line(A.id).locator('[data-act="discard"]').getAttribute('aria-label')) === T.sendDiscard && (await line(B.id).locator('[data-act="resend"]').innerText()) === T.sendAnyway, `${tag} Enviar and Descartar`);
+  await noOverflow('lines given back');
+  await s.shot(`${scheme}-de-vuelta-01`);
+  // he writes and sends another thing meanwhile
+  await box().fill('Otra cosa');
+  await submit(page, box());
+  await until(async () => (await mine('Otra cosa')) === 1, `${tag} what he writes goes`);
+  check((await line(A.id).count()) === 1 && (await line(B.id).count()) === 1 && !(await posts()).length, `${tag} and the lines stay, unsent`);
+
+  // Enviar: it goes once, and its line goes
+  await line(A.id).locator('[data-act="resend"]').dblclick();
+  await until(async () => !(await line(A.id).count()), `${tag} sent, its line goes`);
+  await until(async () => (await mine(A.text)) === 1 || (await mine(A.text.replace('  ', ' '))) === 1, `${tag} and it is in the conversation`, 20000);
+  check((await posts()).join() === `${A.id} send`, `${tag} one press, one send: ${await posts()}`);
+  // Descartar
+  await line(B.id).locator('[data-act="discard"]').click();
+  await until(async () => !(await line(B.id).count()) && (await posts()).at(-1) === `${B.id} discard`, `${tag} discarded, its line goes`);
+  await page.waitForTimeout(400);
+  check(!(await mine(B.text)) && !(await page.locator('.cc .cnosent').count()), `${tag} and it was not sent`);
+
+  // refused: the line stays and says why; and the next press sends it
+  await open([A]);
+  await line(A.id).waitFor();
+  const glob = `**/api/cards/${CARD}/held`;
+  page.expectedStatus = 409;
+  await page.route(glob, (r) => r.fulfill({ status: 409, contentType: 'application/json', body: '{"error":"screen blocked"}' }));
+  await line(A.id).locator('[data-act="resend"]').click();
+  await until(async () => (await line(A.id).innerText()).includes(T.sendRefused), `${tag} refused, it stays and says why: ${await line(A.id).innerText()}`);
+  await s.shot(`${scheme}-de-vuelta-02-rechazado`);
+  page.expectedStatus = undefined;
+  // without an answer nobody knows, and it says so
+  await page.unroute(glob);
+  await page.route(glob, (r) => r.abort('failed'));
+  await line(A.id).locator('[data-act="resend"]').click();
+  await until(async () => (await line(A.id).innerText()).includes(T.sendUnknown), `${tag} no answer, it may have arrived: ${await line(A.id).innerText()}`);
+  await page.unroute(glob);
+  await line(A.id).locator('[data-act="resend"]').click();
+  await until(async () => !(await line(A.id).count()), `${tag} and then it goes`);
+
+  // the server doubts it at his press, before its status says so: nothing goes, and now it asks for "de todos modos"
+  await open([A]);
+  await line(A.id).waitFor();
+  page.expectedStatus = 409;
+  let doubts = 1;
+  await page.route(glob, (r) => (doubts-- > 0 ? r.fulfill({ status: 409, contentType: 'application/json', body: '{"error":"may have arrived"}' }) : r.continue()));
+  await line(A.id).locator('[data-act="resend"]').click();
+  await until(async () => (await line(A.id).innerText()).includes(T.heldUncertain) && (await line(A.id).locator('[data-act="resend"]').innerText()) === T.sendAnyway, `${tag} it may have arrived, and it says that it could arrive twice: ${await line(A.id).innerText()}`);
+  await line(A.id).locator('[data-act="resend"]').click();
+  await until(async () => !(await line(A.id).count()) && (await posts()).join() === `${A.id} send again`, `${tag} sent anyway, it goes again: ${await posts()}`);
+  await page.unroute(glob);
+  // Descartar while another device sends it: it stays, and he is told
+  await open([B]);
+  await line(B.id).waitFor();
+  await page.route(glob, (r) => r.fulfill({ status: 409, contentType: 'application/json', body: '{"error":"sending"}' }));
+  await line(B.id).locator('[data-act="discard"]').click();
+  await until(async () => (await page.locator('.toast.show').textContent().catch(() => '')) === T.heldSending && (await line(B.id).count()) === 1, `${tag} it is being sent: it is not discarded`);
+  await page.unroute(glob);
+  page.expectedStatus = undefined;
+  await line(B.id).locator('[data-act="resend"]').click();
+  await until(async () => !(await line(B.id).count()) && (await posts()).join() === `${B.id} send again`, `${tag} one that may have arrived goes with "again": ${await posts()}`);
+  // asleep, and it does not wake up: the line stays, and nobody says that it may have arrived
+  await open([A]);
+  await line(A.id).waitFor();
+  const card = (await apiState()).cards.find((c) => c.id === CARD);
+  await mock('/__mock/scenario', { patch: { id: CARD, session: null, agentState: 'gone', asleep: true, canWake: true } });
+  page.expectedStatus = 502;
+  await page.route(`**/api/cards/${CARD}/wake`, (r) => r.fulfill({ status: 502, contentType: 'application/json', body: '{"error":"agent did not start"}' }));
+  await page.waitForTimeout(500);
+  await line(A.id).locator('[data-act="resend"]').click();
+  await until(async () => (await line(A.id).innerText()).includes(T.wakeFailed) && !(await posts()).length, `${tag} it did not wake up: nothing went, and it says so: ${await line(A.id).innerText()}`);
+  await page.unroute(`**/api/cards/${CARD}/wake`);
+  page.expectedStatus = undefined;
+  await mock('/__mock/scenario', { patch: { id: CARD, session: card.session, agentState: card.agentState, asleep: false } });
+  // written by another session, with a file: it says who, and names the file
+  const D = { id: 'held-line-d', text: 'Ya quedó la revisión', state: 'not_sent', at: new Date().toISOString(), from: 'reviewer', files: ['informe.pdf'] };
+  await open([D]);
+  await line(D.id).waitFor();
+  const d = await line(D.id).innerText();
+  check([T.fromSession('reviewer'), D.text, 'informe.pdf', T.heldNotSent].every((x) => d.includes(x)), `${tag} who wrote it and its file: ${JSON.stringify(d)}`);
+  await noOverflow('a line of another session');
+  await s.shot(`${scheme}-de-vuelta-03-de-otra`);
+  await line(D.id).locator('[data-act="resend"]').click();
+  await until(async () => !(await line(D.id).count()), `${tag} and it goes too`);
+
+  // one that may have arrived leaves by itself once the session's record shows it
+  await open([B]);
+  await line(B.id).waitFor();
+  await mock('/__mock/conversation', { card: CARD, append: [{ k: 'user', text: B.text }], status: { held: undefined } });
+  await status({ held: null });
+  await until(async () => !(await line(B.id).count()) && (await mine(B.text)) === 1, `${tag} confirmed, it goes by itself`);
+  check(!(await posts()).length, `${tag} with nothing sent`);
+
+  // sent from this page while it worked, and given back by a switch: its bubble no longer says it will be read
+  await open(undefined);
+  await status({ working: { verb: 'Working', elapsedMs: 0, tokens: 0 }, phase: 'running', screen: { kind: 'running' } });
+  await page.waitForSelector('.ccol .cbk.k-work[data-running="1"]');
+  await box().fill(B.text);
+  await submit(page, box());
+  await until(async () => (await queueSays()) === 1, `${tag} it waits for the session's next step`);
+  await status({ queued: [], queuedCount: 0, held: [{ ...B, state: 'not_sent' }] });
+  await until(async () => (await line(B.id).count()) === 1 && !(await queueSays()), `${tag} given back, only its line is left`);
+
+  // two tabs press Enviar at once: it goes once, and leaves both
+  if (scheme === 'light') {
+    // (the second one can hear that it is gone)
+    page.expectedStatus = 404;
+    const two = Object.assign(await page.context().newPage(), { touch: page.touch });
+    await open([A]);
+    await two.goto(`${WEB}/#/card/${CARD}`);
+    await Promise.all([line(A.id).waitFor(), line(A.id, two).waitFor()]);
+    await Promise.all([line(A.id).locator('[data-act="resend"]').click(), line(A.id, two).locator('[data-act="resend"]').click()]);
+    await until(async () => !(await line(A.id).count()) && !(await line(A.id, two).count()), `${tag} pressed in two tabs, it leaves both`);
+    await page.waitForTimeout(1500);
+    const n = (await (await fetch(`${MOCK}/api/cards/${CARD}/conversation`)).json()).events.filter((e) => e.k === 'user' && e.text === A.text).length;
+    check((await posts()).length === 2 && n === 1, `${tag} two presses, one message: ${(await posts()).length}, ${n}`);
+    await two.close();
+  }
+  await s.close();
+}
+
 // ---- which message of the conversation is the one he sent (src/chat/outbox.ts), by the module itself: exactly his words
 // and exactly his files, in every form the server gives them
 async function sameMessage() {
@@ -9641,6 +9792,7 @@ try {
   for (const view of ['desk', 'phone']) for (const scheme of ['light', 'dark']) if (want('message') || want('send')) await lostAnswer(view, scheme);
   if (want('message') || want('send') || want('unconfirmed')) await sameMessage();
   for (const view of ['desk', 'phone']) if (want('message') || want('send') || want('tabs')) await twoTabs(view);
+  for (const view of ['desk', 'phone']) for (const scheme of ['light', 'dark']) if (want('switch') || want('back')) await heldLines(view, scheme);
   for (const [view, scheme] of [['desk', 'light'], ['phone', 'dark']]) if (want('message') || want('send') || want('unconfirmed')) await unconfirmedSends(view, scheme);
   for (const view of ['desk', 'phone']) for (const scheme of ['light', 'dark']) if (want('life')) await threadLife(view, scheme);
   for (const [view, scheme] of [['desk', 'light'], ['phone', 'dark']]) if (want('moves')) await movesUnderHim(view, scheme);

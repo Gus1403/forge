@@ -67,6 +67,18 @@ export interface ConversationFrame {
 /** What the pane shows right now. Buttons that type into a menu exist only when this confirms the prompt. */
 export type ScreenKind = 'composer' | 'menu' | 'permission' | 'question' | 'planApproval' | 'running' | 'unknown';
 
+/** A message a switch between Claude and Codex could not hand over: the server gives it back and never sends it by itself. */
+export interface HeldLine {
+  id: string;
+  text: string;
+  state: 'not_sent' | 'uncertain';
+  at: string;
+  /** The session that wrote it; absent when he did. */
+  from?: string;
+  /** The names of its files. */
+  files?: string[];
+}
+
 /** GET /api/cards/:id/conversation/status and `event: conversation-status`. Every unknown value is null. */
 export interface ConversationStatus {
   cardId: string;
@@ -85,6 +97,8 @@ export interface ConversationStatus {
   queuedCount: number | null;
   /** The texts the CLI holds in its queue now, oldest first; null when unknown. (Requested of the server, 2026-11-13.) */
   queued?: string[] | null;
+  /** Oldest first; absent when there are none. Never in `queued`. */
+  held?: HeldLine[];
   screen: { kind: ScreenKind; nonce: string | null } | null;
   observedAt: string;
 }

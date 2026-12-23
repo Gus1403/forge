@@ -4,6 +4,7 @@
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Spinner } from '../components/Glyph';
 import { createPortal, flushSync } from 'react-dom';
+import { UnsentLine, useHeldLines } from './HeldLines';
 import { doubt, elsewhere, firstTry, forgotten, inHand, isTagged, mayBeThere, nextTry, outbox, sendingNow, settleShown, unchanged, useOutbox, type Held, type Outgoing } from './outbox';
 import { attach, Composer, draft, type Attachment, type SendOpts } from './Composer';
 import { useThreads } from './mention';
@@ -1704,6 +1705,17 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     // (pressed twice, here or in another tab: it is on its way already)
     if (unchanged(card.id, was)) deliver(nextTry(card.id, was, seenNow()), was, opts);
   };
+  const wakeUp = async () => {
+    setWaking(true);
+    try {
+      wakeCall.current ??= api.wake(card.id, true).finally(() => {
+        wakeCall.current = null;
+      });
+      await wakeCall.current;
+    } finally {
+      setWaking(false);
+    }
+  };
   const deliver = (x: Outgoing, was: Outgoing, opts?: SendOpts) => {
     const its = inHand.get(x.key) ?? [];
     const { text } = x;
@@ -1744,17 +1756,11 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     void (async () => {
       try {
         if (wake) {
-          setWaking(true);
           try {
-            wakeCall.current ??= api.wake(card.id, true).finally(() => {
-              wakeCall.current = null;
-            });
-            await wakeCall.current;
+            await wakeUp();
           } catch (err) {
             wakeFailed = true;
             throw err;
-          } finally {
-            setWaking(false);
           }
         }
         // the files are saved without typing anything; their paths, the text and Enter go in one guarded step that the
@@ -1817,6 +1823,23 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       }
     })();
   };
+  // what a switch between agents could not hand over is his again: its line stands for the bubble this page still had
+  const back = useHeldLines(card.id, line?.held, {
+    ready: async () => {
+      follow.current = true;
+      if (asleep) await wakeUp();
+    },
+    refused: dialog ? t.blockedMenu : protocol ? t.sendRefusedLog : t.sendRefused,
+    failed: protocol ? t.sendFailedLog : t.sendFailed,
+    toast,
+  });
+  useEffect(() => {
+    const mine = [...outbox.get(card.id)].filter((x) => !sendingNow.has(x.key));
+    const gone = (line?.held ?? []).flatMap((h) => mine.find((x) => x.key === h.id) ?? (h.from ? undefined : mine.find((x) => x.done && x.text.trim() === h.text.trim())) ?? []).map((x) => x.key);
+    if (!gone.length) return;
+    outbox.drop(card.id, ...gone);
+    setPending((p) => p.filter((x) => !gone.includes(x.key)));
+  }, [line?.held, mail, card.id]);
   const inBox = mail.find((x) => x.key === boxed && x.held);
   const waiting = mail.filter((x) => x.held && x.key !== boxed && !elsewhere(card.id, x));
   // one that may have arrived, once the server no longer remembers its key: sending it again could deliver it twice
@@ -2246,26 +2269,15 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
           />
         }
         above={
-          bottom || termDraft !== null || inBox || aside || waiting.length ? (
+          bottom || termDraft !== null || inBox || aside || waiting.length || back.length ? (
             <>
               {bottom}
               {/* one that did not go while he wrote another: its own line, its own button */}
               {waiting.map((x) => (
-                <div key={x.key} className="cdraft cnosent own" role="alert" data-key={x.key}>
-                  <p>
-                    <b>{x.text || x.files.join(', ')}</b>
-                    {x.text && x.files.length > 0 && <span className="fn">{x.files.join(', ')}</span>}
-                    {sayOf(x)}
-                  </p>
-                  {x.held!.act && (
-                    <button className="b" data-act="resend" disabled={dialog || !canWrite} onClick={() => !warnFirst(x) && again(x, x.held!.act === 'replace' ? { replaceDraft: true } : undefined)}>
-                      {actLabel(x)}
-                    </button>
-                  )}
-                  <button className="ib" data-act="discard" aria-label={t.sendDiscard} title={t.sendDiscard} onClick={() => letGo(x)}>
-                    <X size={14} />
-                  </button>
-                </div>
+                <UnsentLine key={x.key} id={x.key} text={x.text} files={x.files} say={sayOf(x)} action={x.held!.act && actLabel(x)} disabled={dialog || !canWrite} onSend={() => !warnFirst(x) && again(x, x.held!.act === 'replace' ? { replaceDraft: true } : undefined)} onDiscard={() => letGo(x)} />
+              ))}
+              {back.map((x) => (
+                <UnsentLine key={x.id} id={x.id} text={x.text} files={x.files} author={x.author} say={x.say} action={x.action} disabled={dialog || !canWrite} busy={x.busy} onSend={x.send} onDiscard={x.discard} />
               ))}
               {/* the one in the box: why it came back, until he sends or edits it */}
               {inBox && termDraft === null && inBox.held!.say !== t.sendCancelled && (

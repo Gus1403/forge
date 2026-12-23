@@ -286,6 +286,8 @@ export const api = {
    * with `composeOnly` types nothing: its `uploadId` goes with the text in one guarded `/send`. */
   upload: (id: string, file: File, options: UploadOptions = {}) => uploadFile(id, file, options),
   /** Iteration 8: writes to the session without closing any question; the card shows "Pensando…" until it answers. */
+  /** A message a switch gave back: `send` goes with its own key, so twice is once; `again`, one that may have arrived. */
+  held: (id: string, line: string, action: 'send' | 'discard', again = false) => request<{ ok: true }>('POST', `${card(id)}/held`, { id: line, action, ...(again ? { again } : {}) }),
   message: (id: string, text: string) => request<unknown>('POST', `${card(id)}/message`, { text }),
   /** "Ya no aplica": closes a question without sending anything to the session. */
   // the colon of an outside ask ("x:<id>") stays literal: the server matches /api/questions/[\w:-]+/dismiss
