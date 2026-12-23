@@ -66,7 +66,7 @@ Use `GET /api/cards/:id/sends/:key` to check a saved send. The owner gets HTTP 2
 | `refused` | The last try was refused before submission. |
 | `unknown` | The server has no current entry for this key. |
 
-Keep the pending message until `delivered` or explicit discard. Only `refused`, or `unknown` with `keysSince` earlier than the first submission, establishes that it was not sent. Coverage starts over on state load and extends back at most 24 hours. Treat missing responses, older servers and gaps in coverage as possible delivery. Displayed text and filenames cannot identify the send.
+Keep the pending message until `delivered` or explicit discard. Only `refused`, or `unknown` with `keysSince` earlier than the first submission, establishes that it was not sent. Coverage survives a restart with an intact state file and extends back at most 24 hours. It starts over when the server cannot verify the saved key set or the file’s modification time. Treat missing responses, older servers and gaps in coverage as possible delivery. Displayed text and filenames cannot identify the send.
 
 For each new composer submission, generate `crypto.randomUUID()` once and send it as the JSON field `idempotencyKey` in `POST /api/cards/:id/send` alongside the usual text, session, composer guard and upload fields. Save the key with the pending message before sending. On reconnect or reload, check the key first. On **Try again**, resend the same body to the same card with the same key. An edit or intentional new send gets a new key, even for identical text.
 

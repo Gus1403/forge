@@ -48,7 +48,7 @@ test('100 same-thread pairs and four two-thread moves match sequential replies, 
   t.after(async () => { fs.writeFile = write; syncBuiltinESMExports(); await rm(dir, { recursive: true, force: true }); });
 
   async function pair(first: Action, second: Action, target: string, overlap: boolean) {
-    const store = new Store(join(dir, [first, second, target, overlap].join('-')));
+    const store = new Store(join(dir, [first, second, target, overlap].join('-')), clock().getTime());
     const board = new BoardService(config(), store, clock);
     for (const id of ['a', 'b', 'c', 'd']) store.cards[id] = { id, board: 'work', kind: 'session', updatedAt: now, goneSince: now };
     await board.refresh();

@@ -1442,7 +1442,7 @@ async function localSlashMenu(config: Config, source: SendSource) {
   return !pending.size;
 }
 
-export async function confirmedSubmission(config: Config, pane: string, text: string, kind: 'claude' | 'codex', at: number, retryEnter = false, source?: SendSource | null) {
+export async function confirmedSubmission(config: Config, pane: string, text: string, kind: 'claude' | 'codex', at: number, retryEnter: boolean | (() => Promise<void>) = false, source?: SendSource | null) {
   const end = Date.now() + SUBMIT_SHOW_MS;
   const slash = /^\/[\w:-]+(?:[ \t].*)?$/.test(text.trim());
   let dialog = false, approval = false;
@@ -1452,12 +1452,17 @@ export async function confirmedSubmission(config: Config, pane: string, text: st
     if ((dialog || expired) && source && await recordedLine(config, source, kind, text, at).catch(() => false)) return true;
     const screen = await readScreen(config, pane, null, kind).catch(() => null);
     if (screen && ['permission', 'planApproval'].includes(screen.screen.kind)) approval = true;
-    if (approval || screen?.screen.kind === 'question') dialog = true;
+    if (approval || screen?.screen.kind === 'question' || typeof retryEnter === 'function' && screen?.commandMenu) dialog = true;
     if (!dialog && (screen?.draft === '' || slash && screen?.commandMenu)) return true;
     if (expired) {
       if (slash && !approval && kind === 'claude' && screen?.screen.kind === 'question' && source &&
           await localSlashMenu(config, source).catch(() => false)) return true;
       if (dialog || !retryEnter) throw new Error('delivery uncertain');
+      if (typeof retryEnter === 'function') {
+        if (screen?.draft !== text) throw new Error('delivery uncertain');
+        await retryEnter();
+        return false;
+      }
       return !screen?.draft || !ownTyped(screen.draft, text);
     }
     await wait(100);
@@ -1508,7 +1513,7 @@ export function routineDraftWait() {
  * automatic line (a routine run, a delivery notice) waits (routineDraftWait). */
 /** `replace` (the owner's own answer or board message): text another hand left in the box is emptied first, as the
  * conversation's composer does; automatic lines never replace. */
-export async function automaticSend(config: Config, pane: string, text: string, source?: SendSource | null, waitMs = 0, replace = false, kind: 'claude' | 'codex' = 'claude', reserve?: (check: () => Promise<void>) => Promise<void>, switching: false | 'handoff' | 'held' = false) {
+export async function automaticSend(config: Config, pane: string, text: string, source?: SendSource | null, waitMs = 0, replace = false, kind: 'claude' | 'codex' = 'claude', reserve?: (check: () => Promise<void>) => Promise<void | (() => Promise<void>)>, switching: false | 'handoff' | 'held' = false) {
   const deadline = Date.now() + waitMs;
   // An existing draft can be someone else's input. Only reuse it verbatim
   // when replacing drafts. A fresh paste still uses the CLI's folded display.
@@ -1519,8 +1524,17 @@ export async function automaticSend(config: Config, pane: string, text: string, 
     if (screen.draft) return !switching && matches(screen.draft) ? 'own text' : 'draft in composer';
     return null;
   };
-  const submitted = (at: number) => confirmedSubmission(config, pane, text, kind, at, !reserve && !switching, source);
-  const beforeEnter = (verify: () => Promise<void>) => reserve ? reserve(verify) : verify();
+  // A reserved answer gets one guarded retry inside the same pane queue, without another paste.
+  let retry: void | (() => Promise<void>);
+  const submitted = (at: number) => {
+    const check = retry;
+    retry = undefined;
+    return confirmedSubmission(config, pane, text, kind, at, check || !reserve && !switching, source);
+  };
+  const beforeEnter = async (verify: () => Promise<void>) => {
+    if (reserve) retry = await reserve(verify);
+    else await verify();
+  };
   let blocked = await check();
   while (blocked && blocked !== 'own text' && Date.now() < deadline) {
     await wait(Math.min(2000, deadline - Date.now()));

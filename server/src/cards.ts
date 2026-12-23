@@ -26,7 +26,7 @@ import { addLink, conversationFiles, lastSentence, linkTitle as defaultLinkTitle
 import { isSubswitchHandoff, isUsageLimitError } from '../../shared/transcript.mjs';
 import { currentSetting } from './session-setting.js';
 import { column, place, type Facts } from './turns.js';
-import { terminalAttempt, protocolAttempt, type Attempt } from './send-recovery.js';
+import { checkTerminalDraft, terminalAttempt, protocolAttempt, type Attempt } from './send-recovery.js';
 import { WorkerRefusal, protocolStatus, protocolRequest, wakeProtocol, protocolDir, waitProtocolStopped, protocolBinding } from './protocol/client.js';
 import { handoffFile, handoffPrompt, switchProtocolToProtocol, switchProtocolToTerminal, switchTerminalToProtocol, verifyTerminalHandoff } from './protocol/switch.js';
 import { codexPrompt, createSession, waitForSessionReady } from './sessions.js';
@@ -44,7 +44,7 @@ import { finishedCardDecision } from './finished-cleanup.js';
 import { parseQuestionFacts, questionPriority } from './question-priority.js';
 import { messageAnswerText, messageOptions, parseBubbles, parseQuestionMessage, sameBubbles, sendsMessage } from './question-message.js';
 
-type ReserveAnswer = (target?: Attempt, check?: () => Promise<void>) => Promise<void>;
+type ReserveAnswer = (target?: Attempt, check?: () => Promise<void>) => Promise<void | (() => Promise<void>)>;
 type SwitchMessage = Pick<HeldMessage, 'text' | 'files'> & { deliveryId?: string };
 type KeepQueue = (batch: SwitchMessage[]) => Promise<void>;
 export const composedLine = ({ text, files }: SwitchMessage) => [text, ...(files || []).map(file => `Attached file: ${file}`)].join('\n');
@@ -191,7 +191,8 @@ export class BoardService {
   private followers = new Map<string, string[]>();
   private answering = new Set<string>();
   private closing = new Set<string>();
-  private questionBusy(id: string) { return this.answering.has(id) || this.closing.has(id); }
+  private questionEdits = new Map<string, Promise<void>>();
+  private questionBusy(id: string) { return this.answering.has(id) || this.closing.has(id) || this.questionEdits.has(id); }
   private questionPoll: Promise<void> | null = null;
   private externalAsks: ExternalAsk[] = [];
   private customerStatuses: Record<string, CustomerStatus> = {};
@@ -3552,6 +3553,10 @@ export class BoardService {
       if (q.closedAt || q.pendingAnswer !== pending) throw new Error('question already answered');
       if (check) await check();
       dispatched = true;
+      if (target?.transport === 'terminal' && check) return () => {
+        if (q.closedAt || q.pendingAnswer !== pending || this.closing.has(q.id)) throw new Error('delivery uncertain');
+        return checkTerminalDraft(this, id, target);
+      };
     };
     try {
       if (q.externalId) {
@@ -3768,12 +3773,21 @@ export class BoardService {
       await this.finishAnswer(q, answerText);
     } catch (error) {
       if (q.closedAt || q.pendingAnswer !== pending) return;
-      const reason = error instanceof Error && ['screen blocked', 'draft in composer', 'text not confirmed', 'delivery uncertain', 'session not running', 'hook unavailable', 'hook failed'].includes(error.message) ? error.message : 'delivery failed';
-      pending.attempts = (pending.attempts || 0) + 1;
-      if (reason === 'delivery uncertain') { pending.uncertain = true; delete pending.nextAt; }
-      else pending.nextAt = new Date(this.clock().getTime() + ([10_000, 30_000, 60_000][pending.attempts - 1] ?? 120_000)).toISOString();
-      await this.store.save();
-      console.error(`answer ${id} to ${q.session} pending: ${reason}`);
+      if (q.externalId && error instanceof HookRefusal && (error.message === 'already answered' || error.message === `ask ${q.externalId} was already answered`)) {
+        // The cached list predates the refusal. Only a fresh listing can reopen this ask.
+        this.externalAsks = this.externalAsks.filter(ask => ask.id !== q.externalId);
+        q.closedAt = this.clock().toISOString(); q.closeReason = 'answered outside';
+        delete q.pendingAnswer; delete q.answerAttempt;
+        this.updateVisibleAnswer(q);
+        await this.store.save();
+      } else {
+        const reason = error instanceof Error && ['screen blocked', 'draft in composer', 'text not confirmed', 'delivery uncertain', 'session not running', 'hook unavailable', 'hook failed'].includes(error.message) ? error.message : 'delivery failed';
+        pending.attempts = (pending.attempts || 0) + 1;
+        if (reason === 'delivery uncertain') { pending.uncertain = true; delete pending.nextAt; }
+        else pending.nextAt = new Date(this.clock().getTime() + ([10_000, 30_000, 60_000][pending.attempts - 1] ?? 120_000)).toISOString();
+        await this.store.save();
+        console.error(`answer ${id} to ${q.session} pending: ${reason}`);
+      }
     } finally {
       this.answering.delete(id);
       const retry = q.pendingAnswer?.nextAt;
@@ -3782,6 +3796,7 @@ export class BoardService {
     await this.refresh();
   }
   async answerCardQuestion(id: string, input: unknown) {
+    while (this.questionEdits.has(id) && !this.closing.has(id)) await this.questionEdits.get(id);
     const q = this.store.questions[id];
     if (!q) throw new Error('question not found');
     if (this.closing.has(id)) throw new Error('question already answered');
@@ -3801,18 +3816,25 @@ export class BoardService {
     return this.publicQuestion(q);
   }
   async answerQuestion(id: string, value: unknown, deliveredText?: string, via = 'board', relayedBy?: string) {
+    while (this.questionEdits.has(id) && !this.closing.has(id)) await this.questionEdits.get(id);
     const q = this.store.questions[id]; if (!q) throw new Error('question not found');
     if (q.closedAt || !openForOwner(q) || this.questionBusy(id)) throw new Error('question already answered');
     if (typeof value !== 'string' || !value.trim() || value.length > 65536) throw new Error('text required');
     await this.acceptAnswer(q, { text: value.trim(), at: this.clock().toISOString(), via, relayedBy, deliveredText });
     return q.cardId ? this.card(q.cardId) : { ok: true };
   }
-  private editQuestion(row: StoredQuestion, fields: Partial<StoredQuestion>, publish?: () => void) {
+  private async editQuestion(row: StoredQuestion, fields: Partial<StoredQuestion>, publish?: () => void) {
     const { id, pendingAnswer, closedAt } = row;
-    return this.whileClosing([row], () => this.saveEdit(() => {
+    if (this.closing.has(id)) throw new Error('question already answered');
+    const write = this.saveEdit(() => {
       if (this.store.questions[id] !== row || row.pendingAnswer !== pendingAnswer || row.closedAt !== closedAt) throw new Error('question already answered');
       return { question: { row, fields }, publish };
-    }));
+    });
+    // The writer owns any error. Waiters validate against whichever state committed.
+    const settled = write.catch(() => {});
+    this.questionEdits.set(id, settled);
+    try { await write; }
+    finally { if (this.questionEdits.get(id) === settled) this.questionEdits.delete(id); }
   }
   async undoCardAnswer(id: string) {
     const q = this.store.questions[id];
@@ -3892,6 +3914,7 @@ export class BoardService {
   async relayAnswer(relayer: string, questionId: unknown, notifyId: unknown, words: unknown) {
     const q = typeof questionId === 'string' ? this.store.questions[questionId] : Object.values(this.store.questions).find(item => !item.closedAt && item.notifyId && item.notifyId === notifyId);
     if (!q) throw new Error('question not found');
+    while (this.questionEdits.has(q.id) && !this.closing.has(q.id)) await this.questionEdits.get(q.id);
     if (q.closedAt || !openForOwner(q) || this.questionBusy(q.id)) throw new Error('question already answered');
     if (typeof words !== 'string' || !words.trim() || words.length > 65536) throw new Error('text required');
     const card = this.card(relayer);
@@ -3943,6 +3966,7 @@ export class BoardService {
     await this.store.save();
   }
   async draftPage(id: string, text: unknown) {
+    while (this.questionEdits.has(id) && !this.closing.has(id)) await this.questionEdits.get(id);
     const q = this.store.questions[id];
     if (!q?.storedPage || !q.pageId && !q.pageDrafts) throw new Error('page not found');
     if (q.closedAt || !openForOwner(q) || this.questionBusy(id)) throw new Error('question already answered');

@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, stat, utimes, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { Attempt } from './send-recovery.js';
 import { WorkerRefusal } from './protocol/client.js';
@@ -36,9 +36,11 @@ export class Store {
   restoredWakes: Record<string, { token: string; home: string }> = Object.create(null);
   /** `uploads`: the ids a message's files had and what each file was, so the same files uploaded again are the same message. */
   sendKeys: Record<string, SendEntry> = Object.create(null);
-  // A loaded snapshot may have been rolled back. Only claim continuous
-  // coverage since this load, even if it contains much older receipts.
-  private loadedAt = Date.now();
+  private keysSince: number;
+  private keysStamp() { return sendDigest(Object.keys(this.sendKeys)); }
+  // An ordinary copy can have equal creation and modification times. Mark our
+  // atomic writes one millisecond earlier so a copy or rewrite breaks coverage.
+  private coverageTime(birthtime: Date) { return new Date(birthtime.getTime() - 1); }
   private refused = new Map<string, number>();
   private sendsInFlight = new Map<string, { fingerprint: string; uploads: [string, string | null][]; send: Promise<unknown> }>();
   cards: Record<string, StoredCard> = Object.create(null);
@@ -63,9 +65,9 @@ export class Store {
   lastHost = 'local';
   readonly path: string;
   private pending: Promise<void> = Promise.resolve();
-  constructor(path = statePath()) { this.path = path; }
+  constructor(path = statePath(), startedAt = Date.now()) { this.path = path; this.keysSince = startedAt; }
   async load() { try { const data = JSON.parse(await readFile(this.path, 'utf8')); this.cards = Object.assign(Object.create(null), data.cards || {}); this.questions = Object.assign(Object.create(null), data.questions || {}); this.walkPages = Object.assign(Object.create(null), data.walkPages || {}); this.answers = data.answers || []; this.subscriptions = Array.isArray(data.subscriptions) ? data.subscriptions.slice(-20) : []; this.devices = Array.isArray(data.devices) ? data.devices : []; this.pairCodes = Array.isArray(data.pairCodes) ? data.pairCodes : []; this.routineDay = data.routineDay || ''; this.dismissed = Array.isArray(data.dismissed) ? data.dismissed : []; this.sessionAliases = Object.assign(Object.create(null), data.sessionAliases || {}); this.order = Object.assign(Object.create(null), data.order || {}); this.recheckEvents = Array.isArray(data.recheckEvents) ? data.recheckEvents : []; this.listModes = Object.assign(Object.create(null), data.listModes || {}); this.tombstones = Object.assign(Object.create(null), data.tombstones || {}); this.customerDismissed = Object.assign(Object.create(null), data.customerDismissed || {}); this.automations = Object.assign(Object.create(null), data.automations || {}); this.automationRuns = Object.assign(Object.create(null), data.automationRuns || {}); this.deletedAutomations = Array.isArray(data.deletedAutomations) ? data.deletedAutomations : []; this.restoredWakes = Object.assign(Object.create(null), data.restoredWakes || {}); this.sendKeys = Object.assign(Object.create(null), data.sendKeys || {}); this.lastHost = typeof data.lastHost === 'string' ? data.lastHost : 'local';
-    this.loadedAt = Date.now();
+    this.keysSince = Date.now();
     this.refused.clear();
     // A restart cannot distinguish a crash before Enter from a lost receipt.
     for (const q of Object.values(this.questions)) {
@@ -84,6 +86,12 @@ export class Store {
       for (const text of legacy.pendingHarnessMessages || []) (card.held ||= []).push({ id: randomUUID(), text, at: card.updatedAt, state: 'not_sent' });
       if (legacy.pendingHarnessKey) delete this.sendKeys[card.id + '\u0000' + legacy.pendingHarnessKey];
       delete legacy.pendingHarnessMessages; delete legacy.pendingHarnessDraft; delete legacy.pendingHarnessKey;
+    }
+    if (data.sendKeys && Number.isSafeInteger(data.keysSince) && data.keysSince > 0 && data.keysSince <= this.keysSince &&
+        data.keysStamp === this.keysStamp()) {
+      // An older snapshot written over the file can still have a consistent set of keys.
+      const { birthtime, mtime } = await stat(this.path);
+      if (this.coverageTime(birthtime).getTime() === mtime.getTime()) this.keysSince = data.keysSince;
     }
   } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } }
   private snapshot(edit: BoardEdit) {
@@ -121,7 +129,7 @@ export class Store {
     }
     const order = edit.order ? { ...this.order, ...edit.order } : this.order;
     const listModes = mode ? { ...this.listModes, [mode.list]: mode.manual ? 'manual' : undefined } : this.listModes;
-    return JSON.stringify({ cards, questions, walkPages, answers: this.answers, subscriptions: this.subscriptions, devices: this.devices, pairCodes: this.pairCodes, routineDay: this.routineDay, dismissed, sessionAliases: this.sessionAliases, order, recheckEvents: this.recheckEvents, listModes, tombstones: this.tombstones, customerDismissed: this.customerDismissed, automations, automationRuns, deletedAutomations: this.deletedAutomations, lastHost: this.lastHost, restoredWakes: this.restoredWakes, sendKeys: this.sendKeys });
+    return JSON.stringify({ cards, questions, walkPages, answers: this.answers, subscriptions: this.subscriptions, devices: this.devices, pairCodes: this.pairCodes, routineDay: this.routineDay, dismissed, sessionAliases: this.sessionAliases, order, recheckEvents: this.recheckEvents, listModes, tombstones: this.tombstones, customerDismissed: this.customerDismissed, automations, automationRuns, deletedAutomations: this.deletedAutomations, lastHost: this.lastHost, restoredWakes: this.restoredWakes, sendKeys: this.sendKeys, keysSince: this.keysSince, keysStamp: this.keysStamp() });
   }
   // Serialize at the head of the queue. A later write sees a preceding edit
   // only if its rename succeeded. Never rewind live delivery or run state.
@@ -134,6 +142,8 @@ export class Store {
       await mkdir(dirname(this.path), { recursive: true });
       const tmp = `${this.path}.${randomUUID()}.tmp`;
       await writeFile(tmp, data, { mode: 0o600 });
+      const { atime, birthtime } = await stat(tmp);
+      await utimes(tmp, atime, this.coverageTime(birthtime));
       await rename(tmp, this.path);
       if (edit.card) {
         const { id, fields } = edit.card;
@@ -190,7 +200,7 @@ export class Store {
   async sendStatus(card: string, clientKey: string, inspect: (attempt: Attempt, at: number) => Promise<unknown>): Promise<{ state: string; keysSince: string; held?: boolean }> {
     const key = card + '\0' + clientKey;
     const entry = this.sentWith(key);
-    const status = (state: string) => ({ state, keysSince: new Date(Math.max(this.loadedAt, Date.now() - SEND_KEY_MS)).toISOString(),
+    const status = (state: string) => ({ state, keysSince: new Date(Math.max(this.keysSince, Date.now() - SEND_KEY_MS)).toISOString(),
       ...(state === 'delivered' && this.cards[card]?.held?.some(line => line.sendKey === clientKey) ? { held: true } : {}) });
     if (this.sendsInFlight.has(key)) return status('sending');
     if (!entry) return status(Date.now() - (this.refused.get(key) ?? 0) < SEND_KEY_MS ? 'refused' : 'unknown');

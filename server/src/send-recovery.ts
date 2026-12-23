@@ -109,6 +109,20 @@ export async function inspectSend(board: BoardService, id: string, attempt: Atte
   }
 }
 
+// Keep the capture last. The pane queue can now press Enter without any intervening I/O.
+export async function checkTerminalDraft(board: BoardService, id: string, attempt: Extract<Attempt, { transport: 'terminal' }>) {
+  const { home, nativeId, kind, composed } = attempt;
+  if (kind !== 'claude' && kind !== 'codex' || !composed) throw uncertain();
+  const pane = board.pane(id);
+  if (!pane || pane.id !== attempt.pane || pane.sessionId !== attempt.session || pane.sessionCreated !== attempt.created ||
+      board.card(id)?.agent !== kind || board.conversationSource(id)?.pid !== attempt.pid) throw uncertain();
+  await board.assertLiveTerminal(id);
+  const current = await terminalAttempt(board, id, pane, composed);
+  if (current.pid !== attempt.pid || current.home !== home || current.nativeId !== nativeId) throw uncertain();
+  const screen = (kind === 'claude' ? parseClaudeScreen : parseCodexScreen)(await paneScreen(board.config, pane.id));
+  if (!['composer', 'running'].includes(screen.screen.kind) || screen.draft !== composed) throw uncertain();
+}
+
 // Only an exact draft in the same live box authorizes another Enter.
 export async function recoverSend(board: BoardService, id: string, text: string, attempt: Attempt, at: number) {
   const proof = await inspectSend(board, id, attempt, at, text);
@@ -118,16 +132,7 @@ export async function recoverSend(board: BoardService, id: string, text: string,
   if (kind !== 'claude' && kind !== 'codex' || !composed) throw uncertain();
   await verifyUploads(attempt, Object.values(board.store.sendKeys).find(entry => entry.attempt === attempt));
   await guardedEnter(board.config, attempt.pane, {
-    before: async () => {
-      const pane = board.pane(id);
-      if (!pane || pane.id !== attempt.pane || pane.sessionId !== attempt.session || pane.sessionCreated !== attempt.created ||
-          board.card(id)?.agent !== kind || board.conversationSource(id)?.pid !== attempt.pid) throw uncertain();
-      await board.assertLiveTerminal(id);
-      const current = await terminalAttempt(board, id, pane, composed);
-      if (current.transport !== 'terminal' || current.pid !== attempt.pid || current.home !== home || current.nativeId !== nativeId) throw uncertain();
-      const screen = (kind === 'claude' ? parseClaudeScreen : parseCodexScreen)(await paneScreen(board.config, pane.id));
-      if (!['composer', 'running'].includes(screen.screen.kind) || screen.draft !== composed) throw uncertain();
-    },
+    before: () => checkTerminalDraft(board, id, attempt),
     submitted: at => confirmedSubmission(board.config, attempt.pane, composed, kind, at, false, home ? { home, id: nativeId, pid: nativeId ? undefined : attempt.pid } : null),
   });
   await board.assertLiveTerminal(id);
