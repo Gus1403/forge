@@ -2673,6 +2673,7 @@ export class BoardService {
   // Snapshot before the source is interrupted. Only this switch owns this
   // batch. A restart can inspect it but can never resume the loop.
   private async transferMessages(id: string, switchAgent: (keep: KeepQueue, detached: () => void) => Promise<Card>) {
+    const terminal = this.card(id)?.transport !== 'protocol';
     const waiting: HeldMessage[] = [];
     let sourceOwnsQueue = true;
     const card = await switchAgent(async batch => {
@@ -2682,10 +2683,21 @@ export class BoardService {
     }, () => { sourceOwnsQueue = false; }).catch(async error => {
       // The source can still deliver these lines. Retire only this snapshot,
       // even if the user already had identical messages on hold.
-      if (sourceOwnsQueue && waiting.length) await this.store.saveEdit(() => {
+      if (!sourceOwnsQueue || !waiting.length) throw error;
+      // Escape can start the head of the queue before the stop fails.
+      // Match from the tail so repeated lines consume only one copy each.
+      const queued = terminal ? (await new ConversationParity(this).switchInput(id).catch(() => null))?.queued ?? [] : null;
+      const retained = new Set(waiting.slice().reverse().filter(line => {
+        if (!queued) return true;
+        const index = queued.lastIndexOf(line.text);
+        if (index < 0) return false;
+        queued.splice(index, 1);
+        return true;
+      }));
+      await this.store.saveEdit(() => {
         const saved = this.store.cards[id];
-        if (!saved?.held?.some(line => waiting.includes(line))) return;
-        const remaining = saved.held.filter(line => !waiting.includes(line));
+        if (!saved?.held?.some(line => retained.has(line))) return;
+        const remaining = saved.held.filter(line => !retained.has(line));
         saved.held = remaining.length ? remaining : undefined;
         this.publishHeld(id);
         return {};
@@ -3588,6 +3600,8 @@ export class BoardService {
     if (requireSource && (kind === 'claude' || kind === 'codex')) await this.assertLiveTerminal(id).catch(error => { throw switching ? new Error('delivery uncertain') : error; });
   }
   private async messageToSession(id: string, line: string, waitMs = 0, replace = false, allowRoutineStart = true) {
+    const running = this.switchJobs.get(id);
+    if (running && waitMs > 0) await running.promise.catch(() => {});
     this.assertNotSwitching(id);
     if (this.store.cards[id]?.pendingWakeSwitch) await this.wakeReady(id, `mensaje: ${line.slice(0, 80)}`);
     const card = this.card(id); if (!card) throw new Error('card not found');
@@ -3611,6 +3625,7 @@ export class BoardService {
   async sendThreadMessage(id: string, line: string, wake = false) {
     const card = this.card(id); if (!card || !['session', 'routine'].includes(card.kind)) throw new Error('card not found');
     if ((card.agentState === 'gone' || card.transport !== 'protocol' && !this.pane(id)) && !wake && !this.store.cards[id]?.pendingWakeSwitch) throw new Error('session asleep; use --wake');
+    this.assertNotSwitching(id);
     await this.messageToSession(id, line, routineDraftWait());
     return this.card(id)!;
   }

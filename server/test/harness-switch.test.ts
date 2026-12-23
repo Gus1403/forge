@@ -645,3 +645,34 @@ for (const transport of ['protocol', 'terminal']) test('a terminal that keeps it
   assert.deepEqual(disk.cards[id].held, [previous]);
   assert.equal(board.card(id)?.heldCount, 1);
 });
+
+test('failed terminal stop leaves only the interrupted line held', async t => {
+  const id = 'partly-drained';
+  await launchFake(id, 'FAKE_BUSY=1 FAKE_INTERRUPTIBLE=1 FAKE_QUEUE_TURN=1');
+  for (const line of ['first', 'second']) await send(config, board.pane(id)!.id, line);
+  assert.ok(await until(async () => (await board.switchPreflight(id, 'codex')).queued === 2));
+  await tmux(config, ['set-option', '-t', id, '@forja_created', '1']);
+  t.mock.method(board as any, 'stopSession', async () => { throw new Error('stop refused'); });
+  await assert.rejects(board.switchHarness(id, 'codex'), /stop refused/);
+  assert.equal((await board.switchPreflight(id, 'codex')).queued, 1);
+  const disk = new Store(board.store.path); await disk.load();
+  assert.deepEqual(disk.cards[id].held?.map(line => line.text), ['first']);
+  assert.equal(board.card(id)?.heldCount, 1);
+});
+
+test('completion notice waits for a running switch, even when it fails', async t => {
+  const id = 'waiting-notice';
+  await launchFake(id, '');
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => release = resolve);
+  t.mock.method(board, 'switchPreflight', async () => { await gate; throw new Error('preflight failed'); });
+  const result = assert.rejects(board.switchHarness(id, 'codex'), /preflight failed/);
+  const send = t.mock.method(board, 'sendMessageToPane', async () => {});
+  board['tellRequester']({ ...board.card(id)!, id: 'sender' }, id, 'done');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(send.mock.callCount(), 0);
+  release();
+  await result;
+  assert.ok(await until(() => send.mock.callCount() === 1));
+  assert.equal(send.mock.calls[0].arguments[1], '[FORGE] sender terminó lo que pediste: done');
+});
