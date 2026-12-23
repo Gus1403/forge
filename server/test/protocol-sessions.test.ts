@@ -1150,6 +1150,22 @@ for (const recorded of [false, true]) test('queue recovery across an unacknowled
   assert.equal((await readFile(live.nativePath, 'utf8')).split(text).length - 1, Number(recorded));
 });
 
+test('an open page hears that its worker died, with the message that was waiting', async () => {
+  const id = 'queue-open-page', text = 'Waiting while it works';
+  const { live, post } = await queueFixture(id);
+  const stop = new AbortController(), stream = await fetch(base + '/api/events?conversation=' + id, { signal: stop.signal });
+  let raw = '';
+  void (async () => { for await (const part of stream.body!) raw += Buffer.from(part).toString(); })().catch(() => {});
+  try {
+    assert.deepEqual((await post('send', { idempotencyKey: 'open-page-1234', text })).value, { queued: true });
+    await until(() => raw.includes('event: conversation-status'));
+    raw = '';
+    process.kill(live.pid, 'SIGKILL');
+    // nothing else asks for this thread: only the open page
+    await until(() => raw.split('\n\n').some(frame => frame.startsWith('event: conversation-status') && /"held":\[\{[^\]]*"not_sent"/.test(frame) && frame.includes(text)));
+  } finally { stop.abort(); }
+});
+
 test('queue recovery stops the detached orphan before a send resumes the conversation', async () => {
   const id = 'queue-orphan';
   const { live, post } = await queueFixture(id);

@@ -412,6 +412,13 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           // An asleep or stopped thread has no worker socket yet: the page above is already sent, and the stream
           // keeps trying to subscribe so a wake (the owner's next message) streams live into the same view.
           let lastSeq = status?.seq || 0, retry: NodeJS.Timeout | undefined, stopSubscription: (() => void) | null = null;
+          const sendStatus = async () => {
+            try {
+              const current = await board.protocolQueueStatus(cardId);
+              write(`event: conversation-status\ndata: ${JSON.stringify(protocolConversationStatus(board, cardId, current))}\n\n`);
+              return current;
+            } catch { console.error('protocol queue recovery failed'); return null; }
+          };
           const onProtocolEvent = (event: ProtocolEvent) => {
             if (typeof event.seq === 'number' && event.seq > lastSeq) lastSeq = event.seq;
             if (event.type === 'delta') {
@@ -446,16 +453,22 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
             else if (event.type === 'question') write(`event: conversation\ndata: ${JSON.stringify({ cardId, events: [protocolQuestion(event)] })}\n\n`);
             else if (event.type === 'permission') write(`event: conversation\ndata: ${JSON.stringify({ cardId, events: [{ id: String(event.requestId), k: 'tool', kind: 'other', name: 'Permission', label: 'Permission', status: 'running', at: event.at }] })}\n\n`);
             else if (event.type === 'resolved' && event.requestType === 'permission') write(`event: conversation\ndata: ${JSON.stringify({ cardId, events: [{ id: String(event.requestId), k: 'tool', kind: 'other', name: 'Permission', label: 'Permission', status: event.decision === 'deny' ? 'failed' : 'done', at: event.at }] })}\n\n`);
-            if (['status', 'queued', 'permission', 'question', 'resolved', 'agent-exit', 'ready'].includes(event.type)) void board.protocolQueueStatus(cardId).then(current => write(`event: conversation-status\ndata: ${JSON.stringify(protocolConversationStatus(board, cardId, current))}\n\n`)).catch(() => console.error('protocol queue recovery failed'));
+            if (['status', 'queued', 'permission', 'question', 'resolved', 'agent-exit', 'ready'].includes(event.type)) void sendStatus();
             if (['item', 'task-result', 'task-notification', 'task-child', 'final', 'turn-end', 'status', 'agent-exit'].includes(event.type)) void refreshTasks().catch(() => {});
           };
           const resubscribe = () => { if (!closed && !retry) retry = setTimeout(() => { retry = undefined; void subscribe(); }, 1000); };
+          let lost = false;
           const subscribe = async () => {
             if (closed) return;
             try {
-              const stop = await subscribeProtocol(board.store, cardId, lastSeq, onProtocolEvent, () => { stopSubscription = null; resubscribe(); });
+              const stop = await subscribeProtocol(board.store, cardId, lastSeq, onProtocolEvent, () => { stopSubscription = null; lost = true; resubscribe(); });
+              lost = false;
               if (closed) stop(); else stopSubscription = stop;
-            } catch { resubscribe(); }
+            } catch {
+              // A worker that died says nothing: tell the open page once its end is known.
+              if (lost && (await sendStatus())?.stopped) lost = false;
+              resubscribe();
+            }
           };
           await subscribe();
           unwatchProtocol = () => { if (retry) clearTimeout(retry); retry = undefined; const stop = stopSubscription; stopSubscription = null; stop?.(); };
