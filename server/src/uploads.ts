@@ -1,4 +1,4 @@
-import { createReadStream, createWriteStream } from 'node:fs';
+import { constants, createWriteStream } from 'node:fs';
 import { lstat, mkdir, open, readdir, rename, rm, stat, unlink } from 'node:fs/promises';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -8,6 +8,13 @@ import { createHash, randomUUID } from 'node:crypto';
 
 // Files sent to a session (docs/ref-api.md §6): announced with their size, sent in chunks written straight to disk at
 // their offset, and moved to the day folder only once every byte arrived.
+export async function uploadHash(file: string) {
+  const hash = createHash('sha256');
+  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try { await pipeline(handle.createReadStream(), hash); }
+  finally { await handle.close(); }
+  return hash.digest('hex');
+}
 export const UPLOAD_MAX = 2 * 1024 ** 3;
 export const UPLOAD_QUOTA = 20 * 1024 ** 3;
 // 4 MiB: four in flight stay well inside the 5-minute request limit even below 1 Mbps (a phone on a weak line)
@@ -137,9 +144,7 @@ export class Uploads {
       // What the file is, whatever its upload id: a message sent again with the same files is the same message.
       let content: string | undefined;
       if (item.composeOnly) {
-        const hash = createHash('sha256');
-        await pipeline(createReadStream(file), hash);
-        content = JSON.stringify([item.name, item.size, hash.digest('hex')]);
+        content = JSON.stringify([item.name, item.size, await uploadHash(file)]);
       }
       return { file, composeOnly: item.composeOnly, content };
     } catch (error) { item.finishing = false; item.at = this.now(); throw error; }

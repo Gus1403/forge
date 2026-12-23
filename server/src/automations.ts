@@ -168,14 +168,29 @@ export class Automations {
         this.board.state.others.some(c => c.session === values.session))) throw new Error('session exists');
     if (input.instructions !== undefined) await writeFile(join(old.dir, 'instructions.md'), input.instructions as string, { mode: 0o600 });
     const changedSchedule = input.schedule !== undefined || input.enabled !== undefined;
-    if (newSession) this.clearConversation(id);
-    if (old.enabled && !values.enabled) this.cancelPending(old);
-    if (!old.enabled && values.enabled) { old.consecutiveFailures = 0; delete old.escalated; }
-    Object.assign(old, values);
-    if (changedSchedule) old.nextRunAt = values.enabled ? nextRunAt(values.schedule, this.board.now()) : null;
-    if (values.enabled) delete old.pausedReason;
-    await this.store.save(); this.sync(); await this.board.refresh();
+    const fields: Partial<Automation> = { ...values };
+    if (!old.enabled && values.enabled) Object.assign(fields, { consecutiveFailures: 0, escalated: undefined });
+    if (changedSchedule) fields.nextRunAt = values.enabled ? nextRunAt(values.schedule, this.board.now()) : null;
+    if (values.enabled) fields.pausedReason = undefined;
+    await this.change(old, fields, !!newSession);
+    await this.board.refresh();
     return this.detail(id);
+  }
+  private async change(item: Automation, fields: Partial<Automation>, reset = false) {
+    const id = item.id, card = 'routine-' + id;
+    if (fields.enabled === false && (this.preparing.has(id) || this.waiting(item) || this.store.automationRuns[id]?.some(run => run.retryAt))) {
+      // Cancellation must take effect before another start or preparation can finish.
+      this.cancelPending(item);
+      Object.assign(item, fields);
+      if (reset) this.clearConversation(id);
+      await this.store.save();
+    } else {
+      await this.store.saveEdit(() => {
+        if (this.get(id) !== item) throw new Error('automation not found');
+        return { automationEdit: { item, fields }, card: reset && this.store.cards[card] ? { id: card, fields: this.conversationReset() } : undefined };
+      });
+    }
+    this.sync();
   }
   private cancelPending(item: Automation) {
     this.preparing.get(item.id)?.abort();
@@ -187,8 +202,18 @@ export class Automations {
     }
     this.clearRetry(item);
   }
-  async pause(id: string, reason = 'Pausada por el usuario') { const item = this.get(id); item.enabled = false; this.cancelPending(item); await this.expire(item); item.pausedReason = reason; item.nextRunAt = null; await this.store.save(); this.sync(); return this.detail(id); }
-  async resume(id: string) { const item = this.get(id); await this.expire(item); item.enabled = true; item.pausedReason = undefined; item.consecutiveFailures = 0; delete item.escalated; item.nextRunAt = nextRunAt(item.schedule, this.board.now()); await this.store.save(); this.sync(); return this.detail(id); }
+  async pause(id: string, reason = 'Pausada por el usuario') {
+    const item = this.get(id);
+    await this.change(item, { enabled: false, pausedReason: reason, nextRunAt: null });
+    await this.expire(item);
+    return this.detail(id);
+  }
+  async resume(id: string) {
+    const item = this.get(id);
+    await this.expire(item);
+    await this.change(item, { enabled: true, pausedReason: undefined, consecutiveFailures: 0, escalated: undefined, nextRunAt: nextRunAt(item.schedule, this.board.now()) });
+    return this.detail(id);
+  }
   async remove(id: string) {
     const item = this.get(id);
     await this.expire(item);
@@ -258,10 +283,13 @@ export class Automations {
   // The run's own time, not the attempt's: a retry types the same text, so a first attempt whose Enter was lost is recognized
   // in the box as this run's own text and submitted, never taken for someone's draft.
   private prompt(item: Automation, n: number, at: string) { return `Automatización: ${item.name}\nEjecución ${n} · ${at}\nLee ${join(item.dir, 'instructions.md')} y ${join(item.dir, 'notes.md')}. Haz esta ejecución. Si necesitas una respuesta, usa forge ask antes de marcar needs. Al terminar, usa forge automation done ${item.id} --run ${n} --status ok|needs|failed --summary "<una frase>" [--result <ruta o URL>].`; }
+  private conversationReset() {
+    return { resumeId: undefined, resumeHome: undefined, resumeCwd: undefined, segments: [], sessionId: undefined, sessionCreated: undefined, sleptAt: undefined };
+  }
   clearConversation(id: string) {
     const cardId = `routine-${id}`;
     const saved = this.store.cards[cardId];
-    if (saved) this.store.cards[cardId] = { ...saved, resumeId: undefined, resumeHome: undefined, resumeCwd: undefined, segments: [], sessionId: undefined, sessionCreated: undefined, sleptAt: undefined };
+    if (saved) Object.assign(saved, this.conversationReset());
   }
   private async rotate(item: Automation, n: number) {
     if (item.threadMode !== 'new') return;

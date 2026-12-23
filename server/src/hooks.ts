@@ -1,5 +1,8 @@
 import { spawn } from 'node:child_process';
 
+// A nonzero exit is explicit. On timeout or signal the outcome is unknown.
+export class HookRefusal extends Error {}
+
 // Configured hooks are executable paths. Arguments are passed directly, never through a shell.
 // A hook runs in its own process group and a timeout or abort kills the whole group: a hook Forge gave up on must not
 // finish its work afterwards through a child (a sender that delivers after the timeout leaves a notice Forge recorded
@@ -17,6 +20,12 @@ export function runHook(file: string, args: string[], timeout: number, signal?: 
     child.stdout.on('data', chunk => { stdout += chunk; if (stdout.length > 1024 * 1024) { kill(); fail(new Error('hook output too large')); } });
     child.stderr.on('data', chunk => { stderr += chunk; if (stderr.length > 8192) stderr = stderr.slice(0, 8192); });
     child.on('error', fail);
-    child.on('close', code => { if (done) return; done = true; clearTimeout(timer); signal?.removeEventListener('abort', onAbort); if (code === 0) resolve(stdout); else reject(new Error(stderr.split(/\r?\n/)[0] || 'hook failed')); });
+    child.on('close', code => {
+      if (done) return;
+      done = true; clearTimeout(timer); signal?.removeEventListener('abort', onAbort);
+      if (code === 0) return resolve(stdout);
+      const reason = stderr.split(/\r?\n/)[0] || 'hook failed';
+      reject(code === null ? new Error(reason) : new HookRefusal(reason));
+    });
   });
 }

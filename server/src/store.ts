@@ -19,14 +19,27 @@ export type BoardEdit = {
   order?: Record<string, string[]>;
   mode?: { list: string; manual: boolean };
   automation?: Automation;
+  automationEdit?: { item: Automation; fields: Partial<Automation> };
+  question?: { row: StoredQuestion; fields: Partial<StoredQuestion> };
   ask?: { question: StoredQuestion; superseded: StoredQuestion[] };
   close?: { questions: StoredQuestion[]; fields: Partial<StoredQuestion> };
 };
 
+// Match the exact input the agent received, including unique upload paths.
+// Receipts keep a digest, not a second copy of the message.
+export const sendDigest = (text: unknown, files: unknown = []) =>
+  createHash('sha256').update(JSON.stringify([text, files])).digest('hex');
+type SendEvidence = { at: number; digest: string; nativeId?: string; token?: string; row?: string };
+export type SendEntry = { at: number; fingerprint?: string; uploads?: [id: string, file: string | null][]; result?: unknown; attempt?: Attempt; evidence?: SendEvidence };
+
 export class Store {
   restoredWakes: Record<string, { token: string; home: string }> = Object.create(null);
   /** `uploads`: the ids a message's files had and what each file was, so the same files uploaded again are the same message. */
-  sendKeys: Record<string, { at: number; fingerprint?: string; uploads?: [id: string, file: string | null][]; result?: unknown; attempt?: Attempt }> = Object.create(null);
+  sendKeys: Record<string, SendEntry> = Object.create(null);
+  // A loaded snapshot may have been rolled back. Only claim continuous
+  // coverage since this load, even if it contains much older receipts.
+  private loadedAt = Date.now();
+  private refused = new Map<string, number>();
   private sendsInFlight = new Map<string, { fingerprint: string; uploads: [string, string | null][]; send: Promise<unknown> }>();
   cards: Record<string, StoredCard> = Object.create(null);
   questions: Record<string, StoredQuestion> = Object.create(null);
@@ -52,6 +65,20 @@ export class Store {
   private pending: Promise<void> = Promise.resolve();
   constructor(path = statePath()) { this.path = path; }
   async load() { try { const data = JSON.parse(await readFile(this.path, 'utf8')); this.cards = Object.assign(Object.create(null), data.cards || {}); this.questions = Object.assign(Object.create(null), data.questions || {}); this.walkPages = Object.assign(Object.create(null), data.walkPages || {}); this.answers = data.answers || []; this.subscriptions = Array.isArray(data.subscriptions) ? data.subscriptions.slice(-20) : []; this.devices = Array.isArray(data.devices) ? data.devices : []; this.pairCodes = Array.isArray(data.pairCodes) ? data.pairCodes : []; this.routineDay = data.routineDay || ''; this.dismissed = Array.isArray(data.dismissed) ? data.dismissed : []; this.sessionAliases = Object.assign(Object.create(null), data.sessionAliases || {}); this.order = Object.assign(Object.create(null), data.order || {}); this.recheckEvents = Array.isArray(data.recheckEvents) ? data.recheckEvents : []; this.listModes = Object.assign(Object.create(null), data.listModes || {}); this.tombstones = Object.assign(Object.create(null), data.tombstones || {}); this.customerDismissed = Object.assign(Object.create(null), data.customerDismissed || {}); this.automations = Object.assign(Object.create(null), data.automations || {}); this.automationRuns = Object.assign(Object.create(null), data.automationRuns || {}); this.deletedAutomations = Array.isArray(data.deletedAutomations) ? data.deletedAutomations : []; this.restoredWakes = Object.assign(Object.create(null), data.restoredWakes || {}); this.sendKeys = Object.assign(Object.create(null), data.sendKeys || {}); this.lastHost = typeof data.lastHost === 'string' ? data.lastHost : 'local';
+    this.loadedAt = Date.now();
+    this.refused.clear();
+    // A restart cannot distinguish a crash before Enter from a lost receipt.
+    for (const q of Object.values(this.questions)) {
+      const pending = q.pendingAnswer;
+      if (!pending || pending.sent) continue;
+      // Older versions saved the intent but had no pre-dispatch marker.
+      const legacy = q.answerAttempt === undefined && !pending.attempts &&
+        (!pending.deliverAt || Date.parse(pending.deliverAt) <= Date.now());
+      if (q.answerAttempt || legacy) {
+        pending.uncertain = true;
+        delete pending.nextAt;
+      }
+    }
     for (const card of Object.values(this.cards)) {
       const legacy = card as StoredCard & { pendingHarnessMessages?: string[]; pendingHarnessDraft?: unknown; pendingHarnessKey?: string };
       for (const text of legacy.pendingHarnessMessages || []) (card.held ||= []).push({ id: randomUUID(), text, at: card.updatedAt, state: 'not_sent' });
@@ -70,13 +97,22 @@ export class Store {
       if (!fields) delete cards[id];
       else cards[id] = { ...cards[id], ...fields, questions: undefined, waiting: undefined, tasks: undefined };
     }
-    const { ask, automation, close, mode } = edit;
-    const questions = close || ask ? { ...this.questions } : this.questions;
+    const { ask, automation, automationEdit, close, mode, question } = edit;
+    const questions = close || ask || question ? { ...this.questions } : this.questions;
+    let walkPages = this.walkPages;
+    if (question) {
+      const { row, fields } = question;
+      questions[row.id] = { ...row, ...fields };
+      if ('savedAnswers' in fields && row.pageId && walkPages[row.pageId]) {
+        walkPages = { ...walkPages, [row.pageId]: { ...walkPages[row.pageId], savedAnswers: fields.savedAnswers } };
+      }
+    }
     if (ask) {
       questions[ask.question.id] = ask.question;
       for (const q of ask.superseded) questions[q.id] = { ...q, notifyError: 'silent superseded' };
     }
-    const automations = automation ? { ...this.automations, [automation.id]: automation } : this.automations;
+    const updated = automationEdit ? { ...automationEdit.item, ...automationEdit.fields } : automation;
+    const automations = updated ? { ...this.automations, [updated.id]: updated } : this.automations;
     const automationRuns = automation ? { ...this.automationRuns, [automation.id]: [] } : this.automationRuns;
     const dismissed = close ? [...this.dismissed] : this.dismissed;
     if (close) for (const q of close.questions) {
@@ -85,7 +121,7 @@ export class Store {
     }
     const order = edit.order ? { ...this.order, ...edit.order } : this.order;
     const listModes = mode ? { ...this.listModes, [mode.list]: mode.manual ? 'manual' : undefined } : this.listModes;
-    return JSON.stringify({ cards, questions, walkPages: this.walkPages, answers: this.answers, subscriptions: this.subscriptions, devices: this.devices, pairCodes: this.pairCodes, routineDay: this.routineDay, dismissed, sessionAliases: this.sessionAliases, order, recheckEvents: this.recheckEvents, listModes, tombstones: this.tombstones, customerDismissed: this.customerDismissed, automations, automationRuns, deletedAutomations: this.deletedAutomations, lastHost: this.lastHost, restoredWakes: this.restoredWakes, sendKeys: this.sendKeys });
+    return JSON.stringify({ cards, questions, walkPages, answers: this.answers, subscriptions: this.subscriptions, devices: this.devices, pairCodes: this.pairCodes, routineDay: this.routineDay, dismissed, sessionAliases: this.sessionAliases, order, recheckEvents: this.recheckEvents, listModes, tombstones: this.tombstones, customerDismissed: this.customerDismissed, automations, automationRuns, deletedAutomations: this.deletedAutomations, lastHost: this.lastHost, restoredWakes: this.restoredWakes, sendKeys: this.sendKeys });
   }
   // Serialize at the head of the queue. A later write sees a preceding edit
   // only if its rename succeeded. Never rewind live delivery or run state.
@@ -109,6 +145,12 @@ export class Store {
       if (edit.mode) {
         if (edit.mode.manual) this.listModes[edit.mode.list] = 'manual';
         else delete this.listModes[edit.mode.list];
+      }
+      if (edit.automationEdit) Object.assign(edit.automationEdit.item, edit.automationEdit.fields);
+      if (edit.question) {
+        const { row, fields } = edit.question;
+        Object.assign(row, fields);
+        if ('savedAnswers' in fields && row.pageId && this.walkPages[row.pageId]) this.walkPages[row.pageId].savedAnswers = fields.savedAnswers;
       }
       if (edit.automation) {
         this.automations[edit.automation.id] = edit.automation;
@@ -145,6 +187,23 @@ export class Store {
     const seen = this.sendKeys[key];
     return seen && (seen.attempt || now - seen.at < SEND_KEY_MS) ? seen : undefined;
   }
+  async sendStatus(card: string, clientKey: string, inspect: (attempt: Attempt, at: number) => Promise<unknown>): Promise<{ state: string; keysSince: string; held?: boolean }> {
+    const key = card + '\0' + clientKey;
+    const entry = this.sentWith(key);
+    const status = (state: string) => ({ state, keysSince: new Date(Math.max(this.loadedAt, Date.now() - SEND_KEY_MS)).toISOString(),
+      ...(state === 'delivered' && this.cards[card]?.held?.some(line => line.sendKey === clientKey) ? { held: true } : {}) });
+    if (this.sendsInFlight.has(key)) return status('sending');
+    if (!entry) return status(Date.now() - (this.refused.get(key) ?? 0) < SEND_KEY_MS ? 'refused' : 'unknown');
+    if (!entry.attempt) return status('delivered');
+    const result = await inspect(entry.attempt, entry.at).catch(() => undefined);
+    if (this.sendsInFlight.has(key)) return status('sending');
+    if (this.sendKeys[key] !== entry) return this.sendStatus(card, clientKey, inspect);
+    if (result === null) return status('refused');
+    if (!result) return status('uncertain');
+    this.sendKeys[key] = { ...entry, at: Date.now(), attempt: undefined, result };
+    await this.save().catch(() => console.error('send receipt save failed'));
+    return status('delivered');
+  }
   async sendOnce(card: string, clientKey: unknown, input: { text: unknown; uploadIds?: unknown; files?: unknown },
     recover: (attempt: Attempt, at: number) => Promise<unknown>,
     deliver: (reserve?: (attempt: Attempt, check?: () => Promise<void>) => Promise<void>) => Promise<unknown>,
@@ -153,7 +212,7 @@ export class Store {
     if (clientKey === undefined) return deliver();
     if (typeof clientKey !== 'string' || !/^[A-Za-z0-9._:-]{8,100}$/.test(clientKey)) throw new Error('invalid idempotencyKey');
     const key = card + '\u0000' + clientKey;
-    const fingerprint = createHash('sha256').update(JSON.stringify([input.text, input.files ?? []])).digest('hex');
+    const fingerprint = sendDigest(input.text, input.files ?? []);
     const running = this.sendsInFlight.get(key);
     const seen = this.sentWith(key);
     const first = running?.uploads ?? seen?.uploads ?? [];
@@ -188,7 +247,9 @@ export class Store {
             const at = Date.now(), saved = this.cards[card];
             if (held) Object.assign(held, { state: 'uncertain', attempt: { at, kind: saved.agent, id: attempt.nativeId,
               home: attempt.transport === 'terminal' ? attempt.home : saved.resumeHome, token: attempt.transport === 'protocol' ? attempt.token : undefined } });
-            this.sendKeys[key] = { at, fingerprint, uploads, attempt };
+            const digest = attempt.transport === 'terminal' ? sendDigest(attempt.composed) : sendDigest(input.text, attempt.files);
+            const evidence = { at, digest, nativeId: attempt.nativeId, token: attempt.transport === 'protocol' ? attempt.token : undefined };
+            this.sendKeys[key] = { at, fingerprint, uploads, attempt, evidence };
             await this.save();
             if (check) await check();
             dispatching = true;
@@ -196,6 +257,9 @@ export class Store {
         } catch (error) {
           if (dispatching && !(error instanceof WorkerRefusal)) throw new Error('delivery uncertain');
           if (held) Object.assign(held, prior);
+          const now = Date.now();
+          for (const [k, time] of this.refused) if (now - time >= SEND_KEY_MS) this.refused.delete(k);
+          this.refused.set(key, now);
           if (this.sendKeys[key]) {
             delete this.sendKeys[key];
             await this.save().catch(() => console.error('send key release failed'));
@@ -205,7 +269,8 @@ export class Store {
       }
       const at = Date.now();
       for (const [old, entry] of Object.entries(this.sendKeys)) if (!entry.attempt && at - entry.at >= SEND_KEY_MS) delete this.sendKeys[old];
-      this.sendKeys[key] = { at, fingerprint, uploads, result };
+      this.refused.delete(key);
+      this.sendKeys[key] = { at, fingerprint, uploads, result, evidence: this.sendKeys[key]?.evidence };
       await this.save().catch(() => { throw new Error('delivery uncertain'); });
       return result;
     })();

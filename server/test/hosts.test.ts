@@ -69,7 +69,7 @@ test('host bearer auth, remembered creation, forwarded conversation and native-i
   await until(async () => { const state = await api('/api/state'); return state.data.cards.some((card: { id: string; host: string }) => card.id === 'host-first' && card.host === 'vps'); });
   await until(async () => (await api('/api/cards/host-first/conversation')).data.events?.some((event: { md?: string }) => event.md === 'seen:first'));
   assert.equal((await api('/api/hosts')).data.default, 'vps');
-  assert.equal((await api('/api/cards/host-first/send', 'POST', { text: 'second' })).status, 200);
+  assert.equal((await api('/api/cards/host-first/send', 'POST', { text: 'second', idempotencyKey: 'move-message' })).status, 200);
   await until(async () => (await api('/api/cards/host-first/conversation')).data.events?.some((event: { md?: string }) => event.md === 'seen:first|second'));
   const stream = await fetch('http://127.0.0.1:4795/api/events?conversation=host-first&only=conversation');
   assert.equal(stream.status, 200);
@@ -86,6 +86,12 @@ test('host bearer auth, remembered creation, forwarded conversation and native-i
   assert.deepEqual(remoteBoard.store.cards['host-first'].movedTo, { host: 'local', id: 'host-first-on-local' });
   assert.equal((await api('/api/cards/host-first-on-local/send', 'POST', { text: 'third' })).status, 200);
   await until(async () => (await api('/api/cards/host-first-on-local/conversation')).data.events?.some((event: { md?: string }) => event.md === 'seen:first|second|third'));
+  for (const id of ['host-first', 'host-first-on-local']) {
+    const status = await api('/api/cards/' + id + '/sends/move-message');
+    assert.equal(status.status, 200);
+    assert.equal(status.data.state, 'delivered');
+    assert.ok(Date.parse(status.data.keysSince));
+  }
   const all = await api('/api/hosts/vps/move-all', 'POST', { to: 'local' }); assert.equal(all.status, 200); assert.equal(all.data.results.length, 0);
 });
 

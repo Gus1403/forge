@@ -2,6 +2,7 @@ import { readFile, writeFile, mkdir, stat } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import type { SendEntry } from './store.js';
 import type { BoardService } from './cards.js';
 import type { StoredCard } from './types.js';
 import { conversationFiles } from './links.js';
@@ -10,7 +11,7 @@ import { protocolDir, protocolStatus, startProtocol } from './protocol/client.js
 import { socketPath } from './config.js';
 
 const run = promisify(execFile);
-export type MoveExport = { id: string; card: StoredCard; awake: boolean; cwd: string; home: string; nativeId: string; nativeFile: string; protocolDir?: string; nativePath?: string; git?: { commonDir: string; privateDir: string } };
+export type MoveExport = { id: string; sendKeys?: [string, SendEntry][]; card: StoredCard; awake: boolean; cwd: string; home: string; nativeId: string; nativeFile: string; protocolDir?: string; nativePath?: string; git?: { commonDir: string; privateDir: string } };
 
 export async function prepareMove(board: BoardService, id: string): Promise<MoveExport> {
   const { card, saved, awake } = await board.sleepForMove(id);
@@ -28,7 +29,8 @@ export async function prepareMove(board: BoardService, id: string): Promise<Move
       git = { privateDir: resolve(cwd, privatePath), commonDir: resolve(cwd, commonPath) };
     }
     const status = card.transport === 'protocol' ? await protocolStatus(board.store, id) : null;
-    return { id, card: { ...saved }, awake, cwd, home, nativeId, nativeFile, git, ...(card.transport === 'protocol' ? { protocolDir: protocolDir(board.store, id), nativePath: status?.nativePath } : {}) };
+    const sendKeys = Object.entries(board.store.sendKeys).filter(([key]) => key.startsWith(id + '\0') && board.store.sentWith(key));
+    return { id, sendKeys, card: { ...saved }, awake, cwd, home, nativeId, nativeFile, git, ...(card.transport === 'protocol' ? { protocolDir: protocolDir(board.store, id), nativePath: status?.nativePath } : {}) };
   } catch (error) {
     if (!board.store.cards[id]?.deletedAt) await board.store.set(saved).catch(() => {});
     if (awake) await board.wake(id, 'move rollback').catch(() => {});
@@ -70,8 +72,13 @@ export async function importMove(board: BoardService, input: { move: MoveExport;
     const prior = JSON.parse(await readFile(join(dir, 'state.json'), 'utf8').catch(() => '{}'));
     await writeFile(join(dir, 'state.json'), JSON.stringify({ ...prior, nativeId: move.nativeId, nativePath: input.nativePath || nativeFile, state: 'gone', stopped: true, pid: 0, model: copy.model, partials: {}, partialKinds: {} }), { mode: 0o600 });
   }
-  await board.store.set(copy);
-  try { await board.refresh(); await board.wake(id, 'move'); return board.card(id)!; }
+  for (const [key, entry] of move.sendKeys ?? []) {
+    if (!key.startsWith(move.id + '\0')) throw new Error('invalid send key');
+    const attempt = entry.attempt;
+    if (attempt?.transport === 'terminal' && attempt.nativeId === move.nativeId) attempt.home = home;
+    board.store.sendKeys[id + key.slice(move.id.length)] = entry;
+  }
+  try { await board.store.set(copy); await board.refresh(); await board.wake(id, 'move'); return board.card(id)!; }
   catch (error) { await abortImportedMove(board, id).catch(async () => { await board.removeSessionRecord(id); await board.refresh(); }); throw error; }
 }
 
@@ -82,5 +89,6 @@ export async function commitMove(board: BoardService, id: string, to: string, ne
   return board.card(id);
 }
 export async function abortImportedMove(board: BoardService, id: string) {
+  for (const key of Object.keys(board.store.sendKeys)) if (key.startsWith(id + '\0')) delete board.store.sendKeys[key];
   await board.discardMoveTarget(id);
 }

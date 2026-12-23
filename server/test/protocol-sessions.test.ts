@@ -1170,7 +1170,14 @@ test('protocol worker fences late writes and journals the accepted delivery id',
   const send = (deliveryId: string) => protocolRequest(store, card, { cmd: 'send', worker, nativeId, deliveryId, text: 'Once' });
   assert.equal((await probe('late')).refused, true);
   await assert.rejects(send('late'), /stale delivery/);
+  assert.ok(nativeId && worker);
+  const path = '/api/cards/' + card + '/sends/inspect-key';
+  store.sendKeys[card + '\0inspect-key'] = { at: Date.now(), attempt: {
+    transport: 'protocol', nativeId, worker, token: 'fresh', seq: 0, text: 'Once', files: [],
+  } };
+  assert.equal((await api(path)).value.state, 'uncertain');
   assert.deepEqual(await send('fresh'), { queued: false });
+  assert.equal((await api(path)).value.state, 'delivered');
   await assert.rejects(send('fresh'), /stale delivery/);
   assert.equal((await probe('fresh')).queued, false);
   const receipts = async () => (await readFile(join(protocolDir(store, card), 'events.jsonl'), 'utf8')).split('\n').filter(line => line.includes('"deliveryId"'));
@@ -1213,4 +1220,65 @@ test('protocol to terminal returns both waiting messages after uncertain handoff
   assert.deepEqual(lines.slice(1), []);
   const disk = new Store(store.path); await disk.load();
   assert.deepEqual(disk.cards[id].held?.map(m => [m.text, m.state]), messages.map(text => [text, 'not_sent']));
+});
+
+async function waitingWorker(id: string) {
+  workers.push(id);
+  assert.equal((await api('/api/sessions', 'POST', { name: id, agent: 'claude', model: 'fake-claude', account: 'claude-1', task: 'context', transport: 'protocol' })).status, 201);
+  await until(async () => (await protocolStatus(store, id))?.state === 'idle');
+  await protocolRequest(store, id, { cmd: 'send', text: 'long answer' });
+  assert.equal((await protocolRequest(store, id, { cmd: 'send', text: 'waiting' })).queued, true);
+}
+
+test('legacy prepare and cancel return the queue once and unblock sends', async () => {
+  const id = 'switch-queued-legacy';
+  await waitingWorker(id);
+  const prepared = await protocolRequest(store, id, { cmd: 'prepareSwitch' });
+  assert.deepEqual(prepared, { interrupted: true, queued: [{ text: 'waiting', files: [] }] });
+  await assert.rejects(protocolRequest(store, id, { cmd: 'send', text: 'too early' }), /switch in progress/);
+  await protocolRequest(store, id, { cmd: 'cancelSwitch', queued: prepared.queued });
+  await until(async () => (await protocolStatus(store, id))?.state === 'idle');
+  await board.sendThreadMessage(id, 'next');
+  await until(async () => (await protocolStatus(store, id))?.state === 'idle');
+  const page = await api('/api/cards/' + id + '/conversation');
+  assert.deepEqual(page.value.events.filter((e: any) => e.k === 'user').map((e: any) => e.text).slice(-3), ['long answer', 'waiting', 'next']);
+});
+
+test('queue changed leaves delivery with the source and removes the held copy', async t => {
+  const id = 'switch-queued-socket';
+  await waitingWorker(id);
+  const save = store.saveEdit.bind(store);
+  let injected = false;
+  t.mock.method(store, 'saveEdit', async (edit: Parameters<typeof save>[0]) => {
+    await save(edit);
+    if (injected || !store.cards[id].held) return;
+    injected = true;
+    await protocolRequest(store, id, { cmd: 'send', text: 'later' });
+  });
+  const result = await api('/api/cards/' + id + '/harness', 'POST', { agent: 'codex', transport: 'protocol' });
+  assert.ok(injected);
+  assert.deepEqual([result.status, result.value.error], [409, 'queue changed']);
+  assert.deepEqual((await protocolStatus(store, id))?.queued, ['waiting', 'later']);
+  await protocolRequest(store, id, { cmd: 'interrupt' });
+  await until(async () => (await protocolStatus(store, id))?.state === 'idle');
+  const page = await api('/api/cards/' + id + '/conversation');
+  assert.deepEqual(page.value.events.filter((e: any) => e.k === 'user').map((e: any) => e.text).slice(-3), ['long answer', 'waiting', 'later']);
+  const disk = new Store(store.path); await disk.load();
+  assert.equal(disk.cards[id].held, undefined);
+  assert.equal(board.card(id)?.heldCount, undefined);
+});
+
+test('a peer gets a refusal during a switch that fails and can send afterwards', async t => {
+  const id = 'switch-queued-peer';
+  await waitingWorker(id);
+  let refusal = '';
+  t.mock.method(board, 'switchPreflight', async () => {
+    await board.sendThreadMessage(id, 'too early').catch(error => { refusal = error.message; });
+    throw new Error('preflight failed');
+  });
+  await assert.rejects(board.switchHarness(id, 'codex'), /preflight failed/);
+  assert.equal(refusal, 'switch in progress');
+  assert.deepEqual((await protocolStatus(store, id))?.queued, ['waiting']);
+  await board.sendThreadMessage(id, 'later');
+  assert.deepEqual((await protocolStatus(store, id))?.queued, ['waiting', 'later']);
 });

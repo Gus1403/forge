@@ -42,6 +42,7 @@ A state snapshot contains `boards`, `cards`, `inbox`, `others`, `tool`, `feature
 | `GET` | `/api/cards/:id/conversation` | A page of normalized conversation events. A live protocol (Texto en vivo) Claude or Codex thread whose agent has not reported its native session yet answers its newest page with `200 {events:[],before:null,after:null,live:null,pending:true}`; ask again. `409` means the thread has no conversation view. |
 | `GET` | `/api/cards/:id/attachments/:eventId/:index` | Read a sent image or file (`?thumb=1` currently serves the same image). Owner or paired device only. |
 | `GET` | `/api/cards/:id/history`, `/screen`, `/file`, `/give-options` | Card history, terminal screen, linked file, or handoff choices. |
+| `GET` | `/api/cards/:id/sends/:key` | Check one composer send as the owner. |
 | `POST` | `/api/cards/:id/send`, `/key`, `/message`, `/wake`, `/sleep` | Interact with a session. |
 | `POST` | `/api/cards/:id/move`, `/order`, `/place`, `/close`, `/reopen`, `/seen` | Board placement and lifecycle. |
 | `GET`, `POST` | `/api/cards/:id/switch/preflight`, `/api/cards/:id/harness` | Check and apply an agent switch. |
@@ -55,7 +56,19 @@ Send `{"id":"…","action":"send"}` or `{"id":"…","action":"discard"}` to `POS
 
 ### Retrying a send
 
-For each new composer submission, generate `crypto.randomUUID()` once and send it as the JSON field `idempotencyKey` in `POST /api/cards/:id/send` alongside the usual text, session, composer guard and upload fields. Save the key with the pending message before sending. On disconnect, reload or **Try again**, resend the same body to the same card with the same key. An edit or intentional new send gets a new key, even for identical text.
+Use `GET /api/cards/:id/sends/:key` to check a saved send. The owner gets HTTP 200 with `state` and an ISO timestamp `keysSince`. A missing thread returns 404 with `{"error":"card not found"}`. Checking never dispatches input or reserves a key. The server can record a receipt when the original session proves delivery.
+
+| State | Meaning |
+| --- | --- |
+| `delivered` | The key has a receipt or matching evidence in the original session. With `held: true`, the switch returned the line to the thread's held messages. |
+| `sending` | A request for this key is running. |
+| `uncertain` | Delivery began and the outcome is unconfirmed. A later check can find new evidence. |
+| `refused` | The last try was refused before submission. |
+| `unknown` | The server has no current entry for this key. |
+
+Keep the pending message until `delivered` or explicit discard. Only `refused`, or `unknown` with `keysSince` earlier than the first submission, establishes that it was not sent. Coverage starts over on state load and extends back at most 24 hours. Treat missing responses, older servers and gaps in coverage as possible delivery. Displayed text and filenames cannot identify the send.
+
+For each new composer submission, generate `crypto.randomUUID()` once and send it as the JSON field `idempotencyKey` in `POST /api/cards/:id/send` alongside the usual text, session, composer guard and upload fields. Save the key with the pending message before sending. On reconnect or reload, check the key first. On **Try again**, resend the same body to the same card with the same key. An edit or intentional new send gets a new key, even for identical text.
 
 The optional key accepts 8–100 characters matching `^[A-Za-z0-9._:-]{8,100}$`. Concurrent requests share one delivery. For 24 hours after acceptance, including across server restarts, a repeat returns the original HTTP 200 result (including the protocol queue decision) before checking session identity or consumed uploads. The key binds the exact text, the file list and each upload's name, size and content hash, not its upload id: the same files uploaded again are the same message, different content is `key reused`. The first upload ids keep working for a retry after they were consumed or forgotten. A refusal before submission leaves the key free. On `409 {"error":"stale upload"}` nothing was submitted by that request: upload again and retry the same message with its key and replacement upload ids. Without a key each request is independent.
 
@@ -95,7 +108,7 @@ Uploads use `POST /api/cards/:id/uploads` to announce a file, `PUT /api/cards/:i
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `POST` | `/api/questions/:id/answer`, `/undo`, `/dismiss`, `/reopen` | Answer from the card, undo within five seconds, or change a question's state. |
+| `POST` | `/api/questions/:id/answer`, `/undo`, `/dismiss`, `/reopen` | Answer immediately, undo an uncertain answer, dismiss or reopen a question. |
 | `POST` | `/api/questions/:id/options` | Set, replace, or clear an open question's options. |
 | `GET` | `/api/questions/closed` | Recently closed questions. |
 | `POST` | `/api/inbox/dismiss`, `/api/inbox/:id/answer` | Handle an imported outside item. |
@@ -149,7 +162,7 @@ The server stores question, page and notification identifiers unchanged when an 
 
 A question may include `options` (two to four `{id,label,consequence?,recommended?}` entries), `multi`, and `optionsBy`. IDs are assigned `o1` through `o4` in order. `POST /api/questions/:id/options` accepts `{options:[{label,consequence?}],recommended?:1..4,multi?:boolean}`; `{options:null}` clears them. The owner can set `optionsBy:"backfill"` when backfilling an existing question. The owning session can set options through socket `ask-options` with `questionId` and the same option fields; like `ask-facts`, a socket caller outside tmux (a host-side backfill) may set them too and is recorded as `optionsBy:"backfill"`, while another session is refused. Labels are at most 80 characters, consequences at most 140, and duplicate labels are refused.
 
-`POST /api/questions/:id/answer` accepts `{optionIds?:string[],text?:string}` with at least one choice or nonempty text. Multiple option IDs require `multi:true`. A card answer returns `pendingAnswer` with `at` and `deliverAt` five seconds later. Another answer during the hold replaces it. `POST /api/questions/:id/undo` clears it until `deliverAt`; later Undo returns 409. The board pass resumes overdue deliveries after a restart. Existing text-only answers to cardless questions without options keep their immediate delivery path.
+`POST /api/questions/:id/answer` accepts `{optionIds?:string[],text?:string}` with at least one choice or nonempty text. Multiple option IDs require `multi:true`. A card answer returns `pendingAnswer` with `deliverAt` equal to `at`. Delivery starts immediately. Acceptance means the answer was saved for delivery. Once delivery starts, Undo returns 409. If delivery is uncertain, the owner can use `POST /api/questions/:id/undo` to clear the pending answer or submit an answer again. Undo cannot recall text that already reached the agent.
 
 ### Message questions
 

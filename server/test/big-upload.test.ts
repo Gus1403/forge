@@ -49,7 +49,9 @@ async function echoed(text: string) {
 before(async () => {
   dir = await mkdtemp(join(tmpdir(), 'forja-big-upload-'));
   agent = join(dir, 'fakeagent');
-  await writeFile(agent, '#!/bin/sh\nwhile IFS= read -r line; do printf "ECHO:%s\\n" "$line"; done\n'); await chmod(agent, 0o755);
+  // Delimit each reply so the terminal's local echo of the next line
+  // cannot be counted as part of it. Record the agent's actual reads too.
+  await writeFile(agent, '#!/bin/sh\nwhile IFS= read -r line; do printf "%s\\n" "$line" >> receipt-log; printf "ECHO:%s\\nEND\\n" "$line"; done\n'); await chmod(agent, 0o755);
   const home = join(dir, 'agent-home'); await mkdir(home);
   config = validate({ listen: { host: '127.0.0.1', port: 0 }, auth: { mode: 'none' },
     boards: [{ id: 'work', name: 'Work', columns: ['For you', 'Working', 'Rest'], groups: ['you', 'working', 'rest'], default: true }],
@@ -249,7 +251,9 @@ test('a send with an idempotency key is delivered once, also after a restart and
   assert.equal(first.status, 200); assert.equal(second.status, 200);
   assert.ok(await echoed(marker));
   const typed = async () => ((await paneText(config, board.pane('big-agent')!.id)).replace(/\n/g, '').match(new RegExp(`ECHO:[^E]*${marker}`, 'g')) || []).length;
+  const received = async () => (await readFile(join(dir, 'receipt-log'), 'utf8')).split('\n').filter(line => line === marker).length;
   assert.equal(await typed(), 1, 'two tries at once deliver once');
+  assert.equal(await received(), 1);
   // a restart: a new server over the same state file forgets the upload, and the retry still gets the first answer
   const restarted = new Store(join(dir, 'state.json')); await restarted.load();
   const again = createHttp(new BoardService(config, restarted, () => new Date(now)));
@@ -260,6 +264,7 @@ test('a send with an idempotency key is delivered once, also after a restart and
   } finally { await new Promise<void>(resolve => again.close(() => resolve())); }
   await sleep(300);
   assert.equal(await typed(), 1, 'the retry after the restart typed nothing');
+  assert.equal(await received(), 1);
   // without the key, the used upload is refused by name, so a client knows to upload again
   const stale = await post(base, { text: marker, uploadIds: [done.data.uploadId] });
   assert.equal(stale.status, 409); assert.deepEqual(await stale.json(), { error: 'stale upload' });

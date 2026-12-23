@@ -789,3 +789,117 @@ test('agent socket acknowledges a saved ask if subsequent state writes fail', as
   assert.ok(writes > 1);
   assert.equal(notices, 1);
 });
+
+async function localApi(t: TestContext, board: BoardService) {
+  const http = createHttp(board);
+  await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
+  t.after(() => http.close());
+  return 'http://127.0.0.1:' + (http.address() as import('node:net').AddressInfo).port + '/api/';
+}
+
+test('HTTP edits wait for a pending restore on the same thread', async t => {
+  const { board, store } = await fixture(t, { deletedAt: start, pinned: false });
+  const base = await localApi(t, board) + 'cards/sample';
+  const write = fs.writeFile;
+  let entered!: () => void, release!: () => void;
+  const writing = new Promise<void>(resolve => entered = resolve);
+  const gate = new Promise<void>(resolve => release = resolve);
+  fs.writeFile = async (path, data, options) => {
+    if (String(path).startsWith(store.path + '.')) { entered(); await gate; }
+    return write(path, data, options);
+  };
+  syncBuiltinESMExports();
+  t.after(() => { fs.writeFile = write; syncBuiltinESMExports(); });
+  const headers = { 'content-type': 'application/json' };
+  const restore = fetch(base + '/restore', { method: 'POST', headers, body: '{}' });
+  await writing;
+  const pin = fetch(base, { method: 'PATCH', headers, body: '{"pinned":true}' });
+  const unread = fetch(base + '/unread', { method: 'POST', headers, body: '{}' });
+  await Promise.race([pin, unread, new Promise(resolve => setTimeout(resolve, 150))]);
+  release();
+  assert.deepEqual((await Promise.all([restore, pin, unread])).map(r => r.status), [200, 200, 200]);
+  const disk = new Store(store.path); await disk.load();
+  assert.equal(disk.cards.sample.pinned, true);
+  assert.equal(disk.cards.sample.unreadReason, 'manual');
+});
+
+for (const action of ['undo', 'reopen']) test('failed question edit stays failed after another save: ' + action, async t => {
+  const { board, store } = await fixture(t);
+  const q = store.questions.q = { id: 'q', cardId: 'sample', session: 'sample', text: 'Ready?', askedAt: start, via: 'board',
+    ...action === 'undo' ? { pendingAnswer: { text: 'Wait', at: start, uncertain: true, via: 'board' } }
+      : { closedAt: start, closedBy: 'session' as const, closeReason: 'Done' } };
+  await board.refresh();
+  const expected = structuredClone(q);
+  const base = await localApi(t, board);
+  const fault = writeFault(t, store);
+  fault.fail(Infinity);
+  const response = await fetch(base + 'questions/q/' + action, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  assert.equal(response.status, 503);
+  fault.reset();
+  await board.patch('other', { pinned: false });
+  const disk = new Store(store.path); await disk.load();
+  assert.deepEqual(disk.questions.q, expected);
+  assert.equal(store.questions.q, q);
+  assert.deepEqual(q, expected);
+});
+
+for (const action of ['options', 'facts', 'draft', 'answer']) test('failed question fields stay out of the next save: ' + action, async t => {
+  const { board, store } = await fixture(t);
+  store.questions.q = { id: 'q', cardId: 'sample', session: 'sample', text: 'Ready?', askedAt: start, via: 'board', storedPage: true, pageId: 'sample' };
+  store.walkPages.sample = { id: 'sample', erpId: 'sample', copiedAt: start, savedAnswers: 'old' };
+  const expected = structuredClone(store.questions.q);
+  const fault = writeFault(t, store);
+  fault.fail(Infinity);
+  await assert.rejects(action === 'options' ? board.setQuestionOptions('q', { options: [{ label: 'First' }, { label: 'Second' }] }, 'owner')
+    : action === 'facts' ? board.setQuestionFacts('q', { impact: 'money' }, 'owner')
+    : action === 'draft' ? board.draftPage('q', 'new') : board.answerQuestion('q', 'new', undefined, 'page'), { code: 'EISDIR' });
+  fault.reset();
+  await store.save();
+  const disk = new Store(store.path); await disk.load();
+  assert.deepEqual(disk.questions.q, expected);
+  assert.equal(disk.walkPages.sample.savedAnswers, 'old');
+});
+
+for (const action of ['delete', 'end']) test('HTTP live stop reports unsaved removal and keeps it for the next save: ' + action, async t => {
+  const { board, store, config } = await fixture(t);
+  const dir = store.cards.sample.resumeHome!;
+  const script = join(dir, 'fixture');
+  await writeFile(script, '#!/bin/sh\nwhile read line; do [ "$line" = /exit ] && exit 0; done\n', { mode: 0o700 });
+  config.agents.fixture = { ...config.agents.claude, launch: script, process: 'fixture' };
+  delete config.agents.claude;
+  await tmux(config, ['new-session', '-d', '-s', 'sample', '-c', dir, `exec '${script}'`]);
+  await board.refresh();
+  const { sessionId, sessionCreated } = board.card('sample')!;
+  const base = await localApi(t, board);
+  const fault = writeFault(t, store);
+  fault.fail(Infinity);
+  const response = await fetch(base + 'cards/sample' + (action === 'end' ? '/end' : ''), {
+    method: action === 'end' ? 'POST' : 'DELETE', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ force: true, sessionId, sessionCreated }),
+  });
+  assert.equal(response.status, 503);
+  assert.deepEqual(await panes(config), []);
+  assert.deepEqual(await response.json(), { error: 'stopped, but not saved yet' });
+  fault.reset();
+  await board.patch('other', { pinned: false });
+  const disk = new Store(store.path); await disk.load();
+  assert.equal(disk.cards.sample[action === 'end' ? 'closedAt' : 'deletedAt'], start);
+  assert.deepEqual(disk.tombstones.sample, store.tombstones.sample);
+});
+
+test('archive through the move route also waits on a restore', async t => {
+  const { board, store } = await fixture(t, { deletedAt: start, pinned: false });
+  const base = await localApi(t, board) + 'cards/sample';
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => release = resolve);
+  const write = store.saveEdit.bind(store);
+  t.mock.method(store, 'saveEdit', async (prepare: Parameters<typeof write>[0]) => { await gate; await write(prepare); });
+  const restore = board.restoreCard('sample');
+  const move = fetch(base + '/move', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"to":"archived"}' });
+  await Promise.race([move, new Promise(resolve => setTimeout(resolve, 150))]);
+  release();
+  await restore;
+  assert.equal((await move).status, 200);
+  const disk = new Store(store.path); await disk.load();
+  assert.equal(disk.cards.sample.closedAt, start);
+});
