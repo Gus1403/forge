@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import type { BoardService } from './cards.js';
 import type { Card } from './types.js';
 import { ConversationService } from './conversation.js';
+import { pickHome } from './agents.js';
 
 const run = promisify(execFile);
 const JOINING = new Set(['a', 'al', 'and', 'con', 'de', 'del', 'el', 'en', 'for', 'in', 'la', 'las', 'los', 'of', 'on', 'or', 'para', 'por', 'the', 'to', 'un', 'una', 'y']);
@@ -77,7 +78,11 @@ export class AutoNamer {
       const cwd = join(dirname(this.board.store.path), 'naming-cwd');
       await mkdir(cwd, { recursive: true, mode: 0o700 });
       const prompt = `Give this new work session a specific title in the language of the owner's message. Return only 3 to 5 words, sentence case, no quotes, no final punctuation, and never end on a joining word.\nOwner message:\n${exchange.user}\nFirst answer:\n${exchange.answer}`;
-      const { stdout } = await run('claude', ['-p', '--model', model, '--tools', '', '--setting-sources', '', '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence', '--effort', 'low', '--output-format', 'json', '--system-prompt', 'Return only a concise title. Never use tools.', prompt], { cwd, timeout: 30000, maxBuffer: 32768 });
+      // the account a new thread would start on, never one fixed login
+      const agent = this.board.config.agents.claude, home = agent && await pickHome(this.board.config, 'claude');
+      const call = run('claude', ['-p', '--model', model, '--tools', '', '--setting-sources', '', '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence', '--effort', 'low', '--output-format', 'json', '--system-prompt', 'Return only a concise title. Never use tools.', prompt], { cwd, timeout: 30000, maxBuffer: 32768, env: { ...process.env, ...(home && { [agent.homeEnv]: home }) } });
+      call.child.stdin?.end(); // the CLI waits seconds for input on an open pipe
+      const { stdout } = await call;
       const result = JSON.parse(stdout);
       costUsd = typeof result.total_cost_usd === 'number' ? result.total_cost_usd : null;
       const title = validTitle(result.result || '');

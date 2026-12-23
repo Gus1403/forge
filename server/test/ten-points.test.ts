@@ -158,7 +158,8 @@ test('sanitized census shapes distinguish delegated work from watchers and turns
 
 test('a new answered session receives one automatic name, while an owner rename is final', async () => {
   const cli = join(dir, 'claude');
-  await writeFile(cli, '#!/bin/sh\nprintf \'%s\\n\' \'{"result":"Review campaign results"}\'\n'); await chmod(cli, 0o755);
+  // it ends only when its input ends, and says which account it was given
+  await writeFile(cli, `#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' "$CLAUDE_CONFIG_DIR" >> '${join(dir, 'namer-home')}'\nprintf '%s\\n' '{"result":"Review campaign results"}'\n`); await chmod(cli, 0o755);
   const oldPath = process.env.PATH; process.env.PATH = `${dir}:${oldPath}`;
   config.naming = { enabled: true, agent: 'claude', model: 'haiku' };
   try {
@@ -167,6 +168,7 @@ test('a new answered session receives one automatic name, while an owner rename 
     board.store.cards['auto-case'].createdAt = new Date().toISOString(); await board.store.save();
     await until(async () => { await board.refresh(); return board.card('auto-case')?.nameSource === 'auto'; }, 'automatic name');
     assert.equal(board.card('auto-case')?.name, 'Review campaign results');
+    assert.equal(await readFile(join(dir, 'namer-home'), 'utf8'), home + '\n');
     await board.patch('auto-case', { name: 'Late first words', provisional: true });
     assert.equal(board.card('auto-case')?.name, 'Review campaign results');
     const owner = await launch('owner-case');
