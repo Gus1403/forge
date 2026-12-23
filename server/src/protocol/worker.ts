@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { WireAgent, type Launch, type WireEvent } from './wire.js';
 import { reconcile } from './reconcile.js';
 
-type State = { seq: number; nativeId?: string; nativePath?: string; state: 'busy' | 'waiting' | 'idle' | 'gone'; model: string; effort?: string; permissionMode?: Launch['permissionMode']; lastSaid: string; partials: Record<string, string>; partialKinds: Record<string, 'text' | 'thinking'>; pending?: { requestId: string; type: 'permission' | 'question'; params: unknown }; uncertain?: boolean; stopped?: boolean; pid?: number; limit?: unknown; background?: number };
+type State = { seq: number; nativeId?: string; nativePath?: string; state: 'busy' | 'waiting' | 'idle' | 'gone'; model: string; effort?: string; permissionMode?: Launch['permissionMode']; lastSaid: string; partials: Record<string, string>; partialKinds: Record<string, 'text' | 'thinking'>; pending?: { requestId: string; type: 'permission' | 'question'; params: unknown }; uncertain?: boolean; stopped?: boolean; pid?: number; agentPid?: number; limit?: unknown; background?: number };
 type Command = { id?: number; cmd: string; [key: string]: any };
 const LIMIT = 64 * 1024 * 1024;
 const reply = (socket: Socket, id: number | undefined, result: unknown, error?: string) => socket.write(JSON.stringify({ id, ...(error ? { error } : { result }) }) + '\n');
@@ -77,11 +77,11 @@ export async function runWorker(dir: string) {
       }
     }
     if (event.type === 'limit' && event.value && typeof event.value === 'object' && typeof (event.value as any).agent === 'string') state.limit = event.value;
-    if (event.type === 'agent-exit') { state.state = 'gone'; state.uncertain = !!event.uncertain; }
-    void append(event).then(() => {
+    if (event.type === 'agent-exit') { state.agentPid = 0; state.pending = undefined; state.state = 'gone'; state.uncertain = !!event.uncertain; }
+    return append(event).then(() => {
       if (event.type === 'agent-exit' && !state.stopped && !restarting && (settingRestart || event.code !== 0 && consecutiveExits++ < 3)) {
         restarting = true;
-        setTimeout(() => { void startAgent(true).finally(() => { restarting = false; settingRestart = false; }); }, 500).unref();
+        setTimeout(() => { if (!state.stopped) void startAgent(true).finally(() => { restarting = false; settingRestart = false; }); }, 500).unref();
       }
     });
   };
@@ -90,7 +90,10 @@ export async function runWorker(dir: string) {
     const launch = { ...config, model: state.model, effort: state.effort, nativeId: resume ? state.nativeId : undefined, nativePath: resume ? state.nativePath : undefined };
     agent = new WireAgent(launch, onEvent);
     try {
-      await agent.start();
+      const started = agent.start();
+      // Codex can be waiting for initialization when the worker dies.
+      state.agentPid = agent.pid;
+      await Promise.all([started, save()]);
       if (resume && uncertain) {
         const result = await reconcile(config, state.nativeId, state.nativePath);
         if (result.lastSaid) state.lastSaid = result.lastSaid;
@@ -133,7 +136,7 @@ export async function runWorker(dir: string) {
           const ids = (await readFile(`/proc/${agent.pid}/task/${agent.pid}/children`, 'utf8').catch(() => '')).trim().split(/\s+/).map(Number).filter(Boolean);
           for (const id of ids) if (/^(?:sh|bash|zsh|fish|dash|ksh)$/.test((await readFile(`/proc/${id}/comm`, 'utf8').catch(() => '')).trim())) background++;
         }
-        reply(socket, command.id, { ...state, worker, agentPid: agent?.pid, background, queued: agent.queued }); return;
+        reply(socket, command.id, { ...state, worker, background, queued: state.state === 'gone' ? [] : agent.queued }); return;
       }
       case 'subscribe': {
         const from = Number(command.from || 0);
@@ -191,7 +194,7 @@ export async function runWorker(dir: string) {
         if (busy) settingPending = true; else await restartForSetting();
         reply(socket, command.id, { ok: true, applied: busy ? 'next-turn' : 'now' }); return;
       }
-      case 'stop': state.stopped = true; state.state = 'gone'; await append({ type: 'status', state: 'gone' }); agent.stop(); reply(socket, command.id, { ok: true }); server.close(); setTimeout(() => process.exit(0), 200).unref(); return;
+      case 'stop': state.stopped = true; state.state = 'gone'; await append({ type: 'status', state: 'gone', queuedCount: agent.switchQueue.length }); agent.stop(); reply(socket, command.id, { ok: true }); server.close(); setTimeout(() => process.exit(0), 200).unref(); return;
       default: throw new Error('unknown command');
     }
   };

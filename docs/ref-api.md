@@ -48,7 +48,7 @@ A state snapshot contains `boards`, `cards`, `inbox`, `others`, `tool`, `feature
 | `GET`, `POST` | `/api/cards/:id/switch/preflight`, `/api/cards/:id/harness` | Check and apply an agent switch. |
 | `GET`, `POST` | `/api/cards/:id/conversation/status`, `/tasks`, `/control` | Read or control a conversation. Task detail and stop routes live under `/tasks/:task-id`. |
 
-### Messages left after a harness switch
+### Messages left after a harness switch or restart
 
 A card with undelivered messages has a `heldCount`. The conversation status lists them in `held`, oldest first, separately from the live `queued` messages. Each item has `id`, `text`, `at` and `state` (`not_sent` or `uncertain`). Optional `from` names the sending session and `files` lists attachment names. Empty lists omit both `held` and `heldCount`.
 
@@ -60,7 +60,7 @@ Use `GET /api/cards/:id/sends/:key` to check a saved send. The owner gets HTTP 2
 
 | State | Meaning |
 | --- | --- |
-| `delivered` | The key has a receipt or matching evidence in the original session. With `held: true`, the switch returned the line to the thread's held messages. |
+| `delivered` | The key has a receipt or matching evidence in the original session. With `held: true`, the thread holds this message for the owner to send or discard. |
 | `sending` | A request for this key is running. |
 | `uncertain` | Delivery began and the outcome is unconfirmed. A later check can find new evidence. |
 | `refused` | The last try was refused before submission. |
@@ -154,7 +154,9 @@ For a separate persistent session, use `forge automation edit daily-report --ses
 
 Both `forge automation done` and `forge routine done` accept `--status needs` only with an open question on that card or a question asked there during this run. Use `forge ask "Which result should I use?"` first, or finish with `--status ok`. Rejection leaves the run open. Once no answer is outstanding, the card drops the request and list/detail show the completed run as `ok`. Run history retains the reported status.
 
-If a live-text worker dies while idle, working or waiting for input, Forge offers to resume the conversation once the control socket has no listener and the saved PID is gone or belongs to another process. A timeout or an unreadable command line alone cannot establish that. The old permission or question expires. On resume the worker checks the native transcript and records the interrupted turn as `completed` or `abandoned`. It never resends the original message. Work held only in memory can be lost.
+If a live-text worker dies while idle, working or waiting for input, Forge offers to resume the conversation once the control socket has no listener and the saved PID is gone or belongs to another process. A timeout or an unreadable command line alone cannot establish that. The old permission or question expires. On resume the worker checks the native transcript and records the interrupted turn as `completed` or `abandoned`. It never resends the original message. A live worker whose agent has exited is stopped before its replacement starts. A detached agent left behind must match the previous worker’s process group and command. An unverifiable agent blocks the start with `409 cannot verify previous agent`.
+
+After a worker or agent exits, each later matching user entry accounts for one queued message in order. The remaining messages return to `held` with their attachment paths. If dispatch began before the worker could journal the user entry, Forge checks the native record and marks any unconfirmed line `uncertain`. Only the owner can send it again.
 
 With systemd each start gets a separate user unit named `forja-protocol-<thread>-<8 hex digits>.service`. Older workers can still run as `forja-protocol-<thread>.service`. Status and stop use the thread's socket. For manual inspection use the exact unit in `/proc/<worker-pid>/cgroup`. If systemd-run is disabled or fails, Forge logs the reason and starts the worker in a detached session. This keeps it outside the server's process group, which launchd normally cleans up on exit. Detaching cannot protect it from a whole-cgroup stop or container shutdown.
 

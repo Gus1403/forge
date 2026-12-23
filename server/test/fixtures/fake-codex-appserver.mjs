@@ -31,7 +31,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   row('turn_context', { model: v.params?.model, effort: v.params?.effort });
   if (v.params?.input?.some(item => item.type === 'localImage')) writeFileSync(join(home, 'image-received.json'), JSON.stringify(v.params.input.filter(item => item.type === 'localImage')));
   if (v.params?.input?.some(item => item.type === 'text' && item.text?.startsWith('Attached file: '))) writeFileSync(join(home, 'file-received.json'), JSON.stringify(v.params.input.filter(item => item.type === 'text' && item.text?.startsWith('Attached file: '))));
-  row('event_msg', { type: 'item_completed', item: { type: 'UserMessage', content: [{ type: 'text', text: prompt }] } });
+  if (prompt !== 'pause before recording') row('event_msg', { type: 'item_completed', item: { type: 'UserMessage', content: [{ type: 'text', text: prompt }] } });
+  if (/^pause (before|after) recording$/.test(prompt)) { writeFileSync(path + '.paused', ''); return; }
   const itemId = randomUUID(); active = { itemId, timer: null };
   if (process.env.FAKE_AUTH_FAIL === '1' && prompt.startsWith('[FORGE_HARNESS_HANDOFF]')) { emit({ id: v.id, result: { turn: { id: turnId } } }); finish('Failed to authenticate: OAuth session expired and could not be refreshed'); return; }
   emit({ id: v.id, result: { turn: { id: turnId } } }); emit({ method: 'turn/started', params: { threadId, turn: { id: turnId } } });

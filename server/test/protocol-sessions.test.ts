@@ -14,7 +14,7 @@ import { BoardService } from '../src/cards.js';
 import { startAgentSocket } from '../src/agent-socket.js';
 import { createHttp } from '../src/http.js';
 import { protocolDir, protocolRequest, protocolStatus, waitProtocolStopped } from '../src/protocol/client.js';
-import { subscribeProtocol, wakeProtocol } from '../src/protocol/client.js';
+import { startProtocol, subscribeProtocol, wakeProtocol } from '../src/protocol/client.js';
 import { createSession } from '../src/sessions.js';
 import { tmux } from '../src/tmux.js';
 import { parseCodexScreen } from '../src/codex-screen.js';
@@ -1060,6 +1060,185 @@ async function crashWorker(id: string, state: 'busy' | 'waiting' | 'idle') {
   await waitProtocolStopped(store, id);
   return { path, snapshot, transcript, live };
 }
+
+async function queueFixture(id: string) {
+  workers.push(id);
+  const path = protocolDir(store, id), home = join(dir, 'claude-1');
+  await mkdir(join(home, 'native'), { recursive: true });
+  assert.equal((await api('/api/sessions', 'POST', { name: id, agent: 'claude', model: 'fake-claude', account: 'claude-1', task: 'model gate', transport: 'protocol' })).status, 201);
+  const live = await protocolRequest(store, id, { cmd: 'status' });
+  const transcript = join(home, 'projects', 'fake', live.nativeId + '.jsonl');
+  await until(async () => (await readFile(transcript, 'utf8').catch(() => '')).includes('model gate'));
+  const post = (action: string, value = {}) => api('/api/cards/' + id + '/' + action, 'POST', value);
+  const rows = async () => (await readFile(join(path, 'events.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  return { path, home, transcript, live, post, rows };
+}
+
+for (const target of ['worker', 'agent']) for (const scenario of ['single', 'twins', 'read']) {
+  test(`queue recovery after killing the ${target}: ${scenario}`, async () => {
+    const id = 'queue-' + target + '-' + scenario;
+    const { home, transcript, live, post, rows } = await queueFixture(id);
+    const file = join(dir, id + '.txt');
+    await writeFile(file, 'kept');
+    const text = scenario === 'read' ? 'approve the change' : 'queued context';
+    const keys = scenario === 'single' ? ['queue-one'] : ['queue-one', 'queue-two'];
+    const input = (idempotencyKey: string) => ({ idempotencyKey, text, files: [file] });
+    for (const key of keys) assert.deepEqual((await post('send', input(key))).value, { queued: true });
+    await until(async () => (await rows()).filter(row => row.type === 'queued').length === keys.length);
+    const read = Number(scenario === 'read');
+    if (read) {
+      await writeFile(join(home, 'native', id + '-model-release'), '');
+      await until(async () => (await rows()).some(row => row.type === 'permission'));
+    }
+    if (target === 'worker') {
+      process.kill(live.pid, 'SIGKILL');
+      await waitProtocolStopped(store, id);
+      await board.refresh();
+      assert.equal((await post('wake')).status, 200);
+    } else {
+      process.kill(live.agentPid, 'SIGKILL');
+      await until(async () => (await protocolStatus(store, id))?.state === 'idle');
+    }
+    const current = await protocolRequest(store, id, { cmd: 'status' });
+    assert.equal(current.nativeId, live.nativeId);
+    assert.equal(current.pid === live.pid, target === 'agent');
+    assert.notEqual(current.agentPid, live.agentPid);
+    const status = async () => (await api('/api/cards/' + id + '/conversation/status')).value;
+    const { held, queued } = await status();
+    assert.deepEqual(queued, []);
+    assert.deepEqual(held?.map((line: any) => [line.text, line.files, line.state]),
+      keys.slice(read).map(() => [text, [id + '.txt'], 'not_sent']));
+    assert.equal(board.card(id)?.heldCount, keys.length - read);
+    assert.equal(new Set(held.map((line: any) => line.id)).size, held.length);
+    const disk = new Store(store.path); await disk.load();
+    assert.deepEqual(disk.cards[id].held?.map(line => [line.sendKey, line.files]), keys.slice(read).map(key => [key, [file]]));
+    for (const [i, key] of keys.entries()) {
+      const receipt = (await api('/api/cards/' + id + '/sends/' + key)).value;
+      assert.deepEqual([receipt.state, receipt.held], ['delivered', i < read ? undefined : true]);
+      assert.deepEqual((await post('send', input(key))).value, { queued: true });
+    }
+    const occurrences = async () => (await readFile(transcript, 'utf8')).split(text).length - 1;
+    assert.equal(await occurrences(), read);
+    for (const line of held) assert.equal((await post('held', { id: line.id, action: scenario === 'single' ? 'send' : 'discard' })).status, 200);
+    await until(async () => (await protocolStatus(store, id))?.state === 'idle');
+    assert.equal(await occurrences(), read + Number(scenario === 'single'));
+    if (scenario === 'single') assert.ok((await readFile(transcript, 'utf8')).includes(file));
+    assert.equal((await post('sleep')).status, 200);
+    assert.equal((await post('wake')).status, 200);
+    assert.equal((await status()).held, undefined);
+  });
+}
+
+for (const recorded of [false, true]) test('queue recovery across an unacknowledged turn, native record ' + recorded, async () => {
+  const id = 'queue-gap-' + recorded, text = recorded ? 'pause after recording' : 'pause before recording';
+  workers.push(id);
+  assert.equal((await api('/api/sessions', 'POST', { name: id, agent: 'codex', model: 'fake-codex', account: 'codex-1', task: 'approve', transport: 'protocol' })).status, 201);
+  await until(async () => (await protocolStatus(store, id))?.state === 'waiting');
+  const live = await protocolRequest(store, id, { cmd: 'status' });
+  const post = (action: string, value: object) => api('/api/cards/' + id + '/' + action, 'POST', value);
+  for (const idempotencyKey of ['first-copy', 'last-copy']) assert.deepEqual((await post('send', { text, idempotencyKey })).value, { queued: true });
+  await protocolRequest(store, id, { cmd: 'approve', requestId: live.pending.requestId });
+  await until(async () => !!await stat(live.nativePath + '.paused').catch(() => null));
+  process.kill(live.agentPid, 'SIGKILL');
+  await until(async () => (await protocolStatus(store, id))?.state === 'idle');
+  const receipt = async (key: string) => (await api('/api/cards/' + id + '/sends/' + key)).value.held;
+  assert.equal(await receipt('last-copy'), true);
+  assert.equal(await receipt('first-copy'), recorded ? undefined : true);
+  const held = (await api('/api/cards/' + id + '/conversation/status')).value.held;
+  assert.deepEqual(held.map((line: any) => line.state), recorded ? ['not_sent'] : ['uncertain', 'not_sent']);
+  if (!recorded) assert.equal((await post('held', { id: held[0].id, action: 'send' })).status, 409);
+  assert.equal((await readFile(live.nativePath, 'utf8')).split(text).length - 1, Number(recorded));
+});
+
+test('queue recovery stops the detached orphan before a send resumes the conversation', async () => {
+  const id = 'queue-orphan';
+  const { live, post } = await queueFixture(id);
+  process.kill(live.pid, 'SIGKILL');
+  await waitProtocolStopped(store, id);
+  try {
+    process.kill(live.agentPid, 0);
+    await board.refresh();
+    assert.equal((await post('send', { text: 'new context' })).status, 200);
+    assert.throws(() => process.kill(live.agentPid, 0), { code: 'ESRCH' });
+    assert.equal((await protocolStatus(store, id))?.nativeId, live.nativeId);
+  } finally { try { process.kill(live.agentPid, 'SIGKILL'); } catch { /* already stopped */ } }
+});
+
+test('queue recovery refuses a saved agent PID belonging to a different thread', async () => {
+  const id = 'queue-mismatch', other = await queueFixture('queue-peer');
+  const { live, path, post } = await queueFixture(id);
+  process.kill(live.agentPid, 'SIGSTOP');
+  process.kill(live.pid, 'SIGKILL');
+  await waitProtocolStopped(store, id);
+  try {
+    const file = join(path, 'state.json');
+    const snapshot = JSON.parse(await readFile(file, 'utf8'));
+    await writeFile(file, JSON.stringify({ ...snapshot, agentPid: other.live.agentPid }));
+    await board.refresh();
+    const response = await post('wake');
+    assert.deepEqual([response.status, response.value.error], [409, 'cannot verify previous agent']);
+    process.kill(other.live.agentPid, 0);
+    assert.equal((await protocolStatus(store, id))?.pid, live.pid);
+    // Even the correct PID and group do not authorize a different command.
+    await writeFile(file, JSON.stringify({ ...snapshot, agentPid: live.agentPid }));
+    await assert.rejects(startProtocol(store, id, { kind: 'claude', command: 'other-fixture', cwd: dir,
+      home: join(dir, 'claude-1'), homeEnv: 'CLAUDE_CONFIG_DIR', model: 'fake-claude' }), /cannot verify previous agent/);
+    process.kill(live.agentPid, 0);
+  } finally { process.kill(live.agentPid, 'SIGKILL'); }
+});
+
+test('queue recovery replaces a live gone worker once for two wakes and a send', async () => {
+  const id = 'queue-gone';
+  const { live, post, rows } = await queueFixture(id);
+  for (const text of ['one', 'two']) assert.deepEqual((await post('send', { text })).value, { queued: true });
+  await until(async () => (await rows()).filter(row => row.type === 'queued').length === 2);
+  // Four consecutive exits exhaust the worker's automatic restart budget.
+  let pid = live.agentPid;
+  for (let i = 0; i < 4; i++) {
+    process.kill(pid, 'SIGKILL');
+    if (i < 3) await until(async () => {
+      const next = await protocolStatus(store, id);
+      if (!next?.agentPid || next.agentPid === pid || next.state !== 'idle') return false;
+      pid = next.agentPid; return true;
+    });
+  }
+  await until(async () => (await rows()).filter(row => row.type === 'agent-exit').length === 4);
+  await board.refresh();
+  assert.equal(board.card(id)?.canWake, true);
+  assert.equal((await protocolRequest(store, id, { cmd: 'status' })).pid, live.pid);
+  const results = await Promise.all([post('wake'), post('wake'), post('send', { text: 'new context' })]);
+  assert.deepEqual(results.map(r => r.status), [200, 200, 200]);
+  assert.throws(() => process.kill(live.pid, 0), { code: 'ESRCH' });
+  assert.equal((await protocolStatus(store, id))?.nativeId, live.nativeId);
+  await until(async () => (await protocolStatus(store, id))?.lastSaid === 'Context kept.');
+  assert.equal((await rows()).filter(row => row.type === 'ready').length, 5);
+  assert.deepEqual(store.cards[id].held?.map(line => line.text), ['one', 'two']);
+  assert.equal((await rows()).filter(row => row.type === 'user' && row.text === 'new context').length, 1);
+});
+
+test('worker identity follows a real directory through a symlink', async () => {
+  const id = 'queue-link';
+  const { path } = await queueFixture(id);
+  const alias = join(dir, 'alias');
+  await symlink(dir, alias);
+  const socket = join(path, 'control.sock');
+  await rename(socket, socket + '.away');
+  try { assert.equal((await protocolStatus(new Store(join(alias, 'state.json')), id))?.state, 'busy'); }
+  finally { await rename(socket + '.away', socket); }
+});
+
+test('worker identity checks a reused PID even on EPERM', async t => {
+  const id = 'queue-eperm';
+  const { snapshot } = await crashWorker(id, 'idle');
+  const peer = await queueFixture('queue-eperm-peer');
+  await writeFile(snapshot, JSON.stringify({ ...JSON.parse(await readFile(snapshot, 'utf8')), pid: peer.live.pid }));
+  const kill = process.kill;
+  t.mock.method(process, 'kill', (pid: number, signal: number) => {
+    if (pid === peer.live.pid && signal === 0) throw Object.assign(new Error('denied'), { code: 'EPERM' });
+    return kill(pid, signal);
+  });
+  assert.equal((await protocolStatus(store, id))?.state, 'gone');
+});
 
 for (const state of ['busy', 'waiting'] as const) test(`dead ${state} worker reconciles once when two wakes race a send`, async () => {
   const id = 'resume-' + state;

@@ -8,7 +8,7 @@ import { queuedText } from '../../../shared/transcript.mjs';
 export type AgentKind = 'claude' | 'codex';
 export type WireEvent = { type: string; [key: string]: unknown };
 export type Launch = { kind: AgentKind; cwd: string; home: string; homeEnv: string; model: string; effort?: string; permissionMode?: 'bypassPermissions' | 'default' | 'plan' | 'acceptEdits'; nativeId?: string; nativePath?: string; command?: string; args?: string[]; agentSocket?: string; card: string; token: string };
-type Emit = (event: WireEvent) => void;
+type Emit = (event: WireEvent) => void | Promise<void>;
 const asObject = (value: unknown): Record<string, any> => value && typeof value === 'object' ? value as Record<string, any> : {};
 
 export function journalText(text: string, files: string[], kinds: (string | null)[]) {
@@ -35,7 +35,7 @@ export class WireAgent {
   private resuming: boolean;
   constructor(private launch: Launch, private emit: Emit) { this.resuming = !!launch.nativeId; this.nativeId = launch.nativeId || (launch.kind === 'claude' ? randomUUID() : ''); this.nativePath = launch.nativePath; }
   get isSwitching() { return this.switching; }
-  get running() { return !!this.child && this.child.exitCode === null; }
+  get running() { return !!this.child && this.child.exitCode === null && this.child.signalCode === null; }
   get pid() { return this.child?.pid; }
   get working() { return this.busy; }
   get queued() { return this.queue.map(item => queuedText([item.text, ...(item.files || []).map(path => `Attached file: ${basename(path).replace(/^[0-9a-f-]{36}-/i, '')}`)].join('\n'))).filter(Boolean); }
@@ -76,12 +76,19 @@ export class WireAgent {
     }
     this.emit({ type: 'ready', nativeId: this.nativeId, nativePath: this.nativePath, model });
   }
-  async send(text: string, files: string[] = [], deliveryId?: string) {
+  async send(text: string, files: string[] = [], deliveryId?: string, dequeued = false) {
     if (!this.running) throw new Error('agent gone');
     if (this.switching) throw new Error('switch in progress');
-    if (this.busy) { this.queue.push({ text, files, deliveryId }); this.emit({ type: 'queued', text, deliveryId }); return { queued: true }; }
+    if (this.busy) {
+      this.queue.push({ text, files, deliveryId });
+      // A receipt must survive an immediate worker kill.
+      await this.emit({ type: 'queued', text, files, deliveryId });
+      return { queued: true };
+    }
     this.busy = true; this.text = ''; this.messageId = ''; this.lastTextEventId = ''; this.finalized.clear(); this.block = 0; this.blockTools.clear();
-    this.emit({ type: 'status', state: 'busy' });
+    // Mark the narrow window between dispatch and the user journal row.
+    if (dequeued) await this.emit({ type: 'status', state: 'busy', dequeued });
+    else this.emit({ type: 'status', state: 'busy' });
     const kinds = await Promise.all(files.map(imageType));
     if (this.launch.kind === 'claude') {
       const content: any[] = [{ type: 'text', text }];
@@ -108,7 +115,7 @@ export class WireAgent {
     this.emit({ type: 'turn-end', status });
     this.busy = false; this.turnId = ''; this.text = '';
     this.emit({ type: 'status', state: 'idle' });
-    const next = this.switching ? undefined : this.queue.shift(); if (next) void this.send(next.text, next.files).catch(() => {});
+    const next = this.switching ? undefined : this.queue.shift(); if (next) void this.send(next.text, next.files, next.deliveryId, true).catch(() => {});
   }
   private onLine(frame: Record<string, any>) {
     if (this.launch.kind === 'claude') { this.claude(frame); return; }
@@ -214,7 +221,7 @@ export class WireAgent {
     this.switching = false;
     this.queue.unshift(...queued);
     const next = !this.busy && this.queue.shift();
-    if (next) void this.send(next.text, next.files).catch(() => {});
+    if (next) void this.send(next.text, next.files, next.deliveryId, true).catch(() => {});
   }
   setModel(model: string) { this.launch.model = model; }
   setEffort(effort: string) { this.launch.effort = effort; }

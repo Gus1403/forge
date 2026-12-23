@@ -29,7 +29,7 @@ export type BoardEdit = {
 // Receipts keep a digest, not a second copy of the message.
 export const sendDigest = (text: unknown, files: unknown = []) =>
   createHash('sha256').update(JSON.stringify([text, files])).digest('hex');
-type SendEvidence = { at: number; digest: string; nativeId?: string; token?: string; row?: string };
+type SendEvidence = { files?: string[]; at: number; digest: string; nativeId?: string; token?: string; row?: string };
 export type SendEntry = { at: number; fingerprint?: string; uploads?: [id: string, file: string | null][]; result?: unknown; attempt?: Attempt; evidence?: SendEvidence };
 
 export class Store {
@@ -189,7 +189,7 @@ export class Store {
     if (previous?.deletedAt && (previous === card || previous.deletedAt !== card.deletedAt)) throw new Error('card not found');
     const kept = previous ? Object.fromEntries((['lastStartedAt', 'lastSeenAt', 'goneSince', 'unreadReason', 'restoredAt'] as const).filter(key => !(key in card) && previous[key] !== undefined).map(key => [key, previous[key]])) : {};
     const { questions: _derived, waiting: _waiting, tasks: _tasks, heldCount, ...saved } = card;
-    if (previous) saved.held = previous.held;
+    if (previous) { saved.held = previous.held; saved.heldThrough = previous.heldThrough; }
     this.cards[card.id] = { ...saved, ...kept }; return this.save();
   }
   delete(id: string) { delete this.cards[id]; return this.save(); }
@@ -258,7 +258,7 @@ export class Store {
             if (held) Object.assign(held, { state: 'uncertain', attempt: { at, kind: saved.agent, id: attempt.nativeId,
               home: attempt.transport === 'terminal' ? attempt.home : saved.resumeHome, token: attempt.transport === 'protocol' ? attempt.token : undefined } });
             const digest = attempt.transport === 'terminal' ? sendDigest(attempt.composed) : sendDigest(input.text, attempt.files);
-            const evidence = { at, digest, nativeId: attempt.nativeId, token: attempt.transport === 'protocol' ? attempt.token : undefined };
+            const evidence = { at, digest, nativeId: attempt.nativeId, files: attempt.transport === 'protocol' && attempt.files.length ? attempt.files : undefined, token: attempt.transport === 'protocol' ? attempt.token : undefined };
             this.sendKeys[key] = { at, fingerprint, uploads, attempt, evidence };
             await this.save();
             if (check) await check();

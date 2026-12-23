@@ -1,8 +1,8 @@
 import { execFile, spawn } from 'node:child_process';
 import { createConnection, type Socket } from 'node:net';
 import { randomBytes } from 'node:crypto';
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { chmod, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { Store } from '../store.js';
@@ -23,22 +23,90 @@ export async function protocolBinding(store: Store, card: string): Promise<Pick<
 }
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-// A PID can belong to another thread after a restart. Only a positive
-// mismatch or ESRCH proves this worker is gone.
+async function sameDirectory(path: string, dir: string) {
+  if (path === dir) return true;
+  if (!path.startsWith('/')) return false;
+  try { return await realpath(path) === await realpath(dir); }
+  catch (error) { return (error as NodeJS.ErrnoException).code !== 'ENOENT'; }
+}
+
+// The thread directory is the worker's last argument. ps has no argument
+// separators, so preserve spaces in the directory after the script name.
 async function workerAlive(pid: number, dir: string) {
   try { process.kill(pid, 0); }
-  catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'EPERM') return code !== 'ESRCH';
+  }
   try {
     const args = await readFile(`/proc/${pid}/cmdline`, 'utf8');
-    return !args || args.split('\0').includes(dir);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return true;
-    // No procfs (macOS). Use a fresh, untruncated ps row. A cached
-    // process inventory could describe a previous owner of this PID.
+    return !args || sameDirectory(args.split('\0').at(-2) || '', dir);
+  } catch {
     try {
       const { stdout } = await exec('ps', ['-ww', '-p', String(pid), '-o', 'args='], { timeout: 1200 });
-      return !stdout.trim() || stdout.trimEnd().endsWith(' ' + dir);
+      const path = stdout.trimEnd().match(/\/worker\.ts (.+)$/)?.[1];
+      return !stdout.trim() || stdout.trimEnd().endsWith(' ' + dir) || !!path && sameDirectory(path, dir);
     } catch { return true; }
+  }
+}
+
+const unverified = () => new Error('cannot verify previous agent');
+
+// Detached workers lead their own process group. A surviving agent must
+// still be in that group and run the configured command. Older snapshots
+// lacked agentPid, so locate the candidate by group before checking it.
+async function stopPreviousAgent(status: ProtocolStatus, launch: Pick<Launch, 'kind' | 'command' | 'args'>) {
+  if (!status.pid || status.agentPid === 0) return;
+  if (status.agentPid !== undefined && (!Number.isSafeInteger(status.agentPid) || status.agentPid <= 1)) throw unverified();
+  const alive = (pid: number) => {
+    try { process.kill(pid, 0); return true; }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'EPERM') return true;
+      if (code === 'ESRCH') return false;
+      throw unverified();
+    }
+  };
+  if (status.agentPid && !alive(status.agentPid)) return;
+  // A reused group leader PID cannot still have its old process group.
+  if (!status.agentPid && alive(status.pid)) return;
+  const inspect = async (pid?: number) => {
+    const selector = pid ? ['-p', String(pid)] : ['-ax'];
+    const { stdout } = await exec('ps', ['-ww', ...selector, '-o', 'pid=,pgid=,stat=,args='], { timeout: 5000, maxBuffer: 8 * 1024 * 1024 })
+      .catch(() => { if (pid && !alive(pid)) return { stdout: '' }; throw unverified(); });
+    if (!stdout.trim() && (!pid || alive(pid))) throw unverified();
+    return stdout.split('\n').flatMap(line => {
+      const row = line.match(/^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/);
+      if (!row) {
+        if (pid && line.trim()) throw unverified();
+        return [];
+      }
+      if (/^[ZX]/.test(row[3])) return [];
+      if (pid && Number(row[1]) !== pid) throw unverified();
+      if (Number(row[2]) !== status.pid) {
+        if (pid) throw unverified();
+        return [];
+      }
+      return [{ pid: Number(row[1]), args: row[4] }];
+    });
+  };
+  const candidates = await inspect(status.agentPid);
+  if (!candidates.length) return;
+  const [{ pid, args }] = candidates;
+  const command = launch.command || launch.kind;
+  const words = args.split(' ');
+  const commandMatches = words.slice(0, 2).some(word => word === command || !command.includes('/') && basename(word) === command);
+  const target = launch.args ? args.endsWith(' ' + launch.args.join(' ')) : launch.kind === 'claude'
+    ? !!status.nativeId && ['--session-id', '--resume'].some(flag => args.endsWith(' ' + flag + ' ' + status.nativeId))
+    : args.endsWith(' app-server --listen stdio://');
+  if (candidates.length !== 1 || pid <= 1 || !commandMatches || !target) throw unverified();
+  try { process.kill(pid, 'SIGTERM'); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ESRCH') return; throw unverified(); }
+  const deadline = Date.now() + 5000;
+  while (alive(pid)) {
+    if (Date.now() >= deadline) throw new Error('agent did not stop');
+    await wait(50);
+    if (!(await inspect(pid)).length) return;
   }
 }
 
@@ -101,14 +169,20 @@ export async function startProtocol(store: Store, card: string, launch: Omit<Lau
   const dir = protocolDir(store, card);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   await chmod(dir, 0o700);
-  const existing = await protocolStatus(store, card);
-  if (existing && !existing.stopped) {
-    try { return await protocolRequest(store, card, { cmd: 'status' }, 500); }
-    catch (error) {
-      if (existing.state !== 'gone' || existing.pid && await workerAlive(existing.pid, dir)) throw error;
+  let existing = await protocolStatus(store, card);
+  if (existing) {
+    if (!existing.stopped) {
+      if (!existing.worker && (existing.state !== 'gone' || existing.pid && await workerAlive(existing.pid, dir))) {
+        existing = await liveProtocolStatus(store, card);
+      }
+      if (existing.state !== 'gone') return existing;
+      if (existing.worker) await protocolRequest(store, card, { cmd: 'stop' });
     }
+    await waitProtocolStopped(store, card);
+    // A deferred switch may already have cleared the old native ID.
+    const previous = existing.nativeId ? launch : JSON.parse(await readFile(join(dir, 'launch.json'), 'utf8')) as Launch;
+    await stopPreviousAgent({ ...existing, nativeId: existing.nativeId || store.cards[card]?.resumeId }, previous);
   }
-  if (existing?.stopped) await waitProtocolStopped(store, card);
   const token = launch.token || randomBytes(32).toString('hex');
   const config: Launch = { ...launch, card, token };
   await writeFile(join(dir, 'launch.json'), JSON.stringify(config), { mode: 0o600 });

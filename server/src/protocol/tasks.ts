@@ -7,7 +7,7 @@ import { processes, type Process } from '../agents.js';
 import { liveOutputOwner, stopVerifiedOutput, stopVerifiedProcess } from '../work-active.js';
 import { waitTargetFromCommand } from '../stuck.js';
 
-type Event = { deliveryId?: string; files?: string[]; seq: number; at?: string; type: string; phase?: string; item?: Record<string, any>; parentToolUseId?: string; taskId?: string; status?: string; text?: string; result?: Record<string, any>; content?: any[]; threadId?: string };
+type Event = { state?: string; queuedCount?: number; dequeued?: boolean; deliveryId?: string; files?: string[]; seq: number; at?: string; type: string; phase?: string; item?: Record<string, any>; parentToolUseId?: string; taskId?: string; status?: string; text?: string; result?: Record<string, any>; content?: any[]; threadId?: string };
 type Task = { id: string; kind: 'shell' | 'monitor' | 'agent' | 'lane'; toolEventId: string | null; label: string; status: 'running' | 'done' | 'failed' | 'stopped' | 'ended'; startedAt: string | null; endedAt: string | null; durationMs: number | null; elapsedMs: number | null; outputBytes: number | null; quietMs?: number | null; alive?: boolean; childId: string | null; processId?: number; outputPath?: string; outputUpdatedAt?: string; outputText?: string; header: string; result: string; updates: { seq: number; text: string }[]; childThreads: string[]; truncatedRuns: number; startedSeq: number };
 const valid = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(value);
 const title = (item: Record<string, any>) => [item.input?.description, item.description, item.input?.command, item.command, item.input?.prompt, item.prompt, item.input?.name, item.agent_name, typeof item.agentPath === 'string' ? item.agentPath.split('/').filter(Boolean).at(-1) : null].find(value => typeof value === 'string' && value.trim())?.replace(/\s+/g, ' ').trim().slice(0, 60) || '';
@@ -48,6 +48,44 @@ export async function journal(store: Store, card: string): Promise<Event[]> {
   cache.set(dir, { parts, events });
   return events;
 }
+type QueuedLine = { seq: number; at?: string; text: string; files?: string[]; deliveryId?: string; dispatch?: string; until?: string };
+
+// A new agent never inherits a memory queue. A user row can consume only
+// the head of its own generation, even when two submissions are identical.
+export function interruptedQueue(rows: Event[], through: number, deadAt?: number) {
+  const pending: QueuedLine[] = [], lost: QueuedLine[] = [];
+  let ended = false;
+  const retire = (at?: string) => {
+    for (const line of pending) lost.push({ ...line, until: at });
+    pending.length = 0;
+    ended = false;
+  };
+  for (const row of rows) {
+    if (row.seq <= through) continue;
+    if (row.type === 'ready' || row.type === 'agent-exit') {
+      retire(row.at);
+      if (deadAt !== undefined && row.seq > deadAt) deadAt = undefined; // a concurrent wake
+    }
+    // A switch saves its own snapshot before stopping the worker.
+    if (row.type === 'status' && row.state === 'gone' && !row.queuedCount) pending.length = 0;
+    if (row.type === 'queued' && typeof row.text === 'string') pending.push({ ...row, text: row.text });
+    const head = pending[0];
+    if (!head) continue;
+    if (row.type === 'turn-end') ended = true;
+    // Older workers had no dequeue marker and stripped the delivery ID
+    // on drain. Their next busy status after turn-end starts the dispatch.
+    if (row.type === 'status' && row.state === 'busy' && (row.dequeued || ended)) head.dispatch ??= row.at;
+    if (row.type !== 'user' || row.deliveryId && row.deliveryId !== head.deliveryId) continue;
+    const prefix = head.text ? head.text + '\n' : '';
+    if (row.text === head.text || row.files?.length && row.text?.startsWith(prefix + 'Attached file: ')) {
+      pending.shift();
+      ended = false;
+    }
+  }
+  if (deadAt !== undefined) retire(new Date().toISOString());
+  return { lost, pending };
+}
+
 export async function protocolUserAttachment(store: Store, card: string, eventId: string, index: number): Promise<string | null> {
   if (!/^user:\d+$/.test(eventId) || !Number.isInteger(index) || index < 0) return null;
   const seq = Number(eventId.slice(5));

@@ -7,7 +7,7 @@ import { backgroundShells, liveChildren, openCodexTurn, ownedLaneActive, ownedUn
 import { panes, paneScreen, paneText, send, tmux } from './tmux.js';
 import { automaticSend, recordedLine, ConversationParity, parseClaudeScreen, routineDraftWait } from './conversation-parity.js';
 import { parseCodexScreen } from './codex-screen.js';
-import { journal, protocolLastTurnAt, protocolLastTurnStatus, protocolTasks } from './protocol/tasks.js';
+import { interruptedQueue, journal, protocolLastTurnAt, protocolLastTurnStatus, protocolTasks } from './protocol/tasks.js';
 import { classifyActivity } from './activity.js';
 import { ActivitySampler, taskOutputOwners } from './activity-sampler.js';
 import { JOB_STUCK, jobDisappeared, legacyStuck, nudgeLine, STUCK_CODES, stuckFromTasks, stuckShown, type StuckCode } from './stuck.js';
@@ -118,7 +118,7 @@ function mergePass(base: StoredCard | undefined, ours: StoredCard, latest: Store
   const out: Record<string, unknown> = { ...latest };
   const a = base as Record<string, unknown>, b = ours as Record<string, unknown>;
   for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) if (JSON.stringify(b[key]) !== JSON.stringify(a[key])) out[key] = b[key];
-  out.held = latest.held;
+  out.held = latest.held; out.heldThrough = latest.heldThrough;
   // A harness switch owns these facts even when an older board pass saw the previous process.
   for (const key of ['agent', 'model', 'transport', 'segments', 'resumeId', 'session', 'sessionId', 'sessionCreated', 'name', 'nameSource'] as const) {
     if (JSON.stringify(latest[key]) !== JSON.stringify(base[key])) out[key] = latest[key];
@@ -1045,7 +1045,7 @@ export class BoardService {
       if (saved.deletedAt || this.removedDuringRefresh.has(saved.id)) continue;
       if (saved.kind === 'session' && saved.transport === 'protocol' && !discovered.has(saved.id)) {
         const board = boardFor(this.config, saved.id, this.customerMembers);
-        const status = await protocolStatus(this.store, saved.id);
+        const status = await this.protocolQueueStatus(saved.id);
         const binding = await protocolBinding(this.store, saved.id);
         const kind = binding?.kind;
         if (binding?.home && saved.resumeHome !== binding.home) { saved.resumeHome = binding.home; dirty = true; }
@@ -1226,7 +1226,7 @@ export class BoardService {
       card.questionsOpen = card.questions.filter(openForOwner).length;
       if (card.waiting) card.waiting = card.waiting.filter(question => !this.store.questions[question.id]?.closedAt);
     }
-    this.state = { ...this.state, cards: ordered.cards.map(card => { const { unreadReason: _unread, restoredAt: _restored, resumeId: _resumeId, resumeHome: _home, resumeCwd: _cwd, sleptAt: _sleep, pendingBriefs: _private, noteAt: _noteAt, held: _held, pendingHarnessSetting: _pendingSetting, pendingWakeSwitch: _pendingWake, namingAttempted: _namingAttempted, activityJob: _activityJob, stoppedNotices: _stoppedNotices, stoppedLatched: _stoppedLatched, fileProblems: _fileProblems, ...publicCard } = card as StoredCard & Card; const desired = this.store.cards[card.id]?.pendingWakeSwitch; return { ...publicCard, heldCount: this.store.cards[card.id]?.held?.length || undefined, ...harnessFacts.get(card.id), ...(desired ? { agent: desired.agent, model: desired.model, ...(desired.effort ? { effort: desired.effort } : {}), transport: desired.transport } : {}), ...(this.store.cards[card.id]?.lines ? { lines: this.store.cards[card.id].lines } : {}), stuck: legacyStuck(this.stuckReason(card), card), conversation: card.transport === 'protocol' ? this.hasConversation(card) && !!card.sessionId : this.hasConversation(card) && (card.agent === 'codex' ? !!this.conversationSource(card.id) : !!card.session || !!this.conversationSource(card.id)), canMessage: !card.sessionConflict && (card.conversationKept && card.transport === 'protocol' || !!this.messageRoute(card)), ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}), ...this.fileProblemsOf(card) }; }), ...this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString(), lists: lists.view };
+    this.state = { ...this.state, cards: ordered.cards.map(card => { const { unreadReason: _unread, restoredAt: _restored, resumeId: _resumeId, resumeHome: _home, resumeCwd: _cwd, sleptAt: _sleep, pendingBriefs: _private, noteAt: _noteAt, held: _held, heldThrough: _heldThrough, pendingHarnessSetting: _pendingSetting, pendingWakeSwitch: _pendingWake, namingAttempted: _namingAttempted, activityJob: _activityJob, stoppedNotices: _stoppedNotices, stoppedLatched: _stoppedLatched, fileProblems: _fileProblems, ...publicCard } = card as StoredCard & Card; const desired = this.store.cards[card.id]?.pendingWakeSwitch; return { ...publicCard, heldCount: this.store.cards[card.id]?.held?.length || undefined, ...harnessFacts.get(card.id), ...(desired ? { agent: desired.agent, model: desired.model, ...(desired.effort ? { effort: desired.effort } : {}), transport: desired.transport } : {}), ...(this.store.cards[card.id]?.lines ? { lines: this.store.cards[card.id].lines } : {}), stuck: legacyStuck(this.stuckReason(card), card), conversation: card.transport === 'protocol' ? this.hasConversation(card) && !!card.sessionId : this.hasConversation(card) && (card.agent === 'codex' ? !!this.conversationSource(card.id) : !!card.session || !!this.conversationSource(card.id)), canMessage: !card.sessionConflict && (card.conversationKept && card.transport === 'protocol' || !!this.messageRoute(card)), ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}), ...this.fileProblemsOf(card) }; }), ...this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString(), lists: lists.view };
     const inboxIds = this.state.inbox.filter(item => item.cardId && !item.old).map(item => item.cardId!);
     inboxIds.forEach((id, index) => this.followers.set(id, inboxIds.slice(index + 1)));
     if (dirty || ordered.changed || lists.changed) await this.store.save();
@@ -2235,8 +2235,9 @@ export class BoardService {
       const saved = this.store.cards[id];
       const home = card.agent === 'claude' && saved?.resumeHome ? await pickHome(this.config, 'claude', saved.resumeHome) : saved?.resumeHome;
       await wakeProtocol(this.store, id, home);
+      await this.protocolQueueStatus(id);
       const current = this.store.cards[id]; if (current) await this.store.set({ ...current, resumeHome: home, closedAt: null, goneSince: undefined, sleptAt: undefined, wokeAt: this.clock().toISOString() });
-      const next: Card = { ...card, session: card.session || id, agentState: null, asleep: false, canWake: false, closedAt: null };
+      const next: Card = { ...card, heldCount: current?.held?.length || undefined, session: card.session || id, agentState: null, asleep: false, canWake: false, closedAt: null };
       this.state = { ...this.state, cards: this.state.cards.map(item => item.id === id ? next : item) }; this.publish();
       void this.refresh().catch(() => console.error('board refresh failed'));
       return next;
@@ -2604,6 +2605,78 @@ export class BoardService {
   assertNotSwitching(id: string) {
     if (this.switchJobs.has(id)) throw new Error('switch in progress');
   }
+  // Only a new agent (or proof that the old one is gone) retires a queue.
+  // Read both journal generations once per agent, including across server upgrades.
+  private queueOwners = new Map<string, string>();
+  async protocolQueueStatus(id: string) {
+    const status = await protocolStatus(this.store, id);
+    if (!status || !this.store.cards[id] || this.switchJobs.has(id)) return status;
+    const gone = status.state === 'gone';
+    if (gone && status.queued?.length) status.queued = []; // older workers report the dead agent's queue
+    const owner = [status.worker, status.pid, status.agentPid, gone].join(':');
+    if (this.queueOwners.get(id) === owner) return status;
+    const rows = await journal(this.store, id);
+    const saved = this.store.cards[id];
+    if (!saved || this.switchJobs.has(id)) return status;
+    const deadAt = gone && status.stopped && !status.worker ? status.seq : undefined;
+    const { lost, pending } = interruptedQueue(rows, saved.heldThrough || 0, deadAt);
+    // An older worker can still own attachments that neither its journal
+    // nor its original server saved. Capture them while it is reachable.
+    if (status.worker && status.queued?.length && pending.some(row => !row.files)) {
+      const queue: SwitchMessage[] = await protocolRequest(this.store, id, { cmd: 'switchQueue' }).catch(() => []);
+      let changed = false;
+      for (const message of queue) {
+        if (!message.deliveryId || !message.files?.length) continue;
+        const evidence = Object.entries(this.store.sendKeys).find(([key, entry]) => key.startsWith(id + '\0') && entry.evidence?.token === message.deliveryId)?.[1].evidence;
+        if (evidence && !evidence.files && evidence.digest === sendDigest(message.text, message.files)) {
+          evidence.files = message.files; changed = true;
+        }
+      }
+      if (changed) await this.store.save();
+    }
+    if (lost.length) {
+      const waiting = this.heldLines(id, lost);
+      const proven = new Set<HeldMessage>();
+      for (const [index, row] of lost.entries()) {
+        const line = waiting[index];
+        line.at = row.at || line.at;
+        if (!row.dispatch) continue;
+        // The pipe write and journal append cannot commit atomically.
+        const attempt = { at: Date.parse(row.dispatch) - 1, until: Date.parse(row.until!), kind: saved.agent!, home: saved.resumeHome, id: status.nativeId };
+        line.state = 'uncertain';
+        line.attempt = attempt;
+        if (await this.heldProof(line)) proven.add(line);
+      }
+      await this.store.saveEdit(() => {
+        const current = this.store.cards[id];
+        const heldThrough = lost.at(-1)!.seq;
+        if (!current || this.switchJobs.has(id) || heldThrough <= (current.heldThrough || 0)) return;
+        const fresh = waiting.filter((line, i) => !proven.has(line) && lost[i].seq > (current.heldThrough || 0));
+        const fields = { heldThrough, held: fresh.length ? [...(current.held || []), ...fresh].sort((a, b) => a.at.localeCompare(b.at)) : current.held };
+        return { card: { id, fields }, publish: () => this.publishHeld(id) };
+      });
+    }
+    if (rows.at(-1)?.seq === status.seq && !this.switchJobs.has(id)) this.queueOwners.set(id, owner);
+    return status;
+  }
+  private heldLines(id: string, batch: (SwitchMessage & { seq?: number })[]) {
+    const keys = Object.entries(this.store.sendKeys).filter(([key, entry]) => key.startsWith(id + '\0') && entry.evidence && this.store.sentWith(key))
+      .sort((a, b) => b[1].evidence!.at - a[1].evidence!.at);
+    // A queue is the tail of submissions. Match repeated lines from the end.
+    const waiting: HeldMessage[] = [];
+    for (const message of batch.slice().reverse()) {
+      const digest = sendDigest(message.text, message.files);
+      const index = keys.findIndex(([, entry]) => {
+        const evidence = entry.evidence!;
+        if (!message.deliveryId) return message.seq === undefined && evidence.digest === digest;
+        return evidence.token === message.deliveryId && (!message.files || evidence.digest === digest);
+      });
+      const receipt = index < 0 ? undefined : keys.splice(index, 1)[0];
+      const files = message.files ?? receipt?.[1].evidence?.files;
+      waiting.unshift({ text: message.text, files, sendKey: receipt?.[0].slice(id.length + 1), id: randomUUID(), at: iso(), state: 'not_sent' });
+    }
+    return waiting;
+  }
   queueStatus(id: string, queued: string[] | null) {
     const held = this.store.cards[id]?.held?.map(({ id, text, state, at, files = [] }) => {
       const paths = [...files];
@@ -2636,15 +2709,21 @@ export class BoardService {
       return {};
     });
   }
+  private async heldProof(line: HeldMessage) {
+    const a = line.attempt;
+    if (!a?.home || !a.id || a.kind !== 'claude' && a.kind !== 'codex') return;
+    let proof = '';
+    if (await recordedLine(this.config, { id: a.id, home: a.home }, a.kind, composedLine(line), a.at + 1, a,
+      (key, time) => (!a.until || time <= a.until) && !a.used?.includes(key) && !!(proof = key)).catch(() => false)) return proof;
+  }
   private async reconcileHeld(id: string, line: HeldMessage) {
     const a = line.attempt;
     if (!a) return;
     if (a.token) {
       if ((await journal(this.store, id).catch(() => [])).some(e => ['user', 'queued'].includes(e.type) && e.deliveryId === a.token && Date.parse(e.at || '') > a.at)) await this.removeHeld(id, line, true);
-    } else if (a.home && a.id && (a.kind === 'claude' || a.kind === 'codex')) {
-      let proof = '';
-      if (await recordedLine(this.config, { id: a.id, home: a.home }, a.kind, composedLine(line), a.at + 1, a,
-        key => !a.used?.includes(key) && !!(proof = key)).catch(() => false)) await this.removeHeld(id, line, proof);
+    } else {
+      const proof = await this.heldProof(line);
+      if (proof) await this.removeHeld(id, line, proof);
     }
   }
   private heldActions = new Map<HeldMessage, { action: string; done: Promise<void> }>();
@@ -2680,16 +2759,7 @@ export class BoardService {
     let sourceOwnsQueue = true;
     const card = await switchAgent(async batch => {
       if (!batch.length) return;
-      const keys = Object.entries(this.store.sendKeys).filter(([key, entry]) => key.startsWith(id + '\0') && entry.evidence && this.store.sentWith(key))
-        .sort((a, b) => b[1].evidence!.at - a[1].evidence!.at);
-      // A queue is the tail of submissions. Match repeated lines from the end.
-      for (const message of batch.slice().reverse()) {
-        const digest = sendDigest(message.text, message.files);
-        const index = keys.findIndex(([, entry]) => entry.evidence!.digest === digest &&
-          (!message.deliveryId || entry.evidence!.token === message.deliveryId));
-        const sendKey = index < 0 ? undefined : keys.splice(index, 1)[0][0].slice(id.length + 1);
-        waiting.unshift({ text: message.text, files: message.files, sendKey, id: randomUUID(), at: iso(), state: 'not_sent' });
-      }
+      waiting.push(...this.heldLines(id, batch));
       await this.store.saveEdit(() => ({ card: { id, fields: { held: [...(this.store.cards[id].held || []), ...waiting] } }, publish: () => this.publishHeld(id) }));
     }, () => { sourceOwnsQueue = false; }).catch(async error => {
       // The source can still deliver these lines. Retire only this snapshot,
@@ -3100,7 +3170,7 @@ export class BoardService {
     return { card, stopped };
   }
   private restingCard(saved: StoredCard, conversationKept: boolean): Card {
-    const { deletedAt, unreadReason, restoredAt, pendingBriefs, resumeHome, resumeCwd, resumeId, sleptAt, lastSeenAt, held, pendingHarnessSetting,
+    const { deletedAt, unreadReason, restoredAt, pendingBriefs, resumeHome, resumeCwd, resumeId, sleptAt, lastSeenAt, held, heldThrough, pendingHarnessSetting,
       pendingWakeSwitch, namingAttempted, activityJob, stoppedNotices, stoppedLatched, noteAt, ...fields } = saved;
     const board = this.config.boards.find(item => item.id === saved.board) || boardFor(this.config, saved.id, this.customerMembers);
     const protocol = saved.transport === 'protocol';
