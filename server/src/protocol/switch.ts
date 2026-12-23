@@ -104,6 +104,7 @@ export async function switchProtocolToTerminal(board: BoardService, card: Card, 
     for (const message of queued) await board.sendMessageToPane(card.id, [message.text, ...(message.files || []).map(file => `Attached file: ${file}`)].join('\n'), 0, true, false);
     await board.refresh(); return board.card(card.id)!;
   } catch (error) {
+    if (created && error instanceof Error && error.message === 'delivery uncertain') throw error;
     if (created) await tmux(board.config, ['kill-session', '-t', created]).catch(() => {});
     await board.store.set(old);
     await startProtocol(board.store, card.id, priorLaunch).catch(() => {});

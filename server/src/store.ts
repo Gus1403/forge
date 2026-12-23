@@ -122,7 +122,7 @@ export class Store {
           if (dispatching && !(error instanceof WorkerRefusal)) throw new Error('delivery uncertain');
           if (this.sendKeys[key]) {
             delete this.sendKeys[key];
-            await this.save();
+            await this.save().catch(() => console.error('send key release failed'));
           }
           throw error;
         }

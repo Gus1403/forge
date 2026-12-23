@@ -54,10 +54,12 @@ function inputBox(lines: string[], raw: string[]) {
     // a dialog's own hint line under a box-like shape means it is not the input box
     if (footer.some(line => /^\s*(?:Enter to select|Esc to cancel)\b/.test(line))) continue;
     // While a permission prompt takes focus, Claude may still draw the draft beneath unselected options.
-    if (lines.slice(Math.max(0, i - 5), i - 1).some(line => /^  (?:Send or clear your message to answer · ctrl\+s to stash|You can answer in a moment)$/.test(line))) return null;
+    if (lines.slice(Math.max(0, i - 5), i - 1).some(line => /^  (?:Send or clear your message to answer · ctrl\+s to stash|You can answer in a moment)$/.test(line))) return 'pending';
+    // With NO_COLOR the suggestion loses dim, but typing hides the empty box's shortcut hint.
+    const suggestion = bottom === i + 1 && /^❯\xa0/.test(raw[i]) && /^  ⏸ manual mode on · \? for shortcuts(?: · ← for agents)?$/.test(raw[bottom + 1]);
     const typed = [scrolled ? lines[i] : strip((raw[i] ?? '').replace(DIM, '')).replace(/^❯ ?/, ''), ...lines.slice(i + 1, bottom)].map(line => line.trim()).filter(Boolean).join('\n');
     // tmux can return Claude's empty placeholder without its dim SGR attribute after a redraw.
-    const draft = /^(?:Try "[^"\n]+"|Press up to edit queued messages)$/.test(typed) ? '' : typed;
+    const draft = suggestion || /^(?:Try "[^"\n]+"|Press up to edit queued messages)$/.test(typed) ? '' : typed;
     return { top: i - 1, prompt: i, bottom, footer, draft };
   }
   return null;
@@ -143,7 +145,8 @@ export function parseClaudeScreen(screen: string, opts: { busy?: boolean } = {})
   const raw = screen.replace(/\r/g, '').split('\n');
   while (raw.length && !strip(raw[raw.length - 1]).trim()) raw.pop();
   const lines = raw.map(line => strip(line).trimEnd());
-  const box = inputBox(lines, raw);
+  const input = inputBox(lines, raw);
+  const box = input === 'pending' ? null : input;
   let kind: ScreenKind = 'unknown';
   let mode: PermissionMode | null = null;
   let work: { verb: string | null; elapsedMs: number | null; tokens: number | null } | null = null;
@@ -161,6 +164,9 @@ export function parseClaudeScreen(screen: string, opts: { busy?: boolean } = {})
     // the spinner glyph, verb, timer and token count change every frame: only the box and the mode identify it
     fingerprint = { kind, mode, draft: box.draft };
     body = createHash('sha256').update(lines.slice(0, box.top).join('\n')).digest('hex').slice(0, 16);
+  } else if (input === 'pending') {
+    kind = 'permission';
+    fingerprint = { kind };
   } else if ((menu = dialog(lines))) {
     kind = menu.kind;
     fingerprint = { kind, region: menu.region };

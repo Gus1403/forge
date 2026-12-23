@@ -80,10 +80,7 @@ export async function runRoutine(board: BoardService, id: unknown, context: unkn
       } else if (pane && board.automations.has(routine.id)) throw new Error('screen blocked');
     }
     if (pane) {
-      // A refresh can see a generic process while the routine still requires a guarded composer.
-      const live = board.card(card.id)?.agent;
-      const kind = live === 'claude' || live === 'codex' ? live : routine.agent ?? Object.keys(board.config.agents)[0];
-      if (kind === 'claude' || kind === 'codex') await automaticSend(board.config, pane.id, prompt, board.conversationSource(card.id), draftWaitMs, false, kind);
+      if (card.agent === 'claude' || (routine.agent ?? Object.keys(board.config.agents)[0]) === 'claude') await automaticSend(board.config, pane.id, prompt, board.conversationSource(card.id), draftWaitMs);
       else await send(board.config, pane.id, prompt);
     }
     else await board.startRoutineSession(routine.id, prompt);

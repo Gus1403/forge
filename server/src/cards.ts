@@ -2755,7 +2755,7 @@ export class BoardService {
         await this.refresh();
         return this.card(id)!;
       } catch (error) {
-        if (!stopped) throw error;
+        if (!stopped || error instanceof Error && error.message === 'delivery uncertain') throw error;
         try {
           await this.store.set(original);
           this.resume.set(id, { id: oldId, home: oldHome, cwd });
@@ -3418,7 +3418,7 @@ export class BoardService {
   stopPendingAnswerTimers() { for (const timer of this.answerTimers.values()) clearTimeout(timer); this.answerTimers.clear(); }
   private async deliverPendingAnswer(id: string) {
     const q = this.store.questions[id];
-    if (!q?.pendingAnswer || q.closedAt || this.answering.has(id) || q.pendingAnswer.deliverAt && Date.parse(q.pendingAnswer.deliverAt) > this.clock().getTime()) return;
+    if (!q?.pendingAnswer || q.pendingAnswer.uncertain || q.closedAt || this.answering.has(id) || q.pendingAnswer.deliverAt && Date.parse(q.pendingAnswer.deliverAt) > this.clock().getTime()) return;
     const timer = this.answerTimers.get(id); if (timer) clearTimeout(timer); this.answerTimers.delete(id);
     this.answering.add(id);
     const pending = q.pendingAnswer;
@@ -3446,9 +3446,10 @@ export class BoardService {
       await this.refresh();
     } catch (error) {
       if (q.closedAt || q.pendingAnswer !== pending) return;
-      const reason = error instanceof Error && ['screen blocked', 'draft in composer', 'text not confirmed', 'session not running', 'hook unavailable', 'hook failed'].includes(error.message) ? error.message : 'delivery failed';
+      const reason = error instanceof Error && ['screen blocked', 'draft in composer', 'text not confirmed', 'delivery uncertain', 'session not running', 'hook unavailable', 'hook failed'].includes(error.message) ? error.message : 'delivery failed';
       pending.attempts = (pending.attempts || 0) + 1;
-      pending.nextAt = new Date(this.clock().getTime() + ([10_000, 30_000, 60_000][pending.attempts - 1] ?? 120_000)).toISOString();
+      if (reason === 'delivery uncertain') { pending.uncertain = true; delete pending.nextAt; }
+      else pending.nextAt = new Date(this.clock().getTime() + ([10_000, 30_000, 60_000][pending.attempts - 1] ?? 120_000)).toISOString();
       await this.store.save();
       console.error(`answer ${id} to ${q.session} pending: ${reason}`);
       await this.refresh();

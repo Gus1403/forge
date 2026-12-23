@@ -1046,3 +1046,23 @@ test('the owner\u2019s messages replace a draft left in the terminal; a direct s
   assert.ok(await until(async () => (await lines()).length === 2));
   assert.deepEqual(await lines(), ['line:[OWNER] Board message', 'line:Composed message']);
 });
+
+// Cropped capture-pane -pe output, with the working directory replaced.
+test('Codex 0.179 distinguishes styled composer drafts from selected permission options', async () => {
+  const { draft, permission } = JSON.parse(await readFile(join(screens, '../composers.json'), 'utf8'));
+  for (const prefix of ['No', 'Yes', 'Continue', 'Allow', 'Deny', 'Trust', 'Cancel', '1.']) {
+    const screen = parseCodexScreen(draft.replace('No', prefix));
+    assert.equal(screen.screen.kind, 'composer', prefix);
+    assert.equal(screen.draft, prefix + ' changes. Reply only ok.');
+  }
+  assert.equal(parseCodexScreen(permission).screen.kind, 'permission');
+  assert.equal(parseCodexScreen(permission.replace('date', 'context')).draft, null);
+});
+
+test('Claude 2.1.354 suggestion versus the same typed draft with and without color', async () => {
+  const { ghost, typed, color, colortyped } = JSON.parse(await readFile(join(screens, '../composers.json'), 'utf8'));
+  assert.equal(parseClaudeScreen(color).draft, '');
+  assert.equal(parseClaudeScreen(colortyped).draft, 'Test 5.');
+  assert.equal(parseClaudeScreen(ghost).draft, '');
+  assert.equal(parseClaudeScreen(typed).draft, 'Test 7.');
+});

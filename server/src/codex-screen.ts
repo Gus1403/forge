@@ -11,18 +11,21 @@ export function parseCodexScreen(screen: string): ClaudeScreen {
   let prompt = -1;
   for (let i = lines.length - 1; i >= 0; i--) if (/^›(?: |$)/.test(lines[i])) { prompt = i; break; }
   const tail = prompt < 0 ? [] : lines.slice(prompt + 1).filter(line => line.trim());
-  const footer = tail.some(line => /(?:\bf2\b|\b(?:gpt|o\d|codex)[-\s\d]|\b(?:tokens|context)\b|handoff)/i.test(line));
+  const footerLine = (line: string) => /(?:\bf2\b|\b(?:gpt|o\d|codex)[-\s\d]|\b(?:tokens|context)\b|handoff)/i.test(line);
+  const footer = tail.some(footerLine);
   const option = prompt >= 0 && /^(?:Yes\b|No\b|Allow\b|Deny\b|Continue\b|Trust\b|Cancel\b|\d+\.\s)/i.test(lines[prompt].slice(1).trim());
   // /status can leave a previous prompt above its own model and context lines.
   const hint = lines.filter(line => line.trim()).at(-1)?.trim() || '';
   const commandMenu = hint === 'enter select · esc back' && option && lines.some(line => line.trim() === 'Select Model and Effort')
     || /tabs · .* · esc close$/.test(hint) && lines.some(line => /^\s*>_ Session status\b/.test(line));
-  const kind: ScreenKind = commandMenu ? 'menu' : prompt >= 0 && footer && !option ? /\besc to interrupt\b/i.test(lines.slice(Math.max(0, prompt - 8), prompt).join('\n')) ? 'running' : 'composer' : 'unknown';
+  // The composer resets bold immediately after ›. A selected option keeps reverse video through the label.
+  const composer = prompt >= 0 && footer && (!option || /^\x1b\[1m›\x1b\[0m /.test(raw[prompt]));
+  const permission = option && /^Press enter to confirm or esc to cancel$/i.test(hint);
+  const kind: ScreenKind = permission ? 'permission' : commandMenu ? 'menu' : composer ? /\besc to interrupt\b/i.test(lines.slice(Math.max(0, prompt - 8), prompt).join('\n')) ? 'running' : 'composer' : 'unknown';
   // The box's own lines are indented and plain (typed text has no style). A blank line inside a multi-line message
   // stays part of it when a plain indented line follows that is not the footer (model, f2, context, a styled session
   // id). A capture without styles keeps the box to its first blank line.
   const styled = /\x1b\[/.test(screen);
-  const footerLine = (line: string) => /(?:\bf2\b|\b(?:gpt|o\d|codex)[-\s\d]|\b(?:tokens|context)\b|handoff)/i.test(line);
   const plainBoxLine = (i: number) => /^ {2,}\S/.test(lines[i]) && !(styled && /^\s*\x1b/.test(raw[i]));
   const continuation: string[] = [];
   if (prompt >= 0) for (let i = prompt + 1; i < lines.length; i++) {
@@ -36,7 +39,7 @@ export function parseCodexScreen(screen: string): ClaudeScreen {
   }
   const shown = prompt < 0 ? '' : [lines[prompt].slice(1).trim(), ...continuation].join('\n');
   const dimmed = prompt < 0 ? '' : raw[prompt].replace(DIM, '').replace(ANSI, '').slice(1).trim();
-  const draft = kind === 'unknown' || commandMenu ? null : shown === 'Ask Codex to do anything' || !dimmed && shown ? '' : shown;
+  const draft = kind !== 'composer' && kind !== 'running' ? null : shown === 'Ask Codex to do anything' || !dimmed && shown ? '' : shown;
   const nonce = createHash('sha256').update(JSON.stringify({ kind, draft, tail: lines.slice(-5) })).digest('hex').slice(0, 16);
   const nativeStatus = lines.map(line => /^\s*│\s*model:\s*((?:gpt|o\d|codex)[\w.-]+)\s+(low|medium|high|xhigh|max)\s+\/model to change\s*│\s*$/i.exec(line)).find(Boolean);
   const model = nativeStatus?.[1]?.toLowerCase() || (kind === 'unknown' ? null : /\b((?:gpt|o\d|codex)[\w.-]+)\s*·\s*f2\b/i.exec(tail.join(' '))?.[1] || null);

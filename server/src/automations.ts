@@ -441,6 +441,7 @@ export class Automations {
         throw error;
       }
       this.finished(item, run, 'failed', `No inició: ${reason || message}`.slice(0, 240), '', !!reason || trigger !== 'manual' || !transientStart(message));
+      if (message === 'delivery uncertain') this.clearRetry(item);
       await this.saveResult(item, run);
       await this.board.routine('done', id, 'failed', run.summary, '').catch(() => {});
       throw error;

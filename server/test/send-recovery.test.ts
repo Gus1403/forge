@@ -8,6 +8,8 @@ import { BoardService } from '../src/cards.js';
 import { Store } from '../src/store.js';
 import { createHttp } from '../src/http.js';
 import { parseClaudeScreen } from '../src/claude-screen.js';
+import { automaticSend } from '../src/conversation-parity.js';
+import { runRoutine } from '../src/agent-socket.js';
 import { paneScreen, tmux } from '../src/tmux.js';
 import { protocolDir } from '../src/protocol/client.js';
 import type { Config } from '../src/config.js';
@@ -26,7 +28,7 @@ async function fixture(t: TestContext, protocol = false, env = '') {
     boards: [{ id: 'work', name: 'Work', groups: ['you', 'working', 'rest'], columns: ['You', 'Working', 'Rest'], default: true }],
     agents: { claude: { label: 'Test', process: 'fixture', models: ['test'], homesGlob: dir, homeEnv: 'CLAUDE_CONFIG_DIR', launch: 'false' } } };
   const path = join(dir, 'state.json'), log = join(dir, 'keys');
-  t.after(async () => { await tmux(config, ['kill-server']).catch(() => {}); await rm(dir, { recursive: true, force: true }); });
+  t.after(async () => { await tmux(config, ['kill-server']).catch(() => {}); await rm(dir, { recursive: true, force: true, maxRetries: 3 }); });
   const initial = new Store(path);
   const journal = protocolDir(initial, 'sample');
   const transcript = join(dir, 'projects', 'sample', 'example.jsonl');
@@ -221,4 +223,73 @@ test('protocol refusal before dispatch frees the key, an ordinary error with the
   await writeFile(join(f.journal, 'events.jsonl'), JSON.stringify({ type: 'user', seq: 2, at: new Date().toISOString(), text: edited.text }) + '\n');
   assert.deepEqual(await send(edited), [200, { queued: false }]);
   assert.equal(count, 2);
+});
+
+for (const source of [true, false]) test('blank redraw after Enter, source=' + source, async t => {
+  const f = await fixture(t, false, 'FAKE_BLANK=450');
+  const { board, send } = await f.restart();
+  if (source) assert.deepEqual(await send(), ok);
+  else await automaticSend(board.config, board.pane('sample')!.id, text);
+  assert.equal(parseClaudeScreen(await paneScreen(board.config, 'sample')).draft, '');
+  assert.deepEqual((await readFile(f.log, 'utf8')).match(/^line:.*$/gm), ['line:' + text]);
+});
+
+test('blank beyond the deadline keeps the unkeyed result without another Enter', async t => {
+  const f = await fixture(t, false, 'FAKE_BLANK=5000');
+  const { board } = await f.restart();
+  await automaticSend(board.config, board.pane('sample')!.id, text);
+  assert.deepEqual((await readFile(f.log, 'utf8')).match(/^key:.*$/gm), ['key:"\\r"']);
+});
+
+test('owner answer stays pending without a second attempt after an uncertain Enter', async t => {
+  const f = await fixture(t, false, 'FAKE_DIALOG_ON_ENTER=missing FAKE_TOGGLE_DIALOG=permission');
+  const { store, board } = await f.restart();
+  const question = await board.ask('sample', 'Which sample?', undefined, undefined, undefined, undefined, { silent: true });
+  const q = store.questions[question.id];
+  q.pendingAnswer = { text: 'First', via: 'board', at: board.now().toISOString() };
+  await board['deliverPendingAnswer'](q.id);
+  process.kill(board.pane('sample')!.pid, 'SIGUSR2');
+  await f.waitScreen('composer');
+  const later = new BoardService(board.config, new Store(store.path), () => new Date(Date.now() + 11000));
+  await later.store.load();
+  await later.refresh();
+  const deadline = Date.now() + 8000;
+  while (later['answering'].has(q.id)) { assert.ok(Date.now() < deadline); await wait(50); }
+  assert.deepEqual((await readFile(f.log, 'utf8')).match(/^line:.*$/gm)?.length, 1);
+  assert.equal(later.store.questions[q.id].pendingAnswer?.text, 'First');
+  assert.equal(later.store.questions[q.id].pendingAnswer?.nextAt, undefined);
+});
+
+test('failed save on key release preserves refusal and permits same-key retry', async () => {
+  const store = new Store();
+  let writes = 0;
+  store.save = async () => { if (++writes === 2) throw new Error('write failed'); };
+  const refusal = new Error('screen blocked');
+  await assert.rejects(store.sendOnce('sample', key, { text }, async () => assert.fail(), async reserve => {
+    await reserve!({ transport: 'terminal', pane: '%1', pid: 1, session: 'sample', created: '1', composed: text }, async () => { throw refusal; });
+  }), error => error === refusal);
+  assert.deepEqual(Object.keys(store.sendKeys), []);
+  assert.deepEqual(await store.sendOnce('sample', key, { text }, async () => assert.fail(), async () => ok), ok);
+});
+
+test('a running Codex routine receives its prompt without a Claude composer', async t => {
+  const f = await fixture(t);
+  const { board } = await f.restart();
+  board.config.routines = [{ id: 'check', session: 'sample', name: 'Check', cadence: 'daily', agent: 'codex', prompt: text }];
+  const card = { ...board.card('sample')!, agent: 'codex' };
+  board.card = () => card;
+  board.refresh = async () => board.state;
+  await runRoutine(board, 'check', undefined, 0, async () => true);
+  await f.waitScreen('running');
+  assert.deepEqual((await readFile(f.log, 'utf8')).match(/^line:.*$/gm), ['line:' + text]);
+});
+
+test('uncertain routine submission schedules no recovery run', async t => {
+  const { board, store } = await (await fixture(t)).restart();
+  board.config.boards.push({ id: 'runs', name: 'Runs', columns: ['You', 'Working', 'Rest'], groups: ['you', 'working', 'rest'], routines: true });
+  const { id } = await board.automations.create({ name: 'Review', schedule: { kind: 'manual' } });
+  t.mock.method(board, 'startRoutineSession', async () => { throw new Error('delivery uncertain'); });
+  await assert.rejects(board.automations.run(id), /delivery uncertain/);
+  assert.equal(store.automations[id].lastRun?.status, 'failed');
+  assert.equal(store.automations[id].lastRun?.retryAt, undefined);
 });

@@ -460,3 +460,50 @@ test('a bound routine switches in its persistent card and pane', async () => {
     await board.refresh();
   }
 });
+
+test('first Codex prompt starting with No reaches its new thread once', async () => {
+  const task = 'No changes needed';
+  await createSession(board, { name: 'first-no', task, agent: 'codex', model: 'codex-test' });
+  assert.equal((await agentLog('codex', line => line === task)).filter(line => line === task).length, 1);
+  assert.ok(board.pane('first-no'));
+});
+
+test('first prompt survives a blank redraw after submission', async () => {
+  const agent = config.agents.claude, launch = agent.launch;
+  agent.launch = launch.replace('FAKE_KIND=claude', 'FAKE_KIND=claude FAKE_BLANK=600');
+  try {
+    await createSession(board, { name: 'first-blank', task: 'Start blank', agent: 'claude', model: 'claude-test' });
+    assert.equal((await agentLog('claude', line => line === 'Start blank')).filter(line => line === 'Start blank').length, 1);
+    assert.ok(board.pane('first-blank'));
+  } finally { agent.launch = launch; }
+});
+
+for (const action of ['archive', 'switch']) test('slow Claude /exit during ' + action, async () => {
+  const name = 'slow-' + action, log = join(dir, name + '.log');
+  await launchFake(name, `FAKE_BLANK=2400 FAKE_LOG='${log}'`);
+  const pane = board.pane(name)!;
+  await send(config, pane.id, 'Ready for exit');
+  await board.refresh();
+  if (action === 'switch') {
+    const reply = await post(`/api/cards/${name}/harness`, { agent: 'codex' });
+    assert.equal(reply.status, 200, JSON.stringify(reply.data));
+    assert.equal(board.card(name)?.agent, 'codex');
+  } else {
+    const group = config.boards[0].groups;
+    group.push('archived');
+    try {
+      await board.endCard(name, false, pane);
+      assert.ok(board.store.cards[name].closedAt);
+    } finally { group.pop(); }
+  }
+  assert.deepEqual((await readFile(log, 'utf8')).trim().split('\n'), ['Ready for exit', '/exit']);
+});
+
+test('existing Codex thread accepts an option-like draft', async () => {
+  const name = 'codex-draft';
+  await createSession(board, { name, task: 'Ready to review', agent: 'codex', model: 'codex-test' });
+  const text = 'Continue the review';
+  const reply = await post(`/api/cards/${name}/send`, { text, requireComposer: true, idempotencyKey: 'draft-1234' });
+  assert.equal(reply.status, 200, JSON.stringify(reply.data));
+  assert.equal((await agentLog('codex', line => line === text)).filter(line => line === text).length, 1);
+});

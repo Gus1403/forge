@@ -74,6 +74,10 @@ const submit = () => {
   const text = input; input = '';
   if (log) appendFileSync(log, text + '\n');
   // Like the real CLI, a Claude that exits removes its registry entry: its transcript is then found only by its saved id.
+  if (process.env.FAKE_BLANK && (text === '/exit' || text === 'Start blank')) {
+    process.stdout.write('\x1b[2J\x1b[H');
+    return setTimeout(() => text === '/exit' ? process.exit(0) : render(), Number(process.env.FAKE_BLANK));
+  }
   if (text === '/exit') { render(); try { rmSync(join(home, 'sessions', `${process.pid}.json`), { force: true }); } catch {} process.exit(0); }
   if (busy && interruptible) { queue.push(text); if (claude) {
     const at = new Date().toISOString();

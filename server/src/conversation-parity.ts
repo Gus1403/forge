@@ -1383,29 +1383,20 @@ async function recorded(config: Config, source: SendSource, kind: 'claude' | 'co
 
 export async function confirmedSubmission(config: Config, pane: string, text: string, kind: 'claude' | 'codex', at: number, retryEnter = false, source?: SendSource | null) {
   const end = Date.now() + SUBMIT_SHOW_MS;
-  const proof = () => source && recorded(config, source, kind, text, at).catch(() => false);
-  // Local slash commands can open a selector without writing a user turn.
   const slash = /^\/[\w:-]+(?:[ \t].*)?$/.test(text.trim());
-  let checkedRecord = false;
+  let dialog = false;
   for (;;) {
+    // Read the record before the last capture so a retry never acts on a stale draft.
+    const expired = Date.now() >= end;
+    if ((dialog || expired) && source && await recorded(config, source, kind, text, at).catch(() => false)) return true;
     const screen = await readScreen(config, pane, null, kind).catch(() => null);
-    if (slash && screen?.commandMenu) return true;
-    if (!screen || !SENDABLE.includes(screen.screen.kind) || screen.draft === null || screen.draft && !ownTyped(screen.draft, text)) {
-      // Once the box is lost, a later redraw cannot prove what Enter did.
-      while (source) {
-        if (await proof()) return true;
-        if (Date.now() >= end) break;
-        await wait(100);
-      }
-      throw new Error('delivery uncertain');
+    if (screen && ['permission', 'question', 'planApproval'].includes(screen.screen.kind)) dialog = true;
+    if (!dialog && (screen?.draft === '' || slash && screen?.commandMenu)) return true;
+    if (expired) {
+      if (dialog || !retryEnter) throw new Error('delivery uncertain');
+      return !screen?.draft || !ownTyped(screen.draft, text);
     }
-    if (screen.draft === '') return true;
-    if (checkedRecord) return false; // Fresh capture of our draft immediately before an unkeyed retry.
-    if (Date.now() >= end) {
-      if (await proof()) return true;
-      if (!retryEnter) throw new Error('delivery uncertain');
-      checkedRecord = true;
-    } else await wait(100);
+    await wait(100);
   }
 }
 

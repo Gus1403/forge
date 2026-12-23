@@ -81,6 +81,7 @@ function submit(text) {
   const record = () => {
     if (process.env.FAKE_CLAUDE_TRANSCRIPT) appendFileSync(process.env.FAKE_CLAUDE_TRANSCRIPT, JSON.stringify({ type: 'user', uuid: `fake-${Date.now()}`, timestamp: new Date().toISOString(), message: { content: text } }) + '\n');
   };
+  if (process.env.FAKE_BLANK) { process.stdout.write('\x1b[2J\x1b[H'); return setTimeout(render, Number(process.env.FAKE_BLANK)); }
   if (process.env.FAKE_DIALOG_ON_ENTER) {
     state.screen = process.env.FAKE_DIALOG_ON_ENTER === 'question' ? 'question' : 'permission';
     render();
