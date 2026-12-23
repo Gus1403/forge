@@ -1236,3 +1236,27 @@ test('legacy prepare and cancel return the queue once and unblock sends', async 
   const page = await api('/api/cards/' + id + '/conversation');
   assert.deepEqual(page.value.events.filter((e: any) => e.k === 'user').map((e: any) => e.text).slice(-3), ['long answer', 'waiting', 'next']);
 });
+
+test('queue changed leaves delivery with the source and removes the held copy', async t => {
+  const id = 'switch-queued-socket';
+  await waitingWorker(id);
+  const save = store.saveEdit.bind(store);
+  let injected = false;
+  t.mock.method(store, 'saveEdit', async (edit: Parameters<typeof save>[0]) => {
+    await save(edit);
+    if (injected || !store.cards[id].held) return;
+    injected = true;
+    await protocolRequest(store, id, { cmd: 'send', text: 'later' });
+  });
+  const result = await api('/api/cards/' + id + '/harness', 'POST', { agent: 'codex', transport: 'protocol' });
+  assert.ok(injected);
+  assert.deepEqual([result.status, result.value.error], [409, 'queue changed']);
+  assert.deepEqual((await protocolStatus(store, id))?.queued, ['waiting', 'later']);
+  await protocolRequest(store, id, { cmd: 'interrupt' });
+  await until(async () => (await protocolStatus(store, id))?.state === 'idle');
+  const page = await api('/api/cards/' + id + '/conversation');
+  assert.deepEqual(page.value.events.filter((e: any) => e.k === 'user').map((e: any) => e.text).slice(-3), ['long answer', 'waiting', 'later']);
+  const disk = new Store(store.path); await disk.load();
+  assert.equal(disk.cards[id].held, undefined);
+  assert.equal(board.card(id)?.heldCount, undefined);
+});

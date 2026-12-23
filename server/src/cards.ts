@@ -45,6 +45,7 @@ import { parseQuestionFacts, questionPriority } from './question-priority.js';
 import { messageAnswerText, messageOptions, parseBubbles, parseQuestionMessage, sameBubbles, sendsMessage } from './question-message.js';
 
 type SwitchMessage = Pick<HeldMessage, 'text' | 'files'>;
+type KeepQueue = (batch: SwitchMessage[]) => Promise<void>;
 export const composedLine = ({ text, files }: SwitchMessage) => [text, ...(files || []).map(file => `Attached file: ${file}`)].join('\n');
 const iso = () => new Date().toISOString();
 const replyHash = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -2671,12 +2672,25 @@ export class BoardService {
   }
   // Snapshot before the source is interrupted. Only this switch owns this
   // batch. A restart can inspect it but can never resume the loop.
-  private async transferMessages(id: string, switchAgent: (keep: (batch: SwitchMessage[]) => Promise<void>) => Promise<Card>) {
+  private async transferMessages(id: string, switchAgent: (keep: KeepQueue, detached: () => void) => Promise<Card>) {
     const waiting: HeldMessage[] = [];
+    let sourceOwnsQueue = true;
     const card = await switchAgent(async batch => {
       if (!batch.length) return;
       for (const message of batch) waiting.push({ ...message, id: randomUUID(), at: iso(), state: 'not_sent' });
       await this.store.saveEdit(() => ({ card: { id, fields: { held: [...(this.store.cards[id].held || []), ...waiting] } }, publish: () => this.publishHeld(id) }));
+    }, () => { sourceOwnsQueue = false; }).catch(async error => {
+      // The source can still deliver these lines. Retire only this snapshot,
+      // even if the user already had identical messages on hold.
+      if (sourceOwnsQueue && waiting.length) await this.store.saveEdit(() => {
+        const saved = this.store.cards[id];
+        if (!saved?.held?.some(line => waiting.includes(line))) return;
+        const remaining = saved.held.filter(line => !waiting.includes(line));
+        saved.held = remaining.length ? remaining : undefined;
+        this.publishHeld(id);
+        return {};
+      });
+      throw error;
     });
     for (const line of waiting) {
       const protocol = card.transport === 'protocol', text = composedLine(line);
@@ -2712,12 +2726,12 @@ export class BoardService {
       if (running.target !== target || running.model !== model || running.transport !== transport || running.effort !== requestedEffort) throw new Error('switch in progress');
       return running.promise;
     }
-    const promise = this.transferMessages(id, keep => this.performSwitchHarness(id, keep, requestedAgent, requestedModel, requestedTransport, requestedEffort));
+    const promise = this.transferMessages(id, (keep, detached) => this.performSwitchHarness(id, keep, detached, requestedAgent, requestedModel, requestedTransport, requestedEffort));
     this.switchJobs.set(id, { target, model, effort: typeof requestedEffort === 'string' ? requestedEffort : undefined, transport, promise });
     try { return await promise; }
     finally { this.switchJobs.delete(id); }
   }
-  private async performSwitchHarness(id: string, keep: (batch: SwitchMessage[]) => Promise<void>, requestedAgent: unknown, requestedModel?: unknown, requestedTransport?: unknown, requestedEffort?: unknown): Promise<Card> {
+  private async performSwitchHarness(id: string, keep: KeepQueue, detached: () => void, requestedAgent: unknown, requestedModel?: unknown, requestedTransport?: unknown, requestedEffort?: unknown): Promise<Card> {
     const targetKind = typeof requestedAgent === 'string' ? requestedAgent : '';
     const target = this.config.agents[targetKind];
     if (!target) throw new Error('invalid agent');
@@ -2767,10 +2781,17 @@ export class BoardService {
             interrupted = prepared.interrupted;
             cancel = prepared.queued;
             await keep(prepared.queued);
+            detached();
             cancel = []; // The saved batch now belongs to the owner.
           } else {
             await keep(queued);
-            ({ interrupted } = await protocolRequest(this.store, id, { cmd: 'prepareSwitch', queued }));
+            try { ({ interrupted } = await protocolRequest(this.store, id, { cmd: 'prepareSwitch', queued })); }
+            catch (error) {
+              // A lost reply or failed interrupt may follow queue removal.
+              if (!(error instanceof Error && ['queue changed', 'switch in progress'].includes(error.message))) detached();
+              throw error;
+            }
+            detached();
           }
           const deadline = Date.now() + 12000;
           while (Date.now() < deadline && (await protocolStatus(this.store, id))?.state !== 'idle') await new Promise(resolve => setTimeout(resolve, 100));
@@ -2790,7 +2811,7 @@ export class BoardService {
       const prepared = preflight.state === 'asleep' ? { interrupted: false, replayedUserIds: [] } : await new ConversationParity(this).prepareSwitch(id, keep);
       const context = `Switch preflight: ${preflight.state}. Live background jobs: ${preflight.jobs.map(job => `${job.label} (${job.kind}, ${job.survives ? 'survives' : 'check after switch'})`).join('; ') || 'none'}.`;
       this.switching.add(id); this.switchEpoch.set(id, (this.switchEpoch.get(id) || 0) + 1);
-      try { return await switchTerminalToProtocol(this, protocolCard, targetKind, model, () => this.stopSession(protocolCard, true), context, prepared.interrupted, prepared.replayedUserIds); }
+      try { return await switchTerminalToProtocol(this, protocolCard, targetKind, model, async () => { await this.stopSession(protocolCard, true); detached(); }, context, prepared.interrupted, prepared.replayedUserIds); }
       finally { this.switching.delete(id); }
     }
     this.switching.add(id);
@@ -2854,7 +2875,7 @@ export class BoardService {
       const handoff = await handoffFile(this, card, context, prepared.interrupted);
       try {
         if (!stopped) {
-          await this.stopSession(card, true); stopped = true;
+          await this.stopSession(card, true); stopped = true; detached();
         }
         const segment: HarnessSegment = { agent: oldKind, home: oldHome, id: oldId, startedAt: original.segments?.at(-1)?.endedAt || original.createdAt || new Date(Number(card.sessionCreated || 0) * 1000).toISOString(), endedAt: iso(), interrupted: prepared.interrupted, ...(card.model ? { model: card.model } : {}), ...(prepared.replayedUserIds.length ? { replayedUserIds: prepared.replayedUserIds } : {}) };
         this.resume.delete(id);
