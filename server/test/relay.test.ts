@@ -132,6 +132,7 @@ for (const scenario of ['retry', 'recorded', 'different']) test('uncertain relay
   q.pendingAnswer = { at: new Date().toISOString(), via: 'board', text, uncertain: true };
   await board.store.save();
   if (scenario !== 'retry') await writeFile(join(home, 'projects', 'p', 'conv-owner.jsonl'), JSON.stringify(user(line, Date.now())) + '\n');
+  await writeFile(join(home, 'projects', 'p', 'conv-relay.jsonl'), JSON.stringify(user(scenario === 'different' ? 'mándala hoy' : text, Date.parse(q.pendingAnswer.at) + 1)) + '\n', { flag: 'a' });
   const relay = (words: string) => board.relayAnswer('zz-relay', id, undefined, words);
   if (scenario === 'different') await assert.rejects(relay('mándala hoy'), { message: 'already delivered' });
   else await relay(text);
@@ -140,4 +141,19 @@ for (const scenario of ['retry', 'recorded', 'different']) test('uncertain relay
   assert.equal(q.closeReason, 'answered');
   assert.deepEqual(board.store.answers.filter(answer => answer.questionId === id).map(answer => answer.text), [text]);
   assert.deepEqual((await lines('zz-owner')).filter(item => item.includes(title)), scenario === 'retry' ? [line] : []);
+});
+
+test('only newer owner words can replace an uncertain answer by relay', async () => {
+  const { id } = await board.ask('zz-owner', 'Send the sample?');
+  const at = Date.now(), q = board.store.questions[id];
+  q.pendingAnswer = { text: 'Wait', via: 'board', at: new Date(at).toISOString(), uncertain: true };
+  const path = join(home, 'projects', 'p', 'conv-relay.jsonl');
+  await writeFile(path, [user('Send it today', at - 1), user('Send it now', at), user('Send it tomorrow', at + 1)].map(row => JSON.stringify(row) + '\n').join(''), { flag: 'a' });
+  const pass = (relay: string) => agent({ cmd: 'answer', session: 'zz-relay', args: { questionId: id, relay } });
+  for (const words of ['Send it today', 'Send it now']) {
+    assert.match((await pass(words)).error, /relay not verified/);
+    assert.equal(q.pendingAnswer?.text, 'Wait');
+  }
+  assert.equal((await pass('Send it tomorrow')).ok, true);
+  await until(() => !!q.closedAt);
 });

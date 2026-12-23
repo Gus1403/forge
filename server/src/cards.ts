@@ -3807,7 +3807,10 @@ export class BoardService {
     if (typeof words !== 'string' || !words.trim() || words.length > 65536) throw new Error('text required');
     const card = this.card(relayer);
     const source = this.conversationSource(relayer);
-    const typed = source ? await ownerTyped(this.config, source.home, source.pid, source.id, this.clock().getTime() - 12 * 3600000) : [];
+    const pending = q.pendingAnswer;
+    const since = Math.max(this.clock().getTime() - 12 * 3600000, pending ? Date.parse(pending.at) + 1 : 0);
+    const typed = source ? await ownerTyped(this.config, source.home, source.pid, source.id, since) : [];
+    if (q.pendingAnswer !== pending) throw new Error('question already answered');
     const name = card?.session || relayer;
     if (!ownerSaid(typed, words)) throw new Error(`relay not verified: ${ownerLabel(this.config)} did not type those words in ${name} in the last 12 h; pass his exact words (a fragment is enough), not a summary`);
     return this.answerQuestion(q.id, words, undefined, 'relay', name);
