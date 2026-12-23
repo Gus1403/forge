@@ -186,7 +186,7 @@ export class BoardService {
   private paneHints = new Map<string, { at: number; summary: string; said?: string; saidKey?: string; contextPct: number | null }>();
   private listeners = new Set<(state: State, force: boolean) => void>();
   private followers = new Map<string, string[]>();
-  private answering = new Set<string>();
+  private answering = new Map<string, 'closing' | 'delivering'>();
   private questionPoll: Promise<void> | null = null;
   private externalAsks: ExternalAsk[] = [];
   private customerStatuses: Record<string, CustomerStatus> = {};
@@ -2959,7 +2959,7 @@ export class BoardService {
       };
       return { card: { id, fields }, close, publish };
     };
-    if (!stopped) return this.saveEdit(prepare);
+    if (!stopped) return this.whileClosing(this.questionsFor(id), () => this.saveEdit(prepare));
     // A real session stop cannot be undone. Retain the tombstone and closure
     // even if the following save fails.
     const { close, publish } = prepare();
@@ -3684,7 +3684,7 @@ export class BoardService {
   private async deliverPendingAnswer(id: string) {
     const q = this.store.questions[id];
     if (!q?.pendingAnswer || q.pendingAnswer.uncertain || q.closedAt || this.answering.has(id) || q.pendingAnswer.deliverAt && Date.parse(q.pendingAnswer.deliverAt) > this.clock().getTime()) return;
-    this.answering.add(id);
+    this.answering.set(id, 'delivering');
     const pending = q.pendingAnswer;
     const { answerText, line } = this.answerDelivery(q);
     try {
@@ -3715,6 +3715,7 @@ export class BoardService {
   async answerCardQuestion(id: string, input: unknown) {
     const q = this.store.questions[id];
     if (!q) throw new Error('question not found');
+    if (this.answering.get(id) === 'closing') throw new Error('question already answered');
     if (q.closedAt || this.answering.has(id) || q.pendingAnswer && !q.pendingAnswer.uncertain && (!q.pendingAnswer.deliverAt || Date.parse(q.pendingAnswer.deliverAt) <= this.clock().getTime())) throw new Error('already delivered');
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('answer required');
     const { optionIds, text, message } = input as { optionIds?: unknown; text?: unknown; message?: unknown };
@@ -3768,6 +3769,7 @@ export class BoardService {
         if (!same) throw new Error('already delivered');
         return;
       }
+      if (this.answering.get(id) === 'closing') throw new Error('question already answered');
       if (q.closedAt || q.pendingAnswer !== previous || !previous.uncertain) throw new Error('already delivered');
       if (same) { delete previous.uncertain; previous.attempts ||= 1; pending = previous; }
     }
@@ -3889,9 +3891,19 @@ export class BoardService {
     return this.card(this.questionCard(id) || '')?.questions.find(item => item.id === id) || this.publicQuestion(q);
   }
 
+  private async whileClosing<T>(questions: StoredQuestion[], write: () => Promise<T>) {
+    if (questions.some(q => this.answering.has(q.id))) throw new Error('question already answered');
+    for (const q of questions) this.answering.set(q.id, 'closing');
+    try { return await write(); }
+    finally { for (const q of questions) this.answering.delete(q.id); }
+  }
   async closeQuestion(id: string, reason: unknown, by: QuestionCloser = 'system') {
     const q = this.store.questions[id]; if (!q || q.closedAt) throw new Error('question not found');
     if (typeof reason !== 'string' || !reason.trim() || reason.length > 10000) throw new Error('reason required');
+    return this.whileClosing([q], () => this.finishClose(q, reason.trim(), by));
+  }
+  private async finishClose(q: StoredQuestion, reason: string, by: QuestionCloser) {
+    const id = q.id;
     if (q.externalId) {
       if (!this.config.hooks?.answerExternalAsk) throw new Error('hook unavailable');
       // Already answered or closed outside: closing it here is all that is left to do.

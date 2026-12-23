@@ -1,3 +1,5 @@
+import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { writeFault } from './write-fault.js';
 import { createServer } from 'node:net';
 import { execFile } from 'node:child_process';
@@ -23,7 +25,7 @@ const start = '2026-01-01T00:00:00.000Z';
 const day = 86400000;
 async function fixture(t: TestContext, fields: Partial<StoredCard> = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'life-'));
-  const config: Config = { listen: { host: '127.0.0.1', port: 0 }, auth: { mode: 'none' }, timezone: 'UTC',
+  const config: Config = { agentSocket: join(dir, 'agent.sock'), listen: { host: '127.0.0.1', port: 0 }, auth: { mode: 'none' }, timezone: 'UTC',
     boards: [{ id: 'work', name: 'Work', groups: ['you', 'working', 'rest', 'archived'], columns: ['You', 'Working', 'Rest', 'Archive'], default: true }],
     agents: { claude: { label: 'Test', process: 'fixture', models: ['test'], homesGlob: dir, homeEnv: 'FIXTURE', launch: 'false', resume: 'false {id}' } } };
   let now = Date.parse(start);
@@ -679,4 +681,29 @@ for (const action of ['automation', 'ask', 'page ask', 'close']) test(`failed ${
   assert.deepEqual(board.card('sample')?.questions.map(q => q.id), [previous.id]);
   if (action === 'page ask') assert.deepEqual(await readdir(join(dir, 'pages')), []);
   if (action === 'automation') assert.equal((await board.automations.create(input)).id, 'inspect');
+});
+
+for (const by of ['session', 'owner', 'archive'] as const) test('answer during close by ' + by + ' is refused even when the close write fails', async t => {
+  const { board, store } = await fixture(t);
+  const { id } = await board.ask('sample', 'Continue?', undefined, undefined, undefined, undefined, { silent: true });
+  const fault = writeFault(t, store), write = fs.writeFile;
+  let writing!: () => void, release!: () => void;
+  fs.writeFile = async (path, data, options) => {
+    if (String(path).startsWith(store.path + '.')) { writing(); await new Promise<void>(resolve => release = resolve); }
+    return write(path, data, options);
+  };
+  syncBuiltinESMExports();
+  for (const fail of [true, false]) {
+    const started = new Promise<void>(resolve => writing = resolve);
+    if (fail) fault.fail();
+    const closing = by === 'archive' ? board.endCard('sample') : board.closeQuestion(id, 'done', by);
+    await started;
+    const answer = assert.rejects(board.answerQuestion(id, 'Continue'), /question already answered/);
+    release();
+    if (fail) await assert.rejects(closing, { code: 'EISDIR' });
+    else await closing;
+    await answer;
+    assert.equal(!!store.questions[id].closedAt, !fail);
+    assert.equal(store.questions[id].pendingAnswer, undefined);
+  }
 });
