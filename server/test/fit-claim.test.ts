@@ -8,6 +8,7 @@ import type { Config } from '../src/config.js';
 // the only fit client of a pane while a desktop client, the most recent one, is attached to another session.
 test('a send claims for the one fit client even when another session has the most recent client', async () => {
   const socket = `forja-fit-claim-${process.pid}`;
+  process.env.FORJA_TMUX_SOCKET = socket;
   const config = { tmuxArgs: ['-L', socket] } as unknown as Config;
   const env = { ...process.env } as Record<string, string>; delete env.TMUX; delete env.TMUX_PANE;
   const clients: pty.IPty[] = [];

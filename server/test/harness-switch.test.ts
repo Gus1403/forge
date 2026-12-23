@@ -339,6 +339,7 @@ test('an asleep Claude terminal switches to Codex and wakes the target', async (
   const id = 'sleep-claude-switch';
   await createSession(board, { name: id, task: 'Original request', agent: 'claude', model: 'claude-test', account: 'auto' });
   const nativeId = board.store.cards[id].resumeId;
+  await tmux(config, ['set-option', '-w', '-t', board.pane(id)!.id, 'remain-on-exit', 'on']);
   await send(config, board.pane(id)!.id, '/exit');
   assert.ok(await until(async () => { await board.refresh(); return !!board.pane(id)?.dead; }));
   const preflight = await api(`/api/cards/${id}/switch/preflight?to=codex`);
