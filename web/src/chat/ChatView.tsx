@@ -3,7 +3,7 @@
 // ./feed.ts; what the owner writes is typed into the session's pane exactly like the terminal does.
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Spinner } from '../components/Glyph';
-import { createPortal } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import { inHand, landed, newKey, outbox, queuedLike, sendingNow, useOutbox, type Held, type Outgoing } from './outbox';
 import { attach, Composer, draft, type Attachment, type SendOpts } from './Composer';
 import { useThreads } from './mention';
@@ -1783,7 +1783,6 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       } catch (err) {
         const { status, reason, draft: holds } = err instanceof ApiError ? err : { status: 0, reason: '', draft: undefined };
         const no = (say: string, act: Held['act'] = 'retry', maybe = false): Held => ({ say, act, maybe });
-        setPending((p) => p.filter((y) => y.key !== x.key));
         sendingNow.delete(x.key);
         // the terminal's box already holds text: say what it is, and let him send his own in its place
         // (only real text: an empty or unknown draft is never shown as one)
@@ -1801,8 +1800,12 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
           : status === 507 ? no(m.uploadNoSpace)
           : status === 409 ? no(dialogRef.current ? t.blockedMenu : protocol ? t.sendRefusedLog : t.sendRefused)
           : no(protocol ? t.sendFailedLog : t.sendFailed);
-        comesBack(x, held);
-        if (occupied && boxedRef.current === x.key) setTermDraft(occupied);
+        // (in one step: its bubble goes and its words, its files and its line are back together)
+        flushSync(() => {
+          setPending((p) => p.filter((y) => y.key !== x.key));
+          comesBack(x, held);
+          if (occupied && boxedRef.current === x.key) setTermDraft(occupied);
+        });
       }
     })();
   };

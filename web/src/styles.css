@@ -331,6 +331,8 @@ a { color: inherit; text-decoration: none; }
 .list.dragging .row { cursor: grabbing; }
 .list.dragging .row .acts { display: none !important; }
 .row.dragged { opacity: .35; }
+/* it left this place while he points at the list: it keeps it, and takes no press, until the pointer leaves */
+.row.left { opacity: .4; pointer-events: none; }
 .dropline { position: absolute; left: 12px; right: 12px; height: 2px; margin-top: -1px; border-radius: 2px; background: var(--pri); pointer-events: none; z-index: 3; }
 .dropline::before { content: ""; position: absolute; left: -4px; top: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--pri); }
 .dghost { position: fixed; z-index: 70; max-width: 260px; padding: 4px 10px; border-radius: 7px; background: var(--sf); border: 1px solid var(--bd2); box-shadow: 0 8px 24px var(--shadow2); font-size: 13px; color: var(--tx); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }

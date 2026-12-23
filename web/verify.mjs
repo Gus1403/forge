@@ -2596,11 +2596,11 @@ async function roundFour(view) {
   const others = (await apiState()).others.map((o) => o.session);
   check(others.length > 0 && (await page.locator('[data-others] p').innerText()) === others.join(' · ') && !(await page.locator('[data-others] button').count()), `${tag} Salud names the other sessions, read only`);
 
-  // ---- the header is the name (and its glyph); one chip only for a result; ⋯ only on a phone
+  // ---- the header is the name (and its glyph); one chip only for a result; one menu, the title's on a desk and ⋯ on a phone
   await page.goto(`${WEB}/#/card/prog-reporte`);
   await page.waitForSelector('.thead h1');
   const head = await page.evaluate(() => ({ h1: document.querySelector('.thead h1')?.textContent, glyph: !!document.querySelector('.thead .hg .fdot, .thead .hg .fq, .thead .hg .fspin, .thead .hg .fmoon, .thead .hg span'), st: !!document.querySelector('.thead .st'), chips: [...document.querySelectorAll('.thead [data-chip]')].map((c) => `${c.dataset.chip}:${c.textContent}`), menu: document.querySelectorAll('.thead .cmenu').length, fit: !!document.querySelector('.fitb, .fithint') }));
-  check(head.h1 === 'Reporte' && !head.st && head.chips.join() === `result:${L.forge.resultChip}` && head.menu === (desk ? 0 : 1) && !head.fit, `${tag} the header: ${JSON.stringify(head)}`);
+  check(head.h1 === 'Reporte' && !head.st && head.chips.join() === `result:${L.forge.resultChip}` && head.menu === 1 && !head.fit, `${tag} the header: ${JSON.stringify(head)}`);
   await noOverflow('header');
   await shot('101-encabezado-solo-nombre');
 
@@ -3767,6 +3767,103 @@ async function movesUnderHim(view, scheme) {
   await s.close();
 }
 
+// ---- the list never moves under his pointer or his finger: while he points at a row's Archivar, rows above it change
+// folder, are pinned, archived or deleted elsewhere and new ones arrive, and the button he is about to press is still
+// that thread's; what left waits in its place, dimmed, and takes no press; it all settles when the pointer leaves
+async function stillUnderHim(view, scheme) {
+  await mock('/__mock/reset');
+  const desk = view === 'desk';
+  const tag = `[${view} ${scheme} ${LANG} la lista quieta]`;
+  const s = await session(view, { context: { colorScheme: scheme } });
+  const { page } = s;
+  const rowSel = (id) => `.side .row[data-id="${id}"]`;
+  const state = (id, patch) => mock('/__mock/scenario', { patch: { id, ...patch } });
+  const cardOf = async (id) => (await apiState()).cards.find((c) => c.id === id);
+  const elsewhere = async (method, id, body) => { const c = await cardOf(id); return fetch(`${MOCK}/api/cards/${id}`, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId: c.sessionId, sessionCreated: c.sessionCreated, ...body }) }); };
+  const folderOf = (id) => page.evaluate((sel) => document.querySelector(sel)?.closest('.fold')?.dataset.folder ?? null, rowSel(id));
+  const rows = () => page.evaluate(() => [...document.querySelectorAll('.side .row[data-id]')].map((r) => r.dataset.id));
+  const sent = async () => (await log()).filter((e) => /\/api\/cards\/[^/]+\/(end|close)$/.test(e.path)).map((e) => e.path.split('/')[3]);
+  const TARGET = 'prog-build';
+  await page.goto(`${WEB}/${desk ? '#/inbox' : '#/'}`);
+  await page.locator(rowSel(TARGET)).waitFor();
+  if (desk) {
+    await page.locator(rowSel(TARGET)).hover();
+    const button = page.locator(`${rowSel(TARGET)} [data-act="archive"]`);
+    await button.hover();
+    const box = await button.boundingBox();
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+    const under = () => page.evaluate(([px, py]) => { const el = document.elementFromPoint(px, py); return `${el?.closest('.row')?.dataset.id} ${el?.closest('[data-act]')?.dataset.act}`; }, [x, y]);
+    const mark = (id) => page.evaluate((sel) => document.querySelector(`${sel} > .g, ${sel} > .ago`)?.outerHTML ?? '', rowSel(id));
+    const first = await rows();
+    const agenda = await mark('prog-agenda');
+    const same = async (what, id) => {
+      // (a mark that changes on another row says the state that brings the move is drawn)
+      await until(async () => (await mark('prog-agenda')) !== agenda || what !== 'folder', `${tag} marks go on changing in place`);
+      await page.waitForTimeout(500);
+      check((await under()) === `${TARGET} archive` && (await rows()).join() === first.join(), `${tag} ${what}: the same button under the pointer, every row in its place: ${await under()} ${(await rows()).filter((r, i) => r !== first[i]).slice(0, 4)}`);
+      if (id) check(await page.evaluate((sel) => { const r = document.querySelector(sel); return !!r?.classList.contains('left') && r.inert && Number(getComputedStyle(r).opacity) < 0.6; }, rowSel(id)), `${tag} ${what}: the row that left waits there, dimmed`);
+    };
+    await state('prog-agenda', { agentState: 'busy', turn: 'working', why: null, workingSince: new Date().toISOString(), activity: { state: 'turn' } });
+    await state('prog-queue', { board: 'clientes' });
+    await same('folder', 'prog-queue');
+    await elsewhere('PATCH', 'prog-export', { pinned: true });
+    await same('pinned elsewhere', 'prog-export');
+    await state('prog-compare', { closedAt: new Date().toISOString() });
+    await same('archived elsewhere', 'prog-compare');
+    await elsewhere('DELETE', 'prog-login', { force: true });
+    await same('deleted elsewhere', 'prog-login');
+    await fetch(`${MOCK}/api/sessions`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'prog-nuevo', task: '', agent: 'claude', model: 'claude-opus-5-5', account: 'auto', board: 'programas' }) });
+    await same('a new one');
+    await s.shot(`${scheme}-quieta-01-apuntando`);
+    // a row that left takes no press
+    const gone = await page.locator(rowSel('prog-queue')).boundingBox();
+    await page.mouse.click(gone.x + 60, gone.y + gone.height / 2);
+    check(!(await page.evaluate(() => location.hash)).includes('prog-queue'), `${tag} a dimmed row does not open`);
+    // Archivar, pressed twice: that thread, once, and it dims where it was
+    await page.mouse.move(x, y);
+    await page.mouse.dblclick(x, y);
+    await until(async () => (await sent()).length > 0, `${tag} Archivar is sent`);
+    await page.waitForTimeout(500);
+    check((await sent()).join() === TARGET && (await rows()).join() === first.join(), `${tag} only the thread he pressed is archived, and nothing slides in its place: ${await sent()}`);
+    check(await page.evaluate((sel) => document.querySelector(sel).classList.contains('left'), rowSel(TARGET)), `${tag} his own archived row dims at once`);
+    // the pointer leaves: everything goes where it belongs
+    await page.mouse.move(900, 450);
+    await until(async () => (await folderOf('prog-queue')) === 'clientes' && (await folderOf('prog-export')) === 'pin' && !(await page.locator(`${rowSel(TARGET)}, ${rowSel('prog-compare')}, ${rowSel('prog-login')}`).count()) && (await page.locator(rowSel('prog-nuevo')).count()) === 1 && !(await page.locator('.side .row.left').count()), `${tag} once the pointer leaves, the list is as it is now`);
+    await s.shot(`${scheme}-quieta-02-al-salir`);
+    // what he moves himself goes at once
+    await page.locator(rowSel('prog-reporte')).hover();
+    await page.locator(`${rowSel('prog-reporte')} [data-act="pin"]`).click();
+    await until(async () => (await folderOf('prog-reporte')) === 'pin', `${tag} his own pin shows at once`);
+    // archived right after: it keeps its place, dimmed, like any other
+    await page.locator(rowSel('prog-reporte')).hover();
+    await page.locator(`${rowSel('prog-reporte')} [data-act="archive"]`).click();
+    await until(async () => (await sent()).includes('prog-reporte') && (await folderOf('prog-reporte')) === 'pin' && (await page.locator(`${rowSel('prog-reporte')}.left`).count()) === 1, `${tag} archived right after its pin, it dims where it is`);
+    // a pointer left there for long does not keep new things from him
+    await page.mouse.move(x, y);
+    await state('prog-theme', { board: 'clientes' });
+    await page.waitForTimeout(1000);
+    check((await folderOf('prog-theme')) === 'programas', `${tag} it waits while the pointer is there`);
+    await until(async () => (await folderOf('prog-theme')) === 'clientes', `${tag} a resting pointer lets the list go on`, 20000);
+  } else {
+    // a finger: from its touch to its tap nothing moves
+    const cdp = await page.context().newCDPSession(page);
+    await page.waitForTimeout(600);
+    const box = await page.locator(rowSel(TARGET)).boundingBox();
+    const point = { x: Math.round(box.x + 80), y: Math.round(box.y + box.height / 2) };
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+    const at = Date.now();
+    await Promise.all([state('prog-queue', { board: 'clientes' }), state('prog-export', { closedAt: new Date().toISOString() })]);
+    // (under the long press that starts a drag)
+    await page.waitForTimeout(Math.max(0, 250 - (Date.now() - at)));
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await until(async () => (await page.evaluate(() => location.hash)).startsWith('#/card/'), `${tag} the tap opens a thread`);
+    check((await page.evaluate(() => location.hash)) === `#/card/${TARGET}`, `${tag} the tap opens the thread he touched: ${await page.evaluate(() => location.hash)}`);
+    await page.goto(`${WEB}/#/`);
+    await until(async () => (await folderOf('prog-queue')) === 'clientes', `${tag} and then the list goes on`);
+  }
+  await s.close();
+}
+
 // ---- a thread's life (2026-12): one menu from its row, a right-click, its title on a desk and the phone's ⋯, in one
 // order; Marcar como no leída; one question before Borrar that says what is lost; "Borrados · N" with Restaurar; a
 // thread whose conversation file is missing promises nothing; every action shows at once and goes back with its reason
@@ -3960,7 +4057,7 @@ async function threadLife(view, scheme) {
   check(!(await logged((e) => e.method === 'DELETE')).length, `${tag} nothing was deleted yet`);
 
   // ---- 6: deleted at once, before the server answers; one request, with force; the toast offers Restaurar
-  await asks('prog-sync', 'Sync', []);
+  await asks('prog-sync', 'Sync', [L.deleteKeeps((await cardOf('prog-sync')).pending.length)]);
   const del = await hold('**/api/cards/prog-sync', 'DELETE');
   await page.locator('.cdlg .btn.danger').click();
   await del.asked;
@@ -8276,6 +8373,7 @@ try {
   for (const view of ['desk', 'phone']) for (const scheme of ['light', 'dark']) if (want('message') || want('send')) await lostAnswer(view, scheme);
   for (const view of ['desk', 'phone']) for (const scheme of ['light', 'dark']) if (want('life')) await threadLife(view, scheme);
   for (const [view, scheme] of [['desk', 'light'], ['phone', 'dark']]) if (want('moves')) await movesUnderHim(view, scheme);
+  for (const [view, scheme] of [['desk', 'light'], ['desk', 'dark'], ['phone', 'light']]) if (want('moves')) await stillUnderHim(view, scheme);
   for (const view of ['desk', 'phone']) if (want('life')) await unreadIsQuiet(view);
   for (const view of ['desk', 'phone']) if (want('upload')) await bigUpload(view);
   for (const view of ['desk', 'phone']) if (want('hidden')) await hiddenTabs(view);

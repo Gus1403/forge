@@ -16,6 +16,13 @@ const HOLD_MS = 5000;
 const DAY = 86400000;
 const KEPT_DAYS = 30;
 
+/** Threads he just put somewhere else himself, and when: they go there at once, also while the list is held still. */
+const acted = new Map<string, { at: number; back: boolean }>();
+/** `back`: the server refused to restore it, so it returns to the deleted ones. */
+export const act = (id: string, back = false) => void acted.set(id, { at: Date.now(), back });
+export const actedOn = (id: string) => Date.now() - (acted.get(id)?.at ?? 0) < 2 * HOLD_MS;
+export const sentBack = (id: string) => actedOn(id) && !!acted.get(id)?.back;
+
 /** Threads the owner just archived (shown archived at once) or deleted (gone at once). */
 const archiving = new Set<string>();
 const gone = new Set<string>();
@@ -52,6 +59,7 @@ export function withPatch(c: Card): Card {
 }
 function show(id: string, patch: Patch): number {
   const n = ++actions;
+  if ('pinned' in patch) act(id);
   const fields = patched.get(id) ?? new Map<keyof Patch, { value: unknown; n: number }>();
   for (const [k, value] of Object.entries(patch)) fields.set(k as keyof Patch, { value, n });
   patched.set(id, fields);
@@ -111,6 +119,8 @@ export function archiveCard(c: Card, toast: Toast, upsert: Upsert, back?: () => 
 /** Archives now. A session that started working meanwhile asks the working question. */
 export async function endCard(c: Card, toast: Toast, upsert: Upsert, force = false): Promise<void> {
   const back = leave(c.id);
+  // (what he archives or deletes keeps its place, dimmed, while he points at the list)
+  acted.delete(c.id);
   archiving.add(c.id);
   bump();
   try {
@@ -120,6 +130,7 @@ export async function endCard(c: Card, toast: Toast, upsert: Upsert, force = fal
     window.setTimeout(() => archiving.delete(c.id) && bump(), HOLD_MS);
   } catch (err) {
     archiving.delete(c.id);
+    act(c.id);
     bump();
     back();
     if (!force && isWorking(err)) askThread({ card: c, action: 'end' });
@@ -133,6 +144,8 @@ let listed: DeletedThread[] = [];
 const added = new Map<string, DeletedThread>();
 /** Threads on their way back, shown asleep in their folder until the server's own card is there. */
 const restoring = new Map<string, Card>();
+/** The ones he restored in this page: they show in their folder even where "Mostrar N más" would hide them. */
+export const broughtBack = new Set<string>();
 let reads = 0;
 let known: Set<string> | null = null;
 
@@ -175,6 +188,7 @@ function asleep(x: DeletedThread, was?: Card): Card {
  */
 export async function deleteCard(c: Card, toast: Toast, upsert: Upsert): Promise<void> {
   const back = leave(c.id);
+  acted.delete(c.id);
   const at = Date.now();
   const item: DeletedThread = { id: c.id, name: cardName(c), board: c.board, agent: c.agent, deletedAt: new Date(at).toISOString(), purgeAt: new Date(at + KEPT_DAYS * DAY).toISOString(), wasArchived: !!c.closedAt, conversationKept: c.conversationKept !== false };
   gone.add(c.id);
@@ -188,6 +202,7 @@ export async function deleteCard(c: Card, toast: Toast, upsert: Upsert): Promise
   } catch (err) {
     gone.delete(c.id);
     added.delete(c.id);
+    act(c.id);
     bump();
     back();
     refused(err, toast, m.forge.notDone.remove(cardName(c)));
@@ -197,6 +212,8 @@ export async function deleteCard(c: Card, toast: Toast, upsert: Upsert): Promise
 /** Restaurar: back in its folder at once, asleep (the agent is not started). `was`: its card, when it was deleted here. */
 export async function restoreCard(x: DeletedThread, toast: Toast, upsert: Upsert, was?: Card): Promise<void> {
   if (restoring.has(x.id)) return;
+  act(x.id);
+  broughtBack.add(x.id);
   const hidden = gone.delete(x.id);
   restoring.set(x.id, asleep(x, was));
   reads++;
@@ -211,6 +228,8 @@ export async function restoreCard(x: DeletedThread, toast: Toast, upsert: Upsert
     window.setTimeout(() => restoring.delete(x.id) && bump(), HOLD_MS);
   } catch (err) {
     restoring.delete(x.id);
+    broughtBack.delete(x.id);
+    act(x.id, true);
     if (hidden) gone.add(x.id);
     if (err instanceof ApiError && err.status === 404) added.delete(x.id);
     bump();
@@ -277,6 +296,7 @@ export function useThreadAsk(): ThreadAsk | null {
 
 /** Reabrir an archived card: the server resumes its session. */
 export async function reopenCard(c: Card, toast: Toast, upsert: Upsert): Promise<boolean> {
+  act(c.id);
   try {
     const out = await api.reopen(c.id);
     archiving.delete(c.id);

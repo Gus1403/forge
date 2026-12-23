@@ -7,7 +7,7 @@ import { api, ApiError } from '../api';
 import { m } from '../messages';
 import type { Card, ListMode, Place } from '../types';
 import type { ToastAction } from '../store';
-import { forgetPatch, patchCard } from './actions';
+import { act, forgetPatch, patchCard } from './actions';
 
 type Toast = (text: string, action?: ToastAction) => void;
 
@@ -59,6 +59,7 @@ const listOf = (c: Card) => (c.pinned ? 'pinned' : c.board);
 
 /** Puts a thread at a place in a list: Fijados (pins it), or its folder (unpins it, the folder becomes Manual). */
 export async function placeThread(c: Card, place: Place & { list: string }, toast: Toast, upsert: (card: Card) => void): Promise<boolean> {
+  act(c.id);
   const shown = listShown.get(place.list) ?? [];
   const ids = shown.filter((id) => id !== c.id);
   const at = place.before ? ids.indexOf(place.before) : place.after ? ids.indexOf(place.after) + 1 : place.position === 'top' ? 0 : ids.length;

@@ -15,8 +15,9 @@ import { taskTitle } from '../chat/Controls';
 import { Splitter } from './Splitter';
 import { CardMenu, focusThread, lifecycle, openMenuAt } from './CardMenu';
 import { CrossFade, Glyph, Logo, Spinner } from './Glyph';
-import { archiveCard, deletedThreads, isArchiving, isGone, patchCard, restoreCard, useMoves, withPatch } from './actions';
+import { archiveCard, broughtBack, deletedThreads, isArchiving, isGone, patchCard, restoreCard, useMoves, withPatch } from './actions';
 import { shownTasks, useCardTasks, useTaskPoller } from './tasks';
+import { holdFolders, useListHold, useStillTasks, type Row } from './listHold';
 import { openPalette } from './Palette';
 import { useAutomationSync } from './Automations';
 import { needingYou, useAutomations } from '../automations';
@@ -54,9 +55,11 @@ interface FolderView {
   list: string;
   label: string;
   mode: ListMode | 'pinned';
-  rows: { card: Card; status: ThreadStatus }[];
+  rows: Row[];
+  /** Every thread that belongs to it now. */
+  items: { card: Card; status: ThreadStatus; archived: boolean }[];
   restHidden: number;
-  archived: { card: Card; status: ThreadStatus }[];
+  archived: Row[];
   /** What he deleted from it and can still restore, newest first. */
   deleted: DeletedThread[];
   /** Every live row in its order (the ones behind "Mostrar N más" too). */
@@ -73,7 +76,7 @@ const byOwner = <T extends { card: Card }>(rows: T[], ids: string[]) => {
 };
 
 /** Fijados first (pinned and not archived), then one folder per board; a pinned thread is not repeated in its folder. */
-function buildFolders(cards: Card[], boards: Board[], selected: string | null, more: Set<string>, frozen: Map<string, number> | null, lists: Lists | undefined, dragging: boolean): FolderView[] {
+function buildFolders(cards: Card[], boards: Board[], selected: string | null, more: Set<string>, lists: Lists | undefined, dragging: boolean): FolderView[] {
   const boardOf = (c: Card) => boards.find((b) => b.id === c.board) ?? boards[0];
   // the 10 points, 8: automations live on their own screen; an automation's session thread shows in the list only while
   // it needs him or has an unread result, in its own small section at the top
@@ -84,12 +87,6 @@ function buildFolders(cards: Card[], boards: Board[], selected: string | null, m
     return { card, archived, status: archived ? ('rest' as ThreadStatus) : statusOf(card, isHiddenQuestion) };
   });
   const order = (list: typeof all) => list.slice().sort((a, b) => compareThreads(a.card, b.card, a.status, b.status));
-  // while the pointer is over the list nothing moves: rows keep their last place, new ones go after them
-  const hold = <T extends { card: Card }>(rows: T[]) => {
-    if (!frozen) return rows;
-    const at = (x: T) => frozen.get(x.card.id) ?? Number.MAX_SAFE_INTEGER;
-    return rows.map((x, i) => ({ x, i })).sort((a, b) => at(a.x) - at(b.x) || a.i - b.i).map((y) => y.x);
-  };
   const folders: { id: string; list: string; label: string; mode: ListMode | 'pinned'; items: typeof all }[] = [
     { id: 'pin', list: 'pinned', label: m.forge.pinned, mode: 'pinned', items: all.filter((x) => x.card.pinned && !x.archived) },
     ...boards.filter((b) => !b.routines).map((b) => ({ id: b.id, list: b.id, label: b.customers ? m.forge.customersFolder : b.name, mode: modeOverride(b.id) ?? lists?.folders[b.id]?.mode ?? ('priority' as ListMode), items: all.filter((x) => boardOf(x.card)?.id === b.id && !isAuto(x.card) && !(x.card.pinned && !x.archived)) })),
@@ -100,23 +97,24 @@ function buildFolders(cards: Card[], boards: Board[], selected: string | null, m
     .map((f) => {
       const owned = f.mode !== 'priority';
       const ids = orderOverride(f.list) ?? (f.mode === 'pinned' ? lists?.pinned : lists?.folders[f.list]?.ids) ?? [];
-      // the owner's order (Fijados, a folder in Manual) never moves by itself, not even while he points at it
+      // the owner's order (Fijados, a folder in Manual) never moves by itself
       const live = owned ? byOwner(order(f.items.filter((x) => !x.archived)), ids) : order(f.items.filter((x) => !x.archived));
       const active = owned ? [] : live.filter((x) => STATUS_RANK[x.status] < 3);
       const rest = owned ? live : live.filter((x) => STATUS_RANK[x.status] >= 3);
       const cap = more.has(f.id) || f.mode === 'pinned' ? Infinity : owned ? 12 : Math.max(5, 12 - active.length);
       const shown = rest.slice(0, cap);
-      // the open thread always shows, wherever it sits
-      const sel = rest.slice(shown.length).find((x) => x.card.id === selected);
+      // the open thread always shows, wherever it sits, and so does one he just brought back
+      const sel = rest.slice(shown.length).filter((x) => x.card.id === selected || broughtBack.has(x.card.id));
       const archived = f.items.filter((x) => x.archived).sort((a, b) => (Date.parse(b.card.closedAt ?? b.card.since ?? '') || 0) - (Date.parse(a.card.closedAt ?? a.card.since ?? '') || 0));
-      const rows = [...active, ...shown, ...(sel ? [sel] : [])];
+      const rows = [...active, ...shown, ...sel];
       return {
         id: f.id,
         list: f.list,
         label: f.label,
         mode: f.mode,
-        rows: (owned ? rows : hold(rows)).map(({ card, status }) => ({ card, status })),
-        restHidden: rest.length - shown.length - (sel ? 1 : 0),
+        items: f.items,
+        rows: rows.map(({ card, status }) => ({ card, status })),
+        restHidden: rest.length - shown.length - sel.length,
         archived: archived.map(({ card, status }) => ({ card, status })),
         deleted: f.id === 'pin' ? [] : deleted.filter((x) => (boards.find((b) => b.id === x.board) ?? boards[0])?.id === f.id),
         all: live.map((x) => x.card.id),
@@ -283,8 +281,9 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
   const [archOpen, setArchOpen] = useState<Set<string>>(() => new Set());
   const [delOpen, setDelOpen] = useState<Set<string>>(() => new Set());
   const [kids, setKids] = useState<Set<string>>(() => new Set());
-  const [hovering, setHovering] = useState(false);
-  const frozen = useRef<Map<string, number>>(new Map());
+  const { held, handlers } = useListHold();
+  const still = useRef<FolderView[]>([]);
+  const stillMore = useRef(more);
   const list = useRef<HTMLDivElement>(null);
   // the same board objects while the boards do not change, so a state frame re-renders only the rows that changed
   const boardsKey = JSON.stringify(state.boards);
@@ -331,15 +330,21 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
       pinRoom.current = 0;
     }
   }, [dragging]);
-  const folders = buildFolders(cards, boards, selected, more, hovering && !touch ? frozen.current : null, state.lists, dragging);
+  const now = buildFolders(cards, boards, selected, more, state.lists, dragging);
+  const folders = holdFolders(now, held && still.current.length ? still.current : null, {
+    selected,
+    dragging,
+    mine: (f) => !!orderOverride(f.list) || !!modeOverride(f.list) || more.has(f.id) !== stillMore.current.has(f.id),
+  });
+  still.current = folders.filter((f) => f.id !== 'pin' || f.rows.length || !dragging);
+  stillMore.current = more;
   const shown = folders.flatMap((f) => (closed.has(f.id) ? [] : [...f.rows, ...(archOpen.has(f.id) ? f.archived : [])]));
-  visibleIds = shown.map((r) => r.card.id);
-  if (!hovering) frozen.current = new Map(visibleIds.map((id, i) => [id, i]));
+  visibleIds = shown.filter((r) => !r.left).map((r) => r.card.id);
   // where each row is, for the ⋯ menu's Mover …, Alt+↑/↓ and the drop: its list, its neighbours, that list's order
   rowPlaces.clear();
   listShown.clear();
   noteFolderModes(state.lists?.folders);
-  for (const f of folders) {
+  for (const f of now) {
     listShown.set(f.list, f.all);
     f.all.forEach((id, i) => rowPlaces.set(id, { list: f.list, mode: f.mode, prev: f.all[i - 1] ?? null, next: f.all[i + 1] ?? null, index: i }));
   }
@@ -467,9 +472,8 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
       <div
         className={cx('list', drag && 'dragging')}
         ref={list}
-        data-hold={hovering ? '1' : undefined}
-        onPointerEnter={(e) => e.pointerType === 'mouse' && setHovering(true)}
-        onPointerLeave={() => setHovering(false)}
+        data-hold={held ? '1' : undefined}
+        {...handlers}
         onKeyDown={onKey}
       >
         {folders.map((f) => {
@@ -502,9 +506,10 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
               {!isClosed && (
                 <>
                   {drag && f.id === 'pin' && !f.rows.length && <div className="dropzone">{m.forge.order.dropToPin}</div>}
-                  {f.rows.map(({ card, status }) => (
+                  {f.rows.map(({ card, status, left }) => (
                     <ThreadRow
                       key={card.id}
+                      left={left}
                       card={card}
                       status={status}
                       board={boardById.get(card.board)}
@@ -534,8 +539,8 @@ export function Sidebar({ state, cards, waiting, selected, current, phone, touch
                     </button>
                   )}
                   {archOpen.has(f.id) &&
-                    f.archived.map(({ card, status }) => (
-                      <ThreadRow key={card.id} card={card} status={status} board={boardById.get(card.board)} selected={card.id === selected} kidsOpen={false} onKids={toggleKids} touch={touch} toast={toast} upsert={upsert} archived />
+                    f.archived.map(({ card, status, left }) => (
+                      <ThreadRow key={card.id} left={left} card={card} status={status} board={boardById.get(card.board)} selected={card.id === selected} kidsOpen={false} onKids={toggleKids} touch={touch} toast={toast} upsert={upsert} archived />
                     ))}
                   {f.deleted.length > 0 && (
                     <button className="more" aria-expanded={delOpen.has(f.id)} data-deleted={f.id} onClick={() => setDelOpen((s) => flip(s, f.id))}>
@@ -660,15 +665,18 @@ interface RowProps {
   onDragStart?: (e: React.PointerEvent, id: string) => void;
   dragging?: boolean;
   archived?: boolean;
+  /** It is no longer here: it keeps its place, dimmed, until the pointer leaves the list. */
+  left?: boolean;
 }
 
 /** One thread: its name, one glyph (or its time at rest), and on hover Fijar, Archivar and ⋯. Memoized by its card. */
-const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, kidsOpen, onKids, touch, toast, upsert, onDragStart, dragging, archived }: RowProps) {
+const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, kidsOpen, onKids, touch, toast, upsert, onDragStart, dragging, archived, left }: RowProps) {
   // Render counter for verify.mjs (only counts when the check asks for it).
   const perf = (window as { __forjaPerf?: { tiles: number } }).__forjaPerf;
   if (perf) perf.tiles++;
   const tasks = useCardTasks(c.id);
-  const kids = useMemo(() => (c.conversation ? shownTasks(tasks) : []), [tasks, c.conversation]);
+  // (held with the list, too: a task that ends or starts does not push the rows below)
+  const kids = useStillTasks(useMemo(() => (c.conversation ? shownTasks(tasks) : []), [tasks, c.conversation]), kidsOpen);
   const renaming = useRenaming(c.id, 'row');
   const name = cardName(c);
   const life = lifecycle(c, board);
@@ -677,7 +685,8 @@ const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, ki
   return (
     <>
       <div
-        className={cx('row', selected && 'sel', strong && 'strong', archived && 'arch', dragging && 'dragged')}
+        className={cx('row', selected && 'sel', strong && 'strong', archived && 'arch', dragging && 'dragged', left && 'left')}
+        {...(left ? { inert: '' as unknown as boolean } : {})}
         data-id={c.id}
         data-status={status}
         onPointerDown={!archived && !renaming && onDragStart ? (e) => onDragStart(e, c.id) : undefined}
@@ -745,7 +754,8 @@ function DeletedRow({ item: x, toast, upsert }: { item: DeletedThread; toast: (t
   const now = useNow();
   // (a thread nobody named comes with its technical name)
   const name = cardName({ id: x.id, title: x.name, name: null });
-  const days = Math.max(1, Math.ceil((Date.parse(x.purgeAt) - now) / 86400000));
+  // (this clock ticks now and then: it may still be before the delete)
+  const days = Math.max(1, Math.ceil((Date.parse(x.purgeAt) - Math.max(now, Date.parse(x.deletedAt))) / 86400000));
   return (
     <div className="drow" data-deleted-id={x.id}>
       <span className="dt">
