@@ -277,7 +277,7 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
     // Iteration 13, NEW MACHINERY (log-only first): what the question carries of the decision format; never refuses.
     if (args.silent === true) return { ok: true, questionId: question.id };
     const format = askFormat(args);
-    const held = await board.recordAskFormat(question.id, format);
+    const held = await board.recordAskFormat(question.id, format).catch(() => { console.error('ask format save failed'); return false; });
     const hint = askHint(format, question.id, held);
     return { ok: true, questionId: question.id, ...(hint ? { hint } : {}) };
   }

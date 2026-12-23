@@ -1856,8 +1856,6 @@ export class BoardService {
     const blocked = card.turn !== 'working';
     return { who: 'session', name: card.title, since: q.askedAt, blocked, rank: blocked ? 2 : 3 };
   }
-  /** Iteration 13 `askFormat.mode: "on"`: a question asked without its whole format stays off Para ti until asked complete. */
-  private heldOff(_id: string) { return false; }
   private makeInbox(cards: Card[]): { inbox: InboxItem[]; inboxQuestionOrder: string[] } {
     const items: InboxItem[] = [];
     const later = questionPriority({}, this.clock());
@@ -1870,13 +1868,12 @@ export class BoardService {
       const board = this.config.boards.find(item => item.id === card.board);
       if (!board) continue;
       const inYou = card.column === column(board, 'you');
-      const questions = card.questions.filter(q => !this.heldOff(q.id));
+      const questions = card.questions.slice();
       for (const q of questions) q.priority = questionPriority(q, this.clock());
       // Inside one card the newest equally ranked question shows first (owner's rule 2026-10-17); between items the
       // longest-waiting one ranks first (`orderInbox`, 2026-12-01 GO).
       questions.sort((x, y) => Number(openForOwner(y)) - Number(openForOwner(x)) || level[x.priority.level] - level[y.priority.level] || (x.due ? Date.parse(x.due) : Infinity) - (y.due ? Date.parse(y.due) : Infinity) || weightedAmount(y) - weightedAmount(x) || Date.parse(y.askedAt) - Date.parse(x.askedAt) || x.id.localeCompare(y.id));
-      const held = questions.length < card.questions.length;
-      const questionSignal = questions.some(openForOwner) || !questions.length && inYou && card.why === 'question' && !held;
+      const questionSignal = questions.some(openForOwner) || !questions.length && inYou && card.why === 'question';
       const repliedSignal = questions.some(q => q.answerPending);
       if (card.closedAt || !questionSignal && !repliedSignal && !(inYou && ['finished', 'customer', 'done'].includes(card.why || ''))) continue;
       const priority = questionSignal ? 'decision' : repliedSignal ? 'notice' : card.why === 'customer' ? 'customer' : 'notice';
@@ -1884,7 +1881,7 @@ export class BoardService {
       const pageQuestion = questions.find(q => q.page?.url && q.page.state !== 'expired');
       items.push({ id: `c:${card.id}`, cardId: card.id, title: name(card), priority, computedPriority: priority === 'customer' ? questionPriority({ waits: { who: 'customer', name: name(card), since: card.since || card.updatedAt, blocked: true, rank: 0 } }, this.clock()) : later, group: group(card, card.id, name(card)), why: questionSignal ? 'question' : repliedSignal ? 'replied' : card.why, line: questions.some(openForOwner) ? questions[0].text : card.line, questions, thread: card.thread, awaitingReply: card.awaitingReply, since, ...(card.why === 'finished' && card.delivery?.result ? { url: card.delivery.result } : pageQuestion?.page?.url ? { url: pageQuestion.page.url } : card.kind === 'routine' && card.resultUrl ? { url: card.resultUrl } : {}) });
     }
-    for (const q of Object.values(this.store.questions)) if (!q.closedAt && !this.store.cards[this.questionCard(q.id) || q.session]?.deletedAt && !this.store.tombstones[q.cardId || q.session] && !cards.some(card => card.id === this.questionCard(q.id)) && !this.heldOff(q.id)) {
+    for (const q of Object.values(this.store.questions)) if (!q.closedAt && !this.store.cards[this.questionCard(q.id) || q.session]?.deletedAt && !this.store.tombstones[q.cardId || q.session] && !cards.some(card => card.id === this.questionCard(q.id))) {
       const question = { ...this.publicQuestion(q), waits: { who: 'session' as const, name: q.label || q.session, since: q.askedAt, blocked: true, rank: 2 as const } };
       question.priority = questionPriority(question, this.clock());
       items.push({ id: q.id, cardId: null, title: q.label || q.session, priority: openForOwner(q) ? 'decision' : 'notice', computedPriority: question.priority, group: group(undefined, q.cardId || q.session, q.label || q.session), why: openForOwner(q) ? 'question' : 'replied', line: question.text, questions: [question], thread: [], awaitingReply: false, since: q.askedAt, ...(question.page?.url ? { url: question.page.url } : {}) });
@@ -2016,7 +2013,7 @@ export class BoardService {
         if (agent?.workingPattern && !working && !running && card.activity.state === 'turn' && still > 60000 && !(card.agent === 'claude' && card.agentState === 'busy')) found.push({ cardId: card.id, expected: 'none or task', actual: 'turn', detail: `the screen has been still for ${Math.round(still / 60000)} min; ${display}` });
       }
       for (const q of Object.values(this.store.questions)) {
-        if (q.closedAt || !openForOwner(q) || this.heldOff(q.id) || this.oldAsk({ since: q.askedAt })) continue;
+        if (q.closedAt || !openForOwner(q) || this.oldAsk({ since: q.askedAt })) continue;
         const card = this.state.cards.find(item => item.id === q.cardId || item.id === this.resolveSession(q.session));
         if (card && !card.dot && card.turn !== 'working') found.push({ cardId: card.id, expected: 'dot', actual: 'no dot', detail: `pending question ${q.id}` });
       }
@@ -3456,8 +3453,7 @@ export class BoardService {
       this.noticeTimers.delete(previous.id);
     }
     for (const previous of due) this.notifyQuestion(previous);
-    await this.refresh();
-    if (!options.silent) void this.notifyQuestion(question);
+    await this.refresh().catch(() => console.error('refresh after saved question failed'));
     return this.card(this.questionCard(question.id) || '')?.questions.find(item => item.id === question.id) || this.publicQuestion(question);
   }
   async publishPage(id: string, file: unknown, title: unknown, key: unknown, text: unknown, recommendation: unknown, context: unknown) {

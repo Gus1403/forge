@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
+import { createConnection } from 'node:net';
 import { writeFault } from './write-fault.js';
 import { createServer } from 'node:net';
 import { execFile } from 'node:child_process';
@@ -727,4 +728,27 @@ test('a stalled removal probe does not hold a rename, note, unread or order', { 
   await board.order('sample', null);
   await board.placeInList('sample', { position: 'top' });
   assert.equal(board.card('sample')?.name, 'Renamed');
+});
+
+test('agent socket acknowledges a saved ask if subsequent state writes fail', async t => {
+  const { board, store, config } = await fixture(t);
+  const server = await startAgentSocket(board);
+  t.after(() => server.close());
+  const write = fs.writeFile;
+  let writes = 0, notices = 0;
+  board['notifyQuestion'] = async () => { notices++; };
+  fs.writeFile = async (path, data, options) => write(String(path).startsWith(store.path + '.') && ++writes > 1 ? join(store.path, '..') : path, data, options);
+  syncBuiltinESMExports();
+  t.after(() => { fs.writeFile = write; syncBuiltinESMExports(); });
+  const reply = await new Promise<string>((resolve, reject) => {
+    const socket = createConnection(config.agentSocket!);
+    let response = '';
+    socket.on('error', reject).on('data', chunk => response += chunk).on('end', () => resolve(response));
+    socket.write(JSON.stringify({ cmd: 'ask', session: 'sample', args: { text: 'Proceed?' } }) + '\n');
+  });
+  const disk = new Store(store.path); await disk.load();
+  assert.deepEqual(JSON.parse(reply), { ok: true, questionId: Object.keys(disk.questions)[0] });
+  assert.equal(Object.keys(disk.questions).length, 1);
+  assert.ok(writes > 1);
+  assert.equal(notices, 1);
 });
