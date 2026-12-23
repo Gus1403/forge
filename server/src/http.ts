@@ -855,11 +855,10 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       }
       if (match) {
         const id = decodeURIComponent(match[1]);
-        if (board.store.cards[id]?.deletedAt && req.method !== 'GET' && match[2] !== 'restore') await board.waitForRestore();
         if (identity.owner.startsWith('service:') && (board.card(id)?.transport === 'protocol' && req.method !== 'GET' || req.method === 'DELETE' && !match[2] || req.method === 'POST' && ['order', 'move', 'end', 'close', 'reopen', 'restore', 'unread', 'harness', 'place'].includes(match[2] || ''))) { json(res, 403, { error: 'forbidden' }); return; }
         if (req.method === 'POST' && match[2] === 'restore') { json(res, 200, await board.restoreCard(id)); return; }
         if (board.store.cards[id]?.deletedAt) {
-          if (req.method === 'DELETE' && !match[2]) { res.writeHead(204); res.end(); return; }
+          if (req.method === 'DELETE' && !match[2]) { await board.deleteCard(id); res.writeHead(204); res.end(); return; }
           throw new Error('card not found');
         }
         // A full pass costs hundreds of ms with many sessions; the poll keeps the snapshot current and sends target the exact pane id.

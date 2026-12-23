@@ -1760,7 +1760,6 @@ export class BoardService {
    * Manual; `shown` (that list's ids as the owner sees it) seeds its order the first time.
    */
   async placeInList(id: string, input: { list?: unknown; before?: unknown; after?: unknown; position?: unknown; shown?: unknown }) {
-    if (this.removalChecks.size) await this.observeRemoval(id);
     await this.saveEdit(() => {
       const card = this.card(id); if (!card) throw new Error('card not found');
       const anchors = [input.before, input.after, input.position].filter(value => value !== undefined && value !== null);
@@ -1821,7 +1820,6 @@ export class BoardService {
     return { [key]: ids };
   }
   async order(id: string, before: unknown) {
-    if (this.removalChecks.size) await this.observeRemoval(id);
     await this.saveEdit(() => {
       const card = this.card(id); if (!card) throw new Error('card not found');
       if (before !== null && typeof before !== 'string') throw new Error('invalid before');
@@ -2119,7 +2117,6 @@ export class BoardService {
     return this.publishRow(next);
   }
   async unread(id: string) {
-    if (this.removalChecks.size) await this.observeRemoval(id);
     await this.saveEdit(() => {
       if (!this.card(id)) throw new Error('card not found');
       return { card: { id, fields: { unreadReason: 'manual' } },
@@ -2936,9 +2933,6 @@ export class BoardService {
       throw error;
     }
   }
-  // A hidden row may already have a restore ahead of a target check.
-  // An empty prepare observes its result without writing another snapshot.
-  waitForRestore() { return this.saveEdit(() => undefined); }
   private editCard(id: string, fields: Partial<StoredCard> | null) {
     return this.saveEdit(() => ({ card: { id, fields } }));
   }
@@ -3015,18 +3009,14 @@ export class BoardService {
     if (this.store.cards[id]?.deletedAt) throw new Error('card not found');
     if (!kept) throw new Error('conversation gone');
   }
-  // A second click can arrive even before the first pane check has
-  // finished. Observe only checks already running on this target. They run
-  // concurrently, hold no writer, and never wait for the edits observing them.
-  private removalChecks = new Set<{ id: string; ready: Promise<unknown> }>();
-  private observeRemoval(id: string) {
-    return Promise.allSettled([...this.removalChecks].filter(check => check.id === id).map(check => check.ready));
-  }
-  private async stopForRemoval(id: string, force: boolean, expected?: { sessionId: string; sessionCreated: string }) {
-    const check = { id, ready: this.checkRemoval(id, force, expected) };
-    this.removalChecks.add(check);
-    try { return await check.ready; }
-    finally { this.removalChecks.delete(check); }
+  // Register before the first probe so a third click observes the second.
+  // Only lifecycle operations wait for the probe, never the state writer.
+  private transitions = new Map<string, Promise<unknown>>();
+  private transition<T>(id: string, run: () => Promise<T>) {
+    const prior = this.transitions.get(id);
+    const next = prior ? prior.catch(() => {}).then(run) : run();
+    this.transitions.set(id, next);
+    return next.finally(() => { if (this.transitions.get(id) === next) this.transitions.delete(id); });
   }
   // Inspect only the target. A pane that appeared after a paneless snapshot,
   // even with the same name, has never been authorized for this operation.
@@ -3091,37 +3081,38 @@ export class BoardService {
     return card;
   }
   async endCard(id: string, force = false, expected?: { sessionId: string; sessionCreated: string }) {
-    if (this.store.cards[id]?.deletedAt) await this.waitForRestore();
-    const { card, stopped } = await this.stopForRemoval(id, force, expected);
-    const at = this.clock().toISOString();
-    await this.saveRemoval(id, { board: card.board, sessionId: card.sessionId, sessionCreated: card.sessionCreated,
-      closedAt: at, goneSince: at, seenAt: at, delivery: null, repliedAt: undefined }, stopped);
-    return this.card(id)!;
+    return this.transition(id, async () => {
+      const { card, stopped } = await this.checkRemoval(id, force, expected);
+      const at = this.clock().toISOString();
+      await this.saveRemoval(id, { board: card.board, sessionId: card.sessionId, sessionCreated: card.sessionCreated,
+        closedAt: at, goneSince: at, seenAt: at, delivery: null, repliedAt: undefined }, stopped);
+      return this.card(id)!;
+    });
   }
   async closeCard(id: string, force = false, expected?: { sessionId: string; sessionCreated: string }) { return this.endCard(id, force, expected); }
   async reopenCard(id: string) {
-    if (this.removalChecks.size) await this.observeRemoval(id);
-    if (this.store.cards[id]?.deletedAt) await this.waitForRestore();
-    await this.requireConversation(id);
-    let wakeAt: string | undefined;
-    await this.saveEdit(() => {
-      const card = this.card(id);
-      if (!card) throw new Error('card not found');
-      if (card.kind !== 'session' || !this.config.boards.find(item => item.id === card.board)?.groups.includes('archived')) throw new Error('cannot reopen');
-      if (!card.closedAt) return;
-      const at = this.clock().toISOString();
-      if (card.canWake) { wakeAt = at; return; }
-      return { card: { id, fields: { closedAt: null, reopenedAt: at, seenAt: at } },
-        publish: () => {
-          if (this.refreshPromise) this.removedDuringRefresh.add(id);
-          this.publishRow(this.restingCard(this.store.cards[id], true));
-        } };
+    return this.transition(id, async () => {
+      await this.requireConversation(id);
+      let wakeAt: string | undefined;
+      await this.saveEdit(() => {
+        const card = this.card(id);
+        if (!card) throw new Error('card not found');
+        if (card.kind !== 'session' || !this.config.boards.find(item => item.id === card.board)?.groups.includes('archived')) throw new Error('cannot reopen');
+        if (!card.closedAt) return;
+        const at = this.clock().toISOString();
+        if (card.canWake) { wakeAt = at; return; }
+        return { card: { id, fields: { closedAt: null, reopenedAt: at, seenAt: at } },
+          publish: () => {
+            if (this.refreshPromise) this.removedDuringRefresh.add(id);
+            this.publishRow(this.restingCard(this.store.cards[id], true));
+          } };
+      });
+      if (!wakeAt) return this.card(id)!;
+      // Starting a session can itself save. Never hold the writer across it.
+      const reopened = await this.wake(id, 'reabrir');
+      await this.store.set({ ...this.store.cards[id], reopenedAt: wakeAt });
+      return reopened;
     });
-    if (!wakeAt) return this.card(id)!;
-    // Starting a session can itself save. Never hold the writer across it.
-    const reopened = await this.wake(id, 'reabrir');
-    await this.store.set({ ...this.store.cards[id], reopenedAt: wakeAt });
-    return reopened;
   }
   async move(id: string, to: unknown, before: unknown = null, expected?: { sessionId: string; sessionCreated: string }) {
     const card = this.card(id); if (!card) throw new Error('card not found');
@@ -3146,20 +3137,21 @@ export class BoardService {
     return this.card(id)!;
   }
   async deleteCard(id: string, force = false, expected?: { sessionId: string; sessionCreated: string }) {
-    if (this.store.cards[id]?.deletedAt) await this.waitForRestore();
-    const card = this.card(id); if (!card) return;
-    if (card.kind === 'note') { await this.removeNote(id); return; }
-    let stopped: boolean;
-    try { ({ stopped } = await this.stopForRemoval(id, force, expected)); }
-    catch (error) {
-      // A concurrent delete can win while this call is checking the pane.
+    return this.transition(id, async () => {
+      const card = this.card(id); if (!card) return;
+      if (card.kind === 'note') { await this.removeNote(id); return; }
+      let stopped: boolean;
+      try { ({ stopped } = await this.checkRemoval(id, force, expected)); }
+      catch (error) {
+        // A concurrent delete can win while this call is checking the pane.
+        if (this.store.cards[id]?.deletedAt) return;
+        throw error;
+      }
       if (this.store.cards[id]?.deletedAt) return;
-      throw error;
-    }
-    if (this.store.cards[id]?.deletedAt) return;
-    const deletedAt = this.clock().toISOString();
-    try { await this.saveRemoval(id, { board: card.board, deletedAt, goneSince: deletedAt }, stopped); }
-    catch (error) { if (!stopped && this.store.cards[id]?.deletedAt) return; throw error; }
+      const deletedAt = this.clock().toISOString();
+      try { await this.saveRemoval(id, { board: card.board, deletedAt, goneSince: deletedAt }, stopped); }
+      catch (error) { if (!stopped && this.store.cards[id]?.deletedAt) return; throw error; }
+    });
   }
   private async remoteDeleted() {
     const hosts = this.hosts;
@@ -3178,40 +3170,41 @@ export class BoardService {
     return [...local, ...remote.map(row => row.item)].sort((a, b) => b.deletedAt.localeCompare(a.deletedAt));
   }
   async restoreCard(id: string): Promise<Card> {
-    if (this.removalChecks.size) await this.observeRemoval(id);
-    const saved = this.store.cards[id];
-    if (!saved && this.hosts && !this.config.hostMode) {
-      const host = this.hosts.cardHost(id) || (await this.remoteDeleted()).find(row => row.item.id === id)?.host;
-      if (host) {
-        const card = await this.hosts.call(host, 'POST', `/api/cards/${encodeURIComponent(id)}/restore`) as Card;
-        this.setRemoteCards(host, [...(this.remoteCards.get(host) || []).filter(item => item.id !== id), card]);
-        return { ...card, host };
-      }
-    }
-    // Slow probes stay outside the writer. Decide whether to restore only
-    // once the previous edit (including a pending delete) has committed.
-    const [kept, live] = await Promise.all([conversationCheck(this.config)(saved), panes(this.config)]);
-    await this.saveEdit(() => {
-      const current = this.store.cards[id];
-      if (!current || current.kind !== 'session') throw new Error('card not found');
-      if (!current.deletedAt) {
-        if (!this.card(id)) throw new Error('card not found');
-        return;
-      }
-      const at = this.clock().toISOString();
-      if (purgeAt(current.deletedAt) <= at) throw new Error('card not found');
-      const fields = { deletedAt: undefined, restoredAt: at, sleptAt: at, seenAt: at, repliedAt: undefined, reopenedAt: current.closedAt ? current.reopenedAt : at };
-      return { card: { id, fields }, publish: () => {
-        if (this.refreshPromise) this.removedDuringRefresh.add(id);
-        const card = this.restingCard(this.store.cards[id], kept);
-        if (live.some(pane => pane.session === id)) {
-          this.flagSessionConflict(card);
-          if (!this.state.others.some(other => other.session === id)) this.state = { ...this.state, others: [...this.state.others, { session: id }] };
+    return this.transition(id, async () => {
+      const saved = this.store.cards[id];
+      if (!saved && this.hosts && !this.config.hostMode) {
+        const host = this.hosts.cardHost(id) || (await this.remoteDeleted()).find(row => row.item.id === id)?.host;
+        if (host) {
+          const card = await this.hosts.call(host, 'POST', `/api/cards/${encodeURIComponent(id)}/restore`) as Card;
+          this.setRemoteCards(host, [...(this.remoteCards.get(host) || []).filter(item => item.id !== id), card]);
+          return { ...card, host };
         }
-        this.publishRow(card);
-      } };
+      }
+      // Slow probes stay outside the writer. Decide whether to restore only
+      // once the previous edit (including a pending delete) has committed.
+      const [kept, live] = await Promise.all([conversationCheck(this.config)(saved), panes(this.config)]);
+      await this.saveEdit(() => {
+        const current = this.store.cards[id];
+        if (!current || current.kind !== 'session') throw new Error('card not found');
+        if (!current.deletedAt) {
+          if (!this.card(id)) throw new Error('card not found');
+          return;
+        }
+        const at = this.clock().toISOString();
+        if (purgeAt(current.deletedAt) <= at) throw new Error('card not found');
+        const fields = { deletedAt: undefined, restoredAt: at, sleptAt: at, seenAt: at, repliedAt: undefined, reopenedAt: current.closedAt ? current.reopenedAt : at };
+        return { card: { id, fields }, publish: () => {
+          if (this.refreshPromise) this.removedDuringRefresh.add(id);
+          const card = this.restingCard(this.store.cards[id], kept);
+          if (live.some(pane => pane.session === id)) {
+            this.flagSessionConflict(card);
+            if (!this.state.others.some(other => other.session === id)) this.state = { ...this.state, others: [...this.state.others, { session: id }] };
+          }
+          this.publishRow(card);
+        } };
+      });
+      return this.card(id)!;
     });
-    return this.card(id)!;
   }
   private async purgeDeleted() {
     const now = this.clock().toISOString();
@@ -3254,8 +3247,7 @@ export class BoardService {
   async answerExternal(id: string, text: unknown) { await this.answerQuestion(id, text); }
   async dismissExternal(ids: unknown) { if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string')) throw new Error('invalid ids'); for (const id of ids) await this.closeQuestion(id, 'dismissed', 'owner'); }
   async patch(id: string, input: Record<string, unknown>) {
-    if (this.removalChecks.size) await this.observeRemoval(id);
-    if (this.store.cards[id]?.deletedAt) await this.waitForRestore();
+    if (this.store.cards[id]?.deletedAt) await this.transitions.get(id)?.catch(() => {});
     const current = this.card(id); if (!current) throw new Error('card not found');
     const allowed = ['board', 'column', 'work', 'touches', 'need', 'needReason', 'title', 'requestedBy', 'resultUrl', 'lastRunAt', 'pinned', 'name', 'provisional'];
     if (Object.keys(input).some(key => !allowed.includes(key))) throw new Error('invalid field');

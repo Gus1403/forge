@@ -707,3 +707,24 @@ for (const by of ['session', 'owner', 'archive'] as const) test('answer during c
     assert.equal(store.questions[id].pendingAnswer, undefined);
   }
 });
+
+test('restore, delete, restore in one tick leaves one visible copy on disk', async t => {
+  const { board, store } = await fixture(t);
+  await board.deleteCard('sample');
+  await Promise.all([board.restoreCard('sample'), board.deleteCard('sample'), board.restoreCard('sample')]);
+  const disk = new Store(store.path); await disk.load();
+  assert.equal(disk.cards.sample.deletedAt, undefined);
+  assert.equal(board.publicState().cards.filter(card => card.id === 'sample').length, 1);
+});
+
+test('a stalled removal probe does not hold a rename, note, unread or order', { timeout: 5000 }, async t => {
+  const { board } = await fixture(t);
+  board['stopSession'] = () => new Promise<never>(() => {});
+  void board.endCard('sample');
+  await board.patch('sample', { name: 'Renamed' });
+  await board.patch('sample', { work: 'Next task' });
+  await board.unread('sample');
+  await board.order('sample', null);
+  await board.placeInList('sample', { position: 'top' });
+  assert.equal(board.card('sample')?.name, 'Renamed');
+});
