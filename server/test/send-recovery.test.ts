@@ -7,18 +7,20 @@ import { tmpdir } from 'node:os';
 import { BoardService } from '../src/cards.js';
 import { Store } from '../src/store.js';
 import { createHttp } from '../src/http.js';
-import { tmux } from '../src/tmux.js';
+import { parseClaudeScreen } from '../src/claude-screen.js';
+import { paneScreen, tmux } from '../src/tmux.js';
 import { protocolDir } from '../src/protocol/client.js';
 import type { Config } from '../src/config.js';
 
 process.env.FORJA_ALLOW_NO_AUTH = '1';
-process.env.FORJA_TMUX_SOCKET = 'test-recovery-' + process.pid;
+let socket = 0;
 const key = 'send-123456', text = 'Review the sample';
 const unknown = [409, { error: 'delivery uncertain' }];
 const reused = [409, { error: 'key reused' }];
 const ok = [200, { ok: true }];
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 async function fixture(t: TestContext, protocol = false, env = '') {
+  process.env.FORJA_TMUX_SOCKET = `test-recovery-${process.pid}-${++socket}`;
   const dir = await mkdtemp(join(tmpdir(), 'send-'));
   const config: Config = { listen: { host: '127.0.0.1', port: 0 }, auth: { mode: 'none' }, timezone: 'UTC',
     boards: [{ id: 'work', name: 'Work', groups: ['you', 'working', 'rest'], columns: ['You', 'Working', 'Rest'], default: true }],
@@ -28,6 +30,13 @@ async function fixture(t: TestContext, protocol = false, env = '') {
   const initial = new Store(path);
   const journal = protocolDir(initial, 'sample');
   const transcript = join(dir, 'projects', 'sample', 'example.jsonl');
+  async function waitScreen(kind: string) {
+    const end = Date.now() + 8000;
+    while (parseClaudeScreen(await paneScreen(config, 'sample')).screen.kind !== kind) {
+      assert.ok(Date.now() < end, 'waiting for ' + kind);
+      await wait(50);
+    }
+  }
   if (protocol) {
     await mkdir(journal, { recursive: true });
     initial.cards.sample = { id: 'sample', board: 'work', agent: 'claude', kind: 'session', transport: 'protocol', resumeId: 'native', updatedAt: new Date().toISOString() };
@@ -41,7 +50,7 @@ async function fixture(t: TestContext, protocol = false, env = '') {
       `exec env CLAUDE_CONFIG_DIR=${dir} FAKE_CLAUDE_LOG=${log} ${env} ${dir}/fixture`]);
     const pid = (await tmux(config, ['display-message', '-p', '-t', 'sample', '#{pane_pid}'])).trim();
     await writeFile(join(dir, 'sessions', pid + '.json'), JSON.stringify({ sessionId: 'example' }));
-    await wait(250);
+    await waitScreen('composer');
   }
   async function restart() {
     const store = new Store(path); await store.load();
@@ -57,7 +66,7 @@ async function fixture(t: TestContext, protocol = false, env = '') {
     }
     return { send, board, store };
   }
-  return { restart, transcript, log, journal };
+  return { restart, transcript, log, journal, waitScreen };
 }
 
 for (const swallowed of [false, true]) test('terminal recovery after Enter and restart, swallowed=' + swallowed, async t => {
@@ -97,10 +106,48 @@ test('refusals leave no reservation, changed text cannot join or replay', async 
 });
 
 test('a dialog appearing after paste but before Enter releases the key', async t => {
-  const { restart } = await fixture(t, false, 'FAKE_DIALOG_ON_PASTE=1');
+  const { restart, waitScreen } = await fixture(t, false, 'FAKE_DIALOG_ON_PASTE=1');
   const { send, store } = await restart();
-  assert.deepEqual(await send(), [409, { error: 'screen blocked' }]);
+  const sending = send();
+  await waitScreen('question');
+  assert.deepEqual(await sending, [409, { error: 'screen blocked' }]);
   assert.deepEqual(Object.keys(store.sendKeys), []);
+});
+
+for (const kind of ['permission', 'question']) test('Enter race during reservation save: ' + kind, async t => {
+  const f = await fixture(t, false, 'FAKE_TOGGLE_DIALOG=' + kind);
+  const { board, store, send } = await f.restart();
+  const toggle = () => process.kill(board.pane('sample')!.pid, 'SIGUSR2');
+  const save = store.save.bind(store);
+  store.save = async () => {
+    if (Object.values(store.sendKeys).some(entry => entry.attempt)) {
+      store.save = save;
+      toggle();
+      await f.waitScreen(kind);
+    }
+    await save();
+  };
+  const result = await send();
+  const log = await readFile(f.log, 'utf8').catch(() => '');
+  assert.deepEqual({ result, log }, { result: [409, { error: 'screen blocked' }], log: '' });
+  assert.deepEqual(Object.keys(store.sendKeys), []);
+  toggle();
+  await f.waitScreen('composer');
+  const retry = await f.restart();
+  assert.deepEqual(Object.keys(retry.store.sendKeys), []);
+  assert.deepEqual(await retry.send(), ok);
+  assert.deepEqual(await retry.send(), ok);
+  assert.deepEqual((await readFile(f.log, 'utf8')).split('\n').filter(line => line.startsWith('line:')), ['line:' + text]);
+});
+
+for (const record of [true, false]) test('Enter race after submit: record=' + record, async t => {
+  const f = await fixture(t, false, 'FAKE_CLAUDE_TRANSCRIPT=$PWD/projects/sample/example.jsonl FAKE_DIALOG_ON_ENTER=' + (record ? 'record' : 'missing'));
+  const { send } = await f.restart();
+  assert.deepEqual(await send(), record ? ok : unknown);
+  await f.waitScreen('permission');
+  assert.equal((await readFile(f.transcript, 'utf8')).trim().split('\n').length, record ? 2 : 1, 'wait for fresh evidence before success');
+  assert.deepEqual(await send(), record ? ok : unknown);
+  assert.deepEqual((await readFile(f.log, 'utf8')).split('\n').filter(line => line.startsWith('key:')), ['key:"\\r"']);
 });
 
 test('protocol timeout, restart, unknown, journal acceptance and fenced refusal', async t => {

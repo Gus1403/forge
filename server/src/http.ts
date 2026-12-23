@@ -932,16 +932,17 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
                 const ordered: string[] = [...paths.filter(isImagePath), ...paths.filter((path: string) => !isImagePath(path))];
                 composed = `${ordered.join('\n')}${ordered.length && input.text ? '\n' : ''}${input.text}`;
               }
-              // a conversation client asks for a guard: nothing is typed while the pane shows a dialog (Enter would pick)
               const kind = board.card(id)?.agent;
-              const guard = kind === 'claude' || kind === 'codex' ? sendGuard(board.config, pane.id, input, composed, board.conversationSource(id), kind) : null;
-              const beforeSubmit = reserve && (async () => reserve(await terminalAttempt(board, id, pane, composed)));
-              if (guard) await guardedSend(board.config, pane.id, composed, {
-                ...guard, submitted: (kind === 'claude' || kind === 'codex') ? () => confirmedSubmission(board.config, pane.id, composed, kind) : undefined,
-                beforeEnter: async () => { await guard.beforeEnter(); await beforeSubmit?.(); },
-              });
-              else if (kind === 'claude' || kind === 'codex') await automaticSend(board.config, pane.id, composed, board.conversationSource(id), 0, false, kind, beforeSubmit);
-              else { await beforeSubmit?.(); await send(board.config, pane.id, composed); }
+              const source = board.conversationSource(id);
+              const beforeSubmit = reserve && (async (check?: () => Promise<void>) => reserve(await terminalAttempt(board, id, pane, composed), check));
+              if (kind === 'claude' || kind === 'codex') {
+                const guard = sendGuard(board.config, pane.id, input, composed, source, kind);
+                if (guard) await guardedSend(board.config, pane.id, composed, {
+                  ...guard, submitted: at => confirmedSubmission(board.config, pane.id, composed, kind, at, false, source),
+                  beforeEnter: () => beforeSubmit ? beforeSubmit(guard.beforeEnter) : guard.beforeEnter(),
+                });
+                else await automaticSend(board.config, pane.id, composed, source, 0, false, kind, beforeSubmit);
+              } else { await beforeSubmit?.(); await send(board.config, pane.id, composed); }
               if (kind === 'claude' || kind === 'codex') await board.assertLiveTerminal(id);
               return { ok: true };
             }, uploadId => { const item = pendingUploads.get(uploadId); return item?.cardId === id ? item.content : undefined; });

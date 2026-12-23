@@ -76,7 +76,7 @@ export class Store {
   }
   async sendOnce(card: string, clientKey: unknown, input: { text: unknown; uploadIds?: unknown; files?: unknown },
     recover: (attempt: Attempt, at: number) => Promise<unknown>,
-    deliver: (reserve?: (attempt: Attempt) => Promise<void>) => Promise<unknown>,
+    deliver: (reserve?: (attempt: Attempt, check?: () => Promise<void>) => Promise<void>) => Promise<unknown>,
     /** An upload's file as its name, size and content hash; undefined once the server forgot it. */
     fileOf: (uploadId: string) => string | undefined = () => undefined) {
     if (clientKey === undefined) return deliver();
@@ -108,19 +108,22 @@ export class Store {
         }
       }
       if (!seen || result === null) {
-        // Commit before the first irreversible step. Errors before that
-        // point (validation, composer checks) never reserve a key.
-        let reserved = false;
+        // Persist before the last terminal check. Only a failure before dispatch
+        // can release a saved reservation without reconciling the attempt.
+        let dispatching = false;
         try {
-          result = await deliver(async attempt => {
+          result = await deliver(async (attempt, check) => {
             this.sendKeys[key] = { at: Date.now(), fingerprint, uploads, attempt };
             await this.save();
-            reserved = true;
+            if (check) await check();
+            dispatching = true;
           });
         } catch (error) {
-          if (reserved && !(error instanceof WorkerRefusal)) throw new Error('delivery uncertain');
-          delete this.sendKeys[key];
-          if (reserved) await this.save();
+          if (dispatching && !(error instanceof WorkerRefusal)) throw new Error('delivery uncertain');
+          if (this.sendKeys[key]) {
+            delete this.sendKeys[key];
+            await this.save();
+          }
           throw error;
         }
       }

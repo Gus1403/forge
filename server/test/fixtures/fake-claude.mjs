@@ -71,14 +71,28 @@ function render() {
   const screen = [...top, ...Array(Math.max(0, rows - top.length - bottom.length)).fill(''), ...bottom].slice(-rows);
   process.stdout.write('\x1b[2J\x1b[H' + screen.map((line) => line.slice(0, cols)).join('\r\n'));
 }
+// Let a test hold the reservation save until the pane actually shows the dialog.
+if (process.env.FAKE_TOGGLE_DIALOG) process.on('SIGUSR2', () => {
+  state.screen = state.screen === 'idle' ? process.env.FAKE_TOGGLE_DIALOG : 'idle';
+  render();
+});
 function submit(text) {
   log(`line:${text}`);
+  const record = () => {
+    if (process.env.FAKE_CLAUDE_TRANSCRIPT) appendFileSync(process.env.FAKE_CLAUDE_TRANSCRIPT, JSON.stringify({ type: 'user', uuid: `fake-${Date.now()}`, timestamp: new Date().toISOString(), message: { content: text } }) + '\n');
+  };
+  if (process.env.FAKE_DIALOG_ON_ENTER) {
+    state.screen = 'permission';
+    render();
+    if (process.env.FAKE_DIALOG_ON_ENTER === 'record') setTimeout(record, 350);
+    return;
+  }
   if (text === '/exit') process.exit(0);
   if (text === '/model' && process.env.FAKE_PICKER_DELAY && !state.delayed) { state.delayed = true; log('picker:delayed'); setTimeout(() => submit('/model'), Number(process.env.FAKE_PICKER_DELAY)); return; }
+  record();
   if (text === '/config') { state.screen = 'settings'; return render(); }
   if (text === '/model') { state.delayed = false; state.screen = 'picker'; state.row = MODELS.findIndex(([name]) => name === state.model); state.level = state.effort; return render(); }
   state.history.push(`❯ ${text}`, `● Escribo: ${text}`);
-  if (process.env.FAKE_CLAUDE_TRANSCRIPT) appendFileSync(process.env.FAKE_CLAUDE_TRANSCRIPT, JSON.stringify({ type: 'user', uuid: `fake-${Date.now()}`, timestamp: new Date().toISOString(), message: { content: text } }) + '\n');
   if (process.env.CLAUDE_CONFIG_DIR && existsSync(`${process.env.CLAUDE_CONFIG_DIR}/signed-out`)) {
     if (readFileSync(`${process.env.CLAUDE_CONFIG_DIR}/signed-out`, 'utf8') === 'line') state.history.push('∷ Login reached its time limit · Please run /login'); else state.screen = 'login';
     return render();

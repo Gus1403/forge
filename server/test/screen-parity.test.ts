@@ -297,7 +297,7 @@ test('bypass uses the mode picker when the live Claude process already has the b
 });
 
 test('P2-10 /send for a conversation client is refused while the pane shows a dialog', async () => {
-  await session('dialog');
+  await session('dialog', '', [], `FAKE_CLAUDE_TRANSCRIPT='${join(home, 'projects', 'sample', 's-dialog.jsonl')}'`);
   assert.equal((await api('/api/cards/dialog/send', 'POST', { text: '/model' })).status, 200);
   assert.ok(await until(async () => (await status('dialog')).screen.kind === 'menu'));
   const before = await logOf('dialog');
@@ -829,7 +829,7 @@ test('R3 P1-1 a fleet pane working under a multi-word status, or streaming with 
 });
 
 test('R3 P1-2 /send never types /model or /effort with a value (they rewrite the home default); bare /model opens the picker', async () => {
-  await session('slash');
+  await session('slash', '', [], `FAKE_CLAUDE_TRANSCRIPT='${join(home, 'projects', 'sample', 's-slash.jsonl')}'`);
   for (const text of ['/model claude-sonnet-5-5', '/effort high', '  /model sonnet']) assert.equal((await api('/api/cards/slash/send', 'POST', { text, requireComposer: true })).status, 400, text);
   assert.equal((await api('/api/cards/slash/send', 'POST', { text: '/effort high' })).status, 400, 'the unguarded send too');
   await wait(300);
@@ -842,7 +842,7 @@ test('R3 P1-2 /send never types /model or /effort with a value (they rewrite the
 test('R3 P2-a the screen is checked before Enter: a dialog gets no key and mismatched text is refused', async () => {
   await session('race', '--mode bypassPermissions', [], 'FAKE_DIALOG_ON_PASTE=1');
   assert.equal((await api('/api/cards/race/send', 'POST', { text: 'sigue con lo tuyo', requireComposer: true })).status, 409);
-  await wait(300);
+  assert.ok(await until(async () => (await status('race')).screen.kind === 'question'));
   const log = await logOf('race');
   assert.match(log, /^dialog:shown$/m);
   assert.doesNotMatch(log, /^key:/m, 'no Enter (nor any other key) into the dialog');
@@ -885,7 +885,7 @@ test('R3 P2-d a draft that starts with a numbered item is still the input box', 
 });
 
 test('R3 P2-g /send takes text only on the input box (idle or running): an un-numbered selector is refused', async () => {
-  await session('selector');
+  await session('selector', '', [], `FAKE_CLAUDE_TRANSCRIPT='${join(home, 'projects', 'sample', 's-selector.jsonl')}'`);
   assert.equal((await api('/api/cards/selector/send', 'POST', { text: '/config' })).status, 200);
   assert.ok(await until(async () => (await status('selector')).screen.kind === 'unknown'));
   const before = await logOf('selector');

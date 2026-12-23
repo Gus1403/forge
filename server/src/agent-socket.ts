@@ -80,7 +80,8 @@ export async function runRoutine(board: BoardService, id: unknown, context: unkn
       } else if (pane && board.automations.has(routine.id)) throw new Error('screen blocked');
     }
     if (pane) {
-      if (card.agent === 'claude' || (routine.agent ?? Object.keys(board.config.agents)[0]) === 'claude') await automaticSend(board.config, pane.id, prompt, board.conversationSource(card.id), draftWaitMs);
+      const kind = board.card(card.id)?.agent ?? routine.agent ?? Object.keys(board.config.agents)[0];
+      if (kind === 'claude' || kind === 'codex') await automaticSend(board.config, pane.id, prompt, board.conversationSource(card.id), draftWaitMs, false, kind);
       else await send(board.config, pane.id, prompt);
     }
     else await board.startRoutineSession(routine.id, prompt);

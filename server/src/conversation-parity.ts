@@ -129,19 +129,23 @@ export function ownTyped(draft: string, text: string) {
   }
   return true;
 }
-async function confirmTyped(config: Config, pane: string, source: { home: string; pid?: number } | null | undefined, text: string, prior: string, kinds = SENDABLE, exact = false, kind: 'claude' | 'codex' = 'claude') {
-  const landed = (screen: Awaited<ReturnType<typeof readScreen>>) => !!screen.draft && (exact ? ownTyped(screen.draft, text) : PASTE_TOKEN.test(screen.draft) || squash(screen.draft).endsWith(squash(text)));
+async function confirmTyped(config: Config, pane: string, source: SendSource | null | undefined, text: string, kind: 'claude' | 'codex', idleOnly = false) {
+  const kinds = idleOnly ? ['composer'] : SENDABLE;
   const deadline = Date.now() + PASTE_SHOW_MS;
-  let screen = await readScreen(config, pane, source, kind);
-  while ((kinds.includes(screen.screen.kind) || screen.screen.kind === 'unknown') && !landed(screen) && Date.now() < deadline) { await wait(50); screen = await readScreen(config, pane, source, kind); }
-  if (!kinds.includes(screen.screen.kind)) throw screenBlocked(screen.screen.kind);
-  if (landed(screen)) return;
-  // A redraw may alter the pasted text; never submit a message that differs from the owner's words.
-  // Forge's own text that the box does not show as typed: not a draft someone left, so never reported as one.
-  if (exact && screen.draft) { await clearBox(config, pane, source, screen, kinds, kind); throw new Error('text not confirmed'); }
-  if (exact) throw new Error('text not confirmed');
-  if (prior === '') await clearBox(config, pane, source, screen, kinds, kind);
-  throw new Error('screen blocked');
+  for (;;) {
+    // Only the model picker needs an idle turn. Finish any registry read before capturing the pane.
+    const busy = idleOnly && source?.pid && await claudeRegistry(source.home, source.pid, { id: pane }) === 'busy';
+    const raw = await paneScreen(config, pane);
+    const screen = kind === 'codex' ? parseCodexScreen(raw) : parseClaudeScreen(raw, { busy: !!busy });
+    if (kinds.includes(screen.screen.kind)) {
+      if (screen.draft && (idleOnly ? screen.draft === text : ownTyped(screen.draft, text))) return;
+      if (Date.now() >= deadline) {
+        if (screen.draft) await clearBox(config, pane, source, screen, kinds, kind);
+        throw new Error(idleOnly ? 'screen blocked' : 'text not confirmed');
+      }
+    } else if (screen.screen.kind !== 'unknown' || Date.now() >= deadline) throw screenBlocked(screen.screen.kind);
+    await wait(50);
+  }
 }
 
 /** Empties the input box with the CLI's own Ctrl+U, checking the screen after each. One press takes a visual row or a
@@ -1288,7 +1292,7 @@ export class ConversationParity {
     let submitted = false;
     let opened = false;
     try {
-      await io.type('/model', () => confirmTyped(this.config, pane, source, '/model', '', ['composer']));
+      await io.type('/model', () => confirmTyped(this.config, pane, source, '/model', 'claude', true));
       submitted = true;
       let screen = await this.settle(pane, source, isPicker, PICKER_OPEN_MS);
       if (!isPicker(screen)) throw new Error('screen blocked');
@@ -1344,18 +1348,61 @@ export class ConversationParity {
   }
 }
 
-// Keyed sends get exactly one Enter. Leave a swallowed Enter for
-// reconciliation so the transcript is checked before pressing it again.
-export async function confirmedSubmission(config: Config, pane: string, text: string, kind: 'claude' | 'codex', retryEnter = false, source?: { home: string; pid?: number } | null) {
+type SendSource = { home: string; pid?: number; id?: string };
+
+export function userText(row: any, kind: string) {
+  if (row.isSidechain || row.isMeta) return;
+  if (kind === 'codex') {
+    if (row.type === 'event_msg' && row.payload?.type === 'item_completed' && row.payload.item?.type === 'UserMessage') {
+      return row.payload.item.content?.map((part: Row) => part.text).join('\n');
+    }
+    if (row.type === 'event_msg' && row.payload?.type === 'user_message') return row.payload.message;
+    if (row.type !== 'response_item' || row.payload?.role !== 'user') return;
+    return row.payload.content?.filter((part: any) => part.type === 'input_text').map((part: any) => part.text).join('\n');
+  }
+  if (row.type === 'queue-operation' && row.operation === 'enqueue') return row.content;
+  if (row.type !== 'user') return;
+  const content = row.message?.content;
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content) && content.every(part => part.type === 'text')) return content.map(part => part.text).join('\n');
+}
+
+// A dialog can appear on the very first frame after Enter. Look only in the
+// bound session, and only for fresh user input, never a reply or an old echo.
+async function recorded(config: Config, source: SendSource, kind: 'claude' | 'codex', text: string, at: number) {
+  const { home, pid, id } = source;
+  const file = kind === 'codex' ? await codexRollout(home, pid, id) : (await conversationFiles(config, home, pid, id)).at(-1);
+  if (!file) return false;
+  const handle = await open(file.path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const { size } = await handle.stat();
+    const tail = await appendedRows(handle, Math.max(0, size - LONG_LINE), size);
+    return tail?.rows.some(({ row }) => Date.parse(row.timestamp) >= at && userText(row, kind) === text);
+  } finally { await handle.close(); }
+}
+
+export async function confirmedSubmission(config: Config, pane: string, text: string, kind: 'claude' | 'codex', at: number, retryEnter = false, source?: SendSource | null) {
   const end = Date.now() + SUBMIT_SHOW_MS;
+  const proof = () => source && recorded(config, source, kind, text, at).catch(() => false);
+  let checkedRecord = false;
   for (;;) {
-    const screen = await readScreen(config, pane, source, kind);
-    if (!screen.draft || !ownTyped(screen.draft, text)) return true;
-    if (Date.now() >= end) {
-      if (retryEnter) return false;
+    const screen = await readScreen(config, pane, null, kind).catch(() => null);
+    if (!screen || !SENDABLE.includes(screen.screen.kind) || screen.draft === null || screen.draft && !ownTyped(screen.draft, text)) {
+      // Once the box is lost, a later redraw cannot prove what Enter did.
+      while (source) {
+        if (await proof()) return true;
+        if (Date.now() >= end) break;
+        await wait(100);
+      }
       throw new Error('delivery uncertain');
     }
-    await wait(100);
+    if (screen.draft === '') return true;
+    if (checkedRecord) return false; // Fresh capture of our draft immediately before an unkeyed retry.
+    if (Date.now() >= end) {
+      if (await proof()) return true;
+      if (!retryEnter) throw new Error('delivery uncertain');
+      checkedRecord = true;
+    } else await wait(100);
   }
 }
 
@@ -1387,7 +1434,7 @@ export function sendGuard(config: Config, pane: string, input: Row, text: string
       if (screen.draft) screen = await clearBox(config, pane, source, screen, SENDABLE, kind);
       if (screen.draft) throw Object.assign(new Error('draft in composer'), { draft: screen.draft.slice(0, 200) });
     },
-    beforeEnter: async () => { await closeCodexSkillCompletion(config, pane, text, kind); await confirmTyped(config, pane, source, text, '', SENDABLE, true, kind); },
+    beforeEnter: async () => { await closeCodexSkillCompletion(config, pane, text, kind); await confirmTyped(config, pane, source, text, kind); },
     delivery: deliveryFor(kind),
   };
 }
@@ -1403,7 +1450,7 @@ export function routineDraftWait() {
  * automatic line (a routine run, a delivery notice) waits (routineDraftWait). */
 /** `replace` (the owner's own answer or board message): text another hand left in the box is emptied first, as the
  * conversation's composer does; automatic lines never replace. */
-export async function automaticSend(config: Config, pane: string, text: string, source?: { home: string; pid?: number } | null, waitMs = 0, replace = false, kind: 'claude' | 'codex' = 'claude', reserve?: () => Promise<void>) {
+export async function automaticSend(config: Config, pane: string, text: string, source?: SendSource | null, waitMs = 0, replace = false, kind: 'claude' | 'codex' = 'claude', reserve?: (check: () => Promise<void>) => Promise<void>) {
   const deadline = Date.now() + waitMs;
   const check = async () => {
     const screen = await settledScreen(config, pane, source, kind);
@@ -1411,15 +1458,19 @@ export async function automaticSend(config: Config, pane: string, text: string, 
     if (screen.draft) return ownTyped(screen.draft, text) ? 'own text' : 'draft in composer';
     return null;
   };
-  // After Enter the box no longer holds this text (it is empty, or the CLI took it and shows something else).
-  const submitted = () => confirmedSubmission(config, pane, text, kind, !reserve, source);
+  const submitted = (at: number) => confirmedSubmission(config, pane, text, kind, at, !reserve, source);
+  const beforeEnter = (verify: () => Promise<void>) => reserve ? reserve(verify) : verify();
   let blocked = await check();
   while (blocked && blocked !== 'own text' && Date.now() < deadline) {
     await wait(Math.min(2000, deadline - Date.now()));
     blocked = await check();
   }
   if (blocked === 'own text') {
-    await guardedEnter(config, pane, { before: async () => { const reason = await check(); if (reason !== 'own text') throw new Error(reason || 'screen blocked'); await reserve?.(); }, submitted });
+    await guardedEnter(config, pane, { before: () => beforeEnter(async () => {
+      const screen = await readScreen(config, pane, null, kind);
+      if (!SENDABLE.includes(screen.screen.kind) || !screen.draft) throw screenBlocked(screen.screen.kind);
+      if (!ownTyped(screen.draft, text)) throw new Error('draft in composer');
+    }), submitted });
     return;
   }
   if (blocked && !(replace && blocked === 'draft in composer')) throw new Error(blocked);
@@ -1429,7 +1480,7 @@ export async function automaticSend(config: Config, pane: string, text: string, 
       if (replace && reason === 'draft in composer') { await clearBox(config, pane, source, await readScreen(config, pane, source, kind), SENDABLE, kind); reason = await check(); }
       if (reason) throw new Error(reason === 'own text' ? 'draft in composer' : reason);
     },
-    beforeEnter: async () => { await closeCodexSkillCompletion(config, pane, text, kind); await confirmTyped(config, pane, source, text, '', SENDABLE, true, kind); await reserve?.(); },
+    beforeEnter: async () => { await closeCodexSkillCompletion(config, pane, text, kind); await beforeEnter(() => confirmTyped(config, pane, source, text, kind)); },
     submitted,
     delivery: deliveryFor(kind),
   });

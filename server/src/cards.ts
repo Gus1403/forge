@@ -2408,8 +2408,8 @@ export class BoardService {
           await tmux(this.config, ['send-keys', '-t', pane.id, '-l', '/exit']);
           await new Promise(resolve => setTimeout(resolve, 150));
           await tmux(this.config, ['send-keys', '-t', pane.id, 'Escape']);
-          const typed = await new ConversationParity(this).switchInput(card.id);
-          if (typed.screen.screen.kind !== 'composer' || typed.screen.draft !== '/exit') throw new Error('exit: screen blocked');
+          const typed = parseCodexScreen(await paneScreen(this.config, pane.id));
+          if (typed.screen.kind !== 'composer' || typed.draft !== '/exit') throw new Error('exit: screen blocked');
           await tmux(this.config, ['send-keys', '-t', pane.id, 'Enter']);
         } else await this.sendMessageToPane(card.id, '/exit', 0, false, false);
       }
