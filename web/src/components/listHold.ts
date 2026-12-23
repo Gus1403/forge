@@ -5,7 +5,7 @@
 // only then: the server's answer, or its refusal, moves nothing under him. And if a row did come under a pointer that
 // was still (the list goes on after a while), a press there does nothing: it was for what he had pointed at.
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import type { Card, DeletedThread } from '../types';
+import type { Card, DeletedThread, InboxItem } from '../types';
 import type { ThreadStatus } from '../format';
 import type { Task } from '../chat/types';
 
@@ -32,21 +32,26 @@ const RESTING_MS = 15000;
 /** From lifting the finger to the click it makes. */
 const TAP_MS = 400;
 
-let held = false;
-const listeners = new Set<() => void>();
-function setHeld(on: boolean) {
-  if (held === on) return;
-  held = on;
-  for (const fn of listeners) fn();
+/** Each list that keeps still under his pointer: the threads, and Para ti. */
+interface Hold {
+  on: boolean;
+  listeners: Set<() => void>;
+}
+const threads: Hold = { on: false, listeners: new Set() };
+const paraTi: Hold = { on: false, listeners: new Set() };
+function setHeld(hold: Hold, on: boolean) {
+  if (hold.on === on) return;
+  hold.on = on;
+  for (const fn of hold.listeners) fn();
 }
 /** `of`: only what must keep still asks (a row that never changes its height is not drawn again for this). */
-const useHeld = (of = true) =>
+const useHeld = (hold: Hold, of = true) =>
   useSyncExternalStore(
     (fn) => {
-      listeners.add(fn);
-      return () => listeners.delete(fn);
+      hold.listeners.add(fn);
+      return () => hold.listeners.delete(fn);
     },
-    () => of && held,
+    () => of && hold.on,
   );
 
 /** What a place of the list is, for a press: its thread, or the control that is no thread's. */
@@ -54,66 +59,107 @@ function thing(el: Element | null): string | Element | null {
   const row = el?.closest<HTMLElement>('.row[data-id], .drow[data-deleted-id]');
   return row ? (row.dataset.id ?? `deleted ${row.dataset.deletedId}`) : (el?.closest('button, a, input') ?? null);
 }
+/** The same in Para ti: the question (or the notice) and which of its buttons, since each answers. Omitir is the same for
+ * every question. */
+function answerPlace(el: Element | null): string | null {
+  const control = el?.closest<HTMLElement>('button, a, input, textarea');
+  if (control?.matches('.skip')) return 'skip';
+  const of = el?.closest<HTMLElement>('[data-for], [data-q], [data-id], [data-unit]')?.dataset;
+  return control || of ? `${of?.for ?? of?.q ?? of?.id ?? of?.unit} ${control ? (control.dataset.opt ?? control.dataset.act ?? control.getAttribute('href') ?? control.className) : ''}` : null;
+}
 /** After his wheel, how long the list may go on scrolling by itself. */
 const WHEEL_MS = 600;
 
 /** Whether the list is held now, and what its element listens to for it. `slides`: the rows still sliding to their place. */
 export function useListHold(slides: { current: Animation[] }) {
-  const on = useHeld();
+  return useHold(threads, thing, slides);
+}
+/** After what he does there himself, until a press can be for what that brought under his pointer (a double click's second
+ * one is not). */
+const OWN_MS = 500;
+/** Para ti's: `own` changes with everything he does there. */
+export function useParaTiHold(own: string) {
+  const { again, ...hold } = useHold(paraTi, answerPlace);
+  useEffect(() => {
+    const timer = window.setTimeout(again, OWN_MS);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [own]);
+  return hold;
+}
+function useHold(hold: Hold, place: (el: Element | null) => string | Element | null, slides?: { current: Animation[] }) {
+  const on = useHeld(hold);
   const seen = useRef(0);
   const lift = useRef(0);
   useEffect(() => {
     if (!on) return;
-    const timer = window.setInterval(() => seen.current && Date.now() - seen.current > RESTING_MS && setHeld(false), 1000);
+    const timer = window.setInterval(() => seen.current && Date.now() - seen.current > RESTING_MS && setHeld(hold, false), 1000);
     return () => window.clearInterval(timer);
   }, [on]);
-  useEffect(() => () => (window.clearTimeout(lift.current), setHeld(false)), []);
+  useEffect(() => () => (window.clearTimeout(lift.current), setHeld(hold, false)), [hold]);
   // where his pointer last came to rest (or his finger touched), and what was drawn there then
   const aim = useRef<{ x: number; y: number; at: string | Element | null } | null>(null);
   const wheel = useRef(0);
-  const under = (x: number, y: number) => thing(document.elementFromPoint(x, y));
+  /** What his last press was on. */
+  const lastRow = useRef<string | Element | null>(null);
+  // (the menu key, or Shift+F10: it is for the row that has the focus, wherever the mouse rests)
+  const byKey = useRef(false);
+  const under = (x: number, y: number) => place(document.elementFromPoint(x, y));
   const mouse = (e: React.PointerEvent) => {
     // (the browser says a pointer "moved" when what is under it did: only he moves it)
     if (e.pointerType !== 'mouse' || (aim.current?.x === e.clientX && aim.current.y === e.clientY)) return;
     seen.current = Date.now();
-    setHeld(true);
+    setHeld(hold, true);
     // the rows still on their way arrive now: nothing slides under him
-    const sliding = slides.current.splice(0).filter((a) => a.playState === 'running');
+    const sliding = (slides?.current.splice(0) ?? []).filter((a) => a.playState === 'running');
     for (const a of sliding) a.finish();
-    aim.current = { x: e.clientX, y: e.clientY, at: sliding.length ? under(e.clientX, e.clientY) : thing(e.target as Element) };
+    aim.current = { x: e.clientX, y: e.clientY, at: sliding.length ? under(e.clientX, e.clientY) : place(e.target as Element) };
+  };
+  const again = () => {
+    if (aim.current) aim.current.at = under(aim.current.x, aim.current.y);
   };
   /** A press on something that was not there when he pointed: it does nothing. */
   const guard = (e: React.MouseEvent) => {
-    if (!aim.current || aim.current.at === thing(e.target as Element)) return false;
+    const at = place(e.target as Element);
+    const aimed = aim.current?.at;
+    if (!aim.current || aimed === at) return false;
+    // (a control that is no thread's, brought there by his press on another one: "Mostrar 5 más", and now "Archivados"; a
+    // double click's second press is told apart below)
+    if (aimed instanceof Element && at instanceof Element && aimed === lastRow.current) {
+      if (e.type === 'click') aim.current.at = at;
+      return false;
+    }
     e.preventDefault();
     e.stopPropagation();
     return true;
   };
-  const lastRow = useRef<string | Element | null>(null);
   return {
     held: on,
+    again,
     handlers: {
       onPointerEnter: mouse,
       onPointerMove: mouse,
       onPointerLeave: (e: React.PointerEvent) => {
         if (e.pointerType !== 'mouse') return;
         aim.current = null;
-        setHeld(false);
+        setHeld(hold, false);
       },
       onWheel: () => void (wheel.current = Date.now()),
       onScroll: () => {
         if (aim.current && Date.now() - wheel.current < WHEEL_MS) aim.current.at = under(aim.current.x, aim.current.y);
       },
+      onKeyDownCapture: () => void (byKey.current = true),
       onPointerDownCapture: (e: React.PointerEvent) => {
+        byKey.current = false;
         if (e.pointerType === 'mouse') return void guard(e);
-        aim.current = { x: e.clientX, y: e.clientY, at: thing(e.target as Element) };
+        aim.current = { x: e.clientX, y: e.clientY, at: place(e.target as Element) };
         seen.current = 0;
         window.clearTimeout(lift.current);
-        setHeld(true);
+        setHeld(hold, true);
         const end = (ms: number) => () => {
           window.removeEventListener('pointerup', up);
           window.removeEventListener('pointercancel', scrolls);
-          lift.current = window.setTimeout(() => setHeld(false), ms);
+          lift.current = window.setTimeout(() => setHeld(hold, false), ms);
         };
         const up = end(TAP_MS);
         // (the touch became a scroll: there is no tap to keep)
@@ -121,13 +167,13 @@ export function useListHold(slides: { current: Animation[] }) {
         window.addEventListener('pointerup', up);
         window.addEventListener('pointercancel', scrolls);
       },
-      onContextMenuCapture: (e: React.MouseEvent) => void guard(e),
+      onContextMenuCapture: (e: React.MouseEvent) => void (byKey.current || guard(e)),
       onDoubleClickCapture: (e: React.MouseEvent) => void guard(e),
       onClickCapture: (e: React.MouseEvent) => {
         // (a key's press has no pointer)
         if (!e.detail || guard(e)) return;
         // the second press of a double one is not for another thread that his own first press brought there
-        const at = thing(e.target as Element);
+        const at = place(e.target as Element);
         if (e.detail > 1 && at !== lastRow.current) {
           e.preventDefault();
           e.stopPropagation();
@@ -141,7 +187,7 @@ export function useListHold(slides: { current: Animation[] }) {
 
 /** The background work an open row lists: while the list is held none comes or goes (it would push the rows below). */
 export function useStillTasks(tasks: Task[], open: boolean): Task[] {
-  const on = useHeld(open);
+  const on = useHeld(threads, open);
   const [last] = useState({ tasks, open });
   if (!on || last.open !== open) {
     last.tasks = tasks;
@@ -190,4 +236,21 @@ export function placesOf(folders: Placed[], ids: string[]): Map<string, string> 
   const at = new Map<string, string>();
   for (const f of folders) for (const [part, rows] of [['row', f.rows], ['archived', f.archived]] as const) rows.forEach((r, i) => ids.includes(r.card.id) && at.set(r.card.id, `${f.id} ${part} ${i}`));
   return at;
+}
+
+/** Para ti as it showed last (`was`), with what each question says now. One that left (answered on another device, closed
+ * by its session) keeps its place and is `gone`; a new one waits. */
+export function holdInbox(was: InboxItem[], now: InboxItem[]): { inbox: InboxItem[]; gone: Set<string> } {
+  const items = new Map(now.map((i) => [i.id, i]));
+  const questions = new Map(now.flatMap((i) => i.questions.map((q) => [q.id, q] as const)));
+  const gone = new Set<string>();
+  const inbox = was.flatMap((old) => {
+    // (what is left of one he just answered is his doing)
+    if (old.answered) return items.get(old.id) ?? [];
+    if (!items.has(old.id)) gone.add(old.id);
+    for (const q of old.questions) if (!questions.has(q.id)) gone.add(q.id);
+    // (what gives it its place stays too)
+    return { ...(items.get(old.id) ?? old), priority: old.priority, old: old.old, group: old.group, questions: old.questions.map((q) => questions.get(q.id) ?? q) };
+  });
+  return { inbox, gone };
 }

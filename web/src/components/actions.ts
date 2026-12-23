@@ -84,8 +84,9 @@ export function forgetPatch(id: string, ...fields: (keyof Patch)[]) {
 }
 
 export const quiet = (err: unknown) => err instanceof ApiError && err.status === 401;
-/** No answer came (the connection dropped, or what is in between gave up): the server may have done it. */
-export const noAnswer = (err: unknown) => !(err instanceof ApiError) || err.status === 0 || err.status === 502 || err.status === 504;
+/** No answer came (the connection dropped, or what is in between gave up; 520 to 524 are Cloudflare's): the server may
+ * have done it. */
+export const noAnswer = (err: unknown) => !(err instanceof ApiError) || [0, 502, 504, 520, 521, 522, 523, 524].includes(err.status);
 /** How long the next states may take to show it. */
 const CONFIRM_MS = 6000;
 const nextState = new Set<() => void>();
@@ -178,8 +179,13 @@ const restoring = new Map<string, Card>();
 /** The ones he restored in this page: they show in their folder even where "Mostrar N más" would hide them. */
 export const broughtBack = new Set<string>();
 let reads = 0;
-/** The last read failed: the next change of the list reads it again. */
-let unread = false;
+const FIRST_PAUSE_MS = 1000;
+const LONGEST_PAUSE_MS = 60000;
+let reading = false;
+let again = false;
+let mayNot = false;
+let pause = 0;
+let retry: number | undefined;
 let known: Set<string> | null = null;
 
 /** Every deleted thread he can still bring back, newest first. */
@@ -188,18 +194,31 @@ export function deletedThreads(): DeletedThread[] {
   const mine = [...added.values()].filter((x) => !listed.some((y) => y.id === x.id));
   return [...mine, ...listed].filter((x) => !restoring.has(x.id) && Date.parse(x.purgeAt) > now).sort((a, b) => Date.parse(b.deletedAt) - Date.parse(a.deletedAt));
 }
+/** One read at a time: what changes meanwhile is read once after it. When a read fails it is tried again by itself, after
+ * a pause that grows each time; where he may not read it (403) it is not asked again. */
 async function readDeleted() {
-  const n = ++reads;
-  const items = await api.deleted().then((r) => r.items, () => null);
-  // (an answer from before the last delete or restore says nothing new)
-  if (n !== reads) return;
-  unread = !items;
-  if (!items) return;
-  listed = items;
-  // (the files that waited to be sent to them would hold a new build for good)
-  for (const x of items) if (!restoring.has(x.id)) outbox.letFilesGo(x.id);
-  for (const x of items) added.delete(x.id);
-  bump();
+  if (mayNot) return;
+  if (reading || retry) return void (again = true);
+  reading = true;
+  again = false;
+  const n = reads;
+  const items = await api.deleted().then((r) => r.items, (err) => void (mayNot = err instanceof ApiError && err.status === 403));
+  reading = false;
+  if (!items) {
+    pause = Math.min(pause * 2 || FIRST_PAUSE_MS, LONGEST_PAUSE_MS);
+    if (!mayNot) retry = window.setTimeout(() => ((retry = undefined), void readDeleted()), pause);
+    return;
+  }
+  pause = 0;
+  // (an answer from before the last restore says nothing new)
+  if (n === reads) {
+    listed = items;
+    // (the files that waited to be sent to them would hold a new build for good)
+    for (const x of items) if (!restoring.has(x.id)) outbox.letFilesGo(x.id);
+    for (const x of items) added.delete(x.id);
+    bump();
+  } else again = true;
+  if (again) void readDeleted();
 }
 /** Each state's cards: one that left, or a deleted one that is back (from any device), reads the deleted list again. */
 export function noteThreads(cards: Card[]) {
@@ -207,7 +226,7 @@ export function noteThreads(cards: Card[]) {
   const left = !known || [...known].some((id) => !now.has(id));
   known = now;
   for (const go of [...nextState]) go();
-  if (left || unread || listed.some((x) => now.has(x.id) && !gone.has(x.id))) void readDeleted();
+  if (left || listed.some((x) => now.has(x.id) && !gone.has(x.id))) void readDeleted();
 }
 /** The cards with the threads on their way back among them. */
 export function withRestoring(cards: Card[]): Card[] {

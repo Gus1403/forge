@@ -4,7 +4,7 @@
 // meanwhile is another message, never joined to it.
 import { useSyncExternalStore } from 'react';
 import { holdReload } from '../fresh';
-import { queuedText } from '../../../shared/transcript.mjs';
+import { queuedText, redact } from '../../../shared/transcript.mjs';
 import { records } from '../kept';
 import type { ChatEvent } from './types';
 import type { Attachment } from './Composer';
@@ -75,6 +75,8 @@ function sync(cardId: string): Outgoing[] {
   if (next.length !== was.length || next.some((x, i) => x !== was[i])) show(cardId, next);
   return read(cardId);
 }
+/** Whether it is still as this page shows it: another tab may have sent it, or let go of it, a moment ago. */
+export const unchanged = (cardId: string, x: Outgoing) => sync(cardId).includes(x);
 /** A reload would lose the files: a new build waits for them, whatever thread is open. */
 const holdFiles = () => holdReload('outbox', [...lists.values()].some((l) => l.some((x) => inHand.has(x.key))));
 function show(cardId: string, list: Outgoing[]) {
@@ -177,7 +179,7 @@ function after(x: Outgoing, events: ChatEvent[]): ChatEvent[] {
   if (x.after === undefined || (x.after !== null && !at)) return [];
   return events.slice(at);
 }
-const since = (x: Outgoing, events: ChatEvent[]) => after(x, events).filter((e) => e.k === 'user' && same(x, e));
+const since = (x: Outgoing, events: ChatEvent[]) => after(x, events).filter((e) => isSaid(e) && same(x, e));
 export function useOutbox(cardId: string): Outgoing[] {
   return useSyncExternalStore(
     (fn) => {
@@ -193,17 +195,26 @@ const REMEMBERED_MS = 24 * 3600_000;
 export const forgotten = (x: Pick<Outgoing, 'at'>, now = Date.now()) => !(now - x.at < REMEMBERED_MS);
 
 const PICTURE = /\.(png|jpe?g|gif|webp)$/i;
-type Said = Pick<Extract<ChatEvent, { k: 'user' }>, 'text' | 'images' | 'attachments' | 'pasted'>;
-/** His words as the conversation can show them: exactly, or as the server cleans every message (shared/transcript.mjs).
- * Of the agents, Claude Code writes four spaces for a tab (recorded with 2.1.354) and Codex changes nothing (0.179.0);
- * line breaks and indentation stay in both, so other words, or the same on other lines, are another message. */
-const TAB = '    ';
-const forms = (text: string) => [text.trim(), queuedText(text), queuedText(text.replace(/\t/g, TAB))];
+type Said = Pick<Extract<ChatEvent, { k: 'user' }>, 'text' | 'images' | 'attachments' | 'pasted'> & { k?: 'user' | 'event' };
+/** What the conversation shows as said to the session: a message, or one that starts with a tag ("[NOTE] …"), which the
+ * server keeps as an event. */
+const isSaid = (e: ChatEvent): e is Extract<ChatEvent, { k: 'user' | 'event' }> => e.k === 'user' || e.k === 'event';
+export const isTagged = (text: string) => /^\s*\[[A-Z][A-Z0-9-]{1,30}\]/.test(text);
+/** Of an event the server keeps this much, and changes nothing in it. */
+const EVENT_CHARS = 4000;
+/** His words as the agents write them: Claude Code writes four spaces for a tab (recorded with 2.1.354) and Codex changes
+ * nothing (0.179.0); line breaks and indentation stay in both, so the same words on other lines are another message. */
+const written = (text: string) => [text, text.replace(/\t/g, '    ')];
+/** And as the server cleans every message (shared/transcript.mjs; one longer than it keeps can end in a space). */
+const cleaned = (text: string) => queuedText(text).trim();
 /** A file's name as the server keeps it (server/src/uploads.ts, `safeName`). */
 const saved = (name: string) => name.split(/[\\/]/).at(-1)!.replace(/[^\p{L}\p{N}._-]/gu, '-').replace(/^\.+/, '').slice(0, 120);
+const PICTURE_MARK = /\[Image #\d+\]/g;
 /** The files a message carries, among `names`: only what the conversation lists as a file of it counts, never its words.
- * An agent that takes a picture in keeps no name for it ("image"). */
-function carries(names: string[], e: Said): boolean {
+ * An agent that takes a picture in keeps no name for it ("image"). `marks`: how many "[Image #1]" he wrote himself; the
+ * server counts those as pictures, so then only the ones it lists are. */
+function carries(names: string[], e: Said, marks: number): boolean {
+  if (marks > (e.images ?? 0)) return false;
   const listed = (e.attachments ?? []).map((a) => a.name);
   const left = [...names];
   for (const n of listed) {
@@ -212,12 +223,13 @@ function carries(names: string[], e: Said): boolean {
     if (at < 0) return false;
     left.splice(at, 1);
   }
-  const nameless = e.images ?? listed.filter((n) => n === 'image').length;
+  const pictures = listed.filter((n) => n === 'image').length;
+  const nameless = marks ? pictures : (e.images ?? pictures);
   return left.length ? left.length === nameless && left.every((n) => PICTURE.test(n)) : nameless <= names.filter((n) => PICTURE.test(n)).length;
 }
-/** The words of a message without the lines Forge wrote in it for its files: their names before the words (a terminal), or
- * "Attached file: …" after them (a worker). A line counts only for a file the message really carries. */
-function withoutFiles(text: string, listed: string[]): string {
+/** A message's text in two: the lines Forge wrote before the words for its files (a terminal), and the rest without the
+ * ones it wrote after them ("Attached file: …", a worker). A line counts only for a file the message really carries. */
+function withoutFiles(text: string, listed: string[]): { names: string[]; rest: string } {
   const lines = text.split('\n');
   const left = [...listed];
   const isFile = (name: string | undefined) => {
@@ -225,20 +237,26 @@ function withoutFiles(text: string, listed: string[]): string {
     if (at >= 0) left.splice(at, 1);
     return at >= 0;
   };
-  while (lines.length && isFile(lines[0])) lines.shift();
+  const names: string[] = [];
+  while (lines.length && isFile(lines[0])) names.push(lines.shift()!);
   while (lines.length && isFile(/^Attached file: (.+)$/.exec(lines.at(-1)!)?.[1])) lines.pop();
-  return lines.join('\n').trim();
+  return { names, rest: lines.join('\n').trim() };
 }
 /** The very same message as the session has it: exactly his words, with exactly his files. */
 function same(x: Pick<Outgoing, 'text' | 'files'>, e: Said): boolean {
-  let his = x.text;
-  // (a long paste the agent kept apart: his words without it are the rest)
-  for (const p of e.pasted ?? []) {
-    const at = his.indexOf(p.text);
-    if (at < 0) return false;
-    his = `${his.slice(0, at)} ${his.slice(at + p.text.length)}`;
-  }
-  return carries(x.files.map(saved), e) && forms(his).includes(withoutFiles(e.text, (e.attachments ?? []).map((a) => a.name).filter((n) => n !== 'image')));
+  if (e.k === 'event') return !x.files.length && written(x.text).some((his) => redact(his.trim().slice(0, EVENT_CHARS)) === e.text);
+  if (!carries(x.files.map(saved), e, x.text.match(PICTURE_MARK)?.length ?? 0)) return false;
+  const { names, rest } = withoutFiles(e.text, (e.attachments ?? []).map((a) => a.name).filter((n) => n !== 'image'));
+  return written(x.text).some((his) => {
+    // (a long paste the agent kept apart: his words without it are the rest)
+    for (const p of e.pasted ?? []) {
+      const at = his.indexOf(p.text);
+      if (at < 0) return false;
+      his = `${his.slice(0, at)} ${his.slice(at + p.text.length)}`;
+    }
+    // (the server cuts a long one counting the names before the words)
+    return his.trim() === rest || cleaned([...names, his].join('\n')) === [...names, rest].join('\n').trim();
+  });
 }
 const alikeNames = (a: string[], b: string[]) => {
   const rest = b.map(saved);
@@ -251,7 +269,7 @@ const alikeNames = (a: string[], b: string[]) => {
 };
 /** The conversation could show either as the other: words it shows the same way, and the same files or as many pictures
  * (an agent keeps no name for those). */
-const alike = (x: Pick<Outgoing, 'text' | 'files'>, y: Pick<Outgoing, 'text' | 'files'>) => forms(x.text)[2] === forms(y.text)[2] && alikeNames(x.files, y.files);
+const alike = (x: Pick<Outgoing, 'text' | 'files'>, y: Pick<Outgoing, 'text' | 'files'>) => cleaned(written(x.text)[1]) === cleaned(written(y.text)[1]) && alikeNames(x.files, y.files);
 // The queue has only words, so whatever could be the message counts there against it, and never as the proof of a file.
 const words = (s: string) => s.replace(/\s+/g, ' ').trim();
 const couldBe = (x: Pick<Outgoing, 'text' | 'files'>, q: string) => {
@@ -270,10 +288,10 @@ function showing(list: Outgoing[], events: ChatEvent[], queued: string[]): Outgo
     // (the queue shows only words, never that a file is with them, and one read from it is for a moment in both places: it
     // counts only for words that nothing else he sent could be, with nothing in the conversation that they could be)
     const said = (text: string) => words(text).includes(words(x.text));
-    const alone = !x.before && !x.files.length && x.after !== undefined && !after(x, events).some((e) => e.k === 'user' && said(e.text));
+    const alone = !x.before && !x.files.length && x.after !== undefined && !after(x, events).some((e) => isSaid(e) && said(e.text));
     const waits = (q: string) => alone && same(x, { text: q }) && list.filter((y) => couldBe(y, q)).length === 1;
     // (any of them counts: one can show its picture's name, which is not this one's)
-    const seen = after(x, events).filter((e) => e.k === 'user' && twins.some((y) => same(y, e))).length + queued.filter(waits).length;
+    const seen = after(x, events).filter((e) => isSaid(e) && twins.some((y) => same(y, e))).length + queued.filter(waits).length;
     return seen >= x.before + twins.length;
   });
 }
@@ -284,7 +302,7 @@ export interface Seen {
   queued: string[];
 }
 const from = (x: Pick<Outgoing, 'text' | 'files'>, seen: Seen) => ({
-  ...(seen.events ? { after: seen.events.filter((e) => e.k === 'user').at(-1)?.id ?? null } : {}),
+  ...(seen.events ? { after: seen.events.filter(isSaid).at(-1)?.id ?? null } : {}),
   before: before(x, seen.queued),
 });
 /** A message he sends for the first time. */

@@ -159,6 +159,10 @@ function play(tabs, steps) {
     } else if (name === 'retry' && lines().length) {
       const was = pick(lines());
       const m = names.get(was.key);
+      if (!tabs[here].unchanged(card, was)) {
+        log.push(`${named(was)} is over in another tab: the press does nothing`);
+        continue;
+      }
       // (a tab offers what another one was sending only once that page is gone)
       for (const [k, o] of [...flying]) {
         if (o.x.key !== was.key || o.tab === here) continue;
@@ -276,8 +280,53 @@ export function refusedThenLost({ outbox, firstTry, nextTry, doubt, settleShown,
   return kept?.held?.maybe ? null : 'A went with what B sent: refused, then lost before the server';
 }
 
+/** The one the random steps rarely reach: a tab sends, the other one sees that it is over (the conversation shows it, he
+ * lets go of it there, or it was taken), and only then the first tab's try fails. It must not bring the message back. */
+export function lateFailure([first, second]) {
+  if (!second) return null;
+  const event = { id: 'e1', k: 'user', text: 'ok' };
+  for (const [how, finish] of [
+    ['the conversation shows it', (card) => void second.settleShown(card, { events: [event], queued: [] })],
+    ['he lets go of it', (card, x) => second.outbox.drop(card, x.key)],
+    ['it was taken', (card, x) => second.outbox.settle(card, x.key)],
+  ]) {
+    const card = `late-failure-${++cards}`;
+    const x = first.firstTry(card, { text: 'ok', files: [] }, { events: [], queued: [] });
+    second.outbox.get(card);
+    // (the first tab has not heard yet of what the second one does)
+    loadModules.hold(true);
+    finish(card, x);
+    first.sendingNow.delete(x.key);
+    const back = first.outbox.back(card, x, { say: '', act: 'retry', maybe: true });
+    loadModules.hold(false);
+    const lines = [first, second].map((t) => t.outbox.get(card).filter((y) => y.held).length).join();
+    first.outbox.drop(card, x.key);
+    second.outbox.drop(card, x.key);
+    if (back || lines !== '0,0') return `a late failure in one tab brings back what the other tab finished (${how}): ${lines}`;
+  }
+  return null;
+}
+
+/** He presses "send as new" in both tabs before the second one hears of the first: it goes once. */
+export function pressedInBoth([first, second]) {
+  if (!second) return null;
+  const card = `pressed-in-both-${++cards}`;
+  const seen = { events: [], queued: [] };
+  const x = first.firstTry(card, { text: 'ok', files: [] }, seen);
+  first.sendingNow.delete(x.key);
+  first.outbox.back(card, x, { say: '', act: 'new', maybe: true });
+  const [mine, its] = [first, second].map((t) => t.outbox.get(card).find((y) => y.key === x.key));
+  loadModules.hold(true);
+  const went = first.unchanged(card, mine) && first.nextTry(card, mine, seen);
+  const twice = !went || second.unchanged(card, its);
+  loadModules.hold(false);
+  first.sendingNow.clear();
+  first.outbox.drop(card, x.key, went.key);
+  return twice ? 'a message pressed in two tabs goes twice' : null;
+}
+
 export function randomSequences(tabs, seed = Math.floor(Math.random() * 1e9), count = 6000) {
-  const fixed = process.env.WITHOUT?.includes('fixed') ? null : refusedThenLost(tabs[0]);
+  const fixed = process.env.WITHOUT?.includes('fixed') ? null : (refusedThenLost(tabs[0]) ?? lateFailure(tabs) ?? pressedInBoth(tabs));
   if (fixed) return { seed, count, failed: fixed };
   const next = random(seed);
   let worst = null;

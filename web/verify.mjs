@@ -3997,6 +3997,45 @@ async function lostActions(view) {
   await page.unroute('**/api/deleted');
   page.expectedStatus = undefined;
 
+  // while its reads fail, twenty changes are not twenty reads: one at a time, each after a longer pause; a 403 is the last
+  for (const [status, most] of [[500, 3], [403, 1]]) {
+    await page.goto('about:blank');
+    await mock('/__mock/reset');
+    let n = 0, now = 0, together = 0;
+    page.expectedStatus = status;
+    await page.route('**/api/deleted', async (route) => {
+      n++;
+      together = Math.max(together, ++now);
+      await new Promise((r) => setTimeout(r, 250));
+      await route.fulfill({ status, contentType: 'application/json', body: '{"error":"no"}' }).catch(() => {});
+      now--;
+    });
+    await page.goto(`${WEB}/#/`);
+    await page.waitForSelector('.side .row[data-id]');
+    await until(async () => n === 1, `${tag} ${status}: the deleted list is read`);
+    for (let i = 0; i < 20; i++) { await mock('/__mock/scenario', { patch: { id: 'prog-sync', name: `Otro ${i}` } }); await page.waitForTimeout(150); }
+    await page.waitForTimeout(400);
+    check(n <= most && together === 1, `${tag} ${status}: twenty changes, ${n} reads, ${together} at a time`);
+    // (one still being answered ends first)
+    await page.goto('about:blank');
+    await until(async () => now === 0, `${tag} ${status}: its last read ends`);
+    await page.unroute('**/api/deleted');
+    page.expectedStatus = undefined;
+  }
+
+  // Cloudflare's own errors are no answer either: the server may have done it
+  await page.goto('about:blank');
+  await mock('/__mock/reset');
+  page.expectedStatus = 522;
+  await page.route(`**/api/cards/${ID}`, (route) => (route.request().method() === 'PATCH' ? route.fulfill({ status: 522, contentType: 'text/html', body: '<h1>522</h1>' }) : route.continue()));
+  await page.goto(`${WEB}/#/card/${ID}`);
+  await page.waitForSelector(`.thead[data-id="${ID}"]`);
+  await press('pin');
+  await page.waitForFunction(() => document.querySelector('.toast.show')?.textContent, null, { timeout: 12000 }).catch(() => {});
+  check((await says()) === F.notDone.unknown('Reporte'), `${tag} 522 is not a refusal: ${await says()}`);
+  await page.unroute(`**/api/cards/${ID}`);
+  page.expectedStatus = undefined;
+
   // an open menu whose thread loses its conversation: Reabrir goes, and nothing else comes to its place
   await page.goto('about:blank');
   await mock('/__mock/reset');
@@ -4064,6 +4103,37 @@ async function aimStays() {
   const id = now.split(' ')[0];
   await until(async () => (await acts()).join() === `${id}/end`, `${tag} he moves: now it is for ${id}: ${await acts()}`);
 
+  // "Mostrar N más", and then "Archivados" is where it was: his next press there, without moving, is for it; the second
+  // press of a double click is not
+  for (const [how, count] of [['a press', 1], ['a double click', 2]]) {
+    await open();
+    const F = '.fold[data-folder="programas"] ';
+    const more = page.locator(`${F}.more:not([data-archived])`);
+    await more.scrollIntoViewIfNeeded();
+    const [mx, my] = await middle(more);
+    await page.mouse.move(mx, my);
+    await page.mouse.click(mx, my);
+    await until(async () => (await page.locator(`${F}.row`).count()) > 13, `${tag} ${how}: the rest shows`);
+    // (once its rows are in their places, as when the list scrolls to it)
+    await page.waitForFunction(() => !document.querySelector('.side .list').getAnimations({ subtree: true }).some((a) => a.playState === 'running' && a.effect?.target?.closest?.('.row') && a.effect.getComputedTiming().endTime < 5000));
+    const y = await page.evaluate(([sel, top]) => { const t = document.querySelector(sel); const l = t.closest('.list'); const b = t.getBoundingClientRect(); l.scrollTop += b.top + b.height / 2 - top; const c = t.getBoundingClientRect(); return c.top + c.height / 2; }, [`${F}.more[data-archived]`, my]);
+    check(Math.abs(y - my) < 4, `${tag} ${how}: (Archivados is under the pointer: ${Math.round(y)} ${Math.round(my)})`);
+    await page.mouse.down({ clickCount: count });
+    await page.mouse.up({ clickCount: count });
+    await page.waitForTimeout(400);
+    check((await page.locator(`${F}.row.arch`).count() > 0) === (count === 1), `${tag} ${how} there ${count === 1 ? 'opens' : 'does not open'} Archivados`);
+  }
+
+  // the menu key is for the row that has the focus, wherever the mouse rests
+  await open();
+  await row('prog-queue').hover();
+  await row('prog-reporte').locator('a.t').focus();
+  await page.keyboard.press('ContextMenu');
+  await page.locator('.cmpop').waitFor({ timeout: 2000 }).catch(() => {});
+  check((await page.locator('.cmpop').count()) === 1, `${tag} the menu key opens the menu with the mouse on another row`);
+  if (await page.locator('.cmpop').count()) await page.locator('.cmpop [data-act="pin"]').click();
+  await until(async () => (await acts()).join() === 'prog-reporte true', `${tag} and it is the menu of the row with the focus: ${await acts()}`);
+
   // his own wheel brings another thread under the pointer: that is the one he points at now
   await open();
   const [wx, wy] = await middle(row('prog-queue').locator('a.t'));
@@ -4075,6 +4145,126 @@ async function aimStays() {
   await page.mouse.click(wx, wy);
   await until(async () => (await page.locator(`.thead[data-id="${seen}"]`).count()) === 1, `${tag} after his wheel, the press opens ${seen}`);
   await s.close();
+}
+
+// ---- nothing comes under his pointer in Para ti or in the search (src/components/listHold.ts): a question another device
+// answers keeps its place, dimmed, until he leaves; what he does himself shows at once; and Para ti counts what he can act on
+async function aimInbox() {
+  const tag = `[desk ${LANG} lo que apunta, Para ti]`;
+  const s = await session('desk');
+  const { page } = s;
+  const cards = async () => (await apiState()).cards;
+  const asks = async (q) => (await cards()).find((c) => c.questions.some((x) => x.id === q));
+  /** Another device answers it. */
+  const elsewhere = async (...ids) => { for (const id of ids) { const c = await asks(id); await mock('/__mock/scenario', { patch: { id: c.id, questions: c.questions.filter((x) => x.id !== id) } }); } await page.waitForTimeout(400); };
+  const posts = async () => (await log()).filter((e) => e.method === 'POST' && /^\/api\/(questions|cards)\/.*(answer|dismiss)$/.test(e.path)).map((e) => `${e.body.questionId ?? e.path.split('/')[3]} ${e.path.split('/').at(-1)}`);
+  const middle = async (l) => { const b = await l.boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2]; };
+  const open = async (all, scenario = true) => {
+    await page.goto('about:blank');
+    await mock('/__mock/reset');
+    if (scenario) await mock('/__mock/scenario', { cards: true });
+    await page.goto(`${WEB}/#/inbox`);
+    await page.waitForSelector('.dec');
+    if (all) { await page.locator('.ptv [role="tab"]').nth(1).click(); await page.waitForSelector('.all .it'); }
+  };
+  const one = () => page.evaluate(() => document.querySelector('.dec')?.dataset.q);
+  const badge = () => page.evaluate(() => Number(document.querySelector('[data-nav="inbox"] .cnt')?.textContent ?? 0));
+
+  // Todas: the first question goes, and the row he points at opens the one it shows
+  await open(true);
+  const rows = await page.evaluate(() => [...document.querySelectorAll('.all .it[data-q]')].map((x) => x.dataset.q));
+  let [x, y] = await middle(page.locator(`.all .it[data-q="${rows[1]}"]`));
+  await page.mouse.move(x, y);
+  const before = await badge();
+  await elsewhere(rows[0]);
+  check((await page.locator('.all .un.left').count()) === 1 && (await badge()) === before - 1 && (await page.locator('.ptv .oh .st').textContent()) === L.forge.decisionsN(before - 1), `${tag} the one that went keeps its place, dimmed, and no number counts it`);
+  await s.shot('para-ti-quieta-01-todas');
+  await page.mouse.click(x, y);
+  await until(async () => (await one()) === rows[1], `${tag} his press opens the question he pointed at: ${await one()}`);
+  check(!(await page.locator('.ptv .left').count()), `${tag} and what he did brings the list up to date`);
+
+  // the same, and he leaves: the list goes on
+  await open(true);
+  await page.mouse.move(x, y);
+  await elsewhere(rows[0]);
+  await page.mouse.move(60, 450);
+  await until(async () => !(await page.locator(`.all .it[data-q="${rows[0]}"]`).count()), `${tag} once he leaves, it goes`);
+
+  // one by one: the question he reads is answered on another device; no button of the next one takes its place
+  await open(false);
+  const shown = await one();
+  await page.locator('.dec .qskip').hover();
+  await elsewhere(shown);
+  check((await one()) === shown && (await page.locator('.dec.left').count()) === 1, `${tag} the question under his pointer does not change by itself: ${await one()}`);
+  await s.shot('para-ti-quieta-02-una');
+  await page.keyboard.press(L.yesKey.toLowerCase());
+  await page.locator('.dec .qskip').click();
+  await until(async () => (await one()) !== shown && !(await page.locator('.dec.left').count()), `${tag} Omitir goes on to the next`);
+  // (Omitir again and again, without moving: his own steps are never held back)
+  const second = await one();
+  await page.waitForTimeout(600);
+  const at = await middle(page.locator('.dec .qskip'));
+  await page.mouse.move(...at);
+  await page.mouse.click(...at);
+  await until(async () => (await one()) !== second, `${tag} and to the one after it`);
+  check(!(await posts()).length, `${tag} and nothing was answered: ${await posts()}`);
+
+  // a press on a question that came under a pointer that was still does nothing
+  await open(false);
+  const other = await one();
+  // (where the next one has its first answer)
+  await page.locator('.dec .qskip').click();
+  await until(async () => (await one()) !== other, `${tag} the next question shows`);
+  const next = await one();
+  const [px, py] = await middle(page.locator('.dec [data-opt]').first());
+  await open(false);
+  await page.mouse.move(px, py);
+  await elsewhere(other);
+  await until(async () => (await one()) !== other, `${tag} after a while the next question comes`, 25000);
+  const under = () => page.evaluate(([a, b]) => { const e = document.elementFromPoint(a, b); return `${e?.closest('.dec')?.dataset.q} ${e?.closest('[data-opt]')?.dataset.opt}`; }, [px, py]);
+  check((await under()) === `${next} o1`, `${tag} (its first answer is under him now: ${await under()})`);
+  await page.mouse.click(px, py);
+  await page.waitForTimeout(400);
+  check(!(await posts()).length && !(await page.locator('.dec .qo.on, .dec [aria-pressed="true"], .dec [aria-checked="true"]').count()) && (await one()) === next, `${tag} a press on what came under a still pointer answers nothing: ${await posts()}`);
+  await s.close();
+
+  // the search: what works or rests goes to another place; the results do not, while he writes nothing else
+  const s2 = await session('desk');
+  const p2 = s2.page;
+  await mock('/__mock/reset');
+  await p2.goto(`${WEB}/#/inbox`);
+  await p2.waitForSelector('.side .row[data-id]');
+  const keys = () => p2.evaluate(() => [...document.querySelectorAll('.pi')].map((e) => e.dataset.key));
+  for (const how of ['his click', 'Enter']) {
+    await p2.keyboard.press('Control+k');
+    await p2.waitForSelector('.pal');
+    await p2.keyboard.type('mód');
+    await until(async () => (await keys()).length > 4, `${tag} the search finds them`);
+    const was = await keys();
+    const pick = p2.locator('.pi').nth(3);
+    const [a, b] = await middle(pick);
+    await p2.mouse.move(a, b);
+    await mock('/__mock/scenario', { patch: { id: was[1], closedAt: new Date().toISOString() } });
+    await p2.waitForTimeout(400);
+    check((await keys()).join() === was.join(), `${tag} ${how}: the results keep their places: ${await keys()}`);
+    if (how === 'Enter') await p2.keyboard.press('Enter');
+    else await p2.mouse.click(a, b);
+    await until(async () => (await p2.locator(`.thead[data-id="${was[3]}"]`).count()) === 1, `${tag} ${how} opens ${was[3]}: ${await p2.evaluate(() => location.hash)}`);
+    await mock('/__mock/reset');
+  }
+
+  // one question open and one answer on its way in the same thread: only the first counts
+  await p2.goto('about:blank');
+  await mock('/__mock/reset');
+  await p2.goto(`${WEB}/#/inbox`);
+  await p2.waitForSelector('.dec');
+  const n = () => p2.evaluate(() => Number(document.querySelector('[data-nav="inbox"] .cnt')?.textContent ?? 0));
+  const start = await n();
+  const c = (await cards()).find((k) => k.questions.filter((q) => !q.answerPending).length === 1 && !k.closedAt && !k.questions[0].old && !k.customer);
+  await mock('/__mock/scenario', { patch: { id: c.id, questions: [...c.questions, { ...c.questions[0], id: 'q-on-its-way', text: 'Otra', answerPending: true, pendingAnswer: { text: 'Si', optionIds: [], at: new Date().toISOString(), via: 'board' } }] } });
+  await p2.waitForTimeout(600);
+  check((await n()) === start, `${tag} an answer on its way is not one more to answer: ${start}, ${await n()}`);
+  await s2.close();
 }
 
 // ---- an answer of his that may not have reached the session (`answerUncertain`, docs/ref-api.md): it says so where the
@@ -4244,14 +4434,15 @@ async function unsureAnswer(view, scheme) {
     const reply = await page.frames().find((f) => f.url().endsWith('/pages/q4')).evaluate(() => new Promise((resolve) => {
       window.stays = true;
       addEventListener('message', (e) => e.source === parent && e.data?.type === 'forja-page-answered' && resolve(e.data));
-      parent.postMessage({ type: 'forja-page-answer', text: 'La primera: no' }, '*');
+      parent.postMessage({ type: 'forja-page-answer', text: 'La primera: no', files: [{ file: new File(['x'], 'nota.txt') }] }, '*');
     }));
-    check(reply.ok === false && reply.error === C.firstArrivedToast, `${tag} the page hears that the first answer arrived: ${JSON.stringify(reply)}`);
+    check(reply.ok === false && reply.error === `${C.firstArrivedToast} ${C.filesLeft}`, `${tag} the page hears that the first answer arrived, and that its files stay there: ${JSON.stringify(reply)}`);
     await until(async () => (await page.locator('.pgscreen .pgbar .ok').count()) === 1, `${tag} the page says its question is closed`);
     check(await page.frames().find((f) => f.url().endsWith('/pages/q4'))?.evaluate(() => window.stays === true), `${tag} the page stays as he left it`);
     await page.goto(`${WEB}/#/card/${asks.id}`);
     const line = page.locator('.cc .cnosent');
     await until(async () => (await line.count()) === 1 && `${await line.innerText()}\n${await page.locator('.ccb textarea').inputValue()}`.includes('La primera: no'), `${tag} the page's answer waits in its thread`);
+    check((await line.innerText()).includes(`${C.firstArrived} ${C.filesLeft}`), `${tag} and its line says that its files did not come: ${await line.innerText()}`);
     check(!(await log()).some((e) => /\/api\/cards\/[^/]+\/send$/.test(e.path)), `${tag} the page's answer: nothing was sent by itself`);
     await page.unroute('**/api/pages/q4/answers');
     await page.unroute('**/api/pages/q4');
@@ -4479,6 +4670,40 @@ async function sameMessage() {
       check(lands(sent(typed), [e], []), `${tag} ${agent} wrote it: it is his message`);
       for (const other of [typed.replace('\n  red', ' red'), typed.replace('\n\n\n', '\n'), typed.replace('one tab', 'onetab')]) check(!lands(sent(other), [e], []), `${tag} ${agent}: other lines are another message: ${JSON.stringify(other)}`);
     }
+    // the same, for messages the server shows in another shape: longer than it keeps, with "[Image #1]" in his words, with
+    // a tag before them, or folded by Claude Code as a paste (all recorded; a tab is the only thing an agent changed)
+    const claude = (content) => normalizeClaude([{ type: 'user', uuid: 'r3', timestamp: at, message: { role: 'user', content } }]).events[0];
+    const codex = (text) => normalizeCodex([{ type: 'event_msg', timestamp: at, payload: { type: 'item_completed', item: { type: 'UserMessage', id: 'r4', content: [{ type: 'text', text }] } } }]).events[0];
+    const long = `${`Reply only ok. ${'word '.repeat(4797)}`.slice(0, 23999)} tail after the cut`;
+    const tagged = '[NOTA] Reply only ok.\n  second  line\tend';
+    const marked = 'Reply only ok. It shows [Image #1] in the text';
+    const folded = 'Reply only ok.\na\tb\n\tc\nd  e\n    f\ng';
+    const inPath = '/home/me/.forge/uploads/20261223/0b0e8f7a-1111-4222-8333-944445555666-plan.pdf\n';
+    for (const [what, x, e, is] of [
+      ['a long one, cut on a space, Claude Code', sent(long), claude(long), true],
+      ['a long one, cut on a space, Codex', sent(long), codex(long), true],
+      ['a long one with a file', sent(long, ['plan.pdf']), { ...claude(inPath + long), attachments: [doc('plan.pdf')] }, true],
+      ['a long one, other words before the cut', sent(long.replace('word word', 'word other')), claude(long), false],
+      ['with a tag, Claude Code', sent(tagged), claude(tagged.replace('\t', '    ')), true],
+      ['with a tag, Codex', sent(tagged), codex(tagged), true],
+      ['with a tag, other lines', sent(tagged.replace('\n', ' ')), codex(tagged), false],
+      ['with a tag and a file, only the words', sent(tagged, ['plan.pdf']), codex(tagged), false],
+      ['"[Image #1]" in his words, Claude Code', sent(marked), claude(marked), true],
+      // (of Codex's the server drops it and says nothing: the same without it looks just alike, so the line stays)
+      ['"[Image #1]" in his words, Codex', sent(marked), codex(marked), false],
+      ['"[Image #1]" in his words, the same without it', sent(marked), claude(marked.replace(' [Image #1]', '')), false],
+      ['the same without "[Image #1]", a message that has it', sent(marked.replace(' [Image #1]', '')), claude(marked), false],
+      ['"[Image #1]" and a photo, only the words', sent(marked, ['foto.png']), claude(marked), false],
+      ['"[Image #1]" and a photo, both', sent(marked, ['foto.png']), { ...claude(marked), attachments: [pic('image')] }, true],
+      ['a folded paste with tabs', sent(folded), claude(`\n\n<pasted_content id="53a8">\n${folded.replaceAll('\t', '    ')}\n</pasted_content id="53a8">\n`), true],
+      ['a folded paste, other lines', sent(folded.replace('\nd', ' d')), claude(`\n\n<pasted_content id="53a8">\n${folded.replaceAll('\t', '    ')}\n</pasted_content id="53a8">\n`), false],
+    ]) check(lands(x, [e], []) === is, `${tag} ${what}: ${is ? 'it is his message' : 'it is not his message'}`);
+    // (two just alike with a tag: the first one's does not stand for the second)
+    const first = { ...codex(tagged), id: 'v1' };
+    const second = M.firstTry('tagged', { text: tagged, files: [] }, { events: [first], queued: [] });
+    M.sendingNow.delete(second.key);
+    outbox.back('tagged', second, { say: '', act: 'retry', maybe: true });
+    check(!settleShown('tagged', { events: [first], queued: [] }).there.length && settleShown('tagged', { events: [first, { ...first, id: 'v2' }], queued: [] }).there.length === 1, `${tag} one with a tag counts only from when he sent it`);
     // a message the stream brought before the newest page was read stays, though the page does not have it
     const old = [1, 2, 3].map((n) => ({ id: `p${n}`, k: 'text', md: '', at: new Date(1e12 + n * 1000).toISOString() }));
     const news = { id: 'n1', k: 'user', text: 'x', at: new Date(1e12 + 4000).toISOString() };
@@ -4563,13 +4788,16 @@ async function unconfirmedSends(view, scheme) {
   const failed = [];
   page.on('response', (r) => r.status() >= 400 && failed.push(r.url()));
   let mode = 'pass';
-  let release = () => {};
+  let release = null;
+  const held = () => new Promise((r) => (release = r));
+  /** Answers the one that waits, once it is there (a photo goes up first). */
+  const letGo = async () => { await until(async () => !!release, `${tag} it reached the server`, 15000); const go = release; release = null; go?.(); };
   await page.route(`**${URL_}`, async (route) => {
     if (mode === 'pass') return route.continue();
-    if (mode === 'wait') await new Promise((r) => (release = r));
+    if (mode === 'wait') await held();
     failed.push(URL_);
     if (mode === 'taken') await route.fetch();
-    if (mode === 'late') { failed.pop(); const response = await route.fetch(); await new Promise((r) => (release = r)); return route.fulfill({ response }); }
+    if (mode === 'late') { failed.pop(); const response = await route.fetch(); await held(); return route.fulfill({ response }); }
     if (mode === 'forbidden') { failed.pop(); return route.fulfill({ status: 403, contentType: 'application/json', body: '{"error":"forbidden"}' }); }
     if (mode === 'uncertain') { failed.pop(); return route.fulfill({ status: 409, contentType: 'application/json', body: '{"error":"delivery uncertain"}' }); }
     return route.abort('failed');
@@ -4618,7 +4846,7 @@ async function unconfirmedSends(view, scheme) {
   await until(async () => (await page.locator('.ccol .cbk.pend').count()) === 1, `${tag} on its way`);
   await box.fill('Otra cosa');
   await page.waitForTimeout(600);
-  release();
+  await letGo();
   await until(async () => (await own.count()) === 1, `${tag} it waits on its own line`);
   check((await unsent()) === true, `${tag} a file on its line counts as unsent: a new build waits`);
   await page.evaluate(() => { location.hash = '#/card/prog-sync'; });
@@ -4647,14 +4875,14 @@ async function unconfirmedSends(view, scheme) {
   await twin();
   await box.fill('Mi');
   await page.waitForTimeout(600);
-  release();
+  await letGo();
   await until(async () => (await own.count()) === 1, `${tag} the first one waits on its own line`);
   mode = 'late';
   await twin();
   await until(async () => (await mine('Mira')) === '1', `${tag} the second one shows up`);
   await page.waitForTimeout(500);
   check((await own.count()) === 1, `${tag} before its answer, the first one keeps its line`);
-  release();
+  await letGo();
   await page.waitForTimeout(800);
   check((await own.count()) === 1 && (await unsent()) === true, `${tag} and after it, with its file`);
   mode = 'pass';
@@ -4692,7 +4920,8 @@ async function unconfirmedSends(view, scheme) {
   await box.fill('Sigue');
   await submit(page, box);
   await until(async () => (await mine('Sigue')) === '0', `${tag} one like it is in the conversation`);
-  await page.waitForSelector('.ccol .cbk.k-work[data-running="1"]', { state: 'detached', timeout: 20000 });
+  // (its whole turn: before it shows, "not running" says nothing)
+  await until(async () => (await page.locator('.ccol .cbk.k-text', { hasText: /«Sigue».*quede\./s }).count()) === 1 && !(await page.locator('.ccol .cbk.k-work[data-running="1"]').count()), `${tag} and its turn ends`, 20000);
   mode = 'uncertain';
   await box.fill('Sigue');
   await submit(page, box);
@@ -4716,7 +4945,7 @@ async function unconfirmedSends(view, scheme) {
   await twin();
   await box.fill('Otra');
   await page.waitForTimeout(600);
-  release();
+  await letGo();
   await until(async () => (await own.count()) === 1, `${tag} a photo on its line`);
   const remove = async () => {
     await openThreadMenu(page);
@@ -4783,7 +5012,7 @@ async function unconfirmedSends(view, scheme) {
       await page.evaluate(() => window.__grant());
       await page.locator('.ccb .rb.ok').waitFor();
     }
-    release();
+    await letGo();
     await until(async () => (await own.count()) === 1, `${tag} (${when}) A waits on its own line`);
     if (when === 'asking') await page.evaluate(() => window.__grant());
     await page.locator('.ccb .rb.ok').waitFor();
@@ -9341,6 +9570,7 @@ try {
   for (const [view, scheme] of [['desk', 'light'], ['desk', 'dark'], ['phone', 'light']]) if (want('moves')) await stillUnderHim(view, scheme);
   if (want('moves') || want('held')) await heldActions();
   if (want('moves') || want('aim')) await aimStays();
+  if (want('moves') || want('aim')) await aimInbox();
   for (const view of ['desk', 'phone']) if (want('life') || want('lost')) await lostActions(view);
   for (const view of ['desk', 'phone']) if (want('life')) await unreadIsQuiet(view);
   for (const view of ['desk', 'phone']) if (want('upload')) await bigUpload(view);
@@ -9400,3 +9630,5 @@ console.log(`failed assertions: ${problems.asserts.length}`);
 for (const p of problems.asserts) console.log(`  ${p}`);
 if (failed || problems.console.length || problems.requests.length || problems.asserts.length) process.exit(1);
 console.log('\nverify: OK');
+// (a page's module loaded here can leave a timer behind)
+process.exit(0);

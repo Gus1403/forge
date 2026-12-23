@@ -334,6 +334,8 @@ export interface ClosedQuestion {
 }
 
 export interface InboxItem {
+  /** Set here: he just answered all it asked, and the server has not said yet what is left of it. */
+  answered?: true;
   id: string;
   cardId: string | null;
   title: string;

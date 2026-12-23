@@ -15,6 +15,7 @@ import { docs, hide, refreshBoard, useNow, type ToastAction } from '../store';
 import type { PendingAnswer, Question, QuestionMessage, QuestionOption } from '../types';
 import { clock, useDictation, useDictationReady } from '../chat/dictation';
 import { LevelBadge, Reason } from './Priority';
+import { noAnswer, quiet } from './actions';
 import { alreadyAnswered, answerable, type Acts, type Subject } from './TeToca';
 
 export type Toast = (text: string, action?: ToastAction) => void;
@@ -49,6 +50,8 @@ function useHeldVersion() {
   );
 }
 
+/** He answered it in this page and it is on its way: its leaving is his doing. */
+export const answeredHere = (id: string) => heldAnswers.has(id);
 /** The question's answer on its way, ours (this tab) or the server's (another device, a reload). */
 function heldOf(q: Question): Held | null {
   if (q.answerUncertain) return null;
@@ -160,9 +163,10 @@ async function sendAgain(q: Question, toast: Toast): Promise<void> {
     await api.answerCard(q.id, { ...(p?.optionIds?.length ? { optionIds: p.optionIds } : {}), ...(p?.text ? { text: p.text } : {}), ...(p?.message?.length ? { message: p.message } : {}) });
   } catch (err) {
     // (without an answer, or with it closed or on its way meanwhile, the board says how it is)
-    if (err instanceof ApiError && ![0, 401, 409, 502, 504].includes(err.status)) toast(m.answerFailed);
+    if (!noAnswer(err) && !quiet(err) && (err as ApiError).status !== 409) toast(m.answerFailed);
   }
   await refreshBoard();
+  hide.changed();
 }
 /** Or his answer back, to decide again. */
 async function takeBack(q: Question, toast: Toast): Promise<void> {
@@ -178,9 +182,10 @@ async function takeBack(q: Question, toast: Toast): Promise<void> {
   } catch (err) {
     restored.delete(q.id);
     if (err instanceof ApiError && err.status === 409) toast(m.forge.card.undoLate);
-    else if (err instanceof ApiError && ![0, 401, 502, 504].includes(err.status)) toast(m.actionFailed);
+    else if (!noAnswer(err) && !quiet(err)) toast(m.actionFailed);
   }
   await refreshBoard();
+  hide.changed();
 }
 /** What an Undo gives back to a card that did not keep it itself (another card, a reload in the window). */
 const restored = new Map<string, { picked: string[]; text: string }>();

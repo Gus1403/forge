@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { api, events, setUnauthorizedHandler } from './api';
 import type { Card, InboxItem, Options, State } from './types';
-import { cannotStart, cardName, cardSlug, openQuestions } from './format';
+import { cannotStart, cardName, cardSlug, isOpen, openQuestions } from './format';
 
 export type Phase = 'loading' | 'ready' | 'unauthorized' | 'error';
 
@@ -214,6 +214,8 @@ export const hide = {
     else hiddenQuestions.delete(id);
     bump();
   },
+  /** What he did changed the list in another way: it shows at once. */
+  changed: bump,
   item: (item: InboxItem, on: boolean) => {
     if (on) hiddenItems.add(inboxKey(item));
     else hiddenItems.delete(inboxKey(item));
@@ -241,7 +243,7 @@ function visibleInbox(items: InboxItem[], _version: number): InboxItem[] {
     const emptied = item.questions.length > 0 && questions.length === 0;
     // `replied` with its questions answered is an answer on its way to the session, not a notice
     if (emptied && (item.why === 'replied' || (!item.awaitingReply && item.why === 'question'))) continue;
-    out.push(questions.length === item.questions.length ? item : { ...item, questions });
+    out.push(questions.length === item.questions.length ? item : { ...item, questions, ...(emptied ? { answered: true as const } : {}) });
   }
   return out;
 }
@@ -249,10 +251,11 @@ function visibleInbox(items: InboxItem[], _version: number): InboxItem[] {
 export const inboxKey = (item: InboxItem) => `${item.id}@${item.since}`;
 /**
  * Para ti's one count, the same in its badge, the tab title, the app's badge and its progress: what waits for the
- * owner's answer, one per open question (or the decision itself when it has none). What finished and a waiting customer
+ * owner's answer, one per open question (or the decision itself when it has none); an answer on its way asks nothing more
+ * of him. What finished and a waiting customer
  * are shown but never counted, nor are old questions (Antiguas).
  */
-export const paraTiCount = (inbox: InboxItem[]): number => inbox.filter((i) => !i.old && i.priority === 'decision').reduce((n, i) => n + Math.max(1, i.questions.length), 0);
+export const paraTiCount = (inbox: InboxItem[]): number => inbox.filter((i) => !i.old && i.priority === 'decision').reduce((n, i) => n + (i.questions.length ? i.questions.filter(isOpen).length : 1), 0);
 
 // ---------- routing (hash) ----------
 /** Forge: `home` is the list on the phone and Para ti on a desk; `#/b/<board>` (an old board link) lands there too. */

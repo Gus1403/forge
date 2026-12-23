@@ -138,12 +138,13 @@ const draftRefused = (err: unknown) => err instanceof ApiError && err.status ===
  * was not sent. It waits in the thread as an unsent message; without a thread, he can copy it. The first one is said to
  * have arrived only when the board shows the question closed: it can still be on its way. Resolves to what it said.
  */
-export async function alreadyAnswered(err: unknown, q: Question, cardId: string | null, text: string, toast: (t: string, action?: ToastAction) => void): Promise<string | null> {
+export async function alreadyAnswered(err: unknown, q: Question, cardId: string | null, text: string, toast: (t: string, action?: ToastAction) => void, files = false): Promise<string | null> {
   if (!(err instanceof ApiError && err.status === 409 && ANSWERED.has(err.reason ?? ''))) return null;
   hide.question(q.id, true);
   const board = await refreshBoard();
   const closed = !!board && ![...board.cards, ...board.inbox].some((x) => (x.questions ?? []).some((it) => it.id === q.id));
-  const [line, said] = closed ? [m.forge.card.firstArrived, m.forge.card.firstArrivedToast] : [m.forge.card.hadAnswer, m.forge.card.hadAnswerToast];
+  // (a page's files stay in the page: only its text waits in the thread)
+  const [line, said] = (closed ? [m.forge.card.firstArrived, m.forge.card.firstArrivedToast] : [m.forge.card.hadAnswer, m.forge.card.hadAnswerToast]).map((x) => (files ? `${x} ${m.forge.card.filesLeft}` : x));
   if (cardId) leaveUnsent(cardId, text, line);
   // (one still on its way shows itself)
   if (!closed) hide.question(q.id, false);
@@ -204,7 +205,7 @@ export function makeActs(toast: (t: string, action?: ToastAction) => void, upser
       } catch (err) {
         // the files that went up for this answer are not sent: the page keeps its own and may send again
         for (const u of uploads ?? []) void api.cancelPageUpload(q.id, u.uploadId).catch(() => {});
-        const error = await alreadyAnswered(err, q, cardId, text, toast);
+        const error = await alreadyAnswered(err, q, cardId, text, toast, !!uploads?.length);
         if (error) return { ok: false, error };
         if (!quiet401(err)) toast(draftRefused(err) ? m.draftInTerminal : m.answerFailed);
         return { ok: false };

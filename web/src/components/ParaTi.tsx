@@ -3,20 +3,21 @@
 // urgent, important, later, a waiting customer in its place, with what the owner moved where he put it: question by
 // question one by one, item by item in Todas (docs/ref-api.md, "Para ti computed priority"). Only what waits for his
 // answer counts; what finished is folded at the end, without a number.
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, ArrowUpToLine, CheckCheck, ChevronDown, ChevronRight, ExternalLink, FileText, Pin, RotateCcw } from 'lucide-react';
 import { api, ApiError, linkHref } from '../api';
 import { linkAttrs, linkLabel } from '../links';
 import { cardName, cx, since, whyText } from '../format';
 import { m } from '../messages';
 import { automationOf, useAutomations } from '../automations';
-import { docs, hide, href, inboxKey, openedFromInbox, useNow } from '../store';
+import { docs, hide, href, inboxKey, openedFromInbox, paraTiCount, refreshBoard, useHiddenVersion, useNow } from '../store';
 import type { Board, Card, ClosedQuestion, ComputedPriority, InboxItem, Question, State } from '../types';
 import { answerable, makeActs, resultOf, subjectFromItem, WaitsLine, type Acts } from './TeToca';
 import { Glyph } from './Glyph';
 import { decisionRows, isNotice, oneByOne, placeInbox, rowKey, unitsOf, useUnitDrag, type DecisionRowItem, type Drop, type Unit } from './paraTiOrder';
+import { holdInbox, useParaTiHold } from './listHold';
 import { LevelBadge, PriorityLine, Reason } from './Priority';
-import { optionLabel, QuestionCard, sendFromCard, Unsure, type Toast } from './QuestionCard';
+import { answeredHere, optionLabel, QuestionCard, sendFromCard, Unsure, type Toast } from './QuestionCard';
 
 interface Props {
   inbox: InboxItem[];
@@ -41,12 +42,41 @@ export function itemName(item: InboxItem, card: Card | undefined): string {
 
 const typing = (el: EventTarget | null) => el instanceof Element && !!el.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), .xterm, [role="dialog"], [role="menu"], iframe');
 
-export function ParaTi({ inbox, questionOrder, cards, boards, touch, item, toast, upsert, setInbox }: Props) {
+const NONE: ReadonlySet<string> = new Set();
+/** The questions (and notices) that left while his pointer is on the list: they keep their place and cannot be pressed. */
+const Gone = createContext(NONE);
+interface View {
+  own: string;
+  inbox: InboxItem[];
+  order?: string[];
+  gone: ReadonlySet<string>;
+}
+
+export function ParaTi({ inbox: latest, questionOrder, cards, boards, touch, item, toast, upsert, setInbox: place }: Props) {
+  // nothing moves under his pointer (listHold.ts), only what he does himself (`own`: an answer, a move, a step)
+  const [did, setDid] = useState(0);
+  const mine = useCallback(() => setDid((n) => n + 1), []);
+  const own = `${useHiddenVersion()} ${did} ${item ?? ''}`;
+  const { held, handlers } = useParaTiHold(own);
+  const still = useRef<View | null>(null);
+  const was = still.current;
+  let view: View = { own, inbox: latest, order: questionOrder, gone: NONE };
+  if (held && was?.own === own) {
+    const { inbox: kept, gone } = holdInbox(was.inbox, latest);
+    for (const id of gone) if (answeredHere(id)) gone.delete(id);
+    view = { ...was, inbox: kept, gone };
+  }
+  still.current = view;
+  const { inbox, gone } = view;
+  const count = paraTiCount(latest);
+  // (its numbers are always the ones of now)
+  const today = oneByOne(decisionRows(latest.filter((i) => !i.old)), questionOrder);
+  const setInbox = useCallback<Props['setInbox']>((order) => (place(order), mine()), [place, mine]);
   const acts = useMemo(() => makeActs(toast, upsert), [toast, upsert]);
   const byId = useMemo(() => new Map(cards.map((c) => [c.id, c])), [cards]);
   const fresh = inbox.filter((i) => !i.old);
   const old = inbox.filter((i) => i.old);
-  const rows = oneByOne(decisionRows(fresh), questionOrder);
+  const rows = oneByOne(decisionRows(fresh), view.order);
   // a delivery or a routine's result asks nothing of him; a waiting customer does not wait in there
   const finished = fresh.filter((i) => isNotice(i) && i.priority !== 'customer');
   const asking = fresh.filter((i) => !finished.includes(i));
@@ -74,6 +104,7 @@ export function ParaTi({ inbox, questionOrder, cards, boards, touch, item, toast
   const index = found >= 0 ? found : rows.length ? Math.min(shown.at, rows.length - 1) : 0;
   const row = rows[index];
   const key = row ? rowKey(row) : null;
+  const nth = today.findIndex((r) => rowKey(r) === key);
   const list = useRef(rows);
   list.current = rows;
   // (what a link chose in this same commit stays: only a choice that is not in the list is replaced)
@@ -104,13 +135,14 @@ export function ParaTi({ inbox, questionOrder, cards, boards, touch, item, toast
     if (to < 0) to = (index + by + rows.length) % rows.length;
     if (by > 0 && key) trail.current.push(key);
     setShown({ key: rowKey(rows[to]), at: to, moved: true });
+    mine();
   };
   const steps = useRef(step);
   steps.current = step;
   const skip = useCallback(() => steps.current(1), []);
   const backOne = useCallback(() => steps.current(-1), []);
   const q = row?.q ?? null;
-  const yesNo = !!q && !!subject && !q.page && !q.options?.length && !q.answerPending && !q.pendingAnswer && answerable(subject, q);
+  const yesNo = !!q && !gone.has(q.id) && !!subject && !q.page && !q.options?.length && !q.answerPending && !q.pendingAnswer && answerable(subject, q);
   // S, N and → on the decision shown (never while typing, in a menu, a dialog or the terminal)
   useEffect(() => {
     if (mode !== 'one' || !row) return;
@@ -138,25 +170,26 @@ export function ParaTi({ inbox, questionOrder, cards, boards, touch, item, toast
   };
 
   return (
+    <Gone.Provider value={gone}>
     <div className="ptv">
       <div className="oh">
         <div className="tt">
           <h1>{m.forge.paraTi}</h1>
           {/* the badge counts the decisions, shown one by one ("1 de N") */}
-          {asking.length > 0 && <div className="st">{rows.length ? m.forge.decisionsN(rows.length) : m.forge.customersN(customers.length)}</div>}
+          {(count > 0 || customers.length > 0) && <div className="st">{count ? m.forge.decisionsN(count) : m.forge.customersN(customers.length)}</div>}
         </div>
         {rows.length > 0 && (
           <div className="tabs" role="tablist" aria-label={m.forge.paraTi}>
-            <button role="tab" aria-selected={mode === 'one'} className={cx(mode === 'one' && 'on')} onClick={() => setMode('one')}>
+            <button role="tab" aria-selected={mode === 'one'} className={cx(mode === 'one' && 'on')} onClick={() => (setMode('one'), mine())}>
               {m.forge.oneByOne}
             </button>
-            <button role="tab" aria-selected={mode === 'all'} className={cx(mode === 'all' && 'on')} onClick={() => setMode('all')}>
+            <button role="tab" aria-selected={mode === 'all'} className={cx(mode === 'all' && 'on')} onClick={() => (setMode('all'), mine())}>
               {m.forge.allTab}
             </button>
           </div>
         )}
       </div>
-      <div className="ptb">
+      <div className="ptb" data-hold={held ? '1' : undefined} {...handlers}>
         <div className="pt">
           {!asking.length && (
             <div className="ptnone">
@@ -167,7 +200,7 @@ export function ParaTi({ inbox, questionOrder, cards, boards, touch, item, toast
           )}
           {mode === 'one' && <Notices items={ahead} byId={byId} acts={acts} />}
           {row && subject && mode === 'one' && (
-            <Decision key={q?.id ?? row.item.id} row={row} card={card} folder={folder(card)} index={index} total={rows.length} acts={acts} toast={toast} touch={touch} yesNo={yesNo} onSkip={skip} />
+            <Decision key={q?.id ?? row.item.id} row={row} card={card} folder={folder(card)} index={nth < 0 ? index : nth} total={Math.max(today.length, nth < 0 ? index + 1 : 0)} acts={acts} toast={toast} touch={touch} yesNo={yesNo} onSkip={skip} />
           )}
           {rows.length > 0 && mode === 'all' && (
             <All
@@ -183,6 +216,7 @@ export function ParaTi({ inbox, questionOrder, cards, boards, touch, item, toast
               onOpen={(r) => {
                 setShown({ key: rowKey(r), at: 0, moved: true });
                 setMode('one');
+                mine();
               }}
             />
           )}
@@ -193,6 +227,7 @@ export function ParaTi({ inbox, questionOrder, cards, boards, touch, item, toast
         </div>
       </div>
     </div>
+    </Gone.Provider>
   );
 }
 
@@ -244,10 +279,11 @@ function All({ items, shown, byId, acts, touch, toast, setInbox, open, setOpen, 
   const list = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const units = unitsOf(items);
+  const gone = useContext(Gone);
   const move = async (u: Unit, to: { before?: string; after?: string; position?: 'top' | 'bottom' | 'auto' }, done?: string) => {
     if (busy) return;
     setBusy(u.key);
-    const ok = await placeInbox({ ids: u.ids, ...to }, shown.map((i) => i.id), setInbox, toast);
+    const ok = await placeInbox({ ids: u.ids, ...to }, shown.filter((i) => !gone.has(i.id)).map((i) => i.id), setInbox, toast);
     setBusy(null);
     if (ok && done) toast(done);
   };
@@ -295,7 +331,7 @@ function All({ items, shown, byId, acts, touch, toast, setInbox, open, setOpen, 
   const row = (u: Unit, i: number) => {
     const props = {
       'data-unit': u.key,
-      className: cx('un', u.placed && 'placed', drag?.key === u.key && 'dragged', busy === u.key && 'busy'),
+      className: cx('un', (u.notice ? gone.has(u.notice.id) : u.rows.every((r) => gone.has(rowKey(r)))) && 'left', u.placed && 'placed', drag?.key === u.key && 'dragged', busy === u.key && 'busy'),
       title: touch ? undefined : m.forge.prio.dragHint,
       onPointerDown: (e: React.PointerEvent) => begin(e, u.key),
       onKeyDown: (e: React.KeyboardEvent) => onKey(e, i),
@@ -335,7 +371,7 @@ function All({ items, shown, byId, acts, touch, toast, setInbox, open, setOpen, 
           {shown && (
             <ul className="ik">
               {u.rows.map((r) => (
-                <li key={`${inboxKey(r.item)}:${r.q?.id ?? ''}`}>
+                <li key={`${inboxKey(r.item)}:${r.q?.id ?? ''}`} className={cx(gone.has(rowKey(r)) && 'left')}>
                   <Row r={r} card={r.item.cardId ? byId.get(r.item.cardId) : undefined} onOpen={onOpen} under={u.label} />
                   <RowAnswer r={r} card={r.item.cardId ? byId.get(r.item.cardId) : undefined} acts={acts} toast={toast} />
                 </li>
@@ -426,12 +462,12 @@ function Row({ r, card, onOpen, placed, under }: { r: DecisionRowItem; card: Car
 function RowAnswer({ r: { item, q }, card, acts, toast }: { r: DecisionRowItem; card: Card | undefined; acts: Acts; toast: Toast }) {
   if (!q) return null;
   const s = subjectFromItem(item, card, itemName(item, card));
-  if (q.answerUncertain) return <div className="ikb"><Unsure q={q} toast={toast} /></div>;
+  if (q.answerUncertain) return <div className="ikb" data-for={q.id}><Unsure q={q} toast={toast} /></div>;
   if (q.answerPending || q.pendingAnswer) return <p className="small muted ikb">{m.answerSending}</p>;
   // a question with its own answers: each is one click here (with Deshacer); words and several picks open it one by one
   const options = !q.multi && answerable(s, q) ? q.options : undefined;
   return (
-    <div className="btns ikb">
+    <div className="btns ikb" data-for={q.id}>
       {options?.map((o, i) => (
         <button key={o.id} className={cx('b sm qor', o.recommended && 'p')} data-opt={o.id} onClick={() => void sendFromCard(q, item.cardId, [o.id], '', toast)}>
           <span className="qn" aria-hidden="true">{i + 1}</span>
@@ -480,7 +516,7 @@ function Decision({ row, card, folder, index, total, acts, toast, touch, yesNo, 
   const result = card ? resultOf(card) : undefined;
   const resultLink = result && card ? linkHref(card, result) : null;
   return (
-    <div className="dec" data-id={row.item.id} data-q={q?.id}>
+    <div className={cx('dec', useContext(Gone).has(rowKey(row)) && 'left')} data-id={row.item.id} data-q={q?.id}>
       <div className="prog">
         <span>{m.forge.ofN(index + 1, total)}</span>
         <div className="bar" aria-hidden="true">
@@ -552,6 +588,7 @@ function Decision({ row, card, folder, index, total, acts, toast, touch, yesNo, 
 /** A delivery, a waiting customer or a routine's result: what it says, and what to do with it. */
 function Notice({ item, card, acts, unit, tools, placed, quiet }: { item: InboxItem; card: Card | undefined; acts: Acts; /** In Terminado: gray, with no dot and no blue button. */ quiet?: boolean; /** In Todas it is a row like the others: it moves. */ unit?: React.LiHTMLAttributes<HTMLLIElement>; tools?: React.ReactNode; placed?: boolean }) {
   const now = useNow();
+  const gone = useContext(Gone);
   useAutomations();
   const name = itemName(item, card);
   const s = subjectFromItem(item, card, name);
@@ -559,7 +596,7 @@ function Notice({ item, card, acts, unit, tools, placed, quiet }: { item: InboxI
   const result = card ? resultOf(card) : item.url;
   const link = result && item.cardId ? linkHref(card ?? item.cardId, result) : null;
   return (
-    <li {...unit} className={cx('ntc', unit?.className)} data-id={item.id}>
+    <li {...unit} className={cx('ntc', unit?.className ?? (gone.has(item.id) && 'left'))} data-id={item.id}>
       {!quiet && <span className="g">{s.dot ? <span className="fdot" /> : null}</span>}
       <div className="nb">
         <div className="nh">
@@ -600,6 +637,7 @@ function Notice({ item, card, acts, unit, tools, placed, quiet }: { item: InboxI
 function OldItems({ items, byId, acts, toast }: { items: InboxItem[]; byId: Map<string, Card>; acts: Acts; toast: (t: string) => void }) {
   const [open, setOpen] = useState(false);
   const outside = items.filter((i) => !i.cardId);
+  const gone = useContext(Gone);
   return (
     <section className="ps g-old" aria-label={m.oldGroup(items.length)}>
       <div className="oldh">
@@ -631,7 +669,7 @@ function OldItems({ items, byId, acts, toast }: { items: InboxItem[]; byId: Map<
             const s = subjectFromItem(i, c, itemName(i, c));
             const q = s.questions[0];
             return (
-              <li key={inboxKey(i)} className="old" data-id={i.id}>
+              <li key={inboxKey(i)} className={cx('old', (gone.has(i.id) || (!!i.questions.length && i.questions.every((x) => gone.has(x.id)))) && 'left')} data-id={i.id}>
                 <div className="it">
                   <span className="itb">
                     <small>{c ? <a href={href.card(c.id)}>{itemName(i, c)}</a> : itemName(i, c)}</small>
@@ -675,6 +713,9 @@ function ClosedWithoutYou({ open, toast }: { open: InboxItem[]; toast: (text: st
       await api.reopenQuestion(c.id);
       setItems((list) => list.filter((x) => x.id !== c.id));
       toast(m.questionReopened);
+      // (it is his doing: it shows at once, also under his pointer)
+      await refreshBoard();
+      hide.changed();
     } catch (err) {
       if (!(err instanceof ApiError && err.status === 401)) toast(m.actionFailed);
     } finally {

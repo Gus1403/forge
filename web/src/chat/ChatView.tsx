@@ -4,7 +4,7 @@
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Spinner } from '../components/Glyph';
 import { createPortal, flushSync } from 'react-dom';
-import { doubt, elsewhere, firstTry, forgotten, inHand, mayBeThere, nextTry, outbox, sendingNow, settleShown, useOutbox, type Held, type Outgoing } from './outbox';
+import { doubt, elsewhere, firstTry, forgotten, inHand, isTagged, mayBeThere, nextTry, outbox, sendingNow, settleShown, unchanged, useOutbox, type Held, type Outgoing } from './outbox';
 import { attach, Composer, draft, type Attachment, type SendOpts } from './Composer';
 import { useThreads } from './mention';
 import { useFileDrop } from './drop';
@@ -1220,7 +1220,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     const mine = pending.filter((p) => p.queued);
     const left = mine.map((p) => p.text.trim());
     const last = turns[turns.length - 1];
-    const read = new Set([last?.start, ...(last?.body ?? [])].flatMap((b) => (b && b.t === 'one' && b.ev.k === 'user' ? [b.ev.text.trim()] : [])));
+    const read = new Set([last?.start, ...(last?.body ?? [])].flatMap((b) => (b && b.t === 'one' && (b.ev.k === 'user' || b.ev.k === 'event') ? [b.ev.text.trim()] : [])));
     const theirs = (line?.queued ?? []).filter((text) => {
       const i = left.indexOf(text.trim());
       if (i >= 0) {
@@ -1548,7 +1548,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     const keep = pending.filter((p) => {
       // (one that went while a turn ran waits in the queue until the session reads it: one like it is not it yet)
       const waits = p.queued && working;
-      if (p.state !== 'sending' && p.again && (!mail.some((x) => x.key === p.key) || (!waits && mayBeThere(p.again, events, line?.queued ?? [])))) {
+      if (p.state !== 'sending' && (p.again || isTagged(p.text)) && (!mail.some((x) => x.key === p.key) || (p.again && !waits && mayBeThere(p.again, events, line?.queued ?? [])))) {
         for (const f of p.files) if (f.url) URL.revokeObjectURL(f.url);
         return false;
       }
@@ -1701,8 +1701,8 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   /** Files first (each saved next to the session), then their paths, the text and Enter in one guarded send; a protocol
    * session takes the text through its worker. Sent again, it goes with the same key and the same uploads. */
   const again = (was: Outgoing, opts?: SendOpts) => {
-    // (pressed twice: it is on its way already)
-    if (outbox.get(card.id).includes(was)) deliver(nextTry(card.id, was, seenNow()), was, opts);
+    // (pressed twice, here or in another tab: it is on its way already)
+    if (unchanged(card.id, was)) deliver(nextTry(card.id, was, seenNow()), was, opts);
   };
   const deliver = (x: Outgoing, was: Outgoing, opts?: SendOpts) => {
     const its = inHand.get(x.key) ?? [];
