@@ -989,3 +989,30 @@ for (const rows of [5, 1]) test('uncertain switch clears only a complete wrapped
   await board.sendThreadMessage('sample', 'another message');
   assert.deepEqual(await lines(f.log), ['line:another message']);
 });
+
+for (const recorded of [false, true]) test('answer restart between Enter and result save, recorded=' + recorded, async t => {
+  const f = await fixture(t);
+  const { board, store } = await f.restart();
+  const { id } = await board.ask('sample', 'Which sample?', undefined, undefined, undefined, undefined, { silent: true });
+  const fault = writeFault(t, store);
+  const original = board.assertLiveTerminal.bind(board);
+  board.assertLiveTerminal = async card => { await original(card); fault.fail(Infinity); };
+  await board.answerCardQuestion(id, { text: 'First' });
+  const end = Date.now() + 8000;
+  while (board['answering'].has(id) || board.refreshing()) { assert.ok(Date.now() < end); await wait(20); }
+  assert.ok(fault.failures());
+  fault.reset();
+  if (recorded) await appendFile(f.transcript, userRow(answerLine));
+  const next = await f.restart();
+  while (next.board['answering'].has(id)) { assert.ok(Date.now() < end); await wait(20); }
+  await next.board.refresh();
+  assert.deepEqual((await readFile(f.log, 'utf8')).split('\n').filter(line => line.startsWith('line:')), ['line:' + answerLine]);
+  const q = next.store.questions[id];
+  if (recorded) {
+    assert.equal(q.closeReason, 'answered');
+    assert.deepEqual(next.store.answers.map(a => a.text), ['First']);
+  } else {
+    assert.equal(q.pendingAnswer?.uncertain, true);
+    assert.equal(next.store.answers.length, 0);
+  }
+});

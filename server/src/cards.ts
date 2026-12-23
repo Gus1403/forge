@@ -26,7 +26,7 @@ import { addLink, conversationFiles, lastSentence, linkTitle as defaultLinkTitle
 import { isSubswitchHandoff, isUsageLimitError } from '../../shared/transcript.mjs';
 import { currentSetting } from './session-setting.js';
 import { column, place, type Facts } from './turns.js';
-import { terminalAttempt } from './send-recovery.js';
+import { terminalAttempt, protocolAttempt, type Attempt } from './send-recovery.js';
 import { WorkerRefusal, protocolStatus, protocolRequest, wakeProtocol, protocolDir, waitProtocolStopped, protocolBinding } from './protocol/client.js';
 import { handoffFile, handoffPrompt, switchProtocolToProtocol, switchProtocolToTerminal, switchTerminalToProtocol, verifyTerminalHandoff } from './protocol/switch.js';
 import { codexPrompt, createSession, waitForSessionReady } from './sessions.js';
@@ -44,6 +44,7 @@ import { finishedCardDecision } from './finished-cleanup.js';
 import { parseQuestionFacts, questionPriority } from './question-priority.js';
 import { messageAnswerText, messageOptions, parseBubbles, parseQuestionMessage, sameBubbles, sendsMessage } from './question-message.js';
 
+type ReserveAnswer = (target?: Attempt, check?: () => Promise<void>) => Promise<void>;
 type SwitchMessage = Pick<HeldMessage, 'text' | 'files'>;
 type KeepQueue = (batch: SwitchMessage[]) => Promise<void>;
 export const composedLine = ({ text, files }: SwitchMessage) => [text, ...(files || []).map(file => `Attached file: ${file}`)].join('\n');
@@ -2957,7 +2958,7 @@ export class BoardService {
     const reason = fields.deletedAt ? 'deleted' : 'closed';
     const prepare = () => {
       const questions = this.questionsFor(id);
-      const close = { questions, fields: { closedAt: this.clock().toISOString(), closeReason: reason, closedBy: 'owner' as const, pendingAnswer: undefined } };
+      const close = { questions, fields: { closedAt: this.clock().toISOString(), closeReason: reason, closedBy: 'owner' as const, pendingAnswer: undefined, answerAttempt: undefined } };
       const publish = () => {
         for (const q of questions) {
           this.notifyAborts.get(q.id)?.abort();
@@ -3528,18 +3529,37 @@ export class BoardService {
     return path;
   }
   private async deliverLine(q: StoredQuestion, line: string, text: string) {
-    if (q.externalId) {
-      if (!this.config.hooks?.answerExternalAsk) throw new Error('hook unavailable');
-      await runHook(this.config.hooks.answerExternalAsk, [q.externalId, text], 20000);
-      return;
-    }
     const session = this.resolveSession(q.session);
     const id = q.cardId || this.cardForSession(session);
-    if (this.card(id)) { await this.messageToSession(id, line, 0, true); return; }
-    const pane = this.livePanes.get(session);
-    if (pane) { await this.sendToUnboundPane(pane, line); return; }
-    if (this.config.hooks?.messageSession) { await runHook(this.config.hooks.messageSession, [session, line], 20000); return; }
-    throw new Error('session not running');
+    const pending = q.pendingAnswer;
+    let dispatched = false;
+    const reserve: ReserveAnswer = async (target, check) => {
+      await this.saveEdit(() => {
+        if (q.closedAt || q.pendingAnswer !== pending) throw new Error('question already answered');
+        return { question: { row: q, fields: { answerAttempt: { session: id, at: Date.now(), target } } } };
+      });
+      if (q.closedAt || q.pendingAnswer !== pending) throw new Error('question already answered');
+      if (check) await check();
+      dispatched = true;
+    };
+    try {
+      if (q.externalId) {
+        if (!this.config.hooks?.answerExternalAsk) throw new Error('hook unavailable');
+        await reserve();
+        await runHook(this.config.hooks.answerExternalAsk, [q.externalId, text], 20000);
+      } else if (this.card(id)) await this.messageToSession(id, line, 0, true, true, reserve);
+      else {
+        const pane = this.livePanes.get(session);
+        if (!pane && !this.config.hooks?.messageSession) throw new Error('session not running');
+        await reserve(pane ? await terminalAttempt(this, id, pane, line) : undefined);
+        if (pane) await this.sendToUnboundPane(pane, line);
+        else await runHook(this.config.hooks!.messageSession!, [session, line], 20000);
+      }
+    } catch (error) {
+      if (dispatched && !(error instanceof WorkerRefusal)) throw new Error('delivery uncertain');
+      delete q.answerAttempt;
+      throw error;
+    }
   }
   // How a message reaches the card's session, or null when nothing can receive one (the card's `canMessage`: the web
   // offers no composer then): its running pane, the customer delivery hook, or a routine's own session, started with
@@ -3593,14 +3613,18 @@ export class BoardService {
   async assertLiveTerminal(id: string) {
     if (!(await this.liveTerminalAgent(id))) throw new Error('session not running');
   }
-  async sendMessageToPane(id: string, line: string, waitMs = 0, replace = false, requireSource = true, switching: false | 'handoff' | 'held' = false) {
+  async sendMessageToPane(id: string, line: string, waitMs = 0, replace = false, requireSource = true, switching: false | 'handoff' | 'held' = false, reserve?: ReserveAnswer) {
     const pane = this.pane(id)!;
     const kind = this.card(id)?.agent;
-    if (kind === 'claude' || kind === 'codex') await automaticSend(this.config, pane.id, line, this.conversationSource(id), waitMs, replace, kind, undefined, switching);
-    else await send(this.config, pane.id, line);
+    if (kind === 'claude' || kind === 'codex') await automaticSend(this.config, pane.id, line, this.conversationSource(id), waitMs, replace, kind,
+      reserve && (async check => reserve(await terminalAttempt(this, id, pane, line), check)), switching);
+    else {
+      await reserve?.(await terminalAttempt(this, id, pane, line));
+      await send(this.config, pane.id, line);
+    }
     if (requireSource && (kind === 'claude' || kind === 'codex')) await this.assertLiveTerminal(id).catch(error => { throw switching ? new Error('delivery uncertain') : error; });
   }
-  private async messageToSession(id: string, line: string, waitMs = 0, replace = false, allowRoutineStart = true) {
+  private async messageToSession(id: string, line: string, waitMs = 0, replace = false, allowRoutineStart = true, reserve?: ReserveAnswer) {
     const running = this.switchJobs.get(id);
     if (running && waitMs > 0) await running.promise.catch(() => {});
     this.assertNotSwitching(id);
@@ -3608,7 +3632,11 @@ export class BoardService {
     const card = this.card(id); if (!card) throw new Error('card not found');
     if (card.transport === 'protocol') {
       if (card.agentState === 'gone' || await this.protocolSignInLost(id)) await this.wakeReady(id, `mensaje: ${line.slice(0, 80)}`);
-      await protocolRequest(this.store, id, { cmd: 'send', text: line }); return;
+      const status = reserve && await protocolStatus(this.store, id);
+      const target = reserve && protocolAttempt(status?.nativeId || this.store.cards[id]?.resumeId || id, [], status);
+      await reserve?.(target);
+      await protocolRequest(this.store, id, { cmd: 'send', text: line, ...(target?.worker ?
+        { worker: target.worker, nativeId: target.nativeId, deliveryId: target.token } : {}) }); return;
     }
     // Keep the original route through readiness. A sleeping customer with
     // both hooks needs the wake to finish before the message hook runs.
@@ -3617,10 +3645,10 @@ export class BoardService {
       await this.ensureLiveTerminal(id, `mensaje: ${line.slice(0, 80)}`);
       if (route !== 'hook') route = 'pane';
     }
-    if (route === 'pane') { await this.sendMessageToPane(id, line, waitMs, replace); return; }
-    if (route === 'hook') { await runHook(this.config.hooks!.messageSession!, [card.session || card.id, line], 20000); return; }
-    if (route === 'wake') { await this.wakeReady(id, `mensaje: ${line.slice(0, 80)}`); await this.sendMessageToPane(id, line, waitMs, replace); return; }
-    if (route === 'routine' && allowRoutineStart) { await this.startRoutineSession(id.slice('routine-'.length), line); return; }
+    if (route === 'pane') { await this.sendMessageToPane(id, line, waitMs, replace, true, false, reserve); return; }
+    if (route === 'hook') { await reserve?.(); await runHook(this.config.hooks!.messageSession!, [card.session || card.id, line], 20000); return; }
+    if (route === 'wake') { await this.wakeReady(id, `mensaje: ${line.slice(0, 80)}`); await this.sendMessageToPane(id, line, waitMs, replace, true, false, reserve); return; }
+    if (route === 'routine' && allowRoutineStart) { await reserve?.(); await this.startRoutineSession(id.slice('routine-'.length), line); return; }
     throw new Error('session not running');
   }
   async sendThreadMessage(id: string, line: string, wake = false) {
@@ -3679,7 +3707,21 @@ export class BoardService {
     const pending = q.pendingAnswer;
     if (!pending?.uncertain || q.closedAt) return false;
     const { answerText, line } = this.answerDelivery(q);
-    if (!await this.lineRecorded(this.questionCard(q.id)!, line, pending)) return false;
+    const attempt = q.answerAttempt;
+    if (attempt) {
+      const { target, at, session } = attempt;
+      if (!target) return false;
+      if (target.transport === 'protocol') {
+        const rows = await journal(this.store, session).catch(() => []);
+        if (!rows.some(row => (row.type === 'user' || row.type === 'queued') && Date.parse(row.at || '') >= at &&
+          (row.deliveryId === target.token || !target.worker && !row.deliveryId && row.seq > target.seq && row.text === line &&
+            this.card(session)?.sessionId === target.nativeId))) return false;
+      } else {
+        const { home, nativeId, kind, composed } = target;
+        if (!home || !nativeId || kind !== 'claude' && kind !== 'codex' ||
+          !await recordedLine(this.config, { home, id: nativeId }, kind, composed, at, attempt).catch(() => false)) return false;
+      }
+    } else if (!await this.lineRecorded(this.questionCard(q.id)!, line, pending)) return false;
     if (q.pendingAnswer === pending && !q.closedAt && !this.closing.has(q.id)) await this.finishAnswer(q, answerText);
     return q.closeReason === 'answered';
   }
@@ -3688,7 +3730,7 @@ export class BoardService {
     if (!pending || q.closedAt) return;
     this.notifyAborts.get(id)?.abort();
     if (q.externalId && !q.cardId) this.state = { ...this.state, inbox: this.state.inbox.filter(item => item.id !== q.id), inboxQuestionOrder: this.state.inboxQuestionOrder.filter(other => other !== q.id) };
-    q.closedAt = this.clock().toISOString(); q.closeReason = 'answered'; delete q.pendingAnswer;
+    q.closedAt = this.clock().toISOString(); q.closeReason = 'answered'; delete q.pendingAnswer; delete q.answerAttempt;
     this.updateVisibleAnswer(q);
     if (q.externalId && !this.store.dismissed.includes(q.externalId)) this.store.dismissed.push(q.externalId);
     await this.store.recordAnswer(q.cardId || q.session, id, answerText, pending.routed, pending.relayedBy);
@@ -3765,7 +3807,7 @@ export class BoardService {
     const q = this.store.questions[id];
     if (!q) throw new Error('question not found');
     if (q.closedAt || this.questionBusy(id) || !q.pendingAnswer?.uncertain && (!q.pendingAnswer?.deliverAt || Date.parse(q.pendingAnswer.deliverAt) <= this.clock().getTime())) throw new Error('already delivered');
-    await this.editQuestion(q, { pendingAnswer: undefined });
+    await this.editQuestion(q, { pendingAnswer: undefined, answerAttempt: undefined });
     void this.refresh().catch(() => console.error('board refresh failed'));
     return this.publicQuestion(q);
   }
@@ -3798,7 +3840,7 @@ export class BoardService {
       if (same) pending = { ...previous, uncertain: undefined, attempts: previous.attempts || 1 };
     }
     const page = pending.via === 'page' && (q.pageId || q.pageDrafts) ? { savedAnswers: this.pageDraft(pending.text!) } : {};
-    await this.editQuestion(q, { pendingAnswer: pending, ...page }, () => {
+    await this.editQuestion(q, { pendingAnswer: pending, answerAttempt: undefined, ...page }, () => {
       // References to the original pending answer survive an explicit retry.
       if (previous && retry) {
         Object.assign(previous, pending);
@@ -3934,7 +3976,7 @@ export class BoardService {
       try { await runHook(this.config.hooks.answerExternalAsk, [q.externalId, '--close', reason.trim()], 20000); }
       catch (error) { if (!(error instanceof Error && /already answered|unknown ask id/.test(error.message))) throw error; }
     }
-    const fields = { closedAt: this.clock().toISOString(), closeReason: reason.trim(), closedBy: by, pendingAnswer: undefined };
+    const fields = { closedAt: this.clock().toISOString(), closeReason: reason.trim(), closedBy: by, pendingAnswer: undefined, answerAttempt: undefined };
     if (q.externalId) {
       // The hook already closed it. Keep that fact through a failed write.
       if (q.closedAt) throw new Error('question not found');

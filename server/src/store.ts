@@ -54,6 +54,13 @@ export class Store {
   private pending: Promise<void> = Promise.resolve();
   constructor(path = statePath()) { this.path = path; }
   async load() { try { const data = JSON.parse(await readFile(this.path, 'utf8')); this.cards = Object.assign(Object.create(null), data.cards || {}); this.questions = Object.assign(Object.create(null), data.questions || {}); this.walkPages = Object.assign(Object.create(null), data.walkPages || {}); this.answers = data.answers || []; this.subscriptions = Array.isArray(data.subscriptions) ? data.subscriptions.slice(-20) : []; this.devices = Array.isArray(data.devices) ? data.devices : []; this.pairCodes = Array.isArray(data.pairCodes) ? data.pairCodes : []; this.routineDay = data.routineDay || ''; this.dismissed = Array.isArray(data.dismissed) ? data.dismissed : []; this.sessionAliases = Object.assign(Object.create(null), data.sessionAliases || {}); this.order = Object.assign(Object.create(null), data.order || {}); this.recheckEvents = Array.isArray(data.recheckEvents) ? data.recheckEvents : []; this.listModes = Object.assign(Object.create(null), data.listModes || {}); this.tombstones = Object.assign(Object.create(null), data.tombstones || {}); this.customerDismissed = Object.assign(Object.create(null), data.customerDismissed || {}); this.automations = Object.assign(Object.create(null), data.automations || {}); this.automationRuns = Object.assign(Object.create(null), data.automationRuns || {}); this.deletedAutomations = Array.isArray(data.deletedAutomations) ? data.deletedAutomations : []; this.restoredWakes = Object.assign(Object.create(null), data.restoredWakes || {}); this.sendKeys = Object.assign(Object.create(null), data.sendKeys || {}); this.lastHost = typeof data.lastHost === 'string' ? data.lastHost : 'local';
+    // A restart cannot distinguish a crash before Enter from a lost receipt.
+    for (const q of Object.values(this.questions)) {
+      if (q.answerAttempt && q.pendingAnswer && !q.pendingAnswer.sent) {
+        q.pendingAnswer.uncertain = true;
+        delete q.pendingAnswer.nextAt;
+      }
+    }
     for (const card of Object.values(this.cards)) {
       const legacy = card as StoredCard & { pendingHarnessMessages?: string[]; pendingHarnessDraft?: unknown; pendingHarnessKey?: string };
       for (const text of legacy.pendingHarnessMessages || []) (card.held ||= []).push({ id: randomUUID(), text, at: card.updatedAt, state: 'not_sent' });
