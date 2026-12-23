@@ -5,7 +5,8 @@ import { createContext, Fragment, memo, useCallback, useContext, useEffect, useL
 import { Spinner } from '../components/Glyph';
 import { createPortal, flushSync } from 'react-dom';
 import { UnsentLine, useHeldLines } from './HeldLines';
-import { ask, bare, elsewhere, firstTry, forgotten, goesOut, inDoubt, inHand, nextTry, outbox, outcome, sendingNow, unchanged, useAsked, useOutbox, type Held, type Outgoing } from './outbox';
+import { ask, bare, cutHere, elsewhere, firstTry, forgotten, goesOut, inDoubt, inHand, nextTry, outbox, outcome, sendingNow, unchanged, useAsked, useOutbox, type Held, type Outgoing } from './outbox';
+import { isSaid, landed, shows, since } from './drawn';
 import { attach, Composer, draft, type Attachment, type SendOpts } from './Composer';
 import { useThreads } from './mention';
 import { useFileDrop } from './drop';
@@ -985,23 +986,12 @@ interface Pending {
   sentAt?: string;
   /** Sent while the session worked: it shows in the box's queue row, not as a bubble, until the transcript has it. */
   queued: boolean;
-  /** User events on screen when it was sent: the first new one is this message in the transcript. */
-  users: number;
-  /** The last thing said when it was sent; and sent again, when its first try went: that one may be there already. */
-  after?: string;
-  again?: number;
+  /** The last thing said when it first went, and when that was (drawn.ts). */
+  after?: string | null;
+  at: number;
 }
-const isSaid = (e: ChatEvent) => e.k === 'user' || e.k === 'event';
-const flat = (s: string) => s.replace(/\s+/g, ' ').trim();
-/** Two clocks (this device's and the session's) can differ this much. */
-const CLOCKS_MS = 5 * 60_000;
-/** The conversation shows a message the server has taken: its bubble would be the same one twice. This decides only what
- * is drawn; what he wrote is kept or let go of by the server's word (outbox.ts). */
-function drawnAlready(p: Pending, events: ChatEvent[]): boolean {
-  const from = p.again ? 0 : events.findIndex((e) => e.id === p.after) + 1;
-  const his = flat(p.text).slice(0, 200);
-  return events.slice(from).some((e) => (e.k === 'user' || e.k === 'event') && !(p.again && Date.parse(e.at ?? '') < p.again - CLOCKS_MS) && flat([e.text, ...((e.k === 'user' && e.pasted) || []).map((x) => x.text)].join(' ')).includes(his));
-}
+/** A bubble the server confirmed and nothing in the conversation matches goes this long after a newer message shows. */
+const GOES_MS = 2000;
 
 /** ms since the current turn started, ticking every second while it works: the status line's own count when the
  * server read it (moved forward from when it was read), else since the card started working. */
@@ -1123,7 +1113,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   // round 4: a session he just started shows his first message until its transcript has it
   const [pending, setPending] = useState<Pending[]>(() => {
     const first = takeFirstBubble(card.id);
-    return first ? [{ key: 'first', text: first.text, files: first.files, state: 'sent', users: 0, queued: false }] : [];
+    return first ? [{ key: 'first', text: first.text, files: first.files, state: 'sent', queued: false, at: Date.now() }] : [];
   });
   const scroller = useRef<HTMLDivElement>(null);
   // following the end is his intent (follow.ts): our own scrolls go through setTop
@@ -1552,36 +1542,33 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     el.scrollTo({ top: div.offsetTop - 12, behavior: 'smooth' });
   };
 
-  // a sent message waits as a bubble until the transcript has it (the first user event after it)
-  // (before it is painted: never both for a moment)
-  const userCount = useMemo(() => events.reduce((n, e) => n + (e.k === 'user' ? 1 : 0), 0), [events]);
+  // a sent message waits as a bubble until the conversation has it; each message there is one bubble's only (before it is
+  // painted: never both for a moment)
+  const landedAt = useRef(new Set<string>());
+  const goes = useRef(new Map<string, number>());
+  useEffect(() => () => goes.current.forEach((timer) => window.clearTimeout(timer)), []);
   useLayoutEffect(() => {
-    let arrived = userCount;
-    const keep = pending.filter((p) => {
-      // (one that went while a turn ran waits in the queue until the session reads it: one like it is not it yet)
-      const waits = p.queued && working;
-      const inQueue = !!p.again && (waits || (line?.queued ?? []).some((q) => flat(q).includes(flat(p.text))));
-      // (one that starts with a tag, "[NOTE] …", is not a user event there)
-      if (p.state !== 'sending' && (p.again || /^\s*\[[A-Z]/.test(p.text)) && !inQueue && drawnAlready(p, events)) {
-        for (const f of p.files) if (f.url) URL.revokeObjectURL(f.url);
+    const gone = pending.filter((p) => {
+      // (one like it is not it while it waits in the queue)
+      if (p.state === 'sending' || (line?.queued ?? []).some((q) => shows({ k: 'user', id: '', text: q }, { text: p.text, files: [] }))) return false;
+      const e = p.key === 'first' ? events.find((x) => x.k === 'user') : landed(p, events, landedAt.current);
+      if (!e) {
+        // (it cannot always be told: an agent can keep it in another shape)
+        if (!goes.current.has(p.key) && since(p, events, 0).some((x) => x.k === 'user')) goes.current.set(p.key, window.setTimeout(() => setPending((was) => was.filter((x) => x.key !== p.key)), GOES_MS));
         return false;
       }
-      if (p.state !== 'sending' && arrived > p.users) {
-        arrived--;
-        // his message landed: the turn it starts is drawn live from here on (it already showed under his bubble)
-        const mine = !p.queued && [...events].reverse().find((e) => e.k === 'user');
-        if (mine && !liveTurns.current.has(mine.id)) {
-          liveTurns.current.add(mine.id);
-          turnStarts.current.add(mine.id);
-          setLiveVersion((v) => v + 1);
-        }
-        for (const f of p.files) if (f.url) URL.revokeObjectURL(f.url);
-        return false;
+      landedAt.current.add(e.id);
+      // the turn it starts is drawn live from here on (it already showed under his bubble)
+      if (!p.queued && e.k === 'user' && !liveTurns.current.has(e.id)) {
+        liveTurns.current.add(e.id);
+        turnStarts.current.add(e.id);
+        setLiveVersion((v) => v + 1);
       }
+      for (const f of p.files) if (f.url) URL.revokeObjectURL(f.url);
       return true;
     });
-    if (keep.length !== pending.length) setPending(keep);
-  }, [userCount, pending, events, working, line?.queued]);
+    if (gone.length) setPending((was) => was.filter((p) => !gone.includes(p)));
+  }, [pending, events, line?.queued]);
 
   const dialogRef = useRef(dialog);
   dialogRef.current = dialog;
@@ -1622,7 +1609,8 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   useEffect(() => {
     if (boxedRef.current && !outbox.get(card.id).some((x) => x.key === boxedRef.current && x.held)) clearBox();
     for (const x of bare(card.id)) {
-      if (boxedRef.current || draft.get(card.id).trim() !== x.text) comesBack(x, { say: t.sendFilesGone, act: null, maybe: false });
+      if (!x.held && !cutHere(x)) comesBack({ ...x, older: true }, { say: t.filesGoneMaybe, act: null, maybe: true });
+      else if (boxedRef.current || draft.get(card.id).trim() !== x.text) comesBack(x, { say: t.sendFilesGone, act: null, maybe: false });
       else {
         // (its words are in the box already)
         outbox.drop(card.id, x.key);
@@ -1630,18 +1618,20 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       }
     }
   }, [mail]);
+  /** The last thing said when each one first went from this page. */
+  const firstAfter = useRef(new Map<string, string | null | undefined>());
   const saidCount = useMemo(() => events.filter(isSaid).length, [events]);
   useAsked(card.id, `${status} ${saidCount} ${line?.queued?.length ?? 0}`, (x, is, w) => {
     // (a switch gave it back: the thread's own line has it now)
     if (is === 'held') return;
     if (is === 'delivered') {
       // (until the conversation shows it, its bubble stands for it; a command leaves nothing there)
-      const p: Pending = { key: x.key, text: x.text, files: x.files.map((name) => ({ name })), state: 'sent', users: userCount, queued: working, again: x.at };
-      if (!(claude && !protocol && slashOf(x.text)) && !drawnAlready(p, events)) setPending((was) => [...was.filter((y) => y.key !== x.key), p]);
+      const p: Pending = { key: x.key, text: x.text, files: x.files.map((name) => ({ name })), state: 'sent', queued: working, after: firstAfter.current.get(x.key), at: x.at };
+      if (!(claude && !protocol && slashOf(x.text)) && !landed(p, events, landedAt.current)) setPending((was) => [...was.filter((y) => y.key !== x.key), p]);
       return;
     }
     const held: Held = is === 'not' ? { say: t.sendNot, act: 'retry', maybe: false } : w === 'uncertain' ? { say: t.sendUncertain, act: 'check', maybe: true } : w === 'forgotten' ? { say: t.heldUncertain, act: x.held ? x.held.act && 'retry' : 'retry', maybe: true } : { say: t.sendUnknown, act: 'retry', maybe: true };
-    const one: Outgoing = w === 'forgotten' ? { ...x, forgot: true } : x;
+    const one: Outgoing = { ...x, ...(w === 'forgotten' ? { forgot: true } : {}), ...(x.held || is === 'not' || cutHere(x) ? {} : { older: true }) };
     // (one a reload cut on its way comes back now)
     if (x.held) outbox.put(card.id, { ...one, held });
     else comesBack(one, held);
@@ -1742,6 +1732,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     }
   };
   const deliver = (x: Outgoing, was: Outgoing, opts?: SendOpts) => {
+    if (!was.held) firstAfter.current.set(x.key, status === 'loading' ? undefined : (events.filter(isSaid).at(-1)?.id ?? null));
     const its = inHand.get(x.key) ?? [];
     const { text } = x;
     // (a message for the turn that runs leaves "Hasta aquí leíste" where it is: nothing on screen moves for it)
@@ -1749,7 +1740,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     // he sent: the view follows the end again
     follow.current = true;
     const command = claude && !protocol ? slashOf(text) : null;
-    setPending((p) => [...p, { key: x.key, text, files: x.files.map((name, i) => ({ name, url: its[i]?.url })), state: 'sending', users: userCount, queued: working, after: events.filter(isSaid).at(-1)?.id, ...(was.held ? { again: x.at } : {}) }]);
+    setPending((p) => [...p, { key: x.key, text, files: x.files.map((name, i) => ({ name, url: its[i]?.url })), state: 'sending', queued: working, after: firstAfter.current.get(x.key), at: x.at }]);
     // the files go with a bar over the composer; cancelling gives the text and the files back, like a refused send
     const stop = new AbortController();
     const wake = asleep;

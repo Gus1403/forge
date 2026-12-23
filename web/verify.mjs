@@ -3589,6 +3589,33 @@ async function lostAnswer(view, scheme) {
   await page.route(old, answers);
   deaf = false;
 
+  // ---- what is drawn, when others are like it: "ok" sent again stays until its own message shows, though he had written
+  // "book it" before; and one that nothing matches goes by itself, a moment after a newer message shows
+  await mock('/__mock/conversation', { card: CARD, append: [{ k: 'user', text: 'book it' }] });
+  await until(async () => (await all('book it')) === 'shown', `${tag} another message is there`);
+  await start('cut', 'ok');
+  await line.waitFor();
+  mode = 'pass';
+  await mock('/__mock/scenario', { holdSaid: true });
+  await line.locator('[data-act="resend"]').click();
+  await until(async () => (await page.locator('.ccol .cbk.pend .cus').innerText().catch(() => '')) === T.sentToSession, `${tag} "ok" is sent`);
+  await page.waitForTimeout(600);
+  check((await all('ok')) === 'bubble', `${tag} "ok" keeps its bubble beside "book it": ${await all('ok')}`);
+  await mock('/__mock/scenario', { holdSaid: false });
+  await until(async () => (await all('ok')) === 'shown', `${tag} until its own message shows: ${await all('ok')}`);
+  await idle();
+  const ODD = 'Uno que la conversación guarda de otra forma';
+  await mock('/__mock/scenario', { holdSaid: true });
+  await start('pass', ODD);
+  await until(async () => (await page.locator('.ccol .cbk.pend .cus').innerText().catch(() => '')) === T.sentToSession, `${tag} one more is sent`);
+  await mock('/__mock/conversation', { card: CARD, append: [{ k: 'user', text: 'Una más nueva' }] });
+  await until(async () => (await all('Una más nueva')) === 'shown', `${tag} a newer one shows`);
+  await page.waitForTimeout(500);
+  check((await all(ODD)) === 'bubble', `${tag} another message is not taken for it: ${await all(ODD)}`);
+  await until(async () => (await all(ODD)) === '', `${tag} and a moment later its bubble goes by itself`, 5000);
+  await mock('/__mock/scenario', { holdSaid: false });
+  await idle();
+
   // ---- the server cannot confirm it: Revisar de nuevo asks again with the same key
   const THREE = 'Forge no sabe si llegó';
   await start('uncertain', THREE);
@@ -4880,6 +4907,59 @@ async function unsureAnswer(view, scheme) {
   await page.goto('about:blank');
   await reset();
 
+  // it may not have arrived, then it is on its way again, and then it is open (another device took it back): the page hears
+  // that it can answer
+  {
+    await page.goto('about:blank');
+    await mock('/__mock/reset');
+    const asks = (await apiState()).cards.find((c) => (c.questions ?? []).some((q) => q.id === 'q4'));
+    const at = new Date().toISOString();
+    const is = (more) => mock('/__mock/scenario', { patch: { id: asks.id, questions: asks.questions.map((q) => (q.id === 'q4' ? { ...q, ...more } : q)) } });
+    const pendingAnswer = { optionIds: [], text: 'sí', at, deliverAt: at, via: 'board' };
+    await page.goto(`${WEB}/#/pagina/q4`);
+    await page.frameLocator('.pgscreen iframe').locator('h1').waitFor();
+    const frame = page.frames().find((f) => f.url().endsWith('/pages/q4'));
+    await frame.evaluate(() => { window.heard = []; addEventListener('message', (e) => e.source === parent && e.data?.type === 'forja-page-answered' && window.heard.push(e.data.ok)); });
+    await is({ answerPending: true, answerUncertain: true, pendingAnswer: { ...pendingAnswer, uncertain: true } });
+    await until(async () => (await box.count()) === 1, `${tag} the page: it may not have arrived`);
+    await is({ answerPending: true, pendingAnswer });
+    await until(async () => !(await box.count()) && (await page.getByText(L.answerSending).count()) === 1, `${tag} the page: on its way again`);
+    check((await frame.evaluate(() => window.heard.length)) === 0, `${tag} the page: it hears nothing while it is on its way`);
+    await is({});
+    await until(async () => (await frame.evaluate(() => window.heard.join())) === 'false', `${tag} the page: open again, it hears that it can answer`, 3000);
+  }
+
+  // a slow reading of the board, from before he answered, does not bring his question back
+  {
+    await page.goto('about:blank');
+    await reset();
+    const others = (await apiState()).cards.find((c) => c.id !== ID && !c.closedAt && c.kind === 'session' && (c.questions ?? []).some((q) => !q.page));
+    await unsure(others.id, (q) => !q.page);
+    await page.goto(`${WEB}/#/card/${others.id}`);
+    await box.waitFor();
+    let release = null;
+    await page.route('**/api/state', async (route) => {
+      const response = await route.fetch();
+      const body = await response.text();
+      if (!release) await new Promise((r) => (release = r));
+      await route.fulfill({ response, body });
+    });
+    await box.locator('[data-act="resend"]').click();
+    await until(async () => !!release, `${tag} the board is being read`);
+    await page.evaluate((id) => { location.hash = `#/card/${id}`; }, ID);
+    await page.locator(`[data-q="${Q}"] [data-opt="${second.answer.optionIds[0]}"]`).click();
+    await page.locator(`[data-q="${Q}"] .qsend`).click();
+    await until(async () => !(await page.locator(`[data-q="${Q}"]`).count()) && !(await cardOf(ID)).questions.some(pick), `${tag} he answers another one meanwhile`);
+    await page.waitForTimeout(500);
+    const left = await count();
+    // (what comes back from now on is seen, even for a moment)
+    await page.evaluate((q) => { window.__back = 0; new MutationObserver(() => document.querySelector(`[data-q="${q}"]`) && window.__back++).observe(document.body, { subtree: true, childList: true }); }, Q);
+    release();
+    await page.waitForTimeout(800);
+    check((await page.evaluate(() => window.__back)) === 0 && (await count()) === left, `${tag} the slow reading does not bring it back: ${await page.evaluate(() => window.__back)}, ${left} → ${await count()}`);
+    await page.unroute('**/api/state');
+  }
+
   // in Todas, inside a group of questions: the same, for a Sí
   await page.goto('about:blank');
   await mock('/__mock/reset');
@@ -4941,6 +5021,39 @@ async function twoTabs(view) {
   await until(async () => (await sends()).join() === 'segundo,primero', `${tag} it is sent once: ${await sends()}`);
   await until(async () => !(await line(d).count()) && !(await line(c).count()) && (await box(d).inputValue()) === '' && !(await outboxOf(d, CARD)).length, `${tag} and nothing of it is left in either: ${await line(d).allInnerTexts()} ${await box(d).inputValue()}`, 15000);
   await context.close();
+
+  // a tab that was sending is frozen (it answers nobody, and its message can still arrive): the other one never says that it
+  // was not sent, and warns when he edits it
+  // (in a browser of its own: one takes only so many connections to a server)
+  await mock('/__mock/reset');
+  await mock('/__mock/conversation', { card: CARD, status: { working: null, phase: 'idle', screen: { kind: 'composer' } } });
+  const s2 = await session(view, { ignoreConsole: /ERR_FAILED/, expectOffline: true });
+  const f = s2.page;
+  await open(f);
+  await f.route(`**${URL_}`, () => {});
+  await box(f).fill('tercero');
+  await submit(f, box(f));
+  await until(async () => (await f.locator('.ccol .cbk.pend').count()) === 1, `${tag} a third one is on its way`);
+  const life = await f.context().newCDPSession(f);
+  // (stopped by the debugger: what a frozen tab is for the others)
+  await life.send('Debugger.enable');
+  const stopped = new Promise((r) => life.once('Debugger.paused', r));
+  await life.send('Debugger.pause');
+  await stopped;
+  const g = Object.assign(await f.context().newPage(), { touch: f.touch });
+  await open(g);
+  const its = g.locator('.cc .cnosent', { hasText: L.chat.sendUnknown });
+  await until(async () => (await its.count()) === 1, `${tag} its tab is frozen: it may have arrived: ${await line(g).allInnerTexts()}`);
+  await g.waitForTimeout(2500);
+  check((await its.count()) === 1 && !(await g.getByText(L.chat.sendNot, { exact: true }).count()), `${tag} and still, after the server says that it does not have it: ${await line(g).allInnerTexts()}`);
+  if ((await box(g).inputValue()) === 'tercero') {
+    await box(g).press('End');
+    await box(g).pressSequentially('!');
+    check((await line(g).allInnerTexts()).some((x) => x.includes(L.chat.sendEdited)), `${tag} edited, it warns that the first may arrive: ${await line(g).allInnerTexts()}`);
+    await box(g).fill('');
+  } else check(false, `${tag} it is in the box: ${await box(g).inputValue()}`);
+  await life.send('Debugger.disable');
+  await f.context().close();
 }
 
 // ---- the list never moves under his pointer or his finger: while he points at a row's Archivar, rows above it change
@@ -5237,7 +5350,7 @@ async function heldLines(view, scheme) {
 async function sameMessage() {
   const tag = '[outbox]';
   const { loadModules, randomSequences } = await import('./outbox-random.mjs');
-  const { loaded: [M, fresh, feed], close } = await loadModules('/src/chat/outbox.ts', '/src/fresh.ts', '/src/chat/feed.ts');
+  const { loaded: [M, fresh, feed, D], close } = await loadModules('/src/chat/outbox.ts', '/src/fresh.ts', '/src/chat/feed.ts', '/src/chat/drawn.ts');
   try {
     const { outbox, inHand, heard } = M;
     const { unsent } = fresh;
@@ -5248,6 +5361,9 @@ async function sameMessage() {
     const maybe = { say: '', act: 'check', maybe: true };
     for (const [w, x, is] of [
       ...[maybe, sure, undefined].map((held) => ['delivered', { held }, 'delivered']),
+      // (another tab was sending it, and does not answer: it can be frozen, and still send it)
+      ['unknown', { held: undefined, by: 'another-tab' }, 'maybe'],
+      ['refused', { held: undefined, by: 'another-tab' }, 'not'],
       ...['unknown', 'refused'].flatMap((w) => [[w, { held: maybe }, 'not'], [w, { held: undefined }, 'not'], [w, { held: sure }, null]]),
       ...['uncertain', 'sending'].flatMap((w) => [[w, { held: maybe }, null], [w, { held: undefined }, 'maybe'], [w, { held: sure }, 'maybe']]),
       ['held', { held: maybe }, 'held'],
@@ -5261,7 +5377,10 @@ async function sameMessage() {
       ['unknown', { held: maybe, older: true }, null],
       ['refused', { held: undefined, older: true }, 'maybe'],
     ]) {
-      const one = { key: 'k-000001', text: 'ok', files: [], at: Date.now(), ...x };
+      // (sent by this very tab, unless it says another)
+      const { by } = M.firstTry('by', { text: '', files: [] });
+      outbox.drop('by', ...outbox.get('by').map((y) => y.key));
+      const one = { key: 'k-000001', text: 'ok', files: [], at: Date.now(), by, ...x };
       outbox.put('words', one);
       const said = heard('words', one, w);
       const left = outbox.get('words').length;
@@ -5283,6 +5402,56 @@ async function sameMessage() {
       [{ state: 'something new' }, null],
       [{}, null],
     ]) check(M.wordOf({ at: now }, answer) === is, `${tag} ${JSON.stringify(answer)} is ${is}: ${M.wordOf({ at: now }, answer)}`);
+    // which message a bubble became, so that it is not drawn twice: all its words, and as many pictures and files
+    const said = (text, more = {}) => ({ id: `e${Math.random()}`, k: 'user', text, at: new Date().toISOString(), ...more });
+    const pic = (name) => ({ kind: 'image', name });
+    const doc = (name) => ({ kind: 'file', name });
+    // what each agent really wrote for a message that Forge typed into it (recorded: Claude Code 2.1.354, Codex 0.179.0),
+    // as the server shows it
+    const { normalizeClaude, normalizeCodex } = await import('../shared/transcript.mjs');
+    const at = new Date().toISOString();
+    const claude = (content) => normalizeClaude([{ type: 'user', uuid: 'r3', timestamp: at, message: { role: 'user', content } }]).events[0];
+    const codex = (text) => normalizeCodex([{ type: 'event_msg', timestamp: at, payload: { type: 'item_completed', item: { type: 'UserMessage', id: 'r4', content: [{ type: 'text', text }] } } }]).events[0];
+    const typed = 'Reply only ok. rows\n  red\n\tone tab\tinside\ntrailing  \n\n\nafter two  blank lines\n    four';
+    const long = `${`Reply only ok. ${'word '.repeat(4797)}`.slice(0, 23999)} tail after the cut`;
+    const tagged = '[NOTA] Reply only ok.\n  second  line\tend';
+    const marked = 'Reply only ok. It shows [Image #1] in the text';
+    const folded = 'Reply only ok.\na\tb\n\tc\nd  e\n    f\ng';
+    const paste = `\n\n<pasted_content id="53a8">\n${folded.replaceAll('\t', '    ')}\n</pasted_content id="53a8">\n`;
+    // (an invented address: the server hides those, like a key)
+    const secret = 'Escribe a nadie@example.com y avisa';
+    const inPath = '/home/me/.forge/uploads/20261223/0b0e8f7a-1111-4222-8333-944445555666-plan.pdf\n';
+    check(!codex(secret).text.includes('nadie@example.com'), `${tag} the server hides it: ${codex(secret).text}`);
+    for (const [what, text, files, e, is] of [
+      ['the same words, Claude Code', typed, [], claude(typed.replaceAll('\t', '    ')), true],
+      ['the same words, Codex', typed, [], codex(typed), true],
+      ['a long one that the server cuts, Claude Code', long, [], claude(long), true],
+      ['a long one that the server cuts, Codex', long, [], codex(long), true],
+      ['a long one with a file', long, ['plan.pdf'], { ...claude(inPath + long), attachments: [doc('plan.pdf')] }, true],
+      ['another long one', long.replace('word word', 'word other'), [], claude(long), false],
+      ['one that starts with a tag, Claude Code', tagged, [], claude(tagged.replace('\t', '    ')), true],
+      ['one that starts with a tag, Codex', tagged, [], codex(tagged), true],
+      ['"[Image #1]" in his words, Claude Code', marked, [], claude(marked), true],
+      ['"[Image #1]" in his words, Codex', marked, [], codex(marked), true],
+      ['"[Image #1]" and a photo', marked, ['foto.png'], { ...claude(marked), attachments: [pic('image')] }, true],
+      ['a paste kept apart', folded, [], claude(paste), true],
+      ['his words and a paste kept apart', `mira\n\n${folded}`, [], claude(`mira${paste}`), true],
+      ['another paste kept apart', folded.replace('d  e', 'd x'), [], claude(paste), false],
+      ['words that the server hides', secret, [], codex(secret), true],
+      ['the terminal, with the file by its name', 'mira esto', ['plan.pdf'], said('plan.pdf\nmira esto', { attachments: [doc('plan.pdf')] }), true],
+      ['a worker, words and files apart', 'mira esto', ['foto.png', 'a.pdf'], said('mira esto\nAttached file: a.pdf', { images: 1, attachments: [pic('foto.png'), doc('a.pdf')] }), true],
+      ['the terminal, with the picture taken in', 'mira esto', ['foto.png'], said('mira esto', { images: 1, attachments: [pic('image')] }), true],
+      ['a photo with no words', '', ['foto.png'], said('foto.png', { attachments: [pic('foto.png')] }), true],
+      ['a photo with no words, another message', '', ['foto.png'], said('revisa el tablero'), false],
+      ['two photos, one', '', ['a.png', 'b.png'], said('', { images: 1 }), false],
+      ['"ok", words that contain it', 'ok', [], said('book it'), false],
+      ['"ok", a photo that says ok', 'ok', [], said('ok', { images: 1 }), false],
+      ['"ok" with a photo, "ok" alone', 'ok', ['foto.png'], said('ok'), false],
+    ]) check(D.shows(e, { text, files }) === is, `${tag} ${what}: ${is ? 'its bubble goes' : 'its bubble stays'}`);
+    // each message there is one bubble's only, and what was said before he sent it is nobody's
+    const oks = [said('ok', { id: 'a' }), said('ok', { id: 'b' })];
+    const ok = { text: 'ok', files: [], at: Date.now() };
+    check(D.landed(ok, oks, new Set())?.id === 'a' && D.landed(ok, oks, new Set(['a']))?.id === 'b' && !D.landed(ok, oks, new Set(['a', 'b'])) && D.landed({ ...ok, after: 'a' }, oks, new Set())?.id === 'b' && !D.landed({ ...ok, after: 'b' }, oks, new Set()), `${tag} one message, one bubble`);
     // a message the stream brought before the newest page was read stays, though the page does not have it
     const old = [1, 2, 3].map((n) => ({ id: `p${n}`, k: 'text', md: '', at: new Date(1e12 + n * 1000).toISOString() }));
     const news = { id: 'n1', k: 'user', text: 'x', at: new Date(1e12 + 4000).toISOString() };
@@ -5606,6 +5775,19 @@ async function unconfirmedSends(view, scheme) {
     if (await own.count()) await own.locator('[data-act="discard"]').click();
     await box.fill('');
   }
+
+  // more than a week later, what he had not sent is still there: only the server's word or his own takes it away
+  await open();
+  mode = 'uncertain';
+  const WEEK = 'De hace más de una semana';
+  await box.fill(WEEK);
+  await submit(page, box);
+  await until(async () => (await line.count()) === 1, `${tag} it may have arrived`);
+  await page.evaluate((id) => {
+    for (const k of Object.keys(localStorage).filter((x) => x.startsWith(`forge.send.${id}/`))) localStorage.setItem(k, JSON.stringify({ ...JSON.parse(localStorage.getItem(k)), at: Date.now() - 8 * 86400_000 }));
+  }, CARD);
+  await page.reload();
+  await until(async () => (await line.count()) === 1 && (await box.inputValue()) === WEEK && (await outboxOf(page, CARD)).length === 1, `${tag} eight days later it is still there: ${await text(line)}`);
 
   // a day later the server no longer remembers its key: it does not promise it, and says it before he sends it again
   await open();

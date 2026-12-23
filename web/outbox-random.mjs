@@ -17,7 +17,7 @@ const random = (seed) => () => {
 const TEXTS = ['ok', 'ok', 'ok', '', 'mira'];
 const FILES = [['image.png'], ['image.png'], ['a.pdf']];
 // what can happen, and how often; the number each step carries picks among what is there at that moment
-const STEPS = Object.entries({ send: 5, sendPhoto: 5, take: 7, answer: 5, refused: 4, lostBefore: 5, lostAfter: 5, uncertain: 3, proof: 2, noWay: 2, reused: 1, forgotFiles: 2, losesKeys: 1, givesBack: 1, asks: 9, hears: 9, deaf: 1, retry: 7, dismiss: 2, reload: 1, tab: 5, late: 1, overtaken: 1 });
+const STEPS = Object.entries({ send: 5, sendPhoto: 5, take: 7, answer: 5, refused: 4, lostBefore: 5, lostAfter: 5, uncertain: 3, proof: 2, noWay: 2, reused: 1, forgotFiles: 2, losesKeys: 1, givesBack: 1, asks: 9, hears: 9, deaf: 1, retry: 7, dismiss: 2, reload: 1, tab: 5, late: 1, freeze: 2, overtaken: 1 });
 // (WITHOUT=reused,late leaves steps out, and `fixed` the fixed cases, to look past a known break)
 const BAG = STEPS.flatMap(([name, n]) => ((process.env.WITHOUT ?? '').split(',').includes(name) ? [] : Array(n).fill(name)));
 
@@ -50,6 +50,8 @@ export function play(tabs, steps) {
   const asking = new Map();
   const adrift = new Set();
   const overtaken = new Set();
+  const frozen = new Set();
+  let late = false;
   const gone = new Set();
   const log = [];
   const records = (n) => tabs[n].outbox.get(card);
@@ -82,13 +84,16 @@ export function play(tabs, steps) {
   const hear = ({ x, w, tab }) => {
     asking.delete(`${tab} ${x.key}`);
     const is = tabs[tab].heard(card, x, w);
-    if (is === 'not' || is === 'maybe') tabs[tab].outbox.back(card, x, { say: '', act: w === 'uncertain' ? 'check' : 'retry', maybe: is === 'maybe' });
+    if (is === 'not' || is === 'maybe') tabs[tab].outbox.back(card, { ...x, ...(is === 'maybe' && !x.held && !tabs[tab].cutHere(x) ? { older: true } : {}) }, { say: '', act: w === 'uncertain' ? 'check' : 'retry', maybe: is === 'maybe' });
     return is === 'not' ? saysNot(x) : null;
   };
-  /** What a tab would ask about now. (One another page is sending is that page's: it says so when it is asked.) */
-  const open = (n) => records(n).filter((x) => tabs[n].toAsk(card, x) && !asking.has(`${n} ${x.key}`) && (x.held || ![...flying.values()].some((f) => f.x.key === x.key)));
+  /** What a tab would ask about now. (One another page is sending is that page's: it
+   * says so when it is asked, unless it is frozen.) */
+  const open = (n) => records(n).filter((x) => tabs[n].toAsk(card, x) && !asking.has(`${n} ${x.key}`) && (x.held || ![...flying.values()].some((f) => f.x.key === x.key && !frozen.has(f.tab))));
   /** Nothing he wrote is lost, and nothing arrives twice. */
   const rules = () => {
+    // (what one tab did can take a moment to show in the other)
+    if (!late) for (const t of tabs) for (const x of t.outbox.get(card)) if (x.held && !x.held.maybe && saysNot(x)) return saysNot(x);
     for (const [m, { keys, on, asked, delivered: times }] of messages) {
       if (times > asked) return `message ${m} was delivered ${times} times`;
       if (!times && !keys.some((k) => gone.has(k) || doubtful.has(k) || tabs.some((_t, n) => device(n) === on && records(n).some((x) => x.key === k)))) return `message ${m} never arrived, and nothing of it is left`;
@@ -207,9 +212,15 @@ export function play(tabs, steps) {
     } else if (name === 'tab') {
       here = (here + 1) % tabs.length;
       log.push(`tab ${here + 1}${device(here) ? ', another device' : ''}`);
+    } else if (name === 'freeze') {
+      // (a tab he does not look at can stop answering the others while the server still gets what it was sending)
+      const n = (here + 1) % 2;
+      if (frozen.delete(n)) log.push(`tab ${n + 1} goes on`);
+      else if (here < 2) (frozen.add(n), log.push(`tab ${n + 1} is frozen`));
     } else if (name === 'late') {
       // (what one tab writes takes a moment to reach the other)
-      loadModules.hold(r < 0.6);
+      late = r < 0.6;
+      loadModules.hold(late);
       log.push(r < 0.6 ? 'the tabs hear of each other late' : 'the tabs are up to date');
     } else continue;
     clock += 10 * 60_000;
@@ -218,6 +229,8 @@ export function play(tabs, steps) {
   }
   // everything on its way is over and the server knows and says all of it: what it has goes, and only what it has
   loadModules.hold(false);
+  late = false;
+  frozen.clear();
   deaf = false;
   let end = null;
   for (const f of [...flying.values()]) end ??= land(f, delivered.has(f.x.key) ? {} : { status: 409, reason: doubtful.has(f.x.key) ? 'delivery uncertain' : 'screen blocked' });

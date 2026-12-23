@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { api } from '../api';
 import { holdReload } from '../fresh';
-import { records } from '../kept';
+import { records, thisTab } from '../kept';
 import type { Attachment } from './Composer';
 
 export interface Outgoing {
@@ -15,9 +15,11 @@ export interface Outgoing {
   files: string[];
   /** Their upload ids, once uploaded: a retry sends the same ones. */
   uploads?: string[];
-  /** When its key was first sent. */
+  /** When its key was first sent, and the tab that sends it. */
   at: number;
-  /** A try before may have arrived and the server cannot tell of it: it went with another key, or its key is lost. */
+  by?: string;
+  /** A try may have arrived, or may still arrive, and the server cannot tell of it: it went with another key, its key is
+   * lost, or another tab was sending it and says nothing (it can be frozen). */
   older?: true;
   /** The server has lost the keys of that time: sent again it could arrive twice. */
   forgot?: true;
@@ -161,7 +163,9 @@ const noFiles = (x: Outgoing) => x.files.length > 0 && !x.uploads && !inHand.has
 /** Its files are in another page that is open: it is that page's to send. */
 export const elsewhere = (cardId: string, x: Outgoing) => !!x.held?.act && noFiles(x) && !itsPageIsGone(cardId, x.key);
 
-/** The ones whose files went with the page that had them: nothing of them went out. */
+/** One on its way that a reload of this tab cut. Of another tab's nobody can say that it stopped: it may only be frozen. */
+export const cutHere = (x: Outgoing) => !x.held && x.by === thisTab();
+/** The ones whose files went with the page that had them. */
 export const bare = (cardId: string) => read(cardId).filter((x) => !sendingNow.has(x.key) && (!x.held || x.held.act) && noFiles(x) && itsPageIsGone(cardId, x.key));
 export function useOutbox(cardId: string): Outgoing[] {
   return useSyncExternalStore(
@@ -179,7 +183,7 @@ export const forgotten = (x: Pick<Outgoing, 'at'>, now = Date.now()) => !(now - 
 
 /** A message he sends for the first time. */
 export function firstTry(cardId: string, said: Pick<Outgoing, 'text' | 'files'>, its: Attachment[] = []): Outgoing {
-  const x: Outgoing = { ...said, key: newKey(), at: Date.now() };
+  const x: Outgoing = { ...said, key: newKey(), at: Date.now(), by: thisTab() };
   if (its.length) inHand.set(x.key, its);
   sendingNow.add(x.key);
   outbox.put(cardId, x);
@@ -192,7 +196,7 @@ export function leaveUnsent(cardId: string, text: string, say: string) {
 /** One that came back goes again: with its key, unless the server gave that to another version. */
 export function nextTry(cardId: string, was: Outgoing): Outgoing {
   const { held, ...rest } = was;
-  const x: Outgoing = held?.act === 'new' ? { ...rest, key: newKey(), at: Date.now(), older: true } : rest;
+  const x: Outgoing = { ...rest, by: thisTab(), ...(held?.act === 'new' ? { key: newKey(), at: Date.now(), older: true } : {}) };
   if (x.key !== was.key) {
     const its = inHand.get(was.key);
     outbox.drop(cardId, was.key);
@@ -218,7 +222,7 @@ export function goesOut(cardId: string, x: Outgoing, was: Outgoing) {
 export type Word = 'delivered' | 'held' | 'sending' | 'uncertain' | 'refused' | 'unknown' | 'forgotten' | null;
 export interface SendState { state: string; held?: boolean; /** The server has kept every key since then. */ keysSince?: string }
 /** This device's clock and the server's can differ this much. */
-const CLOCKS_MS = 5 * 60_000;
+export const CLOCKS_MS = 5 * 60_000;
 export function wordOf(x: Outgoing, { state, held, keysSince }: SendState): Word {
   if (state === 'delivered') return held ? 'held' : state;
   if (state === 'unknown') return Date.parse(keysSince ?? '') + CLOCKS_MS < x.at ? state : 'forgotten';
@@ -263,9 +267,9 @@ export function outcome(x: Outgoing, was: Outgoing, a: Failure, w: Word): 'deliv
 /** What the server's word changes in one that waited, or that a reload cut on its way: it goes, it was `not` sent, `maybe`,
  * or nothing. (Sent again, or let go of, since he asked: it says nothing of that.) */
 export function heard(cardId: string, x: Outgoing, w: Word): 'delivered' | 'held' | 'not' | 'maybe' | null {
-  if (sendingNow.has(x.key) || !unchanged(cardId, x)) return null;
+  if (!unchanged(cardId, x)) return null;
   if (w === 'delivered' || w === 'held') return outbox.drop(cardId, x.key), w;
-  if (never(x, w)) return x.held && !x.held.maybe ? null : 'not';
+  if (never(x, w)) return x.held ? (x.held.maybe ? 'not' : null) : cutHere(x) || w === 'refused' ? 'not' : 'maybe';
   // (from now on, sending it again could deliver it twice)
   if (w === 'forgotten' && x.held?.maybe) return x.forgot ? null : 'maybe';
   return !x.held || (!x.held.maybe && (w === 'uncertain' || w === 'sending')) ? 'maybe' : null;

@@ -178,7 +178,8 @@ export function useForja() {
     refreshBoard = () =>
       api.state().then(
         (next) => {
-          setState((prev) => share(prev, next));
+          // (a slow reply, from before what the board already shows, brings nothing back)
+          setState((prev) => (prev && Date.parse(next.now) < Date.parse(prev.now) ? prev : share(prev, next)));
           return next;
         },
         () => null,

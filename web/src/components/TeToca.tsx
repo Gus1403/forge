@@ -623,8 +623,12 @@ export function PageScreen({ id, cards, inbox, acts, toast }: { id: string; card
   useEffect(() => {
     // (the board can say it before the answer's own reply comes)
     if (unsure && status === 'ok') setStatus(null);
-    if (!unsure && wasUnsure.current && found && !found.answerPending) pageFrames.get(id)?.postMessage({ type: 'forja-page-answered', ok: false, error: m.forge.card.undone }, '*');
-    wasUnsure.current = unsure;
+    if (unsure) wasUnsure.current = true;
+    // (on its way again, it is neither: it can still open)
+    else if (!found?.answerPending) {
+      if (found && wasUnsure.current) pageFrames.get(id)?.postMessage({ type: 'forja-page-answered', ok: false, error: m.forge.card.undone }, '*');
+      wasUnsure.current = false;
+    }
   }, [unsure, status, !!found, !!found?.answerPending, id]);
   const answered = status === 'ok' && !unsure;
   const waits = !!found?.answerPending && !unsure && !answered;
