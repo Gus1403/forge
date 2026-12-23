@@ -941,7 +941,8 @@ async function forgeActions(view, scheme) {
   // ---- Borrar a working session: the same one question (it says it stops), and force
   await mock('/__mock/reset');
   await page.goto(`${WEB}/${home}`);
-  await page.waitForSelector(rowSel('prog-sync'));
+  // (he archived it a moment ago and the page still shows that; the reset is only in the sample data)
+  await page.waitForSelector(`${rowSel('prog-sync')}:not(.arch):not(.left)`);
   await menuOf('prog-sync');
   await item(tr('Borrar')).click();
   await page.waitForSelector('.cdlg');
@@ -4131,11 +4132,12 @@ async function unconfirmedSends(view, scheme) {
     return route.abort('failed');
   });
   const open = async () => {
-    await mock('/__mock/reset');
-    await mock('/__mock/conversation', { card: CARD, status: { working: null, phase: 'idle', screen: { kind: 'composer' } } });
-    // (each case starts with nothing written or waiting)
+    // (each case starts with nothing written or waiting; the page leaves first, so it never asks the new sample data
+    // for what it was showing)
     if (page.url().startsWith(WEB)) await page.evaluate(() => { for (const st of [sessionStorage, localStorage]) for (const k of Object.keys(st)) if (/^forge\.(send|draft)/.test(k) || k.includes('draft')) st.removeItem(k); });
     await page.goto('about:blank');
+    await mock('/__mock/reset');
+    await mock('/__mock/conversation', { card: CARD, status: { working: null, phase: 'idle', screen: { kind: 'composer' } } });
     await page.goto(`${WEB}/#/card/${CARD}`);
     await box.waitFor();
     await box.fill('');
