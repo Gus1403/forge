@@ -2982,7 +2982,9 @@ export class BoardService {
     }
     publish();
     try { await this.store.save(); }
-    catch (cause) { throw new Error('stopped, but not saved yet', { cause }); }
+    catch (cause) {
+      throw Object.assign(new Error('stopped, but not saved yet', { cause }), { code: (cause as NodeJS.ErrnoException).code });
+    }
   }
   private updateCrosses(cards: Card[]) {
     const touching = cards.filter(card => card.touches?.length && !archivedColumn(this.config, card));
