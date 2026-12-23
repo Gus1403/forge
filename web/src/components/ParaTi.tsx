@@ -57,11 +57,12 @@ export function ParaTi({ inbox: latest, questionOrder, cards, boards, touch, ite
   const [did, setDid] = useState(0);
   const mine = useCallback(() => setDid((n) => n + 1), []);
   const own = `${useHiddenVersion()} ${did} ${item ?? ''}`;
-  const { held, handlers } = useParaTiHold(own);
+  const { held, handlers } = useParaTiHold();
   const still = useRef<View | null>(null);
   const was = still.current;
   let view: View = { own, inbox: latest, order: questionOrder, gone: NONE };
-  if (held && was?.own === own) {
+  // (only while a decision shows: with none, nothing here answers)
+  if (held && was?.own === own && was.inbox.some((i) => !i.old && i.priority === 'decision' && !i.answered)) {
     const { inbox: kept, gone } = holdInbox(was.inbox, latest);
     for (const id of gone) if (answeredHere(id)) gone.delete(id);
     view = { ...was, inbox: kept, gone };
@@ -573,7 +574,7 @@ function Decision({ row, card, folder, index, total, acts, toast, touch, yesNo, 
               </a>
             )}
             {total > 1 && (
-              <button className="skip" aria-keyshortcuts="ArrowRight" onClick={onSkip}>
+              <button className="skip" data-place="skip" aria-keyshortcuts="ArrowRight" onClick={onSkip}>
                 {m.forge.skip}
                 <ArrowRight size={14} aria-hidden="true" />
               </button>

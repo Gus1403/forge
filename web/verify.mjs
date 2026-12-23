@@ -388,6 +388,9 @@ async function forgeList(view, scheme) {
   // Mostrar N más, and the archived ones on request
   await page.locator('.fold[data-folder="programas"] .more:not([data-archived])').click();
   await until(async () => (await listDom(page)).find((f) => f.id === 'programas').rows.length === want.find((f) => f.id === 'programas').rows.length + want.find((f) => f.id === 'programas').hidden, `${tag} Mostrar más shows the rest`);
+  // (the list may have scrolled it to where he just pressed: a press counts for what has been there for half a second)
+  await page.locator('.fold[data-folder="programas"] .more[data-archived]').scrollIntoViewIfNeeded();
+  await page.waitForTimeout(600);
   await page.locator('.fold[data-folder="programas"] .more[data-archived]').click();
   await page.waitForSelector('.fold[data-folder="programas"] .row.arch[data-id="prog-almacenamiento"]');
   check((await page.locator('.fold[data-folder="programas"] .more[data-archived]').textContent()) === tr('Ocultar archivados'), `${tag} the archived toggle hides them again`);
@@ -4023,6 +4026,17 @@ async function lostActions(view) {
     page.expectedStatus = undefined;
   }
 
+  // one read that never answers is given up after 15 s, and the next one brings the list
+  await page.goto('about:blank');
+  await mock('/__mock/reset');
+  await act('', 'DELETE', { force: true });
+  let hung = 0;
+  await page.route('**/api/deleted', (route) => (++hung === 1 ? undefined : route.continue()));
+  await page.goto(`${WEB}/#/`);
+  await page.waitForSelector('.side .row[data-id]');
+  await until(async () => (await page.locator('[data-deleted="programas"]').count()) === 1, `${tag} a read that hangs does not stop the deleted list (${hung} reads)`, 22000);
+  await page.unroute('**/api/deleted');
+
   // Cloudflare's own errors are no answer either: the server may have done it
   await page.goto('about:blank');
   await mock('/__mock/reset');
@@ -4118,6 +4132,8 @@ async function aimStays() {
     await page.waitForFunction(() => !document.querySelector('.side .list').getAnimations({ subtree: true }).some((a) => a.playState === 'running' && a.effect?.target?.closest?.('.row') && a.effect.getComputedTiming().endTime < 5000));
     const y = await page.evaluate(([sel, top]) => { const t = document.querySelector(sel); const l = t.closest('.list'); const b = t.getBoundingClientRect(); l.scrollTop += b.top + b.height / 2 - top; const c = t.getBoundingClientRect(); return c.top + c.height / 2; }, [`${F}.more[data-archived]`, my]);
     check(Math.abs(y - my) < 4, `${tag} ${how}: (Archivados is under the pointer: ${Math.round(y)} ${Math.round(my)})`);
+    // (a press counts for what has been there for half a second)
+    if (count === 1) await page.waitForTimeout(600);
     await page.mouse.down({ clickCount: count });
     await page.mouse.up({ clickCount: count });
     await page.waitForTimeout(400);
@@ -4133,6 +4149,17 @@ async function aimStays() {
   check((await page.locator('.cmpop').count()) === 1, `${tag} the menu key opens the menu with the mouse on another row`);
   if (await page.locator('.cmpop').count()) await page.locator('.cmpop [data-act="pin"]').click();
   await until(async () => (await acts()).join() === 'prog-reporte true', `${tag} and it is the menu of the row with the focus: ${await acts()}`);
+  // also once the list went on under a mouse left there
+  await open();
+  await row('prog-build').hover();
+  const [kx, ky] = await middle(row('prog-build').locator('a.t'));
+  await page.mouse.move(kx, ky);
+  await mock('/__mock/scenario', { patch: { id: 'prog-queue', board: 'clientes' } });
+  await until(async () => !(await under(kx, ky)).startsWith('prog-build '), `${tag} the list goes on under the mouse`, 25000);
+  await row('prog-reporte').locator('a.t').focus();
+  await page.keyboard.press('ContextMenu');
+  await page.locator('.cmpop').waitFor({ timeout: 2000 }).catch(() => {});
+  check((await page.locator('.cmpop').count()) === 1, `${tag} the menu key opens it then too`);
 
   // his own wheel brings another thread under the pointer: that is the one he points at now
   await open();
@@ -4227,6 +4254,56 @@ async function aimInbox() {
   await page.waitForTimeout(400);
   check(!(await posts()).length && !(await page.locator('.dec .qo.on, .dec [aria-pressed="true"], .dec [aria-checked="true"]').count()) && (await one()) === next, `${tag} a press on what came under a still pointer answers nothing: ${await posts()}`);
   await s.close();
+
+  // the microphone, without moving: once to speak and once to stop, also after more than 15 s with the list changing behind
+  const s3 = await session('desk', { initScript: `navigator.mediaDevices && (navigator.mediaDevices.getUserMedia = async () => { const c = new AudioContext(); const o = c.createOscillator(); const d = c.createMediaStreamDestination(); o.connect(d); o.start(); return d.stream; });` });
+  const p3 = s3.page;
+  await p3.route('**/api/dictation*', (route) => route.fulfill({ json: { text: 'dictado' } }));
+  for (const long of [false, true]) {
+    await p3.goto('about:blank');
+    await mock('/__mock/reset');
+    await mock('/__mock/scenario', { cards: true });
+    await p3.goto(`${WEB}/#/inbox`);
+    await p3.locator('.dec .qmic').waitFor();
+    const said = await p3.evaluate(() => document.querySelector('.dec').dataset.q);
+    await p3.waitForTimeout(700);
+    const [mx, my] = await middle(p3.locator('.dec .qmic'));
+    await p3.mouse.move(mx, my);
+    await p3.mouse.click(mx, my);
+    await p3.locator('.dec .qmic.on').waitFor();
+    await p3.waitForTimeout(700);
+    if (long) {
+      const list = () => p3.evaluate(() => document.querySelector('.ptb').dataset.hold ?? 'free');
+      const last = (await cards()).filter((k) => k.questions.length && !k.questions.some((q) => q.id === said)).at(-1);
+      await mock('/__mock/scenario', { patch: { id: last.id, questions: [] } });
+      await until(async () => (await list()) === 'free', `${tag} the list goes on after a while`, 25000);
+      await mock('/__mock/scenario', { patch: { id: last.id, questions: last.questions } });
+      await p3.waitForTimeout(700);
+      check((await p3.locator('.dec .qmic.on').count()) === 1 && (await p3.evaluate(() => document.querySelector('.dec').dataset.q)) === said, `${tag} it still records, on the same question`);
+    }
+    await p3.mouse.click(mx, my);
+    await until(async () => !(await p3.locator('.dec .qmic.on').count()), `${tag} the second press stops the recording${long ? ', after more than 15 s' : ''}`);
+    await until(async () => (await p3.locator('.dec .qbox textarea').inputValue()).includes('dictado'), `${tag} and what he said is in the box`);
+  }
+  // he answers the last question and leaves the pointer there: another one that comes shows at once, a customer waiting or not
+  for (const customer of [false, true]) {
+    await p3.goto('about:blank');
+    await mock('/__mock/reset');
+    await mock('/__mock/scenario', { cards: true });
+    for (const k of await cards()) if (k.questions.length) await mock('/__mock/scenario', { patch: { id: k.id, questions: k.id === 'prog-agenda' ? [{ id: 'q-last', text: '¿La última?', askedAt: new Date().toISOString(), via: 'board' }] : [] } });
+    if (customer) await mock('/__mock/scenario', { patch: { id: 'customer-026', why: 'customer', seenAt: null, since: new Date().toISOString() } });
+    await p3.goto(`${WEB}/#/inbox`);
+    await p3.locator('.dec .yn.p').waitFor();
+    const left = (await apiState()).inbox.filter((x) => !x.old && x.priority === 'decision').map((x) => x.id);
+    check(left.join() === 'c:prog-agenda', `${tag} (only one decision is left: ${left})`);
+    check((await p3.locator('.ntc').count() > 0) === customer, `${tag} (${customer ? 'a customer waits too' : 'nothing else asks'})`);
+    await p3.locator('.dec .yn.p').click();
+    await p3.locator('.dec').waitFor({ state: 'detached' });
+    await p3.waitForTimeout(600);
+    await mock('/__mock/scenario', { patch: { id: 'prog-export', questions: [{ id: 'q-new', text: '¿Otra?', askedAt: new Date().toISOString(), via: 'board' }] } });
+    await until(async () => (await p3.locator('.dec[data-q="q-new"]').count()) === 1, `${tag} another question shows at once${customer ? ', with a customer waiting' : ''}`, 3000);
+  }
+  await s3.close();
 
   // the search: what works or rests goes to another place; the results do not, while he writes nothing else
   const s2 = await session('desk');

@@ -2,9 +2,9 @@
 // slides away would put another thread's button there. While it is held, every row, folder and line keeps its place: a
 // thread that left it (another folder, pinned, archived or deleted, from any device) stays there dimmed and cannot be
 // pressed, and a new one waits. Marks and names keep changing in place. What he just moved himself moves at once, and
-// only then: the server's answer, or its refusal, moves nothing under him. And if a row did come under a pointer that
-// was still (the list goes on after a while), a press there does nothing: it was for what he had pointed at.
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+// only then: the server's answer, or its refusal, moves nothing under him. And whatever does come under a still pointer
+// takes no press until it has been there for half a second.
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { Card, DeletedThread, InboxItem } from '../types';
 import type { ThreadStatus } from '../format';
 import type { Task } from '../chat/types';
@@ -54,88 +54,65 @@ const useHeld = (hold: Hold, of = true) =>
     () => of && hold.on,
   );
 
-/** What a place of the list is, for a press: its thread, or the control that is no thread's. */
-function thing(el: Element | null): string | Element | null {
-  const row = el?.closest<HTMLElement>('.row[data-id], .drow[data-deleted-id]');
-  return row ? (row.dataset.id ?? `deleted ${row.dataset.deletedId}`) : (el?.closest('button, a, input') ?? null);
-}
-/** The same in Para ti: the question (or the notice) and which of its buttons, since each answers. Omitir is the same for
- * every question. */
-function answerPlace(el: Element | null): string | null {
-  const control = el?.closest<HTMLElement>('button, a, input, textarea');
-  if (control?.matches('.skip')) return 'skip';
-  const of = el?.closest<HTMLElement>('[data-for], [data-q], [data-id], [data-unit]')?.dataset;
-  return control || of ? `${of?.for ?? of?.q ?? of?.id ?? of?.unit} ${control ? (control.dataset.opt ?? control.dataset.act ?? control.getAttribute('href') ?? control.className) : ''}` : null;
-}
+/** What a press is for: its thread (`data-place`, whichever of its buttons are drawn), or the control itself. */
+const thing = (el: Element | null): string | Element | null => el?.closest<HTMLElement>('[data-place]')?.dataset.place ?? el?.closest('button, a, input, textarea') ?? null;
+/** A press counts for what has been under him this long: less, and it was for what was there before. */
+const SETTLED_MS = 500;
 /** After his wheel, how long the list may go on scrolling by itself. */
 const WHEEL_MS = 600;
 
 /** Whether the list is held now, and what its element listens to for it. `slides`: the rows still sliding to their place. */
-export function useListHold(slides: { current: Animation[] }) {
-  return useHold(threads, thing, slides);
-}
-/** After what he does there himself, until a press can be for what that brought under his pointer (a double click's second
- * one is not). */
-const OWN_MS = 500;
-/** Para ti's: `own` changes with everything he does there. */
-export function useParaTiHold(own: string) {
-  const { again, ...hold } = useHold(paraTi, answerPlace);
-  useEffect(() => {
-    const timer = window.setTimeout(again, OWN_MS);
-    return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [own]);
-  return hold;
-}
-function useHold(hold: Hold, place: (el: Element | null) => string | Element | null, slides?: { current: Animation[] }) {
+export const useListHold = (slides: { current: Animation[] }) => useHold(threads, slides);
+export const useParaTiHold = () => useHold(paraTi);
+function useHold(hold: Hold, slides?: { current: Animation[] }) {
   const on = useHeld(hold);
   const seen = useRef(0);
   const lift = useRef(0);
   useEffect(() => {
     if (!on) return;
-    const timer = window.setInterval(() => seen.current && Date.now() - seen.current > RESTING_MS && setHeld(hold, false), 1000);
+    const timer = window.setInterval(() => seen.current && Date.now() - seen.current > RESTING_MS && ((rested.current = true), setHeld(hold, false)), 1000);
     return () => window.clearInterval(timer);
   }, [on]);
   useEffect(() => () => (window.clearTimeout(lift.current), setHeld(hold, false)), [hold]);
-  // where his pointer last came to rest (or his finger touched), and what was drawn there then
-  const aim = useRef<{ x: number; y: number; at: string | Element | null } | null>(null);
+  // where his pointer is, what is drawn there, and since when (0: he went to it himself)
+  const aim = useRef<{ x: number; y: number; at: string | Element | null; since: number } | null>(null);
   const wheel = useRef(0);
-  /** What his last press was on. */
-  const lastRow = useRef<string | Element | null>(null);
-  // (the menu key, or Shift+F10: it is for the row that has the focus, wherever the mouse rests)
-  const byKey = useRef(false);
-  const under = (x: number, y: number) => place(document.elementFromPoint(x, y));
-  const mouse = (e: React.PointerEvent) => {
-    // (the browser says a pointer "moved" when what is under it did: only he moves it)
-    if (e.pointerType !== 'mouse' || (aim.current?.x === e.clientX && aim.current.y === e.clientY)) return;
+  const pressed = useRef(0);
+  // (what comes because he left it there is not what he pointed at, however long it has been: he has to move to it)
+  const rested = useRef(false);
+  const point = (x: number, y: number) => void (aim.current = { x, y, at: thing(document.elementFromPoint(x, y)), since: 0 });
+  /** After each redraw: whether something else is under him now. */
+  const look = () => {
+    const a = aim.current;
+    const at = a && thing(document.elementFromPoint(a.x, a.y));
+    if (a && at !== a.at) Object.assign(a, { at, since: rested.current ? Infinity : Date.now() });
+  };
+  useLayoutEffect(look);
+  /** He is there: he moved, or pressed. */
+  const here = () => {
     seen.current = Date.now();
+    rested.current = false;
     setHeld(hold, true);
+  };
+  const mouse = (e: React.PointerEvent) => {
+    if (e.pointerType !== 'mouse') return;
+    // (the browser says a pointer "moved" when what is under it did: only he moves it)
+    if (aim.current?.x === e.clientX && aim.current.y === e.clientY) return look();
+    here();
     // the rows still on their way arrive now: nothing slides under him
-    const sliding = (slides?.current.splice(0) ?? []).filter((a) => a.playState === 'running');
-    for (const a of sliding) a.finish();
-    aim.current = { x: e.clientX, y: e.clientY, at: sliding.length ? under(e.clientX, e.clientY) : place(e.target as Element) };
+    for (const a of slides?.current.splice(0) ?? []) if (a.playState === 'running') a.finish();
+    point(e.clientX, e.clientY);
   };
-  const again = () => {
-    if (aim.current) aim.current.at = under(aim.current.x, aim.current.y);
-  };
-  /** A press on something that was not there when he pointed: it does nothing. */
-  const guard = (e: React.MouseEvent) => {
-    const at = place(e.target as Element);
-    const aimed = aim.current?.at;
-    if (!aim.current || aimed === at) return false;
-    // (a control that is no thread's, brought there by his press on another one: "Mostrar 5 más", and now "Archivados"; a
-    // double click's second press is told apart below)
-    if (aimed instanceof Element && at instanceof Element && aimed === lastRow.current) {
-      if (e.type === 'click') aim.current.at = at;
-      return false;
-    }
+  /** A press (at `when`) on what had just come under him does nothing (true). */
+  const guard = (e: React.MouseEvent, when = Date.now()) => {
+    look();
+    if (!aim.current || when - aim.current.since >= SETTLED_MS) return false;
     e.preventDefault();
     e.stopPropagation();
     return true;
   };
   return {
     held: on,
-    again,
     handlers: {
       onPointerEnter: mouse,
       onPointerMove: mouse,
@@ -145,14 +122,11 @@ function useHold(hold: Hold, place: (el: Element | null) => string | Element | n
         setHeld(hold, false);
       },
       onWheel: () => void (wheel.current = Date.now()),
-      onScroll: () => {
-        if (aim.current && Date.now() - wheel.current < WHEEL_MS) aim.current.at = under(aim.current.x, aim.current.y);
-      },
-      onKeyDownCapture: () => void (byKey.current = true),
+      onScroll: () => (aim.current && Date.now() - wheel.current < WHEEL_MS ? point(aim.current.x, aim.current.y) : look()),
       onPointerDownCapture: (e: React.PointerEvent) => {
-        byKey.current = false;
-        if (e.pointerType === 'mouse') return void guard(e);
-        aim.current = { x: e.clientX, y: e.clientY, at: place(e.target as Element) };
+        pressed.current = Date.now();
+        if (e.pointerType === 'mouse') return void (guard(e) || here());
+        point(e.clientX, e.clientY);
         seen.current = 0;
         window.clearTimeout(lift.current);
         setHeld(hold, true);
@@ -167,20 +141,11 @@ function useHold(hold: Hold, place: (el: Element | null) => string | Element | n
         window.addEventListener('pointerup', up);
         window.addEventListener('pointercancel', scrolls);
       },
-      onContextMenuCapture: (e: React.MouseEvent) => void (byKey.current || guard(e)),
-      onDoubleClickCapture: (e: React.MouseEvent) => void guard(e),
-      onClickCapture: (e: React.MouseEvent) => {
-        // (a key's press has no pointer)
-        if (!e.detail || guard(e)) return;
-        // the second press of a double one is not for another thread that his own first press brought there
-        const at = place(e.target as Element);
-        if (e.detail > 1 && at !== lastRow.current) {
-          e.preventDefault();
-          e.stopPropagation();
-          return;
-        }
-        lastRow.current = at;
-      },
+      // (the menu key's is where the focus is, not where the mouse rests)
+      onContextMenuCapture: (e: React.MouseEvent) => void (aim.current && Math.hypot(e.clientX - aim.current.x, e.clientY - aim.current.y) < 2 && guard(e)),
+      onDoubleClickCapture: (e: React.MouseEvent) => void guard(e, pressed.current),
+      // (a key's press has no pointer)
+      onClickCapture: (e: React.MouseEvent) => void (e.detail && guard(e, pressed.current)),
     },
   };
 }

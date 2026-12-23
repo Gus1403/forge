@@ -270,7 +270,8 @@ export const api = {
   end: (c: Card, force = false) => request<Card>('POST', `${card(c.id)}/end`, { sessionId: c.sessionId, sessionCreated: c.sessionCreated, force }),
   /** Borrar: the thread leaves every list and is kept 30 days (`deleted`, `restore`). */
   remove: (c: Card, force = false) => request<void>('DELETE', card(c.id), c.kind === 'session' ? { sessionId: c.sessionId, sessionCreated: c.sessionCreated, force } : {}),
-  deleted: () => request<{ items: DeletedThread[] }>('GET', '/api/deleted'),
+  /** (one that hangs is given up, so the next one can go) */
+  deleted: () => request<{ items: DeletedThread[] }>('GET', '/api/deleted', undefined, undefined, AbortSignal.timeout(15000)),
   restore: (id: string) => request<Card>('POST', `${card(id)}/restore`, {}),
   /** Its dot shows until he opens it (`seen`). */
   unread: (id: string) => request<unknown>('POST', `${card(id)}/unread`, {}),

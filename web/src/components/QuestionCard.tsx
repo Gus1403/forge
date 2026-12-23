@@ -412,7 +412,7 @@ export function QuestionCard({ q, subject, acts, toast, keys: wantKeys, touch, y
         )}
         {/* nothing to answer here (no box): Skip still goes on */}
         {onSkip && !(can && !held) && (
-          <button className="skip linkb" aria-keyshortcuts="ArrowRight" onClick={onSkip}>
+          <button className="skip linkb" data-place="skip" aria-keyshortcuts="ArrowRight" onClick={onSkip}>
             {m.forge.card.skip}
           </button>
         )}
@@ -546,7 +546,7 @@ function AnswerBox({ text, setText, touch, ready, onSend, onSkip, other = false 
             </button>
           ))}
         {onSkip && (
-          <button className="b quiet skip qskip" aria-keyshortcuts="ArrowRight" onClick={onSkip}>
+          <button className="b quiet skip qskip" data-place="skip" aria-keyshortcuts="ArrowRight" onClick={onSkip}>
             {m.forge.card.skip}
           </button>
         )}

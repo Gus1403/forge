@@ -706,6 +706,7 @@ const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, ki
         className={cx('row', selected && 'sel', strong && 'strong', archived && 'arch', dragging && 'dragged', left && 'left')}
         {...(left ? { inert: '' as unknown as boolean } : {})}
         data-id={c.id}
+        data-place={c.id}
         data-status={status}
         onPointerDown={!archived && !renaming && onDragStart ? (e) => onDragStart(e, c.id) : undefined}
         onDoubleClick={(e) => {
@@ -775,7 +776,7 @@ function DeletedRow({ item: x, toast, upsert }: { item: DeletedThread; toast: (t
   // (this clock ticks now and then: it may still be before the delete)
   const days = Math.max(1, Math.ceil((Date.parse(x.purgeAt) - Math.max(now, Date.parse(x.deletedAt))) / 86400000 - 0.001));
   return (
-    <div className="drow" data-deleted-id={x.id}>
+    <div className="drow" data-deleted-id={x.id} data-place={`deleted ${x.id}`}>
       <span className="dt">
         <span className="dn" title={name}>
           {name}
