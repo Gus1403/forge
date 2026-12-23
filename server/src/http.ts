@@ -863,6 +863,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         const id = decodeURIComponent(match[1]);
         if (identity.owner.startsWith('service:') && (board.card(id)?.transport === 'protocol' && req.method !== 'GET' || req.method === 'DELETE' && !match[2] || req.method === 'POST' && ['order', 'move', 'end', 'close', 'reopen', 'restore', 'unread', 'harness', 'held', 'place'].includes(match[2] || ''))) { json(res, 403, { error: 'forbidden' }); return; }
         if (req.method === 'POST' && match[2] === 'restore') { json(res, 200, await board.restoreCard(id)); return; }
+        if (req.method !== 'GET' && board.store.cards[id]?.deletedAt) await board.waitForRestore(id);
         if (board.store.cards[id]?.deletedAt) {
           if (req.method === 'DELETE' && !match[2]) { await board.deleteCard(id); res.writeHead(204); res.end(); return; }
           throw new Error('card not found');

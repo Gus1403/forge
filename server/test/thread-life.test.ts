@@ -789,3 +789,36 @@ test('agent socket acknowledges a saved ask if subsequent state writes fail', as
   assert.ok(writes > 1);
   assert.equal(notices, 1);
 });
+
+async function localApi(t: TestContext, board: BoardService) {
+  const http = createHttp(board);
+  await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
+  t.after(() => http.close());
+  return 'http://127.0.0.1:' + (http.address() as import('node:net').AddressInfo).port + '/api/';
+}
+
+test('HTTP edits wait for a pending restore on the same thread', async t => {
+  const { board, store } = await fixture(t, { deletedAt: start, pinned: false });
+  const base = await localApi(t, board) + 'cards/sample';
+  const write = fs.writeFile;
+  let entered!: () => void, release!: () => void;
+  const writing = new Promise<void>(resolve => entered = resolve);
+  const gate = new Promise<void>(resolve => release = resolve);
+  fs.writeFile = async (path, data, options) => {
+    if (String(path).startsWith(store.path + '.')) { entered(); await gate; }
+    return write(path, data, options);
+  };
+  syncBuiltinESMExports();
+  t.after(() => { fs.writeFile = write; syncBuiltinESMExports(); });
+  const headers = { 'content-type': 'application/json' };
+  const restore = fetch(base + '/restore', { method: 'POST', headers, body: '{}' });
+  await writing;
+  const pin = fetch(base, { method: 'PATCH', headers, body: '{"pinned":true}' });
+  const unread = fetch(base + '/unread', { method: 'POST', headers, body: '{}' });
+  await Promise.race([pin, unread, new Promise(resolve => setTimeout(resolve, 150))]);
+  release();
+  assert.deepEqual((await Promise.all([restore, pin, unread])).map(r => r.status), [200, 200, 200]);
+  const disk = new Store(store.path); await disk.load();
+  assert.equal(disk.cards.sample.pinned, true);
+  assert.equal(disk.cards.sample.unreadReason, 'manual');
+});

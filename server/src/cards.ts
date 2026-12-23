@@ -3017,6 +3017,9 @@ export class BoardService {
   // Register before the first probe so a third click observes the second.
   // Only lifecycle operations wait for the probe, never the state writer.
   private transitions = new Map<string, Promise<unknown>>();
+  async waitForRestore(id: string) {
+    if (this.store.cards[id]?.deletedAt) await this.transitions.get(id)?.catch(() => {});
+  }
   private transition<T>(id: string, run: () => Promise<T>) {
     const prior = this.transitions.get(id);
     const next = prior ? prior.catch(() => {}).then(run) : run();
@@ -3252,7 +3255,7 @@ export class BoardService {
   async answerExternal(id: string, text: unknown) { await this.answerQuestion(id, text); }
   async dismissExternal(ids: unknown) { if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string')) throw new Error('invalid ids'); for (const id of ids) await this.closeQuestion(id, 'dismissed', 'owner'); }
   async patch(id: string, input: Record<string, unknown>) {
-    if (this.store.cards[id]?.deletedAt) await this.transitions.get(id)?.catch(() => {});
+    if (this.store.cards[id]?.deletedAt) await this.waitForRestore(id);
     const current = this.card(id); if (!current) throw new Error('card not found');
     const allowed = ['board', 'column', 'work', 'touches', 'need', 'needReason', 'title', 'requestedBy', 'resultUrl', 'lastRunAt', 'pinned', 'name', 'provisional'];
     if (Object.keys(input).some(key => !allowed.includes(key))) throw new Error('invalid field');
