@@ -105,9 +105,11 @@ export const outbox = {
     for (const y of gone) records.set(slot(cardId, y.key), '');
     if (gone.length) show(cardId, read(cardId).filter((y) => !gone.includes(y)));
   },
-  /** A try that failed leaves it to him again, unless another tab finished it meanwhile (sent it, or let go of it). */
+  /** A try that failed leaves it to him again, unless another tab finished it meanwhile (sent it, or let go of it) or is
+   * the one that sends it now: then it says how that ends. */
   back(cardId: string, x: Outgoing, held: Held): boolean {
-    const there = onlyHere.has(x.key) || !!parse(records.get(slot(cardId, x.key)));
+    const now = parse(records.get(slot(cardId, x.key)));
+    const there = onlyHere.has(x.key) || (!!now && now.by === x.by);
     if (there) outbox.put(cardId, { ...x, held });
     else sync(cardId);
     return there;
@@ -269,7 +271,8 @@ export function outcome(x: Outgoing, was: Outgoing, a: Failure, w: Word): 'deliv
 export function heard(cardId: string, x: Outgoing, w: Word): 'delivered' | 'held' | 'not' | 'maybe' | null {
   if (!unchanged(cardId, x)) return null;
   if (w === 'delivered' || w === 'held') return outbox.drop(cardId, x.key), w;
-  if (never(x, w)) return x.held ? (x.held.maybe ? 'not' : null) : cutHere(x) || w === 'refused' ? 'not' : 'maybe';
+  // (a refusal is of the last try the server saw: another tab can have a new one on its way)
+  if (never(x, w)) return x.held ? (x.held.maybe ? 'not' : null) : cutHere(x) ? 'not' : 'maybe';
   // (from now on, sending it again could deliver it twice)
   if (w === 'forgotten' && x.held?.maybe) return x.forgot ? null : 'maybe';
   return !x.held || (!x.held.maybe && (w === 'uncertain' || w === 'sending')) ? 'maybe' : null;

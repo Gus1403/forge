@@ -5389,7 +5389,7 @@ async function sameMessage() {
       ...[maybe, sure, undefined].map((held) => ['delivered', { held }, 'delivered']),
       // (another tab was sending it, and does not answer: it can be frozen, and still send it)
       ['unknown', { held: undefined, by: 'another-tab' }, 'maybe'],
-      ['refused', { held: undefined, by: 'another-tab' }, 'not'],
+      ['refused', { held: undefined, by: 'another-tab' }, 'maybe'],
       ...['unknown', 'refused'].flatMap((w) => [[w, { held: maybe }, 'not'], [w, { held: undefined }, 'not'], [w, { held: sure }, null]]),
       ...['uncertain', 'sending'].flatMap((w) => [[w, { held: maybe }, null], [w, { held: undefined }, 'maybe'], [w, { held: sure }, 'maybe']]),
       ['held', { held: maybe }, 'held'],
