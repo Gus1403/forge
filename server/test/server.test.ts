@@ -645,6 +645,13 @@ test('Cloudflare cookie cannot make a cross-origin simple mutation', async () =>
     const endpoint = `http://127.0.0.1:${(guarded.address() as import('node:net').AddressInfo).port}`;
     const token = await new SignJWT({ email: 'owner@example.test' }).setProtectedHeader({ alg: 'RS256', kid: 'csrf' }).setIssuer('https://example.test').setAudience('aud').setExpirationTime('1h').sign(privateKey);
     const headers = { Cookie: `CF_Authorization=${token}`, Origin: 'http://other.test', 'Content-Type': 'text/plain' };
+    for (const path of ['/api/state', '/api/deleted']) {
+      const response = await fetch(endpoint + path, { headers });
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('access-control-allow-origin'), null);
+      assert.equal(response.headers.get('access-control-allow-credentials'), null);
+      await response.arrayBuffer();
+    }
     const before = await capture();
     assert.equal((await fetch(endpoint + '/api/cards/customer-003/send', { method: 'POST', headers, body: '{"text":"cookie-unsafe"}' })).status, 403);
     assert.equal((await fetch(endpoint + '/api/cards', { method: 'POST', headers, body: '{"title":"cookie-unsafe"}' })).status, 403);

@@ -75,6 +75,20 @@ function requestHost(req: IncomingMessage): string | null {
   return host && !host.includes('..') ? host : null;
 }
 const isImagePath = (path: string) => /\.(?:png|jpe?g|gif|webp)$/i.test(path);
+// Check the original segment before URL parsing can remove dot segments.
+// Special object keys are ordinary names in the store's null-prototype maps.
+export function validCardTarget(target: string) {
+  const segment = /^\/api\/(?:cards|host\/protocol-path)\/([^/?]*)/.exec(target);
+  let id: string | null;
+  if (segment) {
+    try { id = decodeURIComponent(segment[1]); } catch { return false; }
+  } else if (target.startsWith('/ws/term?') || target.startsWith('/api/events?')) {
+    const url = new URL(target, 'http://localhost');
+    id = url.searchParams.get(url.pathname === '/ws/term' ? 'card' : 'conversation');
+    if (id === null) return true;
+  } else return true;
+  return id !== '.' && id !== '..' && id.length <= 255 && !/[/\\\x00]/.test(id);
+}
 function sessionMatches(board: BoardService, id: string, given: unknown) { const current = board.card(id); const pane = board.pane(id); if (current?.session && typeof given === 'string' && (given !== current.sessionId || (pane && given !== pane.sessionId))) throw new Error('stale session'); }
 function destructiveMatches(board: BoardService, id: string, input: Record<string, unknown>) {
   const card = board.card(id);
@@ -198,6 +212,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       if (!identity) { json(res, onDeviceHost ? 401 : forbidden ? 403 : 401, { error: onDeviceHost ? 'unauthorized' : forbidden ? 'forbidden' : 'unauthorized' }); return; }
       emailHash = createHash('sha256').update(identity.email).digest('hex').slice(0, 10);
       if (forbidden) { json(res, 403, { error: 'forbidden' }); return; }
+      if (!validCardTarget(req.url || '/')) { json(res, 400, { error: 'invalid card id' }); return; }
       if (onDeviceHost && req.method === 'PUT' && path === '/api/devices/me/apns') {
         if (!await devices!.apns(device!, JSON.parse((await body(req)).toString()))) { json(res, 400, { error: 'invalid APNs token' }); return; }
         res.writeHead(204); res.end(); return;
@@ -1027,7 +1042,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
     if (!identity) { sendUpgradeError(socket, 401); return; }
     if (!board.config.hostMode && !originAllowed(req, true, onDeviceHost ? undefined : board.config.auth.publicOrigin)) { sendUpgradeError(socket, 403); return; }
     const url = new URL(req.url || '/', 'http://localhost');
-    if (url.pathname !== '/ws/term') { sendUpgradeError(socket, 403); return; }
+    if (url.pathname !== '/ws/term' || !validCardTarget(req.url || '/')) { sendUpgradeError(socket, 403); return; }
     const id = url.searchParams.get('card') || '';
     const remoteHost = !board.config.hostMode ? hosts.cardHost(id) : undefined;
     if (remoteHost) {
