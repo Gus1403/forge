@@ -3376,6 +3376,9 @@ async function refusedSend(view) {
 // said to be "not sent"; it keeps its key, words and files, also across a reload, so sending it again delivers it once;
 // it goes by itself when the conversation shows it; edited it is another message; and what he wrote meanwhile is his
 // next message, never joined to it
+/** What a page's storage keeps of the messages he sent to a thread, oldest first (chat/outbox.ts). */
+const outboxOf = (page, id) => page.evaluate((prefix) => Object.keys(localStorage).filter((k) => k.startsWith(prefix)).map((k) => JSON.parse(JSON.parse(localStorage.getItem(k)).v)).sort((a, b) => a.at - b.at), `forge.send.${id}/`);
+
 async function lostAnswer(view, scheme) {
   await mock('/__mock/reset');
   const tag = `[${view} ${scheme} ${LANG} respuesta perdida]`;
@@ -3493,7 +3496,7 @@ async function lostAnswer(view, scheme) {
   const FOUR = 'Uno que edito a medias';
   await start('uncertain', FOUR);
   await line.waitFor();
-  const firstKey = await page.evaluate((id) => JSON.parse(sessionStorage.getItem(`forge.send.${id}`))[0].key, CARD);
+  const firstKey = (await outboxOf(page, CARD)).at(-1).key;
   await box.press('End');
   await box.pressSequentially(' ya');
   check((await line.count()) === 1 && (await says(line)) === T.sendEdited && !(await line.locator('[data-act="resend"]').count()), `${tag} editing it warns that the first may have arrived: ${await line.innerText()}`);
@@ -3510,7 +3513,7 @@ async function lostAnswer(view, scheme) {
   const FIVE = 'La clave ya es de otro';
   await start('reused', FIVE);
   await line.waitFor();
-  const oldKey = await page.evaluate((id) => JSON.parse(sessionStorage.getItem(`forge.send.${id}`))[0].key, CARD);
+  const oldKey = (await outboxOf(page, CARD)).at(-1).key;
   check((await says(line)) === T.sendReused && (await line.locator('[data-act="resend"]').innerText()) === T.sendAsNew, `${tag} key reused: ${await line.innerText()}`);
   await never(line, 'key reused');
   await shot('07-enviar-como-nuevo');
@@ -3613,7 +3616,7 @@ async function lostAnswer(view, scheme) {
     const there = new Promise((r) => (reached = r));
     await start(how, text);
     await there;
-    const held = await page.evaluate((id) => JSON.parse(sessionStorage.getItem(`forge.send.${id}`)).at(-1).key, CARD);
+    const held = (await outboxOf(page, CARD)).at(-1).key;
     mode = 'pass';
     await reloaded();
     await box.waitFor();
@@ -3691,7 +3694,10 @@ async function heldActions() {
   await until(async () => (await at('prog-export')) === 'pin', `${tag} pinned at once`);
   await row('prog-build').hover();
   await late();
-  await until(async () => (await at('prog-export')) === 'programas', `${tag} its pin refused after 12 s, it is back in its folder: ${await at('prog-export')}`, 2000);
+  // (his pin moved the list once: the refusal says so, and moves nothing under him until he leaves)
+  check((await at('prog-export')) === 'pin left', `${tag} its pin refused after 12 s, it dims where it is: ${await at('prog-export')}`);
+  await away();
+  await until(async () => (await at('prog-export')) === 'programas', `${tag} and he leaves: it is back in its folder: ${await at('prog-export')}`, 2000);
   // a drag to another place in its folder, refused after 12 s
   await settledList();
   const order = () => page.evaluate(() => [...document.querySelectorAll('.fold[data-folder="programas"] > .row[data-id]:not(.arch)')].map((r) => r.dataset.id).join());
@@ -3707,8 +3713,11 @@ async function heldActions() {
   await drag('prog-compare', (await row('prog-tablero').boundingBox()).y + 4);
   await page.mouse.up();
   await until(async () => (await order()) !== before, `${tag} dropped above Tablero at once`);
+  const dropped = await order();
   await late();
-  await until(async () => (await order()) === before, `${tag} its drop refused after 12 s, it is back in its place: ${await order()}`, 2000);
+  check((await order()) === dropped, `${tag} its drop refused after 12 s, nothing moves under him: ${await order()}`);
+  await away();
+  await until(async () => (await order()) === before, `${tag} and he leaves: it is back in its place: ${await order()}`, 2000);
   page.expectedStatus = undefined;
 
   // a double click on Restaurar: one thread, though the next one takes its place
@@ -3916,6 +3925,204 @@ async function movesUnderHim(view, scheme) {
   await s.close();
 }
 
+// ---- the server did it and its answer was lost: the state shows it, and nothing says it failed; and what the list and
+// an open menu offer follows the state (one failed read of the deleted list, a conversation that goes)
+async function lostActions(view) {
+  const desk = view === 'desk';
+  const tag = `[${view} ${LANG} sin respuesta]`;
+  const s = await session(view, { ignoreConsole: /ERR_FAILED|status of 500/, expectOffline: true });
+  const { page } = s;
+  const F = L.forge;
+  const ID = 'prog-reporte';
+  const cardOf = async (id = ID) => (await apiState()).cards.find((c) => c.id === id);
+  const deletedOf = async () => (await (await fetch(`${MOCK}/api/deleted`)).json()).items;
+  const act = async (path, method, body) => { const c = await cardOf(); return fetch(`${MOCK}/api/cards/${ID}${path}`, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId: c.sessionId, sessionCreated: c.sessionCreated, ...body }) }); };
+  const press = async (name) => { await openThreadMenu(page); await page.locator(`.cmpop [data-act="${name}"]`).click(); };
+  const says = () => page.evaluate(() => document.querySelector('.toast.show')?.textContent ?? '');
+  for (const [name, path, before, does, done, shows] of [
+    ['pin', '', null, () => press('pin'), async () => (await cardOf()).pinned === true, null],
+    ['rename', '', null, async () => { await press('rename'); await page.locator('.thead input.rename').fill('Informe'); await page.keyboard.press('Enter'); }, async () => (await cardOf()).name === 'Informe', async () => (await page.locator('.thead h1').textContent()) === 'Informe'],
+    ['archive', '/end', null, () => press('archive'), async () => !!(await cardOf()).closedAt, async () => !(await page.locator(`.side .row[data-id="${ID}"]:not(.arch)`).count())],
+    ['delete', '', null, async () => { await press('delete'); await page.locator('.cdlg .danger').click(); }, async () => !(await cardOf()), async () => (await page.locator('[data-deleted="programas"]').count()) === 1],
+    ['restore', '/restore', () => act('', 'DELETE', { force: true }), async () => { await page.locator('[data-deleted="programas"]').click(); await page.locator('.drow button').click(); }, async () => !!(await cardOf()), async () => (await page.locator(`.side .row[data-id="${ID}"]`).count()) === 1],
+    ['reopen', '/reopen', () => act('/end', 'POST', { force: true }), () => press('reopen'), async () => !(await cardOf()).closedAt, null],
+  ]) {
+    await page.goto('about:blank');
+    await mock('/__mock/reset');
+    await before?.();
+    let calls = 0;
+    const glob = `**/api/cards/${ID}${path}`;
+    await page.route(glob, async (route) => {
+      if (route.request().method() === 'GET') return route.continue();
+      calls++;
+      await route.fetch();
+      return route.abort('failed');
+    });
+    await page.goto(`${WEB}/${name === 'restore' ? '#/' : `#/card/${ID}`}`);
+    await page.waitForSelector(name === 'restore' ? '[data-deleted="programas"]' : `.thead[data-id="${ID}"]`);
+    await does();
+    await until(done, `${tag} ${name}: the server did it`);
+    const heard = [];
+    for (let i = 0; i < 16; i++) { const t = await says(); if (t) heard.push(t); await page.waitForTimeout(100); }
+    check(calls === 1 && !heard.length, `${tag} ${name}: its answer was lost and the state shows it: nothing is said: ${calls} ${heard[0] ?? ''}`);
+    if (shows) await until(shows, `${tag} ${name}: and it shows done`);
+    await page.unroute(glob);
+  }
+  // it never reached the server: it says nobody knows, never that it failed, and the list says what is true
+  await page.goto('about:blank');
+  await mock('/__mock/reset');
+  await page.route(`**/api/cards/${ID}`, (route) => (route.request().method() === 'PATCH' ? route.abort('failed') : route.continue()));
+  await page.goto(`${WEB}/#/card/${ID}`);
+  await page.waitForSelector(`.thead[data-id="${ID}"]`);
+  await press('pin');
+  await page.waitForFunction(() => document.querySelector('.toast.show')?.textContent, null, { timeout: 12000 }).catch(() => {});
+  check((await says()) === F.notDone.unknown('Reporte') && !(await cardOf()).pinned, `${tag} not confirmed: ${await says()}`);
+  await s.shot('sin-respuesta-01-sin-confirmar', { withToast: true });
+  await page.unroute(`**/api/cards/${ID}`);
+
+  // the first read of the deleted list fails: the next change of the list reads it again
+  await page.goto('about:blank');
+  await mock('/__mock/reset');
+  await act('', 'DELETE', { force: true });
+  let reads = 0;
+  page.expectedStatus = 500;
+  await page.route('**/api/deleted', (route) => (++reads === 1 ? route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"no"}' }) : route.continue()));
+  await page.goto(`${WEB}/#/`);
+  await page.waitForSelector('.side .row[data-id]');
+  await until(async () => reads === 1, `${tag} the deleted list is read`);
+  check(!(await page.locator('[data-deleted]').count()) && (await deletedOf()).length === 1, `${tag} and that read failed`);
+  await mock('/__mock/scenario', { patch: { id: 'prog-sync', name: 'Otro' } });
+  await page.waitForSelector('[data-deleted="programas"]', { timeout: 5000 }).catch(() => {});
+  check((await page.locator('[data-deleted="programas"]').count()) === 1, `${tag} with the next change Borrados is there (${reads} reads)`);
+  await page.unroute('**/api/deleted');
+  page.expectedStatus = undefined;
+
+  // an open menu whose thread loses its conversation: Reabrir goes, and nothing else comes to its place
+  await page.goto('about:blank');
+  await mock('/__mock/reset');
+  await act('/end', 'POST', { force: true });
+  await page.goto(`${WEB}/#/card/${ID}`);
+  await page.waitForSelector(`.thead[data-id="${ID}"]`);
+  await openThreadMenu(page);
+  const items = () => page.evaluate(() => [...document.querySelectorAll('.cmpop [role="menuitem"]')].filter((x) => x.dataset.act !== 'reopen').map((x) => `${x.dataset.act} ${Math.round(x.getBoundingClientRect().top)}`).join());
+  await page.locator('.cmpop [data-act="reopen"]').waitFor();
+  const was = await items();
+  await mock('/__mock/scenario', { patch: { id: ID, conversationKept: false } });
+  await page.locator('.cmpop [data-act="reopen"]').waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
+  check(!(await page.locator('.cmpop [data-act="reopen"]').count()) && (await items()) === was, `${tag} Reabrir leaves the open menu, every other item in its place: ${await items()}`);
+  await page.keyboard.press('Escape');
+  await s.close();
+}
+
+// ---- a press is for the thread he pointed at, or for none: another client moves what he had just moved, a pointer that
+// rests until the list goes on, the wheel
+async function aimStays() {
+  const tag = `[desk ${LANG} lo que apunta]`;
+  const s = await session('desk');
+  const { page } = s;
+  const rowSel = (id) => `.side .row[data-id="${id}"]`;
+  const row = (id) => page.locator(rowSel(id));
+  const other = (id, body) => fetch(`${MOCK}/api/cards/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const acts = async () => (await log()).filter((e) => ['POST', 'PATCH', 'DELETE'].includes(e.method) && /^\/api\/cards\/[^/]+(\/(end|close|reopen|place))?$/.test(e.path)).map((e) => `${e.path.split('/').slice(3).join('/')}${'pinned' in e.body ? ` ${e.body.pinned}` : ''}`);
+  const under = (x, y) => page.evaluate(([a, b]) => { const e = document.elementFromPoint(a, b); return `${e?.closest('.row')?.dataset.id} ${e?.closest('[data-act]')?.dataset.act}`; }, [x, y]);
+  const open = async () => { await page.goto('about:blank'); await mock('/__mock/reset'); await page.goto(`${WEB}/#/inbox`); await row('prog-reporte').waitFor(); };
+  const middle = async (l) => { const b = await l.boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2]; };
+
+  // he pins a thread above, and 5.5 s later points at Archivar of another; a second client unpins the first
+  await open();
+  await row('prog-agenda').hover();
+  await row('prog-agenda').locator('[data-act="pin"]').click();
+  await page.mouse.move(655, 200);
+  await page.waitForTimeout(5500);
+  await row('prog-reporte').hover();
+  const [x, y] = await middle(row('prog-reporte').locator('[data-act="archive"]'));
+  await page.mouse.move(x, y);
+  await other('prog-agenda', { pinned: false });
+  await page.waitForTimeout(1000);
+  check((await under(x, y)) === 'prog-reporte archive', `${tag} nothing moves under his pointer: ${await under(x, y)}`);
+  await page.mouse.click(x, y);
+  await until(async () => (await acts()).length === 3, `${tag} Archivar is sent`);
+  check((await acts()).join() === 'prog-agenda true,prog-agenda false,prog-reporte/end', `${tag} and only the thread he pointed at is archived: ${await acts()}`);
+
+  // his pointer rests until the list goes on, and another thread comes under it: a press, a right click or a drag do nothing
+  await open();
+  await row('prog-build').hover();
+  const [px, py] = await middle(row('prog-build').locator('[data-act="archive"]'));
+  await page.mouse.move(px, py);
+  await mock('/__mock/scenario', { patch: { id: 'prog-queue', board: 'clientes' } });
+  await until(async () => !(await under(px, py)).startsWith('prog-build '), `${tag} after a while the list goes on`, 25000);
+  const now = await under(px, py);
+  await page.waitForTimeout(400);
+  await page.mouse.click(px, py);
+  await page.mouse.click(px, py, { button: 'right' });
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.waitForTimeout(400);
+  check(!(await acts()).length && !(await page.locator('.cmpop').count()) && page.url().endsWith('#/inbox'), `${tag} ${now} came under a still pointer: the press does nothing: ${await acts()} ${page.url()}`);
+  await page.mouse.move(px + 1, py);
+  await page.mouse.click(px + 1, py);
+  const id = now.split(' ')[0];
+  await until(async () => (await acts()).join() === `${id}/end`, `${tag} he moves: now it is for ${id}: ${await acts()}`);
+
+  // his own wheel brings another thread under the pointer: that is the one he points at now
+  await open();
+  const [wx, wy] = await middle(row('prog-queue').locator('a.t'));
+  await page.mouse.move(wx, wy);
+  await page.mouse.wheel(0, 120);
+  await until(async () => !(await under(wx, wy)).startsWith('prog-queue '), `${tag} the list scrolls`);
+  await page.waitForTimeout(300);
+  const seen = (await under(wx, wy)).split(' ')[0];
+  await page.mouse.click(wx, wy);
+  await until(async () => (await page.locator(`.thead[data-id="${seen}"]`).count()) === 1, `${tag} after his wheel, the press opens ${seen}`);
+  await s.close();
+}
+
+// ---- the same thread in two tabs: each keeps what the other could not send, and what he sees again is there once
+async function twoTabs(view) {
+  const tag = `[${view} ${LANG} dos pestañas]`;
+  const CARD = 'prog-tablero';
+  const URL_ = `/api/cards/${CARD}/send`;
+  await mock('/__mock/reset');
+  await mock('/__mock/conversation', { card: CARD, status: { working: null, phase: 'idle', screen: { kind: 'composer' } } });
+  const s = await session(view, { ignoreConsole: /ERR_FAILED/, expectOffline: true });
+  const a = s.page;
+  const context = a.context();
+  const box = (p) => p.locator('.ccb textarea');
+  const line = (p) => p.locator('.cc .cnosent');
+  const open = async (p) => { await p.goto(`${WEB}/#/card/${CARD}`); await box(p).waitFor(); await p.waitForSelector('.ccol .cbk.k-text'); };
+  const sends = async () => (await log()).filter((e) => e.path === URL_).map((e) => e.body.text);
+  const tab = async () => Object.assign(await context.newPage(), { touch: a.touch });
+  const b = await tab();
+  await open(a);
+  await open(b);
+  await a.route(`**${URL_}`, (r) => r.abort('failed'));
+  await box(a).fill('primero');
+  await submit(a, box(a));
+  await until(async () => (await line(a).count()) === 1, `${tag} it did not go`);
+  await until(async () => (await line(b).count()) === 1 && (await line(b).innerText()).includes('primero'), `${tag} the other tab shows it too`);
+  await box(b).fill('segundo');
+  await submit(b, box(b));
+  await until(async () => (await sends()).join() === 'segundo', `${tag} the other one sends its own`);
+  check((await line(a).count()) === 1 && (await box(a).inputValue()) === 'primero', `${tag} the first tab still has what it could not send`);
+  await s.shot('dos-pestanas');
+  // what he writes and does not send, too: one tab emptying its box does not empty the other's
+  await box(b).fill('borrador');
+  await box(b).fill('');
+  await a.close();
+  await b.close();
+  const c = await tab();
+  await open(c);
+  await until(async () => (await box(c).inputValue()) === 'primero' && (await line(c).count()) === 1, `${tag} opened again, it is there once: ${await box(c).inputValue()} ${await line(c).allInnerTexts()}`);
+  // two tabs show it: sent from one, it leaves the other, and it arrives once
+  const d = await tab();
+  await open(d);
+  await until(async () => (await line(d).count()) === 1, `${tag} and in one more tab`);
+  await line(c).locator('[data-act="resend"]').click();
+  await until(async () => (await sends()).join() === 'segundo,primero', `${tag} it is sent once: ${await sends()}`);
+  await until(async () => !(await line(d).count()) && !(await line(c).count()) && (await box(d).inputValue()) === '' && !(await outboxOf(d, CARD)).length, `${tag} and nothing of it is left in either: ${await line(d).allInnerTexts()} ${await box(d).inputValue()}`, 15000);
+  await context.close();
+}
+
 // ---- the list never moves under his pointer or his finger: while he points at a row's Archivar, rows above it change
 // folder, are pinned, archived or deleted elsewhere and new ones arrive, and the button he is about to press is still
 // that thread's; what left waits in its place, dimmed, and takes no press; it all settles when the pointer leaves
@@ -4018,7 +4225,7 @@ async function stillUnderHim(view, scheme) {
 async function sameMessage() {
   const tag = '[outbox]';
   const { loadModules, randomSequences } = await import('./outbox-random.mjs');
-  const { loaded: [M, fresh], close } = await loadModules('/src/chat/outbox.ts', '/src/fresh.ts');
+  const { loaded: [M, fresh, feed], close } = await loadModules('/src/chat/outbox.ts', '/src/fresh.ts', '/src/chat/feed.ts');
   try {
     const { outbox, settleShown, inHand } = M;
     const { unsent } = fresh;
@@ -4050,8 +4257,33 @@ async function sameMessage() {
       ['his words are the name of the file', sent('a.pdf', ['a.pdf']), said('a.pdf\na.pdf', { attachments: [doc('a.pdf')] }), true],
       ['a long paste kept apart', sent('mira\n\nuno\ndos'), said('mira', { pasted: [{ text: 'uno\ndos', lines: 2 }] }), true],
       ['only words', sent('hola  a todos'), said('hola a todos'), true],
+      ['a photo, its name written as words', sent('', ['blue.png']), said('blue.png'), false],
+      ['a document, its name written as words', sent('mira', ['plan.pdf']), said('plan.pdf\nmira'), false],
+      ['a document, its line written by hand', sent('mira', ['plan.pdf']), said('mira\nAttached file: plan.pdf'), false],
+      ['two lines, the same words on one', sent('rows\n  red'), said('rows red'), false],
+      ['two lines, another indentation', sent('rows\n  red'), said('rows\n    red'), false],
+      ['a line, the same words on two', sent('rows red'), said('rows\nred'), false],
+      ['two lines, as the server cleans them', sent('rows\n  red'), said('rows\n red'), true],
     ]) check(lands(x, [e], []) === is, `${tag} ${what}: ${is ? 'it is his message' : 'it is not his message'}`);
-    check(lands(sent('ok', ['a.pdf']), [], ['a.pdf\nok']) && !lands(sent('ok', ['foto.png']), [], ['revisa el okr']), `${tag} in the queue, the same rule`);
+    // (the queue has only words: it proves words alone, never that a file came with them)
+    check(lands(sent('ok'), [], ['ok']) && !lands(sent('ok', ['a.pdf']), [], ['a.pdf\nok']) && !lands(sent('ok', ['foto.png']), [], ['revisa el okr']), `${tag} in the queue, only words are settled`);
+    // what each agent really wrote for this message, typed into it by Forge (recorded: Claude Code 2.1.354, Codex 0.179.0)
+    const { normalizeClaude, normalizeCodex } = await import('../shared/transcript.mjs');
+    const typed = 'Reply only ok. rows\n  red\n\tone tab\tinside\ntrailing  \n\n\nafter two  blank lines\n    four';
+    const at = new Date().toISOString();
+    const recorded = {
+      'Claude Code': normalizeClaude([{ type: 'user', uuid: 'r1', timestamp: at, message: { role: 'user', content: 'Reply only ok. rows\n  red\n    one tab    inside\ntrailing  \n\n\nafter two  blank lines\n    four' } }]).events[0],
+      Codex: normalizeCodex([{ type: 'event_msg', timestamp: at, payload: { type: 'item_completed', item: { type: 'UserMessage', id: 'r2', content: [{ type: 'text', text: typed }] } } }]).events[0],
+    };
+    for (const [agent, e] of Object.entries(recorded)) {
+      check(lands(sent(typed), [e], []), `${tag} ${agent} wrote it: it is his message`);
+      for (const other of [typed.replace('\n  red', ' red'), typed.replace('\n\n\n', '\n'), typed.replace('one tab', 'onetab')]) check(!lands(sent(other), [e], []), `${tag} ${agent}: other lines are another message: ${JSON.stringify(other)}`);
+    }
+    // a message the stream brought before the newest page was read stays, though the page does not have it
+    const old = [1, 2, 3].map((n) => ({ id: `p${n}`, k: 'text', md: '', at: new Date(1e12 + n * 1000).toISOString() }));
+    const news = { id: 'n1', k: 'user', text: 'x', at: new Date(1e12 + 4000).toISOString() };
+    const merged = feed.mergeNewest([news], old, new Map([[news.id, news]])).events.map((e) => e.id).join();
+    check(merged === 'p1,p2,p3,n1', `${tag} a message the page lacks stays: ${merged}`);
     // several just alike (a terminal session keeps no name for a picture): none is cleared until the conversation shows
     // enough for all of them, whatever order the events and the answers come in
     const photo = (key, more = {}) => ({ ...sent('ok', [`${key}.png`]), key: `k-${key}-000`, ...more });
@@ -4092,11 +4324,16 @@ async function sameMessage() {
     check(unsent(), `${tag} its file holds a new build`);
     outbox.letFilesGo('card');
     check(!unsent() && outbox.get('card')[0]?.text === 'ok', `${tag} not once its thread is deleted, and its words stay`);
-    // any order of all of it, thousands of times (outbox-random.mjs prints the seed and the shortest one that breaks)
-    const { failed } = randomSequences(M);
-    check(!failed, `${tag} ${failed}`);
   } finally {
     await close();
+  }
+  // any order of all of it, thousands of times, in two tabs (it says the seed and the shortest one that breaks)
+  const pair = await loadModules('/src/chat/outbox.ts', '/src/chat/outbox.ts?tab=2');
+  try {
+    const { failed } = randomSequences(pair.loaded);
+    check(!failed, `${tag} ${failed}`);
+  } finally {
+    await pair.close();
   }
 }
 
@@ -4151,9 +4388,10 @@ async function unconfirmedSends(view, scheme) {
   };
   const pic = () => page.locator('.ccf input[type="file"]').setInputFiles([{ name: 'plano.png', mimeType: 'image/png', buffer: samplePng() }]);
   const fresh = (patch) => page.evaluate(([id, p]) => {
-    const k = `forge.send.${id}`;
-    const v = JSON.stringify(JSON.parse(sessionStorage.getItem(k)).map((x) => ({ ...x, ...p })));
-    sessionStorage.setItem(k, v);
+    for (const k of Object.keys(localStorage).filter((x) => x.startsWith(`forge.send.${id}/`))) {
+      const kept = JSON.parse(localStorage.getItem(k));
+      localStorage.setItem(k, JSON.stringify({ ...kept, v: JSON.stringify({ ...JSON.parse(kept.v), ...p }) }));
+    }
   }, [CARD, patch]);
 
   // a photo with no words, and then another message arrives: the photo is still there to send
@@ -4623,6 +4861,9 @@ async function threadLife(view, scheme) {
   await page.waitForSelector('[data-deleted-id="prog-batches"]', { state: 'detached', timeout: 1000 });
   await page.waitForSelector(rowSel('prog-batches'), { timeout: 1000 });
   await no.go(503);
+  // (nothing moves under a pointer, and this check presses with one on a phone too: it dims, and goes back when he leaves)
+  await page.waitForSelector(`${rowSel('prog-batches')}.left`);
+  await page.mouse.move(desk ? 900 : 200, desk ? 450 : 20);
   await page.waitForSelector('[data-deleted-id="prog-batches"]');
   check((await toast(`${F.notDone.restore(rows[0].n)}: ${F.notDone.why.server}.`)) && !(await row('prog-batches').count()), `${tag} a refused restore says why and goes back`);
   await no.off();
@@ -4682,6 +4923,8 @@ async function threadLife(view, scheme) {
     await until(shown, `${tag} ${act} shows before the server answers`, 1000);
     await h.go(503);
     check(await toast(`${what}: ${F.notDone.why.server}.`), `${tag} ${act} refused says why: ${await page.locator('.toast').textContent()}`);
+    // (where it was, once his pointer is off the list)
+    if (desk) await page.mouse.move(900, 450);
     await until(back, `${tag} ${act} goes back`);
     await h.off();
   }
@@ -4698,7 +4941,9 @@ async function threadLife(view, scheme) {
   const reqs = problems.requests.length;
   const cons = problems.console.length;
   await name.go('cut');
-  check(await toast(`${F.notDone.rename('Reporte')}: ${F.notDone.why.offline}.`), `${tag} with no connection it says so: ${await page.locator('.toast').textContent()}`);
+  check(!(await page.locator('.toast.show').count()) && (await page.locator('.thead h1').textContent()) === 'Otro nombre', `${tag} no answer: it waits for the state before it says anything`);
+  await page.waitForFunction((t) => document.querySelector('.toast.show')?.textContent === t, F.notDone.unknown('Reporte'), { timeout: 12000 }).catch(() => {});
+  check((await page.locator('.toast').textContent()) === F.notDone.unknown('Reporte'), `${tag} the state does not show it: nobody knows, and it says so: ${await page.locator('.toast').textContent()}`);
   await page.locator('.thead h1', { hasText: 'Reporte' }).waitFor();
   await page.waitForTimeout(200);
   // (the cut request is this check's own: exactly one, and its one console line)
@@ -8889,11 +9134,14 @@ try {
   for (const view of ['desk', 'phone']) if (want('message') || want('send')) await refusedSend(view);
   for (const view of ['desk', 'phone']) for (const scheme of ['light', 'dark']) if (want('message') || want('send')) await lostAnswer(view, scheme);
   if (want('message') || want('send') || want('unconfirmed')) await sameMessage();
+  for (const view of ['desk', 'phone']) if (want('message') || want('send') || want('tabs')) await twoTabs(view);
   for (const [view, scheme] of [['desk', 'light'], ['phone', 'dark']]) if (want('message') || want('send') || want('unconfirmed')) await unconfirmedSends(view, scheme);
   for (const view of ['desk', 'phone']) for (const scheme of ['light', 'dark']) if (want('life')) await threadLife(view, scheme);
   for (const [view, scheme] of [['desk', 'light'], ['phone', 'dark']]) if (want('moves')) await movesUnderHim(view, scheme);
   for (const [view, scheme] of [['desk', 'light'], ['desk', 'dark'], ['phone', 'light']]) if (want('moves')) await stillUnderHim(view, scheme);
   if (want('moves') || want('held')) await heldActions();
+  if (want('moves') || want('aim')) await aimStays();
+  for (const view of ['desk', 'phone']) if (want('life') || want('lost')) await lostActions(view);
   for (const view of ['desk', 'phone']) if (want('life')) await unreadIsQuiet(view);
   for (const view of ['desk', 'phone']) if (want('upload')) await bigUpload(view);
   for (const view of ['desk', 'phone']) if (want('hidden')) await hiddenTabs(view);

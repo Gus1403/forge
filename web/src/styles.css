@@ -423,6 +423,7 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 .cmpop button[data-act="move-host"]:disabled { opacity: 1; }
 .cmpop button:disabled .ml small { color: var(--tx2); }
 .cmpop button:disabled:hover { background: transparent; }
+.cmpop button.mgone { visibility: hidden; }
 .cmpop hr { border: 0; border-top: 1px solid var(--bd); margin: 4px 0; width: 100%; }
 .cmpop .mh { font-size: 11px; color: var(--tx3); padding: 6px 9px 3px; letter-spacing: .05em; text-transform: uppercase; font-weight: 600; }
 .cmpop .chev { margin-left: auto; color: var(--tx3); transition: transform .15s; }

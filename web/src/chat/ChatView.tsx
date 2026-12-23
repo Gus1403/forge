@@ -4,7 +4,7 @@
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Spinner } from '../components/Glyph';
 import { createPortal, flushSync } from 'react-dom';
-import { doubt, firstTry, forgotten, inHand, mayBeThere, nextTry, outbox, sendingNow, settleShown, useOutbox, type Held, type Outgoing } from './outbox';
+import { doubt, elsewhere, firstTry, forgotten, inHand, mayBeThere, nextTry, outbox, sendingNow, settleShown, useOutbox, type Held, type Outgoing } from './outbox';
 import { attach, Composer, draft, type Attachment, type SendOpts } from './Composer';
 import { useThreads } from './mention';
 import { useFileDrop } from './drop';
@@ -894,7 +894,6 @@ function openingBox(cardId: string): string | null {
   if (!x) return null;
   if (x.files.length && !inHand.has(x.key)) {
     if (x.uploads) draft.set(cardId, '');
-    else outbox.drop(cardId, x.key);
     return null;
   }
   draft.set(cardId, x.text);
@@ -1587,7 +1586,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   };
   /** One comes back: into the box when nothing is written there and its files are at hand, else on its own line. */
   const comesBack = (x: Outgoing, held: Held) => {
-    outbox.put(card.id, { ...x, held });
+    if (!outbox.back(card.id, x, held)) return;
     const its = inHand.get(x.key) ?? [];
     if (!shownHere.current || boxedRef.current || !boxEmpty.current) return;
     if (its.length === x.files.length) {
@@ -1609,10 +1608,16 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   // The conversation shows one that may have arrived: its line goes, and the box empties if it was there. One a reload
   // cut on its way says it may have arrived, unless the conversation shows it.
   useEffect(() => {
-    const { there, cut } = settleShown(card.id, seenNow());
-    if (there.some((x) => x.key === boxedRef.current)) clearBox();
-    for (const x of cut) {
-      comesBack(x, x.files.length && !x.uploads ? { say: t.sendFilesGone, act: null, maybe: false } : { say: t.sendUnknown, act: 'retry', maybe: true });
+    const { there, cut, bare } = settleShown(card.id, seenNow());
+    // (or another tab sent it, or let go of it)
+    if (boxedRef.current && (there.some((x) => x.key === boxedRef.current) || !outbox.get(card.id).some((x) => x.key === boxedRef.current && x.held))) clearBox();
+    for (const x of [...cut, ...bare]) {
+      if (!x.files.length || x.uploads) comesBack(x, { say: t.sendUnknown, act: 'retry', maybe: true });
+      else if (!boxedRef.current && draft.get(card.id).trim() === x.text) {
+        // (its words are in the box already)
+        outbox.drop(card.id, x.key);
+        setAside(t.sendFilesGone);
+      } else comesBack(x, { say: t.sendFilesGone, act: null, maybe: false });
     }
   }, [mail, events, line?.queued, status]);
   // the file on its way (each send's files go one after another), and how to stop every send still uploading
@@ -1813,7 +1818,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     })();
   };
   const inBox = mail.find((x) => x.key === boxed && x.held);
-  const waiting = mail.filter((x) => x.held && x.key !== boxed);
+  const waiting = mail.filter((x) => x.held && x.key !== boxed && !elsewhere(card.id, x));
   // one that may have arrived, once the server no longer remembers its key: sending it again could deliver it twice
   const [warned, setWarned] = useState(0);
   const now = Math.max(useNow(), warned);

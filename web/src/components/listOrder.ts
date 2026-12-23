@@ -3,11 +3,11 @@
 // end here: the order shows at once (optimistic) and the server's next state confirms it. Dragging inside a folder in
 // Prioridad switches that folder to Manual, with "Deshacer".
 import { useSyncExternalStore } from 'react';
-import { api, ApiError } from '../api';
+import { api } from '../api';
 import { m } from '../messages';
-import type { Card, ListMode, Place } from '../types';
+import type { Card, Lists, ListMode, Place } from '../types';
 import type { ToastAction } from '../store';
-import { act, answeredTo, doing, forgetPatch, patchCard } from './actions';
+import { act, forgetPatch, noAnswer, patchCard, quiet, wasDone } from './actions';
 
 type Toast = (text: string, action?: ToastAction) => void;
 
@@ -56,11 +56,16 @@ export function settleOverrides() {
 }
 
 const listOf = (c: Card) => (c.pinned ? 'pinned' : c.board);
+/** The server's order of a list has the thread where he put it, among the ones both know. */
+function sameOrder(lists: Lists | undefined, list: string, ids: string[], id: string): boolean {
+  const now = (list === 'pinned' ? lists?.pinned : lists?.folders[list]?.ids) ?? [];
+  return now.includes(id) && now.filter((x) => ids.includes(x)).join() === ids.filter((x) => now.includes(x)).join();
+}
+const failed = (err: unknown, toast: Toast) => void (quiet(err) || toast(noAnswer(err) ? m.forge.order.unknown : m.forge.order.failed));
 
 /** Puts a thread at a place in a list: Fijados (pins it), or its folder (unpins it, the folder becomes Manual). */
 export async function placeThread(c: Card, place: Place & { list: string }, toast: Toast, upsert: (card: Card) => void): Promise<boolean> {
   act(c.id);
-  const did = doing(c.id);
   const shown = listShown.get(place.list) ?? [];
   const ids = shown.filter((id) => id !== c.id);
   const at = place.before ? ids.indexOf(place.before) : place.after ? ids.indexOf(place.after) + 1 : place.position === 'top' ? 0 : ids.length;
@@ -71,20 +76,22 @@ export async function placeThread(c: Card, place: Place & { list: string }, toas
   orders.set(place.list, ids);
   if (place.list !== 'pinned') modes.set(place.list, 'manual');
   bump();
-  try {
-    const out = await api.place(c.id, { ...place, shown: shown.filter((id) => id !== c.id || fromList === place.list) });
-    answeredTo(c.id, did);
-    if (out && typeof out === 'object' && 'id' in out) upsert(out);
-    if (fromList !== place.list) toast(place.list === 'pinned' ? m.forge.pinned1 : m.forge.unpinned);
-    else if (wasPriority) toast(m.forge.order.nowManual, { label: m.forge.order.undo, run: () => void setFolderMode(place.list, 'priority', toast) });
+  const kept = () => {
     answered.add(place.list);
     if (place.list !== 'pinned') answeredModes.add(place.list);
     // a frame that came before this answer already showed it: then the next tick is enough
     window.setTimeout(settleOverrides, 1500);
     return true;
+  };
+  try {
+    const out = await api.place(c.id, { ...place, shown: shown.filter((id) => id !== c.id || fromList === place.list) });
+    if (out && typeof out === 'object' && 'id' in out) upsert(out);
+    if (fromList !== place.list) toast(place.list === 'pinned' ? m.forge.pinned1 : m.forge.unpinned);
+    else if (wasPriority) toast(m.forge.order.nowManual, { label: m.forge.order.undo, run: () => void setFolderMode(place.list, 'priority', toast) });
+    return kept();
   } catch (err) {
-    if (!(err instanceof ApiError && err.status === 401)) toast(m.forge.order.failed);
-    answeredTo(c.id, did, true);
+    if (await wasDone(err, c.id, (x, state) => !!x && listOf(x) === place.list && sameOrder(state.lists, place.list, ids, c.id), upsert)) return kept();
+    failed(err, toast);
     orders.delete(place.list);
     modes.delete(place.list);
     bump();
@@ -124,13 +131,17 @@ export function noteFolderModes(next: Record<string, { mode: ListMode }> | undef
 export async function setFolderMode(list: string, mode: ListMode, toast: Toast): Promise<boolean> {
   modes.set(list, mode);
   bump();
-  try {
-    await api.listMode(list, mode, mode === 'manual' ? listShown.get(list) : undefined);
+  const kept = () => {
     answeredModes.add(list);
     window.setTimeout(settleOverrides, 1500);
     return true;
+  };
+  try {
+    await api.listMode(list, mode, mode === 'manual' ? listShown.get(list) : undefined);
+    return kept();
   } catch (err) {
-    if (!(err instanceof ApiError && err.status === 401)) toast(m.forge.order.failed);
+    if (await wasDone(err, '', (_, state) => state.lists?.folders[list]?.mode === mode)) return kept();
+    failed(err, toast);
     modes.delete(list);
     bump();
     return false;
