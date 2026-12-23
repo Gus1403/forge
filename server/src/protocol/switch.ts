@@ -99,9 +99,8 @@ export async function switchProtocolToTerminal(board: BoardService, card: Card, 
     created = (await tmux(board.config, ['new-session', '-d', '-P', '-F', '#{session_id}', '-s', card.id, '-c', cwd, command])).trim();
     await tmux(board.config, ['set-option', '-t', exactSessionTarget(card.id), '@forja_created', '1']);
     await waitForSessionReady(board, card.id, targetKind, card.id);
-    await board.sendMessageToPane(card.id, handoffPrompt(card.agent!, handoff, interrupted), 0, false, false);
-    await verifyTerminalHandoff(board, card.id);
-    for (const message of queued) await board.sendMessageToPane(card.id, [message.text, ...(message.files || []).map(file => `Attached file: ${file}`)].join('\n'), 0, true, false);
+    const lines = queued.map(message => [message.text, ...(message.files || []).map(file => `Attached file: ${file}`)].join('\n'));
+    await board.terminalHandoff(card.id, handoffPrompt(card.agent!, handoff, interrupted), lines, false);
     await board.refresh(); return board.card(card.id)!;
   } catch (error) {
     if (created && error instanceof Error && error.message === 'delivery uncertain') throw error;

@@ -1369,30 +1369,74 @@ export function userText(row: any, kind: string) {
 
 // A dialog can appear on the very first frame after Enter. Look only in the
 // bound session, and only for fresh user input, never a reply or an old echo.
-async function recorded(config: Config, source: SendSource, kind: 'claude' | 'codex', text: string, at: number) {
+async function submissionRows(config: Config, source: SendSource, kind: 'claude' | 'codex') {
   const { home, pid, id } = source;
   const file = kind === 'codex' ? await codexRollout(home, pid, id) : (await conversationFiles(config, home, pid, id)).at(-1);
-  if (!file) return false;
+  if (!file) return;
   const handle = await open(file.path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const { size } = await handle.stat();
-    const tail = await appendedRows(handle, Math.max(0, size - LONG_LINE), size);
-    return tail?.rows.some(({ row }) => Date.parse(row.timestamp) >= at && userText(row, kind) === text);
+    return (await appendedRows(handle, Math.max(0, size - LONG_LINE), size))?.rows;
   } finally { await handle.close(); }
+}
+
+async function recorded(config: Config, source: SendSource, kind: 'claude' | 'codex', text: string, at: number) {
+  const rows = await submissionRows(config, source, kind);
+  return rows?.some(({ row }) => Date.parse(row.timestamp) >= at && userText(row, kind) === text);
+}
+
+// A restart or a long tool result can move the input beyond the short post-Enter tail.
+// Reuse the cached transcript windows back to the attempt, including explicit continuations.
+export async function recordedLine(config: Config, source: SendSource, kind: 'claude' | 'codex', text: string, since: number) {
+  const { home, pid, id } = source;
+  const files = kind === 'codex' ? [await codexRollout(home, pid, id)] : await conversationFiles(config, home, pid, id);
+  for (const file of files.reverse()) {
+    if (!file) continue;
+    const handle = await open(file.path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      let end = (await handle.stat()).size;
+      while (end > 0) {
+        const { rows, start } = await detailRows(handle, file.path, end);
+        if (rows.some(({ row }) => Date.parse(row.timestamp) >= since && userText(row, kind) === text)) return true;
+        if (rows.some(({ row }) => Date.parse(row.timestamp) < since)) break;
+        end = start;
+      }
+    } finally { await handle.close(); }
+  }
+  return false;
+}
+
+// Claude uses the same numbered selector for local commands and AskUserQuestion.
+// Give a late tool call the full confirmation window. Missing records prove nothing.
+async function localSlashMenu(config: Config, source: SendSource) {
+  const rows = await submissionRows(config, source, 'claude');
+  if (!rows?.length) return false;
+  const pending = new Set<string>();
+  for (const { row } of rows) {
+    if (row.isSidechain || !Array.isArray(row.message?.content)) continue;
+    for (const part of row.message.content) {
+      if (row.type === 'assistant' && part.type === 'tool_use' && part.name === 'AskUserQuestion') pending.add(part.id);
+      if (row.type === 'user' && part.type === 'tool_result') pending.delete(part.tool_use_id);
+    }
+  }
+  return !pending.size;
 }
 
 export async function confirmedSubmission(config: Config, pane: string, text: string, kind: 'claude' | 'codex', at: number, retryEnter = false, source?: SendSource | null) {
   const end = Date.now() + SUBMIT_SHOW_MS;
   const slash = /^\/[\w:-]+(?:[ \t].*)?$/.test(text.trim());
-  let dialog = false;
+  let dialog = false, approval = false;
   for (;;) {
     // Read the record before the last capture so a retry never acts on a stale draft.
     const expired = Date.now() >= end;
     if ((dialog || expired) && source && await recorded(config, source, kind, text, at).catch(() => false)) return true;
     const screen = await readScreen(config, pane, null, kind).catch(() => null);
-    if (screen && ['permission', 'question', 'planApproval'].includes(screen.screen.kind)) dialog = true;
+    if (screen && ['permission', 'planApproval'].includes(screen.screen.kind)) approval = true;
+    if (approval || screen?.screen.kind === 'question') dialog = true;
     if (!dialog && (screen?.draft === '' || slash && screen?.commandMenu)) return true;
     if (expired) {
+      if (slash && !approval && kind === 'claude' && screen?.screen.kind === 'question' && source &&
+          await localSlashMenu(config, source).catch(() => false)) return true;
       if (dialog || !retryEnter) throw new Error('delivery uncertain');
       return !screen?.draft || !ownTyped(screen.draft, text);
     }

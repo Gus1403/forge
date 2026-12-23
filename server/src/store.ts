@@ -65,7 +65,7 @@ export class Store {
     // An outstanding task may finish with the snapshot it took before deletion.
     // Only restoreCard may clear the marker. Pending reassignment keeps it.
     if (previous?.deletedAt && previous.deletedAt !== card.deletedAt) throw new Error('card not found');
-    const kept = previous ? Object.fromEntries((['lastStartedAt', 'lastSeenAt', 'goneSince', 'unreadReason', 'restoredAt'] as const).filter(key => !(key in card) && previous[key] !== undefined).map(key => [key, previous[key]])) : {};
+    const kept = previous ? Object.fromEntries((['lastStartedAt', 'lastSeenAt', 'goneSince', 'unreadReason', 'restoredAt', 'pendingHarnessMessages'] as const).filter(key => !(key in card) && previous[key] !== undefined).map(key => [key, previous[key]])) : {};
     const { questions: _derived, waiting: _waiting, tasks: _tasks, ...saved } = card;
     this.cards[card.id] = { ...saved, ...kept }; return this.save();
   }

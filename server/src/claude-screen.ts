@@ -30,6 +30,7 @@ const TITLED_TOP = /^─* \S.* ─+$/;
 // a title too long for the rule leaves no dashes after "more": "─── ↑ 3 more  <title…> ─"
 const SCROLLED = /^─{3,} ↑ \d+ more(?: +─+)?(?: +\S.* ─+)?$/;
 const OPTION = /^(\s*)(?:(❯)\s+)?(?:[↓↑]\s+)?(\d{1,2})\.\s+(\S.*)$/;
+const PERMISSION_TITLE = /^(?:Do you want to|Would you like to) .+\?$/;
 const MODE_LINE = /^\s*(?:⏵⏵|⏸)\s+(accept edits|plan mode|auto mode|bypass permissions|manual mode) on\b/;
 const MODES: Record<string, PermissionMode> = { 'accept edits': 'acceptEdits', 'plan mode': 'plan', 'auto mode': 'auto', 'bypass permissions': 'bypassPermissions', 'manual mode': 'default' };
 
@@ -52,9 +53,11 @@ function inputBox(lines: string[], raw: string[]) {
     if (bottom < 0) continue;
     const footer = lines.slice(bottom + 1);
     // a dialog's own hint line under a box-like shape means it is not the input box
-    if (footer.some(line => /^\s*(?:Enter to select|Esc to cancel)\b/.test(line))) continue;
+    if (footer.some(line => /^\s*(?:Enter to select|Esc to cancel)\b/i.test(line))) continue;
     // While a permission prompt takes focus, Claude may still draw the draft beneath unselected options.
-    if (lines.slice(Math.max(0, i - 5), i - 1).some(line => /^  (?:Send or clear your message to answer · ctrl\+s to stash|You can answer in a moment)$/.test(line))) return 'pending';
+    const above = lines.slice(Math.max(0, i - 12), i - 1);
+    if (above.slice(-4).some(line => /^  (?:Send or clear your message to answer · ctrl\+s to stash|You can answer in a moment)$/.test(line))
+        && above.some(line => PERMISSION_TITLE.test(line.trim())) && above.some(line => /^ +1\. Yes\b/.test(line))) return 'pending';
     // With NO_COLOR the suggestion loses dim, but typing hides the empty box's shortcut hint.
     const suggestion = bottom === i + 1 && /^❯\xa0/.test(raw[i]) && /^  ⏸ manual mode on · \? for shortcuts(?: · ← for agents)?$/.test(raw[bottom + 1]);
     const typed = [scrolled ? lines[i] : strip((raw[i] ?? '').replace(DIM, '')).replace(/^❯ ?/, ''), ...lines.slice(i + 1, bottom)].map(line => line.trim()).filter(Boolean).join('\n');
@@ -91,7 +94,7 @@ function dialog(lines: string[]) {
   for (let i = end - 1; i > selectedAt; i--) if (lines[i].trim() && !RULE.test(lines[i])) { hint = lines[i]; break; }
   const above = lines.slice(Math.max(top + 1, first - 3), first).map(line => line.trim()).filter(Boolean).at(-1) || '';
   let kind: ScreenKind = 'menu';
-  if (/\besc to cancel(?: · tab to amend)?$/i.test(hint) && /^(?:Do you want to|Would you like to) .+\?$/.test(above) && /^Yes\b/.test(options[0]?.label || '')) kind = 'permission';
+  if (/\besc to cancel(?: · tab to amend)?$/i.test(hint) && PERMISSION_TITLE.test(above) && /^Yes\b/.test(options[0]?.label || '')) kind = 'permission';
   else if (/^\s*enter to select\b.*\besc to cancel\b/i.test(hint)) kind = 'question';
   else if (/\bctrl\+g to edit\b/.test(hint) && /\?$/.test(above)) kind = 'planApproval';
   const region = lines.slice(top >= 0 ? top : Math.max(from, first - 10)).map(line => line.trimEnd()).filter(Boolean);

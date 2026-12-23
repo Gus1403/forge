@@ -32,9 +32,9 @@ async function fixture(t: TestContext, protocol = false, env = '') {
   const initial = new Store(path);
   const journal = protocolDir(initial, 'sample');
   const transcript = join(dir, 'projects', 'sample', 'example.jsonl');
-  async function waitScreen(kind: string) {
+  async function waitScreen(kind: string, session = 'sample') {
     const end = Date.now() + 8000;
-    while (parseClaudeScreen(await paneScreen(config, 'sample')).screen.kind !== kind) {
+    while (parseClaudeScreen(await paneScreen(config, session)).screen.kind !== kind) {
       assert.ok(Date.now() < end, 'waiting for ' + kind);
       await wait(50);
     }
@@ -60,13 +60,14 @@ async function fixture(t: TestContext, protocol = false, env = '') {
     const http = createHttp(board);
     await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
     t.after(() => new Promise<void>(resolve => http.close(() => resolve())));
+    const base = `http://127.0.0.1:${(http.address() as import('node:net').AddressInfo).port}`;
     async function send(input: object = {}) {
-      const result = await fetch(`http://127.0.0.1:${(http.address() as import('node:net').AddressInfo).port}/api/cards/sample/send`, {
+      const result = await fetch(base + '/api/cards/sample/send', {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ idempotencyKey: key, text, requireComposer: true, ...input }),
       });
       return [result.status, await result.json()];
     }
-    return { send, board, store };
+    return { send, board, store, base };
   }
   return { restart, transcript, log, journal, waitScreen };
 }
@@ -142,9 +143,11 @@ for (const kind of ['permission', 'question']) test('Enter race during reservati
   assert.deepEqual((await readFile(f.log, 'utf8')).split('\n').filter(line => line.startsWith('line:')), ['line:' + text]);
 });
 
+const questionCall = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'AskUserQuestion', id: 'ask' }] } }) + '\n';
 for (const kind of ['permission', 'question']) test('a slash command cannot use a ' + kind + ' as submission evidence', async t => {
   const f = await fixture(t, false, 'FAKE_DIALOG_ON_ENTER=' + kind);
   const { send } = await f.restart();
+  if (kind === 'question') await appendFile(f.transcript, questionCall);
   assert.deepEqual(await send({ text: '/model' }), unknown);
   await f.waitScreen(kind);
   assert.deepEqual((await readFile(f.log, 'utf8')).split('\n').filter(line => line.startsWith('key:')), ['key:"\\r"']);
@@ -292,4 +295,158 @@ test('uncertain routine submission schedules no recovery run', async t => {
   await assert.rejects(board.automations.run(id), /delivery uncertain/);
   assert.equal(store.automations[id].lastRun?.status, 'failed');
   assert.equal(store.automations[id].lastRun?.retryAt, undefined);
+});
+
+const answerLine = '[OWNER] Sobre «Which sample?»: First';
+const userRow = (content: string, type = 'user', timestamp = new Date().toISOString()) =>
+  JSON.stringify({ type, timestamp, message: { content } }) + '\n';
+
+async function uncertainAnswer(t: TestContext) {
+  const f = await fixture(t);
+  const first = await f.restart();
+  const { id } = await first.board.ask('sample', 'Which sample?', undefined, undefined, undefined, undefined, { silent: true });
+  const at = first.board.now().toISOString();
+  first.store.questions[id].pendingAnswer = { at, via: 'board', text: 'First', uncertain: true };
+  await first.store.save();
+  await appendFile(f.transcript, userRow(answerLine, 'assistant') + userRow(answerLine, 'user', '2020-01-01T00:00:00Z') + userRow(answerLine + '!'));
+  await writeFile(join(f.transcript, '..', 'other.jsonl'), userRow(answerLine));
+  const later = await f.restart();
+  const post = (action: string) => fetch(later.base + '/api/questions/' + id + '/' + action, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(action === 'undo' ? {} : { text: 'First' }),
+  });
+  return { ...later, ...f, id, post };
+}
+
+test('recovery: restarted uncertainty counts as an open owner decision and permits later questions', async t => {
+  const { board, id } = await uncertainAnswer(t);
+  const card = board.card('sample')!, q = card.questions[0], row = board.state.inbox.find(item => item.cardId === card.id)!;
+  assert.deepEqual([q.answerPending, q.answerUncertain, q.answerable, card.questionsOpen, row.priority, row.why, board.state.inboxQuestionOrder], [true, true, true, 1, 'decision', 'question', [id]]);
+  const send = t.mock.method(board, 'sendMessageToPane', async () => {});
+  const next = await board.ask('sample', 'Which next?', undefined, undefined, undefined, undefined, { silent: true });
+  assert.equal(board.card('sample')!.questionsOpen, 2);
+  await board.answerQuestion(next.id, 'Second');
+  const end = Date.now() + 3000;
+  while (!board.store.questions[next.id].closedAt && Date.now() < end) await wait(25);
+  assert.equal(send.mock.callCount(), 1);
+  assert.equal(board.store.questions[next.id].closeReason, 'answered');
+  assert.equal(board.card('sample')!.questionsOpen, 1);
+});
+
+for (const action of ['refresh', 'answer', 'undo', 'resend']) test('recovery: owner ' + action, async t => {
+  const { board, id, store, transcript, log, post } = await uncertainAnswer(t);
+  assert.equal(store.questions[id].closedAt, undefined);
+  const sends = t.mock.method(board, 'sendMessageToPane', async () => {});
+  if (action === 'refresh' || action === 'answer') await appendFile(transcript, userRow(answerLine));
+  if (action === 'refresh') {
+    await appendFile(transcript, userRow('x'.repeat(1100000), 'assistant'));
+    await board.refresh();
+  } else {
+    const response = await post(action === 'undo' ? action : 'answer');
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.question.answerUncertain, undefined);
+    if (action !== 'undo') assert.equal(body.ok, true);
+    if (action !== 'resend') assert.equal(body.question.answerPending, undefined);
+  }
+  const deadline = Date.now() + 3000;
+  while (store.questions[id].pendingAnswer && Date.now() < deadline) await wait(30);
+  assert.equal(store.questions[id].pendingAnswer, undefined);
+  assert.equal(store.questions[id].closeReason, action === 'undo' ? undefined : 'answered');
+  assert.deepEqual(store.answers.map(a => a.text), action === 'undo' ? [] : ['First']);
+  assert.equal(sends.mock.callCount(), action === 'resend' ? 1 : 0);
+  assert.equal((await readFile(log, 'utf8').catch(() => '')).includes('line:'), false);
+});
+
+for (const action of ['closeCard', 'deleteCard'] as const) test('recovery: waker and ' + action + ' ignore uncertain answer', async t => {
+  const { board, store, id } = await uncertainAnswer(t);
+  const card = board.card('sample')!;
+  card.pending = store.cards.sample.pending = [{ noteId: 'n', title: 'work', at: '2020-01-01T00:00:00Z', by: 'owner' }];
+  card.activityAt = card.pending[0].at;
+  board.config.waker = { mode: 'on' };
+  const sent = t.mock.method(board, 'sendMessageToPane', async () => {});
+  while (board['wakerRunning']) await wait(20);
+  await board['wakerPass']();
+  assert.equal(sent.mock.callCount(), 1);
+  assert.equal(card.questions[0].answerUncertain, true);
+  board.config.boards[0].groups.push('archived');
+  board.config.boards[0].columns.push('Archived');
+  await board[action](card.id, true, { sessionId: card.sessionId!, sessionCreated: card.sessionCreated! });
+  assert.equal(store.questions[id].closeReason, action === 'closeCard' ? 'closed' : 'deleted');
+  assert.equal(store.questions[id].pendingAnswer, undefined);
+});
+
+for (const report of [true, false]) test('recovery: uncertain live automation ' + (report ? 'accepts its report' : 'keeps the overrun deadline'), async t => {
+  const f = await fixture(t, false, 'FAKE_DIALOG_ON_ENTER=missing FAKE_TOGGLE_DIALOG=working');
+  const { board, store } = await f.restart();
+  board.config.boards.push({ id: 'runs', name: 'Runs', columns: ['You', 'Working', 'Rest'], groups: ['you', 'working', 'rest'], routines: true });
+  const { id } = await board.automations.create({ name: 'Review', schedule: { kind: 'manual' }, maxRunMinutes: 1 });
+  const item = store.automations[id];
+  item.consecutiveFailures = 2;
+  await tmux(board.config, ['rename-session', '-t', '=sample', item.session]);
+  await board.refresh();
+  await assert.rejects(board.automations.run(id), /delivery uncertain/);
+  assert.match(await readFile(f.log, 'utf8'), /line:Automatización: Review/);
+  const pid = board.pane('routine-' + id)!.pid;
+  process.kill(pid, 'SIGUSR2');
+  await f.waitScreen('composer', item.session);
+  process.kill(pid, 'SIGUSR2');
+  await f.waitScreen('running', item.session);
+  const run = item.lastRun!;
+  if (report) {
+    await board.automations.done(id, 'ok', 'complete', '', run.n);
+    assert.deepEqual([run.status, item.consecutiveFailures, item.enabled], ['ok', 0, true]);
+  } else {
+    assert.deepEqual([run.status, item.consecutiveFailures, item.enabled, run.retryAt], ['running', 2, true, undefined]);
+    board['clock'] = () => new Date(Date.parse(run.startedAt) + 61000);
+    await board.automations['expire'](item);
+    assert.equal(run.status, 'running');
+    board['clock'] = () => new Date(Date.parse(run.startedAt) + 121000);
+    await board.automations['expire'](item);
+    assert.equal(run.status, 'timeout');
+  }
+});
+
+for (const notice of ['stale', 'republish', 'nudge']) test('recovery: recorded ' + notice + ' notice is not repeated', async t => {
+  const f = await fixture(t);
+  const { board, store } = await f.restart();
+  const card = board.card('sample')!;
+  const old = '2020-01-01T00:00:00Z';
+  const q = store.questions.notice = { id: 'notice', via: 'board', session: card.id, cardId: card.id, askedAt: old, text: 'See https://example.org/pages/sample' };
+  card.stuck = { code: 'job-died', label: 'sample', since: old };
+  await board['stuckCounter'].sync([{ id: card.id, mark: card.stuck, state: 'none' }], old);
+  const sent: string[] = [];
+  t.mock.method(board, 'sendMessageToPane', async (_id: string, line: string) => {
+    sent.push(line);
+    throw new Error('delivery uncertain');
+  });
+  const pass = () => notice === 'republish' ? board['requestRepublish']('sample') : notice === 'stale' ? board['staleRecheckPass']() : board['autoNudgePass']();
+  await pass();
+  assert.equal(sent.length, 1);
+  await appendFile(f.transcript, userRow(sent[0]));
+  const later = Date.now() + 86400000;
+  board['clock'] = () => new Date(later);
+  await pass();
+  assert.equal(sent.length, 1);
+  assert.ok(notice === 'republish' ? store.questions[q.id].republishRequestedAt : notice === 'stale' ? store.questions[q.id].recheckedAt : board['stuckCounter'].entry(card.id)?.nudgedAt);
+});
+
+for (const dialog of ['menu', 'tool', 'permission']) test('recovery: slash selection ' + dialog, async t => {
+  const f = await fixture(t, false, 'FAKE_DIALOG_ON_ENTER=' + (dialog === 'permission' ? 'missing' : 'selector'));
+  const { send } = await f.restart();
+  if (dialog === 'tool') await appendFile(f.transcript, questionCall);
+  assert.deepEqual(await send({ text: '/sample' }), dialog === 'menu' ? ok : unknown);
+  assert.equal((await readFile(f.log, 'utf8')).match(/^key:.*$/gm)?.length, 1);
+});
+
+test('recovery: quoted permission hint above a draft is ordinary output', () => {
+  const hint = '  You can answer in a moment\n\n─────\n❯ sample\n─────\n  ⏵⏵ bypass permissions on';
+  assert.equal(parseClaudeScreen('● Reply\n' + hint).draft, 'sample');
+  assert.equal(parseClaudeScreen('● Reply\n  1. Yes\n  2. No\n' + hint).draft, 'sample');
+  assert.equal(parseClaudeScreen('─────\n Do you want to proceed?\n   1. Yes\n   2. No\n\n' + hint).screen.kind, 'permission');
+});
+
+test('recovery: lowercase dialog hint blocks a box-shaped option', () => {
+  for (const hint of ['enter to select · esc to cancel', 'esc to cancel · tab to amend']) {
+    assert.equal(parseClaudeScreen('─────\n Which color?\n   1. Red\n   2. Blue\n─────\n❯ Type something\n─────\n  ' + hint).draft, null);
+  }
 });

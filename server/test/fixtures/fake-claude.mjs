@@ -49,6 +49,8 @@ function render() {
   } else if (state.screen === 'login') {
     // the real 2.1.352 dialog, opened by a message when the account's login expired
     bottom = ['∷ Login expired · Sign in again to continue', '▔'.repeat(cols), '  Login', '', '  Your login expired. Sign in again to continue.', '', '  Select login method:', '', '  ❯ 1. Claude account with subscription · Individual, Team, or Enterprise', '    2. Anthropic Console account · API usage billing', '    3. 3rd-party platform · Bedrock, Microsoft Foundry, Google Vertex AI', '', '  esc to cancel'];
+  } else if (state.screen === 'selector') {
+    bottom = [rule, ' Select theme', ' ❯ 1. Light', '   2. Dark', ' Enter to select · Esc to cancel'];
   } else if (state.screen === 'question') {
     bottom = [rule, ' ☐ Fruit', 'Which fruit do you prefer?', '❯ 1. Apple', '     Apple', '  2. Pear', '     Pear', 'Enter to select · ↑/↓ to navigate · Esc to cancel'];
   } else if (state.screen === 'picker') {
@@ -83,7 +85,7 @@ function submit(text) {
   };
   if (process.env.FAKE_BLANK) { process.stdout.write('\x1b[2J\x1b[H'); return setTimeout(render, Number(process.env.FAKE_BLANK)); }
   if (process.env.FAKE_DIALOG_ON_ENTER) {
-    state.screen = process.env.FAKE_DIALOG_ON_ENTER === 'question' ? 'question' : 'permission';
+    state.screen = ['question', 'selector'].includes(process.env.FAKE_DIALOG_ON_ENTER) ? process.env.FAKE_DIALOG_ON_ENTER : 'permission';
     render();
     if (process.env.FAKE_DIALOG_ON_ENTER === 'record') setTimeout(record, 350);
     return;

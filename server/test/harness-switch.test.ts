@@ -507,3 +507,23 @@ test('existing Codex thread accepts an option-like draft', async () => {
   assert.equal(reply.status, 200, JSON.stringify(reply.data));
   assert.equal((await agentLog('codex', line => line === text)).filter(line => line === text).length, 1);
 });
+
+test('recovery: terminal switch keeps the tail after an uncertain queued message', async t => {
+  const id = 'uncertain-queue';
+  await launchFake(id, 'FAKE_BUSY=1 FAKE_INTERRUPTIBLE=1');
+  const messages = ['first', 'second', 'third'].map(word => id + ' ' + word);
+  for (const message of messages) await send(config, board.pane(id)!.id, message);
+  const deliver = board.sendMessageToPane.bind(board);
+  let blocked = true;
+  t.mock.method(board, 'sendMessageToPane', async (...args: Parameters<typeof deliver>) => {
+    if (args[1] === messages[1] && blocked) throw new Error('screen blocked');
+    await deliver(...args);
+    if (args[1] === messages[0]) throw new Error('delivery uncertain');
+  });
+  const result = await post('/api/cards/' + id + '/harness', { agent: 'codex' });
+  assert.deepEqual([result.status, result.data.error], [409, 'delivery uncertain']);
+  blocked = false;
+  await board.refresh();
+  const matches = (line: string) => messages.includes(line);
+  assert.deepEqual((await agentLog('codex', matches, 3)).filter(matches), messages);
+});
