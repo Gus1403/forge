@@ -16,9 +16,10 @@ const HOLD_MS = 5000;
 const DAY = 86400000;
 const KEPT_DAYS = 30;
 
-/** Threads he just put somewhere else himself, and when: they go there at once, also while the list is held still. */
+/** Threads he just put somewhere else himself, and when (again when the server answers, however late): they go there at
+ * once, also while the list is held still. */
 const acted = new Map<string, { at: number; back: boolean }>();
-/** `back`: the server refused to restore it, so it returns to the deleted ones. */
+/** `back`: the server refused it (a restore, a new place in its list), so it returns to where it was. */
 export const act = (id: string, back = false) => void acted.set(id, { at: Date.now(), back });
 export const actedOn = (id: string) => Date.now() - (acted.get(id)?.at ?? 0) < 2 * HOLD_MS;
 export const sentBack = (id: string) => actedOn(id) && !!acted.get(id)?.back;
@@ -246,11 +247,13 @@ export async function patchCard(c: Card, patch: { pinned?: boolean; name?: strin
   const n = show(c.id, patch);
   try {
     const out = await api.patchCard(c.id, patch);
+    if ('pinned' in patch) act(c.id);
     if (out && typeof out === 'object' && 'id' in out) upsert(out);
     if (done) toast(done);
     window.setTimeout(() => unshow(c.id, n), HOLD_MS);
     return true;
   } catch (err) {
+    if ('pinned' in patch) act(c.id);
     unshow(c.id, n);
     const not = m.forge.notDone;
     refused(err, toast, ('name' in patch ? not.rename : patch.pinned ? not.pin : not.unpin)(cardName(c)));
@@ -299,6 +302,7 @@ export async function reopenCard(c: Card, toast: Toast, upsert: Upsert): Promise
   act(c.id);
   try {
     const out = await api.reopen(c.id);
+    act(c.id);
     archiving.delete(c.id);
     if (out && typeof out === 'object' && 'id' in out) upsert(out);
     bump();

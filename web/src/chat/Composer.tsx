@@ -111,7 +111,7 @@ export interface ComposerProps {
   restore: { text: string; seq: number } | null;
   /** He changed what the box holds (its text, a file or a paste): not called when a failed send gives its text back. */
   onEdit?: () => void;
-  /** Whether the box holds nothing now (no text, file or paste). */
+  /** Whether the box holds nothing now (no text, file or paste, and he is not dictating into it). */
   emptyRef?: React.MutableRefObject<boolean>;
   sendRef?: React.MutableRefObject<((opts?: SendOpts) => void) | null>;
   uploading: UploadProgress | null;
@@ -236,6 +236,7 @@ export function Composer(p: ComposerProps) {
     const el = box.current;
     dictAt.current = el ? { start: el.selectionStart ?? text.length, end: el.selectionEnd ?? text.length } : null;
     dict.start();
+    if (p.emptyRef && dict.on()) p.emptyRef.current = false;
   };
 
   const slash = slashOff || !slashes ? [] : matchSlash(text);
@@ -268,7 +269,7 @@ export function Composer(p: ComposerProps) {
     setFiles((f) => f.filter((x) => x !== a));
   };
   const has = !!text.trim() || files.length > 0 || pastes.length > 0;
-  if (p.emptyRef) p.emptyRef.current = !has;
+  if (p.emptyRef) p.emptyRef.current = !has && !dict.on();
   const stopping = working && !has && !!p.onStop;
   const send = (opts?: SendOpts) => {
     if (disabled || blocked || !has) return;

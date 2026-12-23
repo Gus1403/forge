@@ -89,7 +89,8 @@ export function useListHold() {
       },
       // the second press of a double one is not for another thread that his own first press brought there
       onClickCapture: (e: React.MouseEvent) => {
-        const row = (e.target as HTMLElement).closest<HTMLElement>('.row[data-id]')?.dataset.id;
+        const el = (e.target as HTMLElement).closest<HTMLElement>('.row[data-id], .drow[data-deleted-id]');
+        const row = el?.dataset.id ?? el?.dataset.deletedId;
         if (e.detail > 1 && row !== lastRow.current) {
           e.preventDefault();
           e.stopPropagation();
@@ -123,7 +124,7 @@ export function holdFolders<F extends Placed>(now: F[], was: F[] | null, o: { se
   // what he moved himself, or just opened, goes where it is now
   const free = (id: string) => (where.has(id) ? actedOn(id) || (id === o.selected && !drawn.has(id)) : sentBack(id));
   const join = (rows: Row[], fresh: Row[], folder: string, archived: boolean): Row[] => {
-    const out: Row[] = rows.filter((r) => !free(r.card.id) || is(r.card.id, folder, archived)).map((r) => ({ ...(where.get(r.card.id)?.row ?? r), left: !is(r.card.id, folder, archived) || undefined }));
+    const out: Row[] = rows.filter((r) => !free(r.card.id) || (is(r.card.id, folder, archived) && !sentBack(r.card.id))).map((r) => ({ ...(where.get(r.card.id)?.row ?? r), left: !is(r.card.id, folder, archived) || undefined }));
     fresh.forEach((r, i) => {
       if (!free(r.card.id) || out.some((x) => x.card.id === r.card.id)) return;
       const before = new Set(fresh.slice(0, i).map((x) => x.card.id));

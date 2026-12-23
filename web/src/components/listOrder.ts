@@ -72,6 +72,7 @@ export async function placeThread(c: Card, place: Place & { list: string }, toas
   bump();
   try {
     const out = await api.place(c.id, { ...place, shown: shown.filter((id) => id !== c.id || fromList === place.list) });
+    act(c.id);
     if (out && typeof out === 'object' && 'id' in out) upsert(out);
     if (fromList !== place.list) toast(place.list === 'pinned' ? m.forge.pinned1 : m.forge.unpinned);
     else if (wasPriority) toast(m.forge.order.nowManual, { label: m.forge.order.undo, run: () => void setFolderMode(place.list, 'priority', toast) });
@@ -82,6 +83,7 @@ export async function placeThread(c: Card, place: Place & { list: string }, toas
     return true;
   } catch (err) {
     if (!(err instanceof ApiError && err.status === 401)) toast(m.forge.order.failed);
+    act(c.id, true);
     orders.delete(place.list);
     modes.delete(place.list);
     bump();

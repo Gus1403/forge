@@ -169,7 +169,7 @@ function useRowDrag(list: React.RefObject<HTMLDivElement | null>, byId: Map<stri
           const f = fold.dataset.folder!;
           const r = fold.getBoundingClientRect();
           if (y < r.top || y > r.bottom || !lists.has(f)) continue;
-          const rows = [...fold.querySelectorAll<HTMLElement>(':scope > .row[data-id]:not(.arch)')];
+          const rows = [...fold.querySelectorAll<HTMLElement>(':scope > .row[data-id]:not(.arch):not(.left)')];
           const listId = f === 'pin' ? 'pinned' : f;
           const top = (n: HTMLElement) => n.getBoundingClientRect().top - box.top + el.scrollTop;
           if (!rows.length) {
@@ -670,7 +670,7 @@ interface RowProps {
 }
 
 /** One thread: its name, one glyph (or its time at rest), and on hover Fijar, Archivar and ⋯. Memoized by its card. */
-const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, kidsOpen, onKids, touch, toast, upsert, onDragStart, dragging, archived, left }: RowProps) {
+const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, kidsOpen, onKids, touch, toast, upsert, onDragStart, dragging, archived, left: moved }: RowProps) {
   // Render counter for verify.mjs (only counts when the check asks for it).
   const perf = (window as { __forjaPerf?: { tiles: number } }).__forjaPerf;
   if (perf) perf.tiles++;
@@ -678,6 +678,8 @@ const ThreadRow = memo(function ThreadRow({ card: c, status, board, selected, ki
   // (held with the list, too: a task that ends or starts does not push the rows below)
   const kids = useStillTasks(useMemo(() => (c.conversation ? shownTasks(tasks) : []), [tasks, c.conversation]), kidsOpen);
   const renaming = useRenaming(c.id, 'row');
+  // (the one whose name he is writing keeps its box: making it inert would take the cursor away and save half a name)
+  const left = moved && !renaming;
   const name = cardName(c);
   const life = lifecycle(c, board);
   // the 10 points, 7: a right-click opens the row's ⋯ menu at the pointer (a desk; a long press on touch is the drag)

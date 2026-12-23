@@ -4,7 +4,7 @@
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Spinner } from '../components/Glyph';
 import { createPortal, flushSync } from 'react-dom';
-import { inHand, landed, newKey, outbox, queuedLike, sendingNow, useOutbox, type Held, type Outgoing } from './outbox';
+import { forgotten, inHand, landed, like, newKey, outbox, sendingNow, taken, useOutbox, type Held, type Outgoing } from './outbox';
 import { attach, Composer, draft, type Attachment, type SendOpts } from './Composer';
 import { useThreads } from './mention';
 import { useFileDrop } from './drop';
@@ -1678,6 +1678,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     }
     // the one that came back, unchanged, goes again as itself; anything else is a new message
     const back = outbox.get(card.id).find((x) => x.key === boxedRef.current && x.text === text);
+    if (back && warnFirst(back)) return false;
     const sending = files;
     setFiles([]);
     setBoxed(null);
@@ -1685,12 +1686,13 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       deliver(back, opts);
       return true;
     }
-    const like = { text, files: sending.map((a) => a.file.name || 'archivo') };
+    const said = { text, files: sending.map((a) => a.file.name || 'archivo') };
     const x: Outgoing = {
-      ...like,
+      ...said,
       key: newKey(),
+      at: Date.now(),
       ...(status === 'loading' ? {} : { after: events.filter((e) => e.k === 'user').at(-1)?.id ?? null }),
-      before: queuedLike(like, [...(line?.queued ?? []), ...outbox.get(card.id).filter((y) => sendingNow.has(y.key)).map((y) => y.text)]),
+      before: like(said, [...(line?.queued ?? []), ...outbox.get(card.id).filter((y) => sendingNow.has(y.key) || y.held?.maybe).map((y) => y.text)]),
     };
     if (sending.length) inHand.set(x.key, sending);
     deliver(x, opts);
@@ -1702,7 +1704,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     // (pressed twice: it is on its way already)
     if (was.held && !outbox.get(card.id).includes(was)) return;
     // (the server said its key belongs to another version: this one goes as a new message)
-    const x: Outgoing = { ...was, held: undefined, ...(was.held?.act === 'new' ? { key: newKey() } : {}) };
+    const x: Outgoing = { ...was, held: undefined, ...(was.held?.act === 'new' ? { key: newKey(), at: Date.now() } : {}) };
     const its = inHand.get(was.key) ?? [];
     if (x.key !== was.key) {
       inHand.delete(was.key);
@@ -1722,6 +1724,9 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     const wake = asleep;
     let wakeFailed = false;
     let posted = false;
+    // (the server refused it by its key: no earlier try of it arrived)
+    let ruledOut = false;
+    const late = forgotten(x);
     /** Its upload ids: the first ones, unless `anew` (the server no longer has them). */
     const uploads = async (anew = false): Promise<string[]> => {
       if (!x.files.length || (x.uploads && !anew)) return x.uploads ?? [];
@@ -1762,16 +1767,19 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         // server refuses while the pane shows a dialog (a protocol session's worker resolves the upload ids)
         const post = async (ids: string[]) => {
           posted = true;
+          // (the server forgot its key: from here on it remembers this try)
+          if (forgotten(x)) outbox.put(card.id, Object.assign(x, { at: Date.now() }));
           await api.compose(card.id, text, ids, x.key, !!opts?.replaceDraft);
         };
         const first = await uploads();
         await post(first).catch(async (err) => {
           if (!(err instanceof ApiError && err.status === 409 && err.reason === 'stale upload' && x.files.length)) throw err;
           posted = false;
+          ruledOut = !late;
           await post(await uploads(true));
         });
         sendingNow.delete(x.key);
-        outbox.drop(card.id, x.key);
+        taken(card.id, x);
         setTermDraft(null);
         // a command that answers in a terminal dialog leaves no transcript message: it shows where it answers
         if (command?.pane) {
@@ -1787,14 +1795,18 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         // the terminal's box already holds text: say what it is, and let him send his own in its place
         // (only real text: an empty or unknown draft is never shown as one)
         const occupied = status === 409 && reason === 'draft in composer' && holds?.trim() && !dialogRef.current ? holds : null;
+        // an earlier try may have arrived, and this one says nothing about it
+        const earlier = was.held?.maybe && (late || (!posted && !ruledOut)) ? was.held : null;
         const held =
-          stop.signal.aborted ? no(t.sendCancelled)
-          : wakeFailed ? reason === 'conversation gone' ? no(m.forge.conversationLost, null) : no(status === 404 ? m.wakeCannot : t.wakeFailed)
+          stop.signal.aborted ? (earlier ?? no(t.sendCancelled))
+          : wakeFailed && reason === 'conversation gone' ? no(m.forge.conversationLost, null, !!earlier)
           : reason === 'delivery uncertain' ? no(t.sendUncertain, 'check', true)
           : reason === 'key reused' ? no(t.sendReused, 'new', true)
           : posted && (!status || status >= 500) ? no(t.sendUnknown, 'retry', true)
+          : occupied ? no(t.termDraft(short(occupied)), 'replace', !!earlier)
+          : earlier ? { ...earlier, say: t.retryFailed }
+          : wakeFailed ? no(status === 404 ? m.wakeCannot : t.wakeFailed)
           : reason === 'files gone' ? no(t.sendFilesGone, null)
-          : occupied ? no(t.termDraft(short(occupied)), 'replace')
           : reason === 'text not confirmed' ? no(t.sendUnconfirmed)
           : status === 413 ? no(m.uploadTooBig)
           : status === 507 ? no(m.uploadNoSpace)
@@ -1809,9 +1821,20 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       }
     })();
   };
-  const inBox = mail.find((x) => x.key === boxed)?.held;
+  const inBox = mail.find((x) => x.key === boxed && x.held);
   const waiting = mail.filter((x) => x.held && x.key !== boxed);
-  const actLabel = (act: Held['act']) => (act === 'check' ? t.checkAgain : act === 'new' ? t.sendAsNew : act === 'replace' ? t.termDraftReplace : t.resend);
+  // one that may have arrived, once the server no longer remembers its key: sending it again could deliver it twice
+  const [warned, setWarned] = useState(0);
+  const now = Math.max(useNow(), warned);
+  const risky = (x: Outgoing, at = now) => !!x.held?.maybe && x.held.act === 'retry' && forgotten(x, at);
+  /** The line did not say so yet (its clock ticks now and then): it does now, and this press sends nothing. */
+  const warnFirst = (x: Outgoing) => {
+    if (!risky(x, Date.now()) || risky(x)) return false;
+    setWarned(Date.now());
+    return true;
+  };
+  const sayOf = (x: Outgoing) => (risky(x) ? t.sendForgotten : x.held!.say);
+  const actLabel = (x: Outgoing, act = x.held!.act) => (risky(x) ? t.sendAnyway : act === 'check' ? t.checkAgain : act === 'new' ? t.sendAsNew : act === 'replace' ? t.termDraftReplace : t.resend);
 
   // a control took effect: the terminal route answers `accepted`, a protocol worker `ok`. A protocol thread has no
   // terminal, so what went wrong points to its Registro
@@ -2236,11 +2259,11 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
                   <p>
                     <b>{x.text || x.files.join(', ')}</b>
                     {x.text && x.files.length > 0 && <span className="fn">{x.files.join(', ')}</span>}
-                    {x.held!.say}
+                    {sayOf(x)}
                   </p>
                   {x.held!.act && (
-                    <button className="b" data-act="resend" disabled={dialog || !canWrite} onClick={() => deliver(x, x.held!.act === 'replace' ? { replaceDraft: true } : undefined)}>
-                      {actLabel(x.held!.act)}
+                    <button className="b" data-act="resend" disabled={dialog || !canWrite} onClick={() => !warnFirst(x) && deliver(x, x.held!.act === 'replace' ? { replaceDraft: true } : undefined)}>
+                      {actLabel(x)}
                     </button>
                   )}
                   <button className="ib" data-act="discard" aria-label={t.sendDiscard} title={t.sendDiscard} onClick={() => outbox.drop(card.id, x.key)}>
@@ -2249,12 +2272,12 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
                 </div>
               ))}
               {/* the one in the box: why it came back, until he sends or edits it */}
-              {inBox && termDraft === null && inBox.say !== t.sendCancelled && (
+              {inBox && termDraft === null && inBox.held!.say !== t.sendCancelled && (
                 <div className="cdraft cnosent" role="alert">
-                  <p>{inBox.say}</p>
-                  {inBox.act && (
-                    <button className="b" data-act="resend" disabled={dialog || !canWrite} onClick={() => sendRef.current?.(inBox.act === 'replace' ? { replaceDraft: true } : undefined)}>
-                      {actLabel(inBox.act)}
+                  <p>{sayOf(inBox)}</p>
+                  {inBox.held!.act && (
+                    <button className="b" data-act="resend" disabled={dialog || !canWrite} onClick={() => sendRef.current?.(inBox.held!.act === 'replace' ? { replaceDraft: true } : undefined)}>
+                      {actLabel(inBox)}
                     </button>
                   )}
                 </div>

@@ -97,6 +97,8 @@ export function useDictationReady(): boolean {
 export type DictPhase = 'idle' | 'recording' | 'transcribing';
 export interface Dictation {
   phase: DictPhase;
+  /** From the press (the browser may still be asking for the microphone) until its text is in. */
+  on: () => boolean;
   /** Seconds recorded so far. */
   seconds: number;
   /** The analyser of the live microphone while recording (the waveform reads it). */
@@ -266,7 +268,7 @@ export function useDictation(prompt: string, onText: (text: string) => void): Di
     [release],
   );
 
-  return { phase, seconds, analyser, error, start, cancel, finish, clearError: useCallback(() => setError(null), []) };
+  return { phase, on: () => phase !== 'idle' || !!rec.current, seconds, analyser, error, start, cancel, finish, clearError: useCallback(() => setError(null), []) };
 }
 
 /** "0:07", "4:31". */
