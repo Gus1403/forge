@@ -736,6 +736,40 @@ for (const draft of ['leftover', 'collapsed', 'exact', 'near', 'recorded']) test
   assert.equal(store.cards.sample.pendingHarnessMessages, undefined);
 });
 
+test('retained queue reconciles a worker timeout after restart before sending the tail', async t => {
+  const f = await fixture(t, true);
+  const sent: string[] = [];
+  let token: string | undefined;
+  const worker = createServer(socket => {
+    socket.on('error', () => {});
+    socket.once('data', data => {
+      const req = JSON.parse(data.toString());
+      const reply = (result: object) => socket.end(JSON.stringify({ id: req.id, result }) + '\n');
+      if (req.cmd === 'status') return reply({ worker: 'original', state: 'idle', seq: 4, nativeId: 'native' });
+      if (req.cmd === 'delivery') return reply({ worker: 'original', nativeId: 'native' });
+      if (req.cmd === 'send') {
+        sent.push(req.text);
+        if (sent.length === 1) { token = req.deliveryId; return; }
+        reply({ queued: false });
+      }
+    });
+  });
+  await new Promise<void>(resolve => worker.listen(join(f.journal, 'control.sock'), resolve));
+  t.after(() => { worker.close(); });
+  const first = await f.restart();
+  first.store.cards.sample.pendingHarnessMessages = ['first', 'second'];
+  await first.store.save();
+  await assert.rejects(first.board.beforeOwnerMessage('sample'), /screen blocked/);
+  const later = await f.restart();
+  await assert.rejects(later.board.beforeOwnerMessage('sample'), /screen blocked/);
+  assert.deepEqual(sent, ['first']);
+  assert.ok(token);
+  await appendFile(join(f.journal, 'events.jsonl'), JSON.stringify({ type: 'queued', text: 'first', deliveryId: token, at: new Date().toISOString(), seq: 5 }) + '\n');
+  await later.board.beforeOwnerMessage('sample');
+  assert.deepEqual(sent, ['first', 'second']);
+  assert.equal(later.store.cards.sample.pendingHarnessMessages, undefined);
+});
+
 test('retained queue waits for a dialog to close before recovering an uncertain handoff after restart', async t => {
   const f = await fixture(t, false, 'FAKE_TOGGLE_DIALOG=permission');
   const { board } = await f.restart();
