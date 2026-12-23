@@ -98,7 +98,7 @@ export async function switchProtocolToTerminal(board: BoardService, card: Card, 
     created = (await tmux(board.config, ['new-session', '-d', '-P', '-F', '#{session_id}', '-s', card.id, '-c', cwd, command])).trim();
     await tmux(board.config, ['set-option', '-t', exactSessionTarget(card.id), '@forja_created', '1']);
     await waitForSessionReady(board, card.id, targetKind, card.id);
-    await board.sendMessageToPane(card.id, handoffPrompt(card.agent!, handoff, interrupted), 0, false, false, true);
+    await board.sendMessageToPane(card.id, handoffPrompt(card.agent!, handoff, interrupted), 0, false, false, 'handoff');
     await verifyTerminalHandoff(board, card.id);
     await board.refresh(); return board.card(card.id)!;
   } catch (error) {

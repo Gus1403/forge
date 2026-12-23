@@ -130,6 +130,17 @@ export function ownTyped(draft: string, text: string) {
   }
   return true;
 }
+// Cleanup needs the whole text. The delivery matcher alone also accepts
+// clipped tails and paste tokens. Only visual row breaks may split words.
+function completeWrappedDraft(draft: string, text: string) {
+  if (!draft.includes('\n') || !ownTyped(draft, text) || PASTE_TOKEN.test(draft)) return false;
+  let rest = text;
+  for (const row of draft.split('\n')) {
+    if (!rest.startsWith(row)) return false;
+    rest = rest.slice(row.length).trimStart();
+  }
+  return !rest;
+}
 async function confirmTyped(config: Config, pane: string, source: SendSource | null | undefined, text: string, kind: 'claude' | 'codex', idleOnly = false, switching = false) {
   const kinds = idleOnly ? ['composer'] : SENDABLE;
   const deadline = Date.now() + PASTE_SHOW_MS;
@@ -1497,7 +1508,7 @@ export function routineDraftWait() {
  * automatic line (a routine run, a delivery notice) waits (routineDraftWait). */
 /** `replace` (the owner's own answer or board message): text another hand left in the box is emptied first, as the
  * conversation's composer does; automatic lines never replace. */
-export async function automaticSend(config: Config, pane: string, text: string, source?: SendSource | null, waitMs = 0, replace = false, kind: 'claude' | 'codex' = 'claude', reserve?: (check: () => Promise<void>) => Promise<void>, switching = false) {
+export async function automaticSend(config: Config, pane: string, text: string, source?: SendSource | null, waitMs = 0, replace = false, kind: 'claude' | 'codex' = 'claude', reserve?: (check: () => Promise<void>) => Promise<void>, switching: false | 'handoff' | 'held' = false) {
   const deadline = Date.now() + waitMs;
   // An existing draft can be someone else's input. Only reuse it verbatim
   // when replacing drafts. A fresh paste still uses the CLI's folded display.
@@ -1532,14 +1543,16 @@ export async function automaticSend(config: Config, pane: string, text: string, 
       if (reason) throw new Error(reason === 'own text' ? 'draft in composer' : reason);
       typed = true;
     },
-    beforeEnter: async () => { await closeCodexSkillCompletion(config, pane, text, kind); await beforeEnter(() => confirmTyped(config, pane, source, text, kind, false, switching)); },
+    beforeEnter: async () => { await closeCodexSkillCompletion(config, pane, text, kind); await beforeEnter(() => confirmTyped(config, pane, source, text, kind, false, !!switching)); },
     submitted,
     delivery: deliveryFor(kind),
   }).catch(async error => {
     if (switching && typed) {
       error.typed = true;
       const screen = await readScreen(config, pane, source, kind).catch(() => null);
-      if (screen?.draft === text) await clearBox(config, pane, source, screen, SENDABLE, kind, text);
+      if (screen?.draft && (screen.draft === text || switching === 'held' && completeWrappedDraft(screen.draft, text))) {
+        await clearBox(config, pane, source, screen, SENDABLE, kind, screen.draft).catch(() => {});
+      }
     }
     throw error;
   });

@@ -972,3 +972,20 @@ for (const failSave of [false, true]) test('legacy worker cancels a failed switc
   assert.equal(switching, false);
   await board.sendThreadMessage('sample', 'next');
 });
+
+for (const rows of [5, 1]) test('uncertain switch clears only a complete wrapped draft, rows ' + rows, async t => {
+  const f = await fixture(t, false, 'FAKE_SWALLOW_ENTER=1 FAKE_CLIP_ROWS=' + rows);
+  const { board, store } = await f.restart();
+  const long = 'Read the whole history of the sample carefully and '.repeat(7).trim();
+  await assert.rejects(board['transferMessages']('sample', async keep => {
+    await keep([{ text: long }]);
+    return board.card('sample')!;
+  }), /delivery uncertain/);
+  const disk = new Store(store.path); await disk.load();
+  assert.deepEqual(disk.cards.sample.held?.map(m => [m.text, m.state]), [[long, 'uncertain']]);
+  const draft = parseClaudeScreen(await paneScreen(board.config, 'sample')).draft;
+  if (rows === 1) { assert.ok(draft && draft.length >= 40 && long.endsWith(draft)); return; }
+  assert.equal(draft, '');
+  await board.sendThreadMessage('sample', 'another message');
+  assert.deepEqual(await lines(f.log), ['line:another message']);
+});

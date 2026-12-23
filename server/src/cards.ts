@@ -2705,7 +2705,7 @@ export class BoardService {
       catch (error) { line.state = 'not_sent'; delete line.attempt; throw error; }
       try {
         if (protocol) await protocolRequest(this.store, id, { cmd: 'send', text: line.text, files: line.files, worker: status?.worker, nativeId: status?.nativeId, deliveryId: line.id });
-        else await this.sendMessageToPane(id, text, 0, false, true, true);
+        else await this.sendMessageToPane(id, text, 0, false, true, 'held');
       } catch (error) {
         if (error instanceof WorkerRefusal || !protocol && !deliveryUncertain(error) && !(error as { typed?: boolean }).typed) {
           line.state = 'not_sent'; delete line.attempt; await this.store.save();
@@ -2890,7 +2890,7 @@ export class BoardService {
         const current = this.pane(id);
         if (!current) throw new Error('agent did not start');
         const prompt = handoffPrompt(oldKind, handoff, prepared.interrupted);
-        await this.sendMessageToPane(id, prompt, 0, false, false, true);
+        await this.sendMessageToPane(id, prompt, 0, false, false, 'handoff');
         await verifyTerminalHandoff(this, id);
         await this.refresh();
         const live = this.conversationSource(id);
@@ -3577,7 +3577,7 @@ export class BoardService {
   async assertLiveTerminal(id: string) {
     if (!(await this.liveTerminalAgent(id))) throw new Error('session not running');
   }
-  async sendMessageToPane(id: string, line: string, waitMs = 0, replace = false, requireSource = true, switching = false) {
+  async sendMessageToPane(id: string, line: string, waitMs = 0, replace = false, requireSource = true, switching: false | 'handoff' | 'held' = false) {
     const pane = this.pane(id)!;
     const kind = this.card(id)?.agent;
     if (kind === 'claude' || kind === 'codex') await automaticSend(this.config, pane.id, line, this.conversationSource(id), waitMs, replace, kind, undefined, switching);
