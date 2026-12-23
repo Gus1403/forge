@@ -1,3 +1,4 @@
+import { writeFault } from './write-fault.js';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
@@ -1125,4 +1126,18 @@ test('a live Codex turn ends grace on completion and a replacement in the same p
   f.set(atMinute('06')); await a.tick();
   assert.equal(a.runs(id)[0].status, 'timeout');
   assert.equal(a.runs(id)[0].overdueAt, undefined);
+});
+
+for (const action of ['edit', 'pause', 'resume'] as const) test('failed idle automation edit stays out of the next save: ' + action, async t => {
+  const { board } = await fixture('idle-' + action);
+  const { id } = await board.automations.create({ ...input('Clock'), enabled: action !== 'resume' });
+  const row = board.store.automations[id];
+  const before = JSON.parse(await readFile(board.store.path, 'utf8')).automations[id];
+  const fault = writeFault(t, board.store);
+  fault.fail(Infinity);
+  await assert.rejects(action === 'edit' ? board.automations.edit(id, { name: 'Updated' }) : board.automations[action](id), { code: 'EISDIR' });
+  fault.reset();
+  await board.store.save();
+  assert.equal(board.store.automations[id], row);
+  assert.deepEqual(JSON.parse(await readFile(board.store.path, 'utf8')).automations[id], before);
 });

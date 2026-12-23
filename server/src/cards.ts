@@ -3680,7 +3680,7 @@ export class BoardService {
     if (!pending?.uncertain || q.closedAt) return false;
     const { answerText, line } = this.answerDelivery(q);
     if (!await this.lineRecorded(this.questionCard(q.id)!, line, pending)) return false;
-    if (q.pendingAnswer === pending && !q.closedAt) await this.finishAnswer(q, answerText);
+    if (q.pendingAnswer === pending && !q.closedAt && !this.closing.has(q.id)) await this.finishAnswer(q, answerText);
     return q.closeReason === 'answered';
   }
   private async finishAnswer(q: StoredQuestion, answerText: string) {
@@ -3754,12 +3754,19 @@ export class BoardService {
     await this.acceptAnswer(q, { text: value.trim(), at: this.clock().toISOString(), via, relayedBy, deliveredText });
     return q.cardId ? this.card(q.cardId) : { ok: true };
   }
+  private editQuestion(row: StoredQuestion, fields: Partial<StoredQuestion>, publish?: () => void) {
+    const { id, pendingAnswer, closedAt } = row;
+    return this.whileClosing([row], () => this.saveEdit(() => {
+      if (this.store.questions[id] !== row || row.pendingAnswer !== pendingAnswer || row.closedAt !== closedAt) throw new Error('question already answered');
+      return { question: { row, fields }, publish };
+    }));
+  }
   async undoCardAnswer(id: string) {
     const q = this.store.questions[id];
     if (!q) throw new Error('question not found');
     if (q.closedAt || this.questionBusy(id) || !q.pendingAnswer?.uncertain && (!q.pendingAnswer?.deliverAt || Date.parse(q.pendingAnswer.deliverAt) <= this.clock().getTime())) throw new Error('already delivered');
-    delete q.pendingAnswer;
-    await this.store.save(); void this.refresh().catch(() => console.error('board refresh failed'));
+    await this.editQuestion(q, { pendingAnswer: undefined });
+    void this.refresh().catch(() => console.error('board refresh failed'));
     return this.publicQuestion(q);
   }
   async setQuestionOptions(id: string, input: unknown, by: 'owner' | 'backfill' | 'session') {
@@ -3770,13 +3777,13 @@ export class BoardService {
     const { options, recommended, multi } = input as Record<string, unknown>;
     const parsed = parseQuestionOptions(options, recommended, multi);
     if (options === undefined) throw new Error('options required');
-    if (parsed.options) { q.options = parsed.options; q.multi = parsed.multi; q.optionsBy = by; }
-    else { delete q.options; delete q.multi; delete q.optionsBy; }
-    await this.store.save(); await this.refresh();
+    await this.editQuestion(q, { options: parsed.options, multi: parsed.options ? parsed.multi : undefined, optionsBy: parsed.options ? by : undefined });
+    await this.refresh();
     return this.publicQuestion(q);
   }
   private async acceptAnswer(q: StoredQuestion, pending: PendingQuestionAnswer) {
     const { id, pendingAnswer: previous } = q;
+    let retry = false;
     if (previous?.uncertain) {
       const same = previous.text === pending.text && JSON.stringify(previous.optionIds) === JSON.stringify(pending.optionIds)
         && JSON.stringify(previous.message) === JSON.stringify(pending.message) && (!pending.deliveredText || previous.deliveredText === pending.deliveredText);
@@ -3787,16 +3794,17 @@ export class BoardService {
       }
       if (this.closing.has(id)) throw new Error('question already answered');
       if (q.closedAt || q.pendingAnswer !== previous || !previous.uncertain) throw new Error('already delivered');
-      if (same) { delete previous.uncertain; previous.attempts ||= 1; pending = previous; }
+      retry = same;
+      if (same) pending = { ...previous, uncertain: undefined, attempts: previous.attempts || 1 };
     }
-    if (pending.via === 'page' && (q.pageId || q.pageDrafts)) this.savePageAnswers(q, pending.text!);
-    q.pendingAnswer = pending;
-    try { await this.store.save(); }
-    catch (error) {
-      if (previous === pending) previous.uncertain = true;
-      if (q.pendingAnswer === pending) q.pendingAnswer = previous;
-      throw error;
-    }
+    const page = pending.via === 'page' && (q.pageId || q.pageDrafts) ? { savedAnswers: this.pageDraft(pending.text!) } : {};
+    await this.editQuestion(q, { pendingAnswer: pending, ...page }, () => {
+      // References to the original pending answer survive an explicit retry.
+      if (previous && retry) {
+        Object.assign(previous, pending);
+        q.pendingAnswer = pending = previous;
+      }
+    });
     if (q.pendingAnswer !== pending) return;
     this.updateVisibleAnswer(q);
     this.notifyAborts.get(id)?.abort();
@@ -3886,14 +3894,12 @@ export class BoardService {
     if (!q?.storedPage || !q.pageId && !q.pageDrafts) throw new Error('page not found');
     if (q.closedAt || !openForOwner(q) || this.questionBusy(id)) throw new Error('question already answered');
     if (typeof text !== 'string' || !text.trim() || text.length > 65536) throw new Error('text required');
-    this.savePageAnswers(q, text);
-    await this.store.save();
+    await this.editQuestion(q, { savedAnswers: this.pageDraft(text) });
   }
-  private savePageAnswers(q: StoredQuestion, text: string) {
+  private pageDraft(text: string) {
     let saved: unknown = text;
     try { saved = JSON.parse(text); } catch { /* plain text is a valid draft */ }
-    q.savedAnswers = saved;
-    const page = q.pageId ? this.store.walkPages[q.pageId] : undefined; if (page) page.savedAnswers = saved;
+    return saved;
   }
   /** An outside ask or silent move already reached the owner through its transport: no Web Push. */
   quietQuestion(id: string) { const q = this.store.questions[id]; return !!q && (q.via !== 'board' || !!q.notifyError?.startsWith('silent')); }
@@ -3902,11 +3908,10 @@ export class BoardService {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('invalid facts');
     if (Object.keys(input).some(key => !['due', 'amount', 'impact'].includes(key)) || !Object.keys(input).length) throw new Error('due, amount or impact required');
     const facts = parseQuestionFacts(input, this.config.ownerTimeZone ?? 'UTC', this.config.defaultQuestionCurrency ?? 'USD', true);
-    for (const key of ['due', 'amount', 'impact'] as const) if (key in input) {
-      if (key in facts) Object.assign(q, { [key]: facts[key] }); else delete q[key];
-    }
-    q.factsBy = by; q.factsAt = this.clock().toISOString();
-    await this.store.save(); await this.refresh();
+    const fields: Partial<StoredQuestion> = { factsBy: by, factsAt: this.clock().toISOString() };
+    for (const key of ['due', 'amount', 'impact'] as const) if (key in input) Object.assign(fields, { [key]: facts[key] });
+    await this.editQuestion(q, fields);
+    await this.refresh();
     return this.card(this.questionCard(id) || '')?.questions.find(item => item.id === id) || this.publicQuestion(q);
   }
 
@@ -3992,8 +3997,8 @@ export class BoardService {
     const q = this.store.questions[id];
     if (!q) throw new Error('question not found');
     if (!this.closedWithout(q) || q.externalId || this.store.cards[this.questionCard(q.id) || q.session]?.deletedAt || this.store.tombstones[q.cardId || this.cardForSession(this.resolveSession(q.session))]) throw new Error('cannot reopen');
-    delete q.closedAt; delete q.closeReason; delete q.closedBy; q.reopenedAt = this.clock().toISOString();
-    await this.store.save(); await this.refresh(); return { ok: true };
+    await this.editQuestion(q, { closedAt: undefined, closeReason: undefined, closedBy: undefined, reopenedAt: this.clock().toISOString() });
+    await this.refresh(); return { ok: true };
   }
   /**
    * Iteration 13, NEW MACHINERY (log-only first): what `forge ask` carried of the decision format, one metadata line in

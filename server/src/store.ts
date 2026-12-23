@@ -19,6 +19,8 @@ export type BoardEdit = {
   order?: Record<string, string[]>;
   mode?: { list: string; manual: boolean };
   automation?: Automation;
+  automationEdit?: { item: Automation; fields: Partial<Automation> };
+  question?: { row: StoredQuestion; fields: Partial<StoredQuestion> };
   ask?: { question: StoredQuestion; superseded: StoredQuestion[] };
   close?: { questions: StoredQuestion[]; fields: Partial<StoredQuestion> };
 };
@@ -70,13 +72,22 @@ export class Store {
       if (!fields) delete cards[id];
       else cards[id] = { ...cards[id], ...fields, questions: undefined, waiting: undefined, tasks: undefined };
     }
-    const { ask, automation, close, mode } = edit;
-    const questions = close || ask ? { ...this.questions } : this.questions;
+    const { ask, automation, automationEdit, close, mode, question } = edit;
+    const questions = close || ask || question ? { ...this.questions } : this.questions;
+    let walkPages = this.walkPages;
+    if (question) {
+      const { row, fields } = question;
+      questions[row.id] = { ...row, ...fields };
+      if ('savedAnswers' in fields && row.pageId && walkPages[row.pageId]) {
+        walkPages = { ...walkPages, [row.pageId]: { ...walkPages[row.pageId], savedAnswers: fields.savedAnswers } };
+      }
+    }
     if (ask) {
       questions[ask.question.id] = ask.question;
       for (const q of ask.superseded) questions[q.id] = { ...q, notifyError: 'silent superseded' };
     }
-    const automations = automation ? { ...this.automations, [automation.id]: automation } : this.automations;
+    const updated = automationEdit ? { ...automationEdit.item, ...automationEdit.fields } : automation;
+    const automations = updated ? { ...this.automations, [updated.id]: updated } : this.automations;
     const automationRuns = automation ? { ...this.automationRuns, [automation.id]: [] } : this.automationRuns;
     const dismissed = close ? [...this.dismissed] : this.dismissed;
     if (close) for (const q of close.questions) {
@@ -85,7 +96,7 @@ export class Store {
     }
     const order = edit.order ? { ...this.order, ...edit.order } : this.order;
     const listModes = mode ? { ...this.listModes, [mode.list]: mode.manual ? 'manual' : undefined } : this.listModes;
-    return JSON.stringify({ cards, questions, walkPages: this.walkPages, answers: this.answers, subscriptions: this.subscriptions, devices: this.devices, pairCodes: this.pairCodes, routineDay: this.routineDay, dismissed, sessionAliases: this.sessionAliases, order, recheckEvents: this.recheckEvents, listModes, tombstones: this.tombstones, customerDismissed: this.customerDismissed, automations, automationRuns, deletedAutomations: this.deletedAutomations, lastHost: this.lastHost, restoredWakes: this.restoredWakes, sendKeys: this.sendKeys });
+    return JSON.stringify({ cards, questions, walkPages, answers: this.answers, subscriptions: this.subscriptions, devices: this.devices, pairCodes: this.pairCodes, routineDay: this.routineDay, dismissed, sessionAliases: this.sessionAliases, order, recheckEvents: this.recheckEvents, listModes, tombstones: this.tombstones, customerDismissed: this.customerDismissed, automations, automationRuns, deletedAutomations: this.deletedAutomations, lastHost: this.lastHost, restoredWakes: this.restoredWakes, sendKeys: this.sendKeys });
   }
   // Serialize at the head of the queue. A later write sees a preceding edit
   // only if its rename succeeded. Never rewind live delivery or run state.
@@ -109,6 +120,12 @@ export class Store {
       if (edit.mode) {
         if (edit.mode.manual) this.listModes[edit.mode.list] = 'manual';
         else delete this.listModes[edit.mode.list];
+      }
+      if (edit.automationEdit) Object.assign(edit.automationEdit.item, edit.automationEdit.fields);
+      if (edit.question) {
+        const { row, fields } = edit.question;
+        Object.assign(row, fields);
+        if ('savedAnswers' in fields && row.pageId && this.walkPages[row.pageId]) this.walkPages[row.pageId].savedAnswers = fields.savedAnswers;
       }
       if (edit.automation) {
         this.automations[edit.automation.id] = edit.automation;

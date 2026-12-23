@@ -823,6 +823,43 @@ test('HTTP edits wait for a pending restore on the same thread', async t => {
   assert.equal(disk.cards.sample.unreadReason, 'manual');
 });
 
+for (const action of ['undo', 'reopen']) test('failed question edit stays failed after another save: ' + action, async t => {
+  const { board, store } = await fixture(t);
+  const q = store.questions.q = { id: 'q', cardId: 'sample', session: 'sample', text: 'Ready?', askedAt: start, via: 'board',
+    ...action === 'undo' ? { pendingAnswer: { text: 'Wait', at: start, uncertain: true, via: 'board' } }
+      : { closedAt: start, closedBy: 'session' as const, closeReason: 'Done' } };
+  await board.refresh();
+  const expected = structuredClone(q);
+  const base = await localApi(t, board);
+  const fault = writeFault(t, store);
+  fault.fail(Infinity);
+  const response = await fetch(base + 'questions/q/' + action, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  assert.equal(response.status, 503);
+  fault.reset();
+  await board.patch('other', { pinned: false });
+  const disk = new Store(store.path); await disk.load();
+  assert.deepEqual(disk.questions.q, expected);
+  assert.equal(store.questions.q, q);
+  assert.deepEqual(q, expected);
+});
+
+for (const action of ['options', 'facts', 'draft', 'answer']) test('failed question fields stay out of the next save: ' + action, async t => {
+  const { board, store } = await fixture(t);
+  store.questions.q = { id: 'q', cardId: 'sample', session: 'sample', text: 'Ready?', askedAt: start, via: 'board', storedPage: true, pageId: 'sample' };
+  store.walkPages.sample = { id: 'sample', erpId: 'sample', copiedAt: start, savedAnswers: 'old' };
+  const expected = structuredClone(store.questions.q);
+  const fault = writeFault(t, store);
+  fault.fail(Infinity);
+  await assert.rejects(action === 'options' ? board.setQuestionOptions('q', { options: [{ label: 'First' }, { label: 'Second' }] }, 'owner')
+    : action === 'facts' ? board.setQuestionFacts('q', { impact: 'money' }, 'owner')
+    : action === 'draft' ? board.draftPage('q', 'new') : board.answerQuestion('q', 'new', undefined, 'page'), { code: 'EISDIR' });
+  fault.reset();
+  await store.save();
+  const disk = new Store(store.path); await disk.load();
+  assert.deepEqual(disk.questions.q, expected);
+  assert.equal(disk.walkPages.sample.savedAnswers, 'old');
+});
+
 for (const action of ['delete', 'end']) test('HTTP live stop reports unsaved removal and keeps it for the next save: ' + action, async t => {
   const { board, store, config } = await fixture(t);
   const dir = store.cards.sample.resumeHome!;
