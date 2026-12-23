@@ -100,12 +100,12 @@ function PaletteBox({ cards, boards, phone }: { cards: Card[]; boards: Board[]; 
     return [...actions, ...folders.filter(() => !!text), ...autoScreen, ...automations, ...found];
   }, [q, cards, boards, autos.list, phone, sidebarClosed]);
   // While he writes nothing else, each result keeps its place (a thread that works or rests would move, and his click or
-  // his Enter would open another): one that left stays, and does nothing; the automations, read after it opened, go last
+  // his Enter would open another): one that left stays, and does nothing; what matches since, or the automations read after it opened, goes last
   const found = useRef<{ q: string; items: (Item & { left?: true })[]; known: Set<string> }>();
   if (found.current?.q !== q) found.current = { q, items: all.slice(0, all.findIndex((x) => x.thread) < 0 ? all.length : all.findIndex((x) => x.thread) + 50), known: new Set(all.map((x) => x.key)) };
   else {
     const { items: was, known } = found.current;
-    found.current.items = [...was.map((x) => all.find((y) => y.key === x.key) ?? { ...x, left: true as const }), ...all.filter((x) => !x.thread && !known.has(x.key) && !was.some((y) => y.key === x.key))];
+    found.current.items = [...was.map((x) => all.find((y) => y.key === x.key) ?? { ...x, left: true as const }), ...all.filter((x) => !known.has(x.key) && !was.some((y) => y.key === x.key))];
   }
   const items = found.current.items;
   const index = Math.min(at, Math.max(0, items.length - 1));
