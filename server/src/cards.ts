@@ -3546,7 +3546,7 @@ export class BoardService {
   /** The board snapshot can lag an exited CLI. Recheck the bound process before any terminal delivery. */
   private async liveTerminalAgent(id: string) {
     const source = this.conversationSource(id);
-    if (source?.pid && (await processes([source.pid])).some(proc => proc.pid === source.pid)) return true;
+    if (source?.pid && this.pane(id) && (await processes([source.pid])).some(proc => proc.pid === source.pid)) return true;
     // A new pane or a restarted CLI may not be in the last board snapshot. Check only this pane's process tree;
     // a send must not queue behind a full refresh of unrelated sessions.
     const pane = this.pane(id), kind = this.card(id)?.agent;

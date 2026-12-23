@@ -26,7 +26,7 @@ const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 async function fixture(t: TestContext, protocol = false, env = '') {
   process.env.FORJA_TMUX_SOCKET = `test-recovery-${process.pid}-${++socket}`;
   const dir = await mkdtemp(join(tmpdir(), 'send-'));
-  const config: Config = { listen: { host: '127.0.0.1', port: 0 }, auth: { mode: 'none' }, timezone: 'UTC',
+  const config: Config = { agentSocket: join(dir, 'agent.sock'), conversation: { enabled: true }, listen: { host: '127.0.0.1', port: 0 }, auth: { mode: 'none' }, timezone: 'UTC',
     boards: [{ id: 'work', name: 'Work', groups: ['you', 'working', 'rest'], columns: ['You', 'Working', 'Rest'], default: true }],
     agents: { claude: { label: 'Test', process: 'fixture', models: ['test'], homesGlob: dir, homeEnv: 'CLAUDE_CONFIG_DIR', launch: 'false' } } };
   const path = join(dir, 'state.json'), log = join(dir, 'keys');
@@ -794,4 +794,15 @@ test('retained queue waits for a dialog to close before recovering an uncertain 
   await later.board.beforeOwnerMessage('sample');
   assert.deepEqual((await readFile(f.log, 'utf8')).split('\n').filter(line => line.startsWith('line:')),
     [prompt, 'queued next', text].map(line => 'line:' + line));
+});
+
+test('failed wake returns the login refusal', async t => {
+  const f = await fixture(t);
+  const { board, store, send } = await f.restart();
+  const pane = board.pane.bind(board);
+  let gone = true, attempts = 0;
+  t.mock.method(board, 'pane', (id: string) => gone ? undefined : pane(id));
+  t.mock.method(board, 'wakeReady', async () => { if (!attempts++) throw new Error('login required'); gone = false; });
+  assert.deepEqual(await send(), [409, { error: 'login required' }]);
+  assert.deepEqual(await send(), ok);
 });
