@@ -5,7 +5,8 @@ import { createContext, Fragment, memo, useCallback, useContext, useEffect, useL
 import { Spinner } from '../components/Glyph';
 import { createPortal, flushSync } from 'react-dom';
 import { UnsentLine, useHeldLines } from './HeldLines';
-import { doubt, elsewhere, firstTry, forgotten, inHand, isTagged, mayBeThere, nextTry, outbox, sendingNow, settleShown, unchanged, useOutbox, type Held, type Outgoing } from './outbox';
+import { ask, bare, cutHere, elsewhere, firstTry, forgotten, goesOut, inDoubt, inHand, nextTry, outbox, outcome, sendingNow, unchanged, useAsked, useOutbox, type Held, type Outgoing } from './outbox';
+import { isSaid, landed, shows, since } from './drawn';
 import { attach, Composer, draft, type Attachment, type SendOpts } from './Composer';
 import { useThreads } from './mention';
 import { useFileDrop } from './drop';
@@ -985,11 +986,12 @@ interface Pending {
   sentAt?: string;
   /** Sent while the session worked: it shows in the box's queue row, not as a bubble, until the transcript has it. */
   queued: boolean;
-  /** User events on screen when it was sent: the first new one is this message in the transcript. */
-  users: number;
-  /** Sent again: the first try may have reached the transcript already. */
-  again?: Outgoing;
+  /** The last thing said when it first went, and when that was (drawn.ts). */
+  after?: string | null;
+  at: number;
 }
+/** A bubble the server confirmed and nothing in the conversation matches goes this long after a newer message shows. */
+const GOES_MS = 2000;
 
 /** ms since the current turn started, ticking every second while it works: the status line's own count when the
  * server read it (moved forward from when it was read), else since the card started working. */
@@ -1111,7 +1113,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   // round 4: a session he just started shows his first message until its transcript has it
   const [pending, setPending] = useState<Pending[]>(() => {
     const first = takeFirstBubble(card.id);
-    return first ? [{ key: 'first', text: first.text, files: first.files, state: 'sent', users: 0, queued: false }] : [];
+    return first ? [{ key: 'first', text: first.text, files: first.files, state: 'sent', queued: false, at: Date.now() }] : [];
   });
   const scroller = useRef<HTMLDivElement>(null);
   // following the end is his intent (follow.ts): our own scrolls go through setTop
@@ -1141,10 +1143,8 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     if (!x) return;
     setBoxed(null);
     setAside(x.held?.maybe ? t.sendEdited : null);
-    letGo(x);
+    outbox.drop(card.id, x.key);
   };
-  /** One he no longer wants: one that may have arrived can still show up in the conversation. */
-  const letGo = (x: Outgoing) => (x.held?.maybe ? outbox.settle(card.id, x.key) : outbox.drop(card.id, x.key));
   // files dropped anywhere on the conversation go to the composer (while a dialog waits, they are not taken)
   const drop = useFileDrop((list) => {
     if (dialog) return;
@@ -1542,33 +1542,33 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     el.scrollTo({ top: div.offsetTop - 12, behavior: 'smooth' });
   };
 
-  // a sent message waits as a bubble until the transcript has it (the first user event after it)
-  const userCount = useMemo(() => events.reduce((n, e) => n + (e.k === 'user' ? 1 : 0), 0), [events]);
-  useEffect(() => {
-    let arrived = userCount;
-    const keep = pending.filter((p) => {
-      // (one that went while a turn ran waits in the queue until the session reads it: one like it is not it yet)
-      const waits = p.queued && working;
-      if (p.state !== 'sending' && (p.again || isTagged(p.text)) && (!mail.some((x) => x.key === p.key) || (p.again && !waits && mayBeThere(p.again, events, line?.queued ?? [])))) {
-        for (const f of p.files) if (f.url) URL.revokeObjectURL(f.url);
+  // a sent message waits as a bubble until the conversation has it; each message there is one bubble's only (before it is
+  // painted: never both for a moment)
+  const landedAt = useRef(new Set<string>());
+  const goes = useRef(new Map<string, number>());
+  useEffect(() => () => goes.current.forEach((timer) => window.clearTimeout(timer)), []);
+  useLayoutEffect(() => {
+    const gone = pending.filter((p) => {
+      // (one like it is not it while it waits in the queue)
+      if (p.state === 'sending' || (line?.queued ?? []).some((q) => shows({ k: 'user', id: '', text: q }, { text: p.text, files: [] }))) return false;
+      const e = p.key === 'first' ? events.find((x) => x.k === 'user') : landed(p, events, landedAt.current);
+      if (!e) {
+        // (it cannot always be told: an agent can keep it in another shape)
+        if (!goes.current.has(p.key) && since(p, events, 0).some((x) => x.k === 'user')) goes.current.set(p.key, window.setTimeout(() => setPending((was) => was.filter((x) => x.key !== p.key)), GOES_MS));
         return false;
       }
-      if (p.state !== 'sending' && arrived > p.users) {
-        arrived--;
-        // his message landed: the turn it starts is drawn live from here on (it already showed under his bubble)
-        const mine = !p.queued && [...events].reverse().find((e) => e.k === 'user');
-        if (mine && !liveTurns.current.has(mine.id)) {
-          liveTurns.current.add(mine.id);
-          turnStarts.current.add(mine.id);
-          setLiveVersion((v) => v + 1);
-        }
-        for (const f of p.files) if (f.url) URL.revokeObjectURL(f.url);
-        return false;
+      landedAt.current.add(e.id);
+      // the turn it starts is drawn live from here on (it already showed under his bubble)
+      if (!p.queued && e.k === 'user' && !liveTurns.current.has(e.id)) {
+        liveTurns.current.add(e.id);
+        turnStarts.current.add(e.id);
+        setLiveVersion((v) => v + 1);
       }
+      for (const f of p.files) if (f.url) URL.revokeObjectURL(f.url);
       return true;
     });
-    if (keep.length !== pending.length) setPending(keep);
-  }, [userCount, pending, events, mail, working, line?.queued]);
+    if (gone.length) setPending((was) => was.filter((p) => !gone.includes(p)));
+  }, [pending, events, line?.queued]);
 
   const dialogRef = useRef(dialog);
   dialogRef.current = dialog;
@@ -1576,7 +1576,6 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   // round 4: the text the terminal's box already held when a send was refused (his message stays in the composer)
   const [termDraft, setTermDraft] = useState<string | null>(null);
   const sendRef = useRef<((opts?: SendOpts) => void) | null>(null);
-  const seenNow = () => ({ events: status === 'loading' ? null : events, queued: line?.queued ?? [] });
   /** Empties the box: its text, its files and what was coming back to it. */
   const clearBox = () => {
     draft.set(card.id, '');
@@ -1593,8 +1592,8 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     if (its.length === x.files.length) {
       setBoxed(x.key);
       setFiles(its);
-    } else if (!held.act) {
-      // its files are gone: its words are his to send with others
+    } else if (!held.act && !held.maybe) {
+      // its files are gone and nothing of it went out: its words are his to send with others
       outbox.drop(card.id, x.key);
       setAside(held.say);
     } else return;
@@ -1606,21 +1605,37 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     shownHere.current = true;
     return () => void (shownHere.current = false);
   }, []);
-  // The conversation shows one that may have arrived: its line goes, and the box empties if it was there. One a reload
-  // cut on its way says it may have arrived, unless the conversation shows it.
+  // the server took it, or another tab sent it, or let go of it: the box empties if it was there
   useEffect(() => {
-    const { there, cut, bare } = settleShown(card.id, seenNow());
-    // (or another tab sent it, or let go of it)
-    if (boxedRef.current && (there.some((x) => x.key === boxedRef.current) || !outbox.get(card.id).some((x) => x.key === boxedRef.current && x.held))) clearBox();
-    for (const x of [...cut, ...bare]) {
-      if (!x.files.length || x.uploads) comesBack(x, { say: t.sendUnknown, act: 'retry', maybe: true });
-      else if (!boxedRef.current && draft.get(card.id).trim() === x.text) {
+    if (boxedRef.current && !outbox.get(card.id).some((x) => x.key === boxedRef.current && x.held)) clearBox();
+    for (const x of bare(card.id)) {
+      if (!x.held && !cutHere(x)) comesBack({ ...x, older: true }, { say: t.filesGoneMaybe, act: null, maybe: true });
+      else if (boxedRef.current || draft.get(card.id).trim() !== x.text) comesBack(x, { say: t.sendFilesGone, act: null, maybe: false });
+      else {
         // (its words are in the box already)
         outbox.drop(card.id, x.key);
         setAside(t.sendFilesGone);
-      } else comesBack(x, { say: t.sendFilesGone, act: null, maybe: false });
+      }
     }
-  }, [mail, events, line?.queued, status]);
+  }, [mail]);
+  /** The last thing said when each one first went from this page. */
+  const firstAfter = useRef(new Map<string, string | null | undefined>());
+  const saidCount = useMemo(() => events.filter(isSaid).length, [events]);
+  useAsked(card.id, `${status} ${saidCount} ${line?.queued?.length ?? 0}`, (x, is, w) => {
+    // (a switch gave it back: the thread's own line has it now)
+    if (is === 'held') return;
+    if (is === 'delivered') {
+      // (until the conversation shows it, its bubble stands for it; a command leaves nothing there)
+      const p: Pending = { key: x.key, text: x.text, files: x.files.map((name) => ({ name })), state: 'sent', queued: working, after: firstAfter.current.get(x.key), at: x.at };
+      if (!(claude && !protocol && slashOf(x.text)) && !landed(p, events, landedAt.current)) setPending((was) => [...was.filter((y) => y.key !== x.key), p]);
+      return;
+    }
+    const held: Held = is === 'not' ? { say: t.sendNot, act: 'retry', maybe: false } : w === 'uncertain' ? { say: t.sendUncertain, act: 'check', maybe: true } : w === 'forgotten' ? { say: t.heldUncertain, act: x.held ? x.held.act && 'retry' : 'retry', maybe: true } : { say: t.sendUnknown, act: 'retry', maybe: true };
+    const one: Outgoing = { ...x, ...(w === 'forgotten' ? { forgot: true } : {}), ...(x.held || is === 'not' || cutHere(x) ? {} : { older: true }) };
+    // (one a reload cut on its way comes back now)
+    if (x.held) outbox.put(card.id, { ...one, held });
+    else comesBack(one, held);
+  });
   // the file on its way (each send's files go one after another), and how to stop every send still uploading
   const [uploading, setUploading] = useState<UploadProgress | null>(null);
   const uploadStops = useRef(new Set<AbortController>());
@@ -1695,7 +1710,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       return true;
     }
     const said = { text, files: sending.map((a) => a.file.name || 'archivo') };
-    const x = firstTry(card.id, said, seenNow(), sending);
+    const x = firstTry(card.id, said, sending);
     deliver(x, x, opts);
     return true;
   };
@@ -1703,7 +1718,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
    * session takes the text through its worker. Sent again, it goes with the same key and the same uploads. */
   const again = (was: Outgoing, opts?: SendOpts) => {
     // (pressed twice, here or in another tab: it is on its way already)
-    if (unchanged(card.id, was)) deliver(nextTry(card.id, was, seenNow()), was, opts);
+    if (unchanged(card.id, was)) deliver(nextTry(card.id, was), was, opts);
   };
   const wakeUp = async () => {
     setWaking(true);
@@ -1717,6 +1732,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     }
   };
   const deliver = (x: Outgoing, was: Outgoing, opts?: SendOpts) => {
+    if (!was.held) firstAfter.current.set(x.key, status === 'loading' ? undefined : (events.filter(isSaid).at(-1)?.id ?? null));
     const its = inHand.get(x.key) ?? [];
     const { text } = x;
     // (a message for the turn that runs leaves "Hasta aquí leíste" where it is: nothing on screen moves for it)
@@ -1724,15 +1740,12 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     // he sent: the view follows the end again
     follow.current = true;
     const command = claude && !protocol ? slashOf(text) : null;
-    setPending((p) => [...p, { key: x.key, text, files: x.files.map((name, i) => ({ name, url: its[i]?.url })), state: 'sending', users: userCount, queued: working, ...(was.held ? { again: x } : {}) }]);
+    setPending((p) => [...p, { key: x.key, text, files: x.files.map((name, i) => ({ name, url: its[i]?.url })), state: 'sending', queued: working, after: firstAfter.current.get(x.key), at: x.at }]);
     // the files go with a bar over the composer; cancelling gives the text and the files back, like a refused send
     const stop = new AbortController();
     const wake = asleep;
     let wakeFailed = false;
     let posted = false;
-    // (the server asked for its files again: it knows its key took nothing before)
-    let ruledOut = false;
-    const late = forgotten(x);
     /** Its upload ids: the first ones, unless `anew` (the server no longer has them). */
     const uploads = async (anew = false): Promise<string[]> => {
       if (!x.files.length || (x.uploads && !anew)) return x.uploads ?? [];
@@ -1753,6 +1766,19 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       outbox.put(card.id, x);
       return ids;
     };
+    // the server took it: from here on it is the conversation's, and its bubble stands for it until it shows there
+    const arrived = () => {
+      sendingNow.delete(x.key);
+      outbox.drop(card.id, x.key);
+      setTermDraft(null);
+      // a command that answers in a terminal dialog leaves no transcript message: it shows where it answers
+      if (command?.pane) {
+        setPending((p) => p.filter((y) => y.key !== x.key));
+        onTerminal();
+        return;
+      }
+      setPending((p) => p.map((y) => (y.key === x.key ? { ...y, state: 'sent', sentAt: new Date().toISOString() } : y)));
+    };
     void (async () => {
       try {
         if (wake) {
@@ -1767,51 +1793,49 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         // server refuses while the pane shows a dialog (a protocol session's worker resolves the upload ids)
         const post = async (ids: string[]) => {
           posted = true;
-          // (the server forgot its key: from here on it remembers this try)
-          if (forgotten(x)) outbox.put(card.id, Object.assign(x, { at: Date.now() }));
+          goesOut(card.id, x, was);
           await api.compose(card.id, text, ids, x.key, !!opts?.replaceDraft);
         };
         const first = await uploads();
         await post(first).catch(async (err) => {
           if (!(err instanceof ApiError && err.status === 409 && err.reason === 'stale upload' && x.files.length)) throw err;
           posted = false;
-          ruledOut = !late;
           await post(await uploads(true));
         });
-        sendingNow.delete(x.key);
-        // (a command leaves no message in the conversation)
-        if (command) outbox.drop(card.id, x.key);
-        else outbox.settle(card.id, x.key);
-        setTermDraft(null);
-        // a command that answers in a terminal dialog leaves no transcript message: it shows where it answers
-        if (command?.pane) {
-          setPending((p) => p.filter((y) => y.key !== x.key));
-          onTerminal();
-          return;
-        }
-        setPending((p) => p.map((y) => (y.key === x.key ? { ...y, state: 'sent', sentAt: new Date().toISOString() } : y)));
+        arrived();
       } catch (err) {
         const { status, reason, draft: holds } = err instanceof ApiError ? err : { status: 0, reason: '', draft: undefined };
         const no = (say: string, act: Held['act'] = 'retry', maybe = false): Held => ({ say, act, maybe });
+        // its answer was lost, or a try before it may have arrived: the server is asked before he is told anything
+        const failure = { status, reason, posted };
+        const w = reason === 'delivery uncertain' ? 'uncertain' : inDoubt(was, failure) ? await ask(card.id, x) : null;
+        const unsure = outcome(x, was, failure, w);
+        if (unsure === 'delivered') return arrived();
+        // (a switch gave it back: the thread's own line has it now)
+        if (unsure === 'held') return arrived(), setPending((p) => p.filter((y) => y.key !== x.key));
+        const forgot = w === 'forgotten' && !!unsure && unsure !== 'reused';
+        if (forgot) x.forgot = true;
         sendingNow.delete(x.key);
         // the terminal's box already holds text: say what it is, and let him send his own in its place
         // (only real text: an empty or unknown draft is never shown as one)
         const occupied = status === 409 && reason === 'draft in composer' && holds?.trim() && !dialogRef.current ? holds : null;
-        const unsure = doubt(was, { status, reason, posted, ruledOut, late });
         const earlier = unsure === 'earlier' ? was.held! : null;
         const held =
           stop.signal.aborted ? (earlier ?? no(t.sendCancelled))
           : wakeFailed && reason === 'conversation gone' ? no(m.forge.conversationLost, null, !!earlier)
+          : forgot && !earlier ? no(t.heldUncertain, 'retry', true)
           : unsure === 'uncertain' ? no(t.sendUncertain, 'check', true)
           : unsure === 'reused' ? no(t.sendReused, 'new', true)
           : unsure === 'lost' ? no(t.sendUnknown, 'retry', true)
           : occupied ? no(t.termDraft(short(occupied)), 'replace', !!earlier)
+          : reason === 'files gone' && earlier ? no(t.filesGoneMaybe, null, true)
           : earlier ? { ...earlier, say: t.retryFailed }
           : wakeFailed ? no(status === 404 ? m.wakeCannot : t.wakeFailed)
           : reason === 'files gone' ? no(t.sendFilesGone, null)
           : reason === 'text not confirmed' ? no(t.sendUnconfirmed)
           : status === 413 ? no(m.uploadTooBig)
           : status === 507 ? no(m.uploadNoSpace)
+          : posted && (!status || status >= 500) ? no(t.sendNot)
           : status === 409 ? no(dialogRef.current ? t.blockedMenu : protocol ? t.sendRefusedLog : t.sendRefused)
           : no(protocol ? t.sendFailedLog : t.sendFailed);
         // (in one step: its bubble goes and its words, its files and its line are back together)
@@ -1834,25 +1858,29 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     toast,
   });
   useEffect(() => {
-    const mine = [...outbox.get(card.id)].filter((x) => !sendingNow.has(x.key));
-    const gone = (line?.held ?? []).flatMap((h) => mine.find((x) => x.key === h.id) ?? (h.from ? undefined : mine.find((x) => x.done && x.text.trim() === h.text.trim())) ?? []).map((x) => x.key);
-    if (!gone.length) return;
-    outbox.drop(card.id, ...gone);
-    setPending((p) => p.filter((x) => !gone.includes(x.key)));
+    const held = line?.held ?? [];
+    if (!held.length) return;
+    outbox.drop(card.id, ...outbox.get(card.id).flatMap((x) => (!sendingNow.has(x.key) && held.some((h) => h.id === x.key) ? x.key : [])));
+    // (one of an older server has no key of its page's: its bubble goes by its words, once each)
+    setPending((p) => {
+      const sent = p.filter((x) => x.state === 'sent');
+      const gone = held.map((h) => sent.find((x) => x.key === h.id) ?? (h.from ? undefined : sent.find((x) => x.text.trim() === h.text.trim())));
+      return p.some((x) => gone.includes(x)) ? p.filter((x) => !gone.includes(x)) : p;
+    });
   }, [line?.held, mail, card.id]);
   const inBox = mail.find((x) => x.key === boxed && x.held);
   const waiting = mail.filter((x) => x.held && x.key !== boxed && !elsewhere(card.id, x));
   // one that may have arrived, once the server no longer remembers its key: sending it again could deliver it twice
   const [warned, setWarned] = useState(0);
   const now = Math.max(useNow(), warned);
-  const risky = (x: Outgoing, at = now) => !!x.held?.maybe && x.held.act === 'retry' && forgotten(x, at);
+  const risky = (x: Outgoing, at = now) => !!x.held?.maybe && (x.held.act === 'retry' || x.held.act === 'check') && (!!x.forgot || forgotten(x, at));
   /** The line did not say so yet (its clock ticks now and then): it does now, and this press sends nothing. */
   const warnFirst = (x: Outgoing) => {
     if (!risky(x, Date.now()) || risky(x)) return false;
     setWarned(Date.now());
     return true;
   };
-  const sayOf = (x: Outgoing) => (risky(x) ? t.sendForgotten : x.held!.say);
+  const sayOf = (x: Outgoing) => (risky(x) && forgotten(x, now) ? t.sendForgotten : x.held!.say);
   const actLabel = (x: Outgoing, act = x.held!.act) => (risky(x) ? t.sendAnyway : act === 'check' ? t.checkAgain : act === 'new' ? t.sendAsNew : act === 'replace' ? t.termDraftReplace : act === 'send' ? m.forge.card.send : t.resend);
 
   // a control took effect: the terminal route answers `accepted`, a protocol worker `ok`. A protocol thread has no
@@ -2276,7 +2304,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
               {waiting.length + back.length > 0 && (
                 <div className="cunsent">
                   {waiting.map((x) => (
-                    <UnsentLine key={x.key} id={x.key} text={x.text} files={x.files} say={sayOf(x)} action={x.held!.act && actLabel(x)} disabled={dialog || !canWrite} onSend={() => !warnFirst(x) && again(x, x.held!.act === 'replace' ? { replaceDraft: true } : undefined)} onDiscard={() => letGo(x)} />
+                    <UnsentLine key={x.key} id={x.key} text={x.text} files={x.files} say={sayOf(x)} action={x.held!.act && actLabel(x)} disabled={dialog || !canWrite} onSend={() => !warnFirst(x) && again(x, x.held!.act === 'replace' ? { replaceDraft: true } : undefined)} onDiscard={() => outbox.drop(card.id, x.key)} />
                   ))}
                   {back.map((x) => (
                     <UnsentLine key={x.id} id={x.id} text={x.text} files={x.files} author={x.author} say={x.say} action={x.action} disabled={dialog || !canWrite} busy={x.busy} onSend={x.send} onDiscard={x.discard} />

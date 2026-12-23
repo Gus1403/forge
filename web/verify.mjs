@@ -3386,7 +3386,7 @@ async function lostAnswer(view, scheme) {
   await mock('/__mock/reset');
   const tag = `[${view} ${scheme} ${LANG} respuesta perdida]`;
   // (the cut answers and refusals are this check's own; every other failed request still counts)
-  const s = await session(view, { ignoreConsole: /ERR_FAILED|status of 409/, context: { colorScheme: scheme } });
+  const s = await session(view, { ignoreConsole: /ERR_FAILED|status of (404|409)/, context: { colorScheme: scheme } });
   const { page, noOverflow } = s;
   const T = L.chat;
   const CARD = 'prog-tablero';
@@ -3418,8 +3418,19 @@ async function lostAnswer(view, scheme) {
   let mode = 'pass';
   let release = () => {};
   let reached = () => {};
+  // what the server says of a key: of one these answers left in doubt, the same; `deaf`, nothing
+  let deaf = false;
+  const doubtful = new Set();
+  const answers = async (route) => {
+    if (deaf) { cut.push('asked'); return route.abort('failed'); }
+    if (doubtful.has(route.request().url().split('/').at(-1))) return route.fulfill({ json: { state: 'uncertain' } });
+    return route.continue();
+  };
+  await page.route(`**${URL_}s/*`, answers);
   await page.route(`**${URL_}`, async (route) => {
     const how = mode;
+    const key = JSON.parse(route.request().postData()).idempotencyKey;
+    doubtful[how === 'uncertain' ? 'add' : 'delete'](key);
     if (how === 'pass') return route.continue();
     if (how === 'uncertain' || how === 'reused') return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: how === 'reused' ? 'key reused' : 'delivery uncertain' }) });
     cut.push(how);
@@ -3457,7 +3468,9 @@ async function lostAnswer(view, scheme) {
 
   // ---- delivered, its answer lost, and the conversation does not show it yet: it says so, also after a reload, and
   // sent again it is the same message
+  // (while the server does not say it either)
   const TWO = 'Todavía no se ve en la conversación';
+  deaf = true;
   await mock('/__mock/scenario', { holdSaid: true });
   await start('lose', TWO);
   await line.waitFor();
@@ -3472,11 +3485,136 @@ async function lostAnswer(view, scheme) {
   await line.locator('[data-act="resend"]').click();
   await until(async () => (await sends(TWO)).length === 2, `${tag} it is sent again`);
   await line.waitFor({ state: 'detached' });
+  deaf = false;
   await mock('/__mock/scenario', { holdSaid: false });
   await until(async () => (await mine(TWO)) === 1, `${tag} the conversation shows it`, 20000);
   await idle();
   const two = await sends(TWO);
   check(two[0].key === two[1].key && (await mine(TWO)) === 1 && (await box.inputValue()) === '', `${tag} the same key, one message: ${JSON.stringify(two)}`);
+
+  // ---- the same, and the server says it has it: no line, and its bubble stands for it until the conversation shows it
+  const all = (text) => page.evaluate((t) => [...document.querySelectorAll('.ccol .cbk.k-user')].filter((x) => x.querySelector('.cut')?.textContent.trim() === t).map((x) => (x.matches('.pend') ? 'bubble' : 'shown')).join(), text);
+  const watchAll = (text) => page.evaluate((t) => {
+    window.__drawn = new Set();
+    const look = () => window.__drawn.add([...document.querySelectorAll('.ccol .cbk.k-user')].filter((x) => x.querySelector('.cut')?.textContent.trim() === t).length + (document.querySelector('.cc .cnosent') ? ' with a line' : ''));
+    window.__drawnBy?.disconnect();
+    window.__drawnBy = new MutationObserver(look);
+    window.__drawnBy.observe(document.body, { subtree: true, childList: true, characterData: true });
+  }, text);
+  const drawn = () => page.evaluate(() => [...window.__drawn].join());
+  const HAS = 'El servidor dice que la tiene';
+  await mock('/__mock/scenario', { holdSaid: true });
+  await watchAll(HAS);
+  await start('lose', HAS);
+  await until(async () => (await page.locator('.ccol .cbk.pend .cus').innerText().catch(() => '')) === T.sentToSession, `${tag} it is sent, though its answer was lost and the conversation does not show it`);
+  await page.waitForTimeout(1500);
+  check((await all(HAS)) === 'bubble' && !(await line.count()) && !(await own.count()) && (await box.inputValue()) === '' && !(await outboxOf(page, CARD)).length, `${tag} its bubble stays, with nothing left to send: ${await all(HAS)}`);
+  await mock('/__mock/scenario', { holdSaid: false });
+  await until(async () => (await all(HAS)) === 'shown', `${tag} and gives way to the message: ${await all(HAS)}`);
+  check((await drawn()).split(',').every((n) => n === '0' || n === '1') && (await sends(HAS)).length === 1, `${tag} never twice, never with a line: ${await drawn()}`);
+  mode = 'pass';
+  await idle();
+  // the server does not answer at first: it may have arrived; then it says so, and its line goes by itself
+  const LATER = 'El servidor lo dice después';
+  deaf = true;
+  await mock('/__mock/scenario', { holdSaid: true });
+  await start('lose', LATER);
+  await line.waitFor();
+  check((await says(line)) === T.sendUnknown, `${tag} without the server's word it may have arrived`);
+  deaf = false;
+  await until(async () => !(await line.count()) && (await box.inputValue()) === '' && (await all(LATER)) === 'bubble', `${tag} once it says it has it, its line goes, and its bubble stands for it: ${await all(LATER)}`, 15000);
+  await mock('/__mock/scenario', { holdSaid: false });
+  await until(async () => (await all(LATER)) === 'shown', `${tag} until the conversation shows it: ${await all(LATER)}`);
+  mode = 'pass';
+  await idle();
+  check((await sends(LATER)).length === 1, `${tag} sent once`);
+  // it never reached the server, and the server says so
+  const NEVER = 'Nunca llegó al servidor';
+  await start('cut', NEVER);
+  await line.waitFor();
+  check((await says(line)) === T.sendNot && (await line.locator('[data-act="resend"]').innerText()) === T.resend && (await box.inputValue()) === NEVER, `${tag} the server never had it: not sent: ${await line.innerText()}`);
+  mode = 'pass';
+  await line.locator('[data-act="resend"]').click();
+  await until(async () => (await all(NEVER)) === 'shown', `${tag} and it goes`, 20000);
+  await idle();
+  // a server without that route (an older one, while it is updated): it may have arrived, and goes again with its key
+  const OLDER = 'Un servidor de antes';
+  const old = `**${URL_}s/*`;
+  const notThere = (route) => (cut.push('404'), route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"not found"}' }));
+  await page.route(old, notThere);
+  await start('lose', OLDER);
+  await line.waitFor();
+  await page.waitForTimeout(1500);
+  check((await says(line)) === T.sendUnknown && (await box.inputValue()) === OLDER, `${tag} an older server: it may have arrived, whatever the conversation shows: ${await line.innerText()}`);
+  mode = 'pass';
+  await line.locator('[data-act="resend"]').click();
+  await until(async () => !(await line.count()) && (await all(OLDER)) === 'shown', `${tag} sent again it is there once: ${await all(OLDER)}`, 20000);
+  const olderKeys = await sends(OLDER);
+  check(olderKeys.length === 2 && olderKeys[0].key === olderKeys[1].key, `${tag} with its key`);
+  await page.unroute(old, notThere);
+  await idle();
+  // the server says it does not have it, and it has not kept every key since then: it may have arrived, and sent again it
+  // could arrive twice
+  const LOST = 'El servidor perdió sus llaves';
+  await mock('/__mock/scenario', { loseKeys: true });
+  await start('cut', LOST);
+  await line.waitFor();
+  check((await says(line)) === T.heldUncertain && (await line.locator('[data-act="resend"]').innerText()) === T.sendAnyway && (await box.inputValue()) === LOST, `${tag} a server that lost its keys cannot say that it was not sent: ${await line.innerText()}`);
+  await never(line, 'a server that lost its keys');
+  await noOverflow('a server that lost its keys');
+  await page.waitForTimeout(1500);
+  check((await says(line)) === T.heldUncertain, `${tag} and it still says so after it asks again: ${await line.innerText()}`);
+  mode = 'pass';
+  await line.locator('[data-act="resend"]').click();
+  await until(async () => !(await line.count()) && (await all(LOST)) === 'shown', `${tag} sent again it is there: ${await all(LOST)}`, 20000);
+  const lostKeys = await sends(LOST);
+  check(lostKeys.length === 1 && !(await outboxOf(page, CARD)).length, `${tag} once`);
+  await idle();
+  await mock('/__mock/scenario', { keepKeys: true });
+  // a switch between agents gave it back: his line goes, and the thread's own one has it
+  const GIVEN = 'Un cambio de agente la devolvió';
+  deaf = true;
+  await start('cut', GIVEN);
+  await line.waitFor();
+  const given = (await outboxOf(page, CARD)).at(-1).key;
+  mode = 'pass';
+  await page.route(old, (route) => route.fulfill({ json: { state: 'delivered', held: true, keysSince: new Date(0).toISOString() } }));
+  await until(async () => !(await line.count()) && (await box.inputValue()) === '' && !(await outboxOf(page, CARD)).length, `${tag} held: his own line goes`, 15000);
+  check(!(await page.locator('.ccol .cbk.pend').count()), `${tag} held: with no bubble`);
+  await mock('/__mock/conversation', { card: CARD, status: { held: [{ id: given, text: GIVEN, state: 'not_sent', at: new Date().toISOString() }] } });
+  await until(async () => (await own.count()) === 1 && (await own.innerText()).includes(GIVEN) && (await own.innerText()).includes(T.heldNotSent), `${tag} held: the thread's line has it, once`);
+  await mock('/__mock/conversation', { card: CARD, status: { held: [] } });
+  await until(async () => !(await own.count()), `${tag} held: over`);
+  await page.unroute(old);
+  await page.route(old, answers);
+  deaf = false;
+
+  // ---- what is drawn, when others are like it: "ok" sent again stays until its own message shows, though he had written
+  // "book it" before; and one that nothing matches goes by itself, a moment after a newer message shows
+  await mock('/__mock/conversation', { card: CARD, append: [{ k: 'user', text: 'book it' }] });
+  await until(async () => (await all('book it')) === 'shown', `${tag} another message is there`);
+  await start('cut', 'ok');
+  await line.waitFor();
+  mode = 'pass';
+  await mock('/__mock/scenario', { holdSaid: true });
+  await line.locator('[data-act="resend"]').click();
+  await until(async () => (await page.locator('.ccol .cbk.pend .cus').innerText().catch(() => '')) === T.sentToSession, `${tag} "ok" is sent`);
+  await page.waitForTimeout(600);
+  check((await all('ok')) === 'bubble', `${tag} "ok" keeps its bubble beside "book it": ${await all('ok')}`);
+  await mock('/__mock/scenario', { holdSaid: false });
+  await until(async () => (await all('ok')) === 'shown', `${tag} until its own message shows: ${await all('ok')}`);
+  await idle();
+  const ODD = 'Uno que la conversación guarda de otra forma';
+  await mock('/__mock/scenario', { holdSaid: true });
+  await start('pass', ODD);
+  await until(async () => (await page.locator('.ccol .cbk.pend .cus').innerText().catch(() => '')) === T.sentToSession, `${tag} one more is sent`);
+  await mock('/__mock/conversation', { card: CARD, append: [{ k: 'user', text: 'Una más nueva' }] });
+  await until(async () => (await all('Una más nueva')) === 'shown', `${tag} a newer one shows`);
+  await page.waitForTimeout(500);
+  check((await all(ODD)) === 'bubble', `${tag} another message is not taken for it: ${await all(ODD)}`);
+  await until(async () => (await all(ODD)) === '', `${tag} and a moment later its bubble goes by itself`, 5000);
+  await mock('/__mock/scenario', { holdSaid: false });
+  await idle();
 
   // ---- the server cannot confirm it: Revisar de nuevo asks again with the same key
   const THREE = 'Forge no sabe si llegó';
@@ -3537,6 +3675,7 @@ async function lostAnswer(view, scheme) {
   const filesIn = (text) => page.evaluate((t) => [...document.querySelectorAll('.ccol .cbk.k-user')].filter((x) => x.querySelector('.cut')?.textContent.trim() === t).map((x) => x.querySelectorAll('img').length).join(), text);
   const SIX = 'Con su plano';
   let before = await ups();
+  deaf = true;
   await mock('/__mock/scenario', { holdSaid: true });
   await withFile('lose', SIX);
   await line.waitFor();
@@ -3544,6 +3683,7 @@ async function lostAnswer(view, scheme) {
   mode = 'pass';
   await line.locator('[data-act="resend"]').click();
   await until(async () => (await sends(SIX)).length === 2, `${tag} with its file, sent again`);
+  deaf = false;
   await mock('/__mock/scenario', { holdSaid: false });
   await until(async () => (await mine(SIX)) === 1, `${tag} the one with a file arrives`, 20000);
   await idle();
@@ -3560,6 +3700,24 @@ async function lostAnswer(view, scheme) {
   await idle();
   const seven = await sends(SEVEN);
   check(seven.length === 2 && seven[0].key === seven[1].key && seven[0].ids !== seven[1].ids && (await ups()) === before + 2 && (await filesIn(SEVEN)) === '1', `${tag} the same key with the new upload, one message with its file: ${JSON.stringify(seven)}`);
+  // it may have arrived, he reloads, and the server forgot its file: only he can attach it again, and it says so
+  const GONE = 'Sus archivos ya no están';
+  deaf = true;
+  await withFile('cut', GONE);
+  await line.waitFor();
+  await reloaded();
+  await own.waitFor();
+  await mock('/__mock/scenario', { forgetUploads: true });
+  mode = 'pass';
+  const refusedFile = page.waitForResponse((r) => r.status() === 409);
+  await own.locator('[data-act="resend"]').click();
+  await refusedFile;
+  await until(async () => (await own.count()) === 1 && (await own.innerText()).includes(T.filesGoneMaybe), `${tag} without its files it says so, and that the first may have arrived: ${await own.innerText().catch(() => '')}`);
+  check((await own.innerText()).includes('plano.png') && !(await own.locator('[data-act="resend"]').count()), `${tag} and offers nothing that cannot help`);
+  await noOverflow('files gone');
+  await own.locator('[data-act="discard"]').click();
+  await own.waitFor({ state: 'detached' });
+  deaf = false;
   const EIGHT = 'Recargo con un archivo';
   await withFile('cut', EIGHT);
   await line.waitFor();
@@ -3577,6 +3735,7 @@ async function lostAnswer(view, scheme) {
   const A = 'Mensaje A que se queda sin conexión';
   const B = 'Mensaje B que escribo mientras';
   const gone = new Promise((r) => (reached = r));
+  deaf = true;
   await start('wait', A);
   await gone;
   await box.fill(B);
@@ -3590,6 +3749,7 @@ async function lostAnswer(view, scheme) {
   mode = 'pass';
   await own.locator('[data-act="resend"]').click();
   await until(async () => (await mine(A)) === 1, `${tag} A arrives`, 20000);
+  deaf = false;
   check((await box.inputValue()) === B && !(await own.count()), `${tag} B is still his to finish`);
   await idle();
   await submit(page, box);
@@ -3626,6 +3786,7 @@ async function lostAnswer(view, scheme) {
     return held;
   };
   const NINE = 'La página se cierra a medio envío';
+  deaf = true;
   const held = await leave('hang', NINE);
   await line.waitFor();
   check((await box.inputValue()) === NINE && (await says(line)) === T.sendUnknown, `${tag} a message the page left behind comes back`);
@@ -3636,6 +3797,13 @@ async function lostAnswer(view, scheme) {
   await until(async () => (await mine(NINE)) === 1, `${tag} and arrives once`, 20000);
   await idle();
   check((await sends(NINE)).at(-1).key === held, `${tag} with the key it left with`);
+  deaf = false;
+  // (and with the server's word, it says that it was not sent)
+  const LEFT = 'La página se cierra y no llegó';
+  await leave('hang', LEFT);
+  await line.waitFor();
+  check((await box.inputValue()) === LEFT && (await says(line)) === T.sendNot, `${tag} one the server never had comes back as not sent: ${await line.innerText()}`);
+  await box.fill('');
   const TEN = 'Llegó justo antes de cerrar';
   await leave('taken', TEN);
   await until(async () => (await mine(TEN)) === 1, `${tag} the conversation has the one that was taken`, 20000);
@@ -3643,10 +3811,16 @@ async function lostAnswer(view, scheme) {
   check((await box.inputValue()) === '' && !(await line.count()) && !(await own.count()) && (await mine(TEN)) === 1, `${tag} nothing asks to send it again`);
   await page.unroute(`**${URL_}`);
   const failed = problems.requests.filter((x) => x.includes(URL_));
-  check(failed.length === cut.length + own409.length, `${tag} only the answers it cut or refused failed: ${failed.length} of ${cut.length} + ${own409.length}`);
-  for (const x of failed) problems.requests.splice(problems.requests.indexOf(x), 1);
+  // (a question about a send that a reload catches on its way is not reported: never more of those than it cut)
+  const asks = failed.filter((x) => x.includes(`${URL_}s/`)).length;
+  const cutAsks = cut.filter((how) => how === 'asked' || how === '404').length;
+  check(failed.length - asks === cut.length - cutAsks + own409.length && asks <= cutAsks, `${tag} only the answers it cut or refused failed: ${failed.length - asks} of ${cut.length - cutAsks} + ${own409.length}, and ${asks} questions of ${cutAsks}`);
+  for (const x of [...failed, ...sessionProbes()]) problems.requests.splice(problems.requests.indexOf(x), 1);
   await s.close();
 }
+/** After three requests in a row that a check cut, the page asks /api/me whether its session is over; leaving the page cuts
+ * that one (src/api.ts, `probeSession`). */
+const sessionProbes = () => problems.requests.filter((x) => /GET \S+\/api\/me net::ERR_ABORTED/.test(x));
 
 // ---- the held list and what he does in it himself: a slow answer still puts his thread where it goes, a double click
 // restores one thread, a dimmed row is no place to drop another, and a name he is writing is his until he ends it
@@ -4112,10 +4286,43 @@ async function aimStays() {
   await page.mouse.up();
   await page.waitForTimeout(400);
   check(!(await acts()).length && !(await page.locator('.cmpop').count()) && page.url().endsWith('#/inbox'), `${tag} ${now} came under a still pointer: the press does nothing: ${await acts()} ${page.url()}`);
+  // (that press says he is there: without moving, the next one counts once it has been there for half a second)
+  await page.waitForTimeout(700);
+  await page.mouse.click(px, py);
+  await until(async () => (await acts()).join() === `${now.split(' ')[0]}/end`, `${tag} his second press counts, without moving: ${await acts()}`);
+  await open();
+  await row('prog-build').hover();
+  await page.mouse.move(px, py);
+  await mock('/__mock/scenario', { patch: { id: 'prog-queue', board: 'clientes' } });
+  await until(async () => !(await under(px, py)).startsWith('prog-build '), `${tag} after a while the list goes on, again`, 25000);
   await page.mouse.move(px + 1, py);
   await page.mouse.click(px + 1, py);
   const id = now.split(' ')[0];
   await until(async () => (await acts()).join() === `${id}/end`, `${tag} he moves: now it is for ${id}: ${await acts()}`);
+
+  // what he was over is gone (the empty Fijados, once he drops there) and he leaves in one move: the list is no longer held
+  for (let i = 0; i < 5; i++) {
+    await open();
+    for (const c of (await apiState()).cards.filter((k) => k.pinned)) await other(c.id, { pinned: false });
+    await page.mouse.move(700, 300);
+    await until(async () => !(await page.locator('.fold[data-folder="pin"] .row').count()), `${tag} nothing is pinned`);
+    await row('prog-queue').scrollIntoViewIfNeeded();
+    const from = await row('prog-queue').boundingBox();
+    const list = await page.locator('.side .list').boundingBox();
+    await page.mouse.move(from.x + 70, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(from.x + 70, from.y + from.height / 2 - 8, { steps: 3 });
+    await page.mouse.move(from.x + 70, list.y + 4, { steps: 10 });
+    await until(async () => (await page.locator('.side .list').evaluate((el) => el.scrollTop)) === 0, `${tag} the list goes up to Fijados`);
+    const zone = await page.locator('.fold[data-folder="pin"] .dropzone').boundingBox();
+    await page.mouse.move(from.x + 70, zone.y + zone.height / 2, { steps: 3 });
+    await page.locator('.dropline').waitFor();
+    // (at once: with a frame in between, the browser still says that he left)
+    await Promise.all([page.mouse.up(), page.mouse.move(700, 300)]);
+    await until(async () => (await apiState()).cards.find((k) => k.id === 'prog-queue').pinned === true, `${tag} it is pinned`);
+    await mock('/__mock/scenario', { patch: { id: 'prog-export', board: 'clientes' } });
+    await until(async () => (await page.locator('.fold[data-folder="clientes"] .row[data-id="prog-export"]').count()) === 1, `${tag} dropped and gone in one move: what another device does shows (${i + 1})`, 2000);
+  }
 
   // "Mostrar N más", and then "Archivados" is where it was: his next press there, without moving, is for it; the second
   // press of a double click is not
@@ -4356,6 +4563,29 @@ async function aimInbox() {
   check((await p4.locator('.all').count()) === 1, `${tag} a press on it, without moving, does not open it`);
   await p4.context().close();
 
+  // he answers, and leaves in one move while the button he pressed goes: Para ti is no longer held
+  const p5 = (await session('desk')).page;
+  for (let i = 0; i < 5; i++) {
+    await p5.goto('about:blank');
+    await mock('/__mock/reset');
+    await mock('/__mock/scenario', { cards: true });
+    await p5.goto(`${WEB}/#/inbox`);
+    await p5.locator('.ptv [role="tab"]').nth(1).click();
+    await p5.waitForSelector('.all .it');
+    const ids = await p5.evaluate(() => [...document.querySelectorAll('.all .it[data-q]')].map((x) => x.dataset.q));
+    // (a row he opens goes, and the question alone comes in its place)
+    const [ax, ay] = await middle(p5.locator(`.all .it[data-q="${ids[0]}"]`));
+    await p5.mouse.move(ax, ay);
+    await p5.mouse.down();
+    await Promise.all([p5.mouse.up(), p5.mouse.move(60, 450)]);
+    await p5.waitForSelector('.dec');
+    const now5 = await p5.evaluate(() => document.querySelector('.dec').dataset.q);
+    const asker = await asks(now5);
+    await mock('/__mock/scenario', { patch: { id: asker.id, questions: asker.questions.filter((q) => q.id !== now5) } });
+    await until(async () => (await p5.evaluate(() => document.querySelector('.dec')?.dataset.q)) !== now5, `${tag} opened and gone in one move: what another device answers goes (${i + 1})`, 2000);
+  }
+  await p5.context().close();
+
   // the search: what works or rests goes to another place; the results do not, while he writes nothing else
   const s2 = await session('desk');
   const p2 = s2.page;
@@ -4487,6 +4717,104 @@ async function unsureAnswer(view, scheme) {
   await unsure(ID, pick);
   await says('answered here', second.what);
 
+  // one he answered here, and another device takes it back or reopens it: open again under the same id, here too and
+  // without a reload, whether his page hears of his answer before that or after; and it stays open
+  // (the check answers for the server: the sample's agent would take the answer and close the question again)
+  for (const when of ['before', 'after']) {
+    await page.goto('about:blank');
+    await reset();
+    const open = await cardOf(ID);
+    const glob = `**/api/questions/${Q}/answer`;
+    const without = () => mock('/__mock/scenario', { patch: { id: ID, questions: open.questions.filter((q) => q.id !== Q) } });
+    const reopened = () => mock('/__mock/scenario', { patch: { id: ID, questions: open.questions, turn: open.turn, why: open.why } });
+    const shows = page.locator(`[data-q="${Q}"] .qbox`);
+    let reply = null;
+    await page.route(glob, async (route) => {
+      await without();
+      if (when === 'after') await new Promise((r) => (reply = r));
+      const at = new Date().toISOString();
+      await route.fulfill({ json: { ok: true, pendingAnswer: { optionIds: second.answer.optionIds, text: '', at, deliverAt: at } } });
+    });
+    await page.goto(`${WEB}/#/card/${ID}`);
+    await page.locator(`[data-q="${Q}"] [data-opt="${second.answer.optionIds[0]}"]`).click();
+    await page.locator(`[data-q="${Q}"] .qsend`).click();
+    await until(async () => !(await shows.count()) && (await count()) === before - 1, `${tag} answered, it leaves (${when})`);
+    await page.waitForTimeout(400);
+    await reopened();
+    await until(async () => (await count()) === before, `${tag} reopened on another device, it counts again (${when}): ${await count()} of ${before}`, 3000);
+    reply?.();
+    await page.waitForTimeout(800);
+    check((await shows.count()) === 1 && (await count()) === before, `${tag} reopened on another device, it is open here and stays so (his answer heard ${when}): ${await shows.count()}, ${await count()} of ${before}`);
+    await page.unroute(glob);
+  }
+
+  // an answer the server refuses after a while: the question is there again, with what he wrote
+  {
+    await page.goto('about:blank');
+    await reset();
+    const glob = `**/api/questions/${Q}/answer`;
+    page.expectedStatus = 503;
+    await page.route(glob, async (route) => { await new Promise((r) => setTimeout(r, 900)); await route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"no"}' }); });
+    await page.goto(`${WEB}/#/card/${ID}`);
+    const slow = page.locator(`[data-q="${Q}"] .qbox textarea`);
+    await slow.fill('Lo que escribí');
+    await page.locator(`[data-q="${Q}"] .qsend`).click();
+    await page.waitForResponse((r) => r.status() === 503);
+    await until(async () => (await slow.count()) === 1 && (await slow.inputValue()) === 'Lo que escribí' && (await count()) === before, `${tag} refused after a while, it is back with his words`, 3000);
+    await page.unroute(glob);
+    page.expectedStatus = undefined;
+  }
+
+  // the page of a question, on its own screen: while the server cannot confirm its answer it says so with the board's two
+  // buttons, never "sent", also after a reload; sent again it arrives, and taken back it can be answered again
+  for (const next of ['resend', 'undo']) {
+    await page.goto('about:blank');
+    await mock('/__mock/reset');
+    const asks = (await apiState()).cards.find((c) => (c.questions ?? []).some((q) => q.id === 'q4'));
+    const said = 'La primera: sí';
+    const glob = '**/api/pages/q4/answers';
+    const at = new Date().toISOString();
+    await page.route(glob, async (route) => {
+      await mock('/__mock/scenario', { patch: { id: asks.id, questions: asks.questions.map((q) => (q.id === 'q4' ? { ...q, answerPending: true, answerUncertain: true, pendingAnswer: { optionIds: [], text: said, at, deliverAt: at, via: 'board', uncertain: true } } : q)) } });
+      await route.fulfill({ json: { ok: true } });
+    });
+    await page.goto(`${WEB}/#/pagina/q4`);
+    await page.frameLocator('.pgscreen iframe').locator('h1').waitFor();
+    const post = () => page.frames().find((f) => f.url().endsWith('/pages/q4')).evaluate((text) => {
+      window.heard = [];
+      addEventListener('message', (e) => e.source === parent && e.data?.type === 'forja-page-answered' && window.heard.push(e.data.ok));
+      parent.postMessage({ type: 'forja-page-answer', text }, '*');
+    }, said);
+    await post();
+    const bar = page.locator('.pgscreen .pgbar .ok');
+    const sure = async (where) => {
+      await until(async () => (await page.locator('.pgscreen .qsent.unsure').count()) === 1, `${tag} the page, ${where}: its answer may not have arrived`);
+      const t = await page.locator('.pgscreen').innerText();
+      check(t.includes(C.unsure) && t.includes(said) && !(await bar.count()) && (await box.locator('[data-act="resend"]').innerText()) === C.sendAgain && (await box.locator('[data-act="undo"]').innerText()) === C.undo, `${tag} the page, ${where}: the same as on the board, never "sent": ${t}`);
+    };
+    await sure('answered');
+    await noOverflow('a page whose answer may not have arrived');
+    await shot(`05-pagina-${next}`);
+    if (next === 'resend') {
+      await page.reload();
+      await sure('after a reload');
+      await box.locator('[data-act="resend"]').click();
+      await until(async () => !(await box.count()) && (await bar.count()) === 1, `${tag} the page: sent again, it is answered`);
+      check((await posts('answer')).some((x) => x.id === 'q4' && x.body.text === said), `${tag} the page: the same answer went again`);
+    } else {
+      await box.locator('[data-act="undo"]').click();
+      await until(async () => !(await box.count()) && !(await bar.count()), `${tag} the page: taken back, it is open`);
+      const heard = () => page.frames().find((f) => f.url().endsWith('/pages/q4')).evaluate(() => window.heard.join());
+      await until(async () => (await heard()) === 'true,false', `${tag} the page hears that it can answer again`);
+      await page.unroute(glob);
+      await post();
+      await until(async () => (await bar.innerText().catch(() => '')) === L.pageAnswered, `${tag} the page: answered again, it is sent`);
+    }
+    await page.unroute(glob);
+  }
+  await page.goto('about:blank');
+  await reset();
+
   // he writes another answer (from a page that did not know yet) and the first one had arrived: the question closes with
   // that one, what he just wrote waits in the thread, never as sent, and goes as a message when he says so
   for (const where of ['para-ti', 'hilo']) {
@@ -4579,6 +4907,59 @@ async function unsureAnswer(view, scheme) {
   await page.goto('about:blank');
   await reset();
 
+  // it may not have arrived, then it is on its way again, and then it is open (another device took it back): the page hears
+  // that it can answer
+  {
+    await page.goto('about:blank');
+    await mock('/__mock/reset');
+    const asks = (await apiState()).cards.find((c) => (c.questions ?? []).some((q) => q.id === 'q4'));
+    const at = new Date().toISOString();
+    const is = (more) => mock('/__mock/scenario', { patch: { id: asks.id, questions: asks.questions.map((q) => (q.id === 'q4' ? { ...q, ...more } : q)) } });
+    const pendingAnswer = { optionIds: [], text: 'sí', at, deliverAt: at, via: 'board' };
+    await page.goto(`${WEB}/#/pagina/q4`);
+    await page.frameLocator('.pgscreen iframe').locator('h1').waitFor();
+    const frame = page.frames().find((f) => f.url().endsWith('/pages/q4'));
+    await frame.evaluate(() => { window.heard = []; addEventListener('message', (e) => e.source === parent && e.data?.type === 'forja-page-answered' && window.heard.push(e.data.ok)); });
+    await is({ answerPending: true, answerUncertain: true, pendingAnswer: { ...pendingAnswer, uncertain: true } });
+    await until(async () => (await box.count()) === 1, `${tag} the page: it may not have arrived`);
+    await is({ answerPending: true, pendingAnswer });
+    await until(async () => !(await box.count()) && (await page.getByText(L.answerSending).count()) === 1, `${tag} the page: on its way again`);
+    check((await frame.evaluate(() => window.heard.length)) === 0, `${tag} the page: it hears nothing while it is on its way`);
+    await is({});
+    await until(async () => (await frame.evaluate(() => window.heard.join())) === 'false', `${tag} the page: open again, it hears that it can answer`, 3000);
+  }
+
+  // a slow reading of the board, from before he answered, does not bring his question back
+  {
+    await page.goto('about:blank');
+    await reset();
+    const others = (await apiState()).cards.find((c) => c.id !== ID && !c.closedAt && c.kind === 'session' && (c.questions ?? []).some((q) => !q.page));
+    await unsure(others.id, (q) => !q.page);
+    await page.goto(`${WEB}/#/card/${others.id}`);
+    await box.waitFor();
+    let release = null;
+    await page.route('**/api/state', async (route) => {
+      const response = await route.fetch();
+      const body = await response.text();
+      if (!release) await new Promise((r) => (release = r));
+      await route.fulfill({ response, body });
+    });
+    await box.locator('[data-act="resend"]').click();
+    await until(async () => !!release, `${tag} the board is being read`);
+    await page.evaluate((id) => { location.hash = `#/card/${id}`; }, ID);
+    await page.locator(`[data-q="${Q}"] [data-opt="${second.answer.optionIds[0]}"]`).click();
+    await page.locator(`[data-q="${Q}"] .qsend`).click();
+    await until(async () => !(await page.locator(`[data-q="${Q}"]`).count()) && !(await cardOf(ID)).questions.some(pick), `${tag} he answers another one meanwhile`);
+    await page.waitForTimeout(500);
+    const left = await count();
+    // (what comes back from now on is seen, even for a moment)
+    await page.evaluate((q) => { window.__back = 0; new MutationObserver(() => document.querySelector(`[data-q="${q}"]`) && window.__back++).observe(document.body, { subtree: true, childList: true }); }, Q);
+    release();
+    await page.waitForTimeout(800);
+    check((await page.evaluate(() => window.__back)) === 0 && (await count()) === left, `${tag} the slow reading does not bring it back: ${await page.evaluate(() => window.__back)}, ${left} → ${await count()}`);
+    await page.unroute('**/api/state');
+  }
+
   // in Todas, inside a group of questions: the same, for a Sí
   await page.goto('about:blank');
   await mock('/__mock/reset');
@@ -4640,6 +5021,39 @@ async function twoTabs(view) {
   await until(async () => (await sends()).join() === 'segundo,primero', `${tag} it is sent once: ${await sends()}`);
   await until(async () => !(await line(d).count()) && !(await line(c).count()) && (await box(d).inputValue()) === '' && !(await outboxOf(d, CARD)).length, `${tag} and nothing of it is left in either: ${await line(d).allInnerTexts()} ${await box(d).inputValue()}`, 15000);
   await context.close();
+
+  // a tab that was sending is frozen (it answers nobody, and its message can still arrive): the other one never says that it
+  // was not sent, and warns when he edits it
+  // (in a browser of its own: one takes only so many connections to a server)
+  await mock('/__mock/reset');
+  await mock('/__mock/conversation', { card: CARD, status: { working: null, phase: 'idle', screen: { kind: 'composer' } } });
+  const s2 = await session(view, { ignoreConsole: /ERR_FAILED/, expectOffline: true });
+  const f = s2.page;
+  await open(f);
+  await f.route(`**${URL_}`, () => {});
+  await box(f).fill('tercero');
+  await submit(f, box(f));
+  await until(async () => (await f.locator('.ccol .cbk.pend').count()) === 1, `${tag} a third one is on its way`);
+  const life = await f.context().newCDPSession(f);
+  // (stopped by the debugger: what a frozen tab is for the others)
+  await life.send('Debugger.enable');
+  const stopped = new Promise((r) => life.once('Debugger.paused', r));
+  await life.send('Debugger.pause');
+  await stopped;
+  const g = Object.assign(await f.context().newPage(), { touch: f.touch });
+  await open(g);
+  const its = g.locator('.cc .cnosent', { hasText: L.chat.sendUnknown });
+  await until(async () => (await its.count()) === 1, `${tag} its tab is frozen: it may have arrived: ${await line(g).allInnerTexts()}`);
+  await g.waitForTimeout(2500);
+  check((await its.count()) === 1 && !(await g.getByText(L.chat.sendNot, { exact: true }).count()), `${tag} and still, after the server says that it does not have it: ${await line(g).allInnerTexts()}`);
+  if ((await box(g).inputValue()) === 'tercero') {
+    await box(g).press('End');
+    await box(g).pressSequentially('!');
+    check((await line(g).allInnerTexts()).some((x) => x.includes(L.chat.sendEdited)), `${tag} edited, it warns that the first may arrive: ${await line(g).allInnerTexts()}`);
+    await box(g).fill('');
+  } else check(false, `${tag} it is in the box: ${await box(g).inputValue()}`);
+  await life.send('Debugger.disable');
+  await f.context().close();
 }
 
 // ---- the list never moves under his pointer or his finger: while he points at a row's Archivar, rows above it change
@@ -4936,149 +5350,130 @@ async function heldLines(view, scheme) {
 async function sameMessage() {
   const tag = '[outbox]';
   const { loadModules, randomSequences } = await import('./outbox-random.mjs');
-  const { loaded: [M, fresh, feed], close } = await loadModules('/src/chat/outbox.ts', '/src/fresh.ts', '/src/chat/feed.ts');
+  const { loaded: [M, fresh, feed, D], close } = await loadModules('/src/chat/outbox.ts', '/src/fresh.ts', '/src/chat/feed.ts', '/src/chat/drawn.ts');
   try {
-    const { outbox, settleShown, inHand } = M;
+    const { outbox, inHand, heard } = M;
     const { unsent } = fresh;
-    /** The ones whose line goes when the conversation shows `events`. */
-    const goes = (list, events, queued = []) => {
-      const card = `card-${Math.random()}`;
-      for (const x of list) outbox.put(card, x);
-      const { there } = settleShown(card, { events, queued });
-      outbox.drop(card, ...list.map((x) => x.key));
-      return there;
-    };
-    const sent = (text, files = [], more = {}) => ({ key: 'k-000001', text, files, before: 0, after: null, at: Date.now(), held: { say: '', act: 'check', maybe: true }, ...more });
-    const lands = (x, events, queued) => goes([x], events, queued).length > 0;
-    const said = (text, more = {}) => ({ id: `e${Math.random()}`, k: 'user', text, ...more });
+    const DAY = 25 * 3600_000;
+    // what the server says of its key, for one that may have arrived, one said not to be sent, and one a reload cut on its
+    // way: only `delivered` lets it go, whatever it is, and only a server that would know says that it was not sent
+    const sure = { say: '', act: 'retry', maybe: false };
+    const maybe = { say: '', act: 'check', maybe: true };
+    for (const [w, x, is] of [
+      ...[maybe, sure, undefined].map((held) => ['delivered', { held }, 'delivered']),
+      // (another tab was sending it, and does not answer: it can be frozen, and still send it)
+      ['unknown', { held: undefined, by: 'another-tab' }, 'maybe'],
+      ['refused', { held: undefined, by: 'another-tab' }, 'not'],
+      ...['unknown', 'refused'].flatMap((w) => [[w, { held: maybe }, 'not'], [w, { held: undefined }, 'not'], [w, { held: sure }, null]]),
+      ...['uncertain', 'sending'].flatMap((w) => [[w, { held: maybe }, null], [w, { held: undefined }, 'maybe'], [w, { held: sure }, 'maybe']]),
+      ['held', { held: maybe }, 'held'],
+      // (its keys are lost: sent again it could arrive twice, and it says so once)
+      ...[maybe, undefined].map((held) => ['forgotten', { held }, 'maybe']),
+      ['forgotten', { held: sure }, null],
+      ['forgotten', { held: maybe, forgot: true }, null],
+      ...[maybe, sure].map((held) => [null, { held }, null]),
+      [null, { held: undefined }, 'maybe'],
+      // sent as new after another version that may have arrived: the server cannot rule that one out
+      ['unknown', { held: maybe, older: true }, null],
+      ['refused', { held: undefined, older: true }, 'maybe'],
+    ]) {
+      // (sent by this very tab, unless it says another)
+      const { by } = M.firstTry('by', { text: '', files: [] });
+      outbox.drop('by', ...outbox.get('by').map((y) => y.key));
+      const one = { key: 'k-000001', text: 'ok', files: [], at: Date.now(), by, ...x };
+      outbox.put('words', one);
+      const said = heard('words', one, w);
+      const left = outbox.get('words').length;
+      outbox.drop('words', one.key);
+      check(said === is && left === (is === 'delivered' || is === 'held' ? 0 : 1), `${tag} the server says ${w} of ${JSON.stringify(x)}: ${said}, ${left} left`);
+    }
+    // it "does not have" a key only when it has kept every one since before that message first went (minutes apart, two
+    // clocks can say anything); anything else is no answer
+    const now = Date.now();
+    const ago = (ms) => new Date(now - ms).toISOString();
+    for (const [answer, is] of [
+      [{ state: 'unknown', keysSince: ago(DAY) }, 'unknown'],
+      [{ state: 'unknown', keysSince: ago(-1000) }, 'forgotten'],
+      [{ state: 'unknown', keysSince: ago(60_000) }, 'forgotten'],
+      [{ state: 'unknown' }, 'forgotten'],
+      [{ state: 'refused', keysSince: ago(-1000) }, 'refused'],
+      [{ state: 'delivered', keysSince: ago(-1000) }, 'delivered'],
+      [{ state: 'delivered', held: true, keysSince: ago(DAY) }, 'held'],
+      [{ state: 'something new' }, null],
+      [{}, null],
+    ]) check(M.wordOf({ at: now }, answer) === is, `${tag} ${JSON.stringify(answer)} is ${is}: ${M.wordOf({ at: now }, answer)}`);
+    // which message a bubble became, so that it is not drawn twice: all its words, and as many pictures and files
+    const said = (text, more = {}) => ({ id: `e${Math.random()}`, k: 'user', text, at: new Date().toISOString(), ...more });
     const pic = (name) => ({ kind: 'image', name });
     const doc = (name) => ({ kind: 'file', name });
-    for (const [what, x, e, is] of [
-      ['a photo with no words, another message', sent('', ['foto.png']), said('revisa el tablero'), false],
-      ['"ok" with a photo, a message that contains it', sent('ok', ['foto.png']), said('revisa el okr'), false],
-      ['"ok" with a photo, "ok" alone', sent('ok', ['foto.png']), said('ok'), false],
-      ['"ok" with a photo, "ok" with another one', sent('ok', ['foto.png']), said('otra.png\nok', { attachments: [pic('otra.png')] }), false],
-      ['two files, only one of them', sent('ok', ['a.pdf', 'b.pdf']), said('a.pdf\nok', { attachments: [doc('a.pdf')] }), false],
-      ['a document, a picture', sent('ok', ['a.pdf']), said('ok', { images: 1 }), false],
-      ['words alone, the same with a photo', sent('ok'), said('ok', { images: 1, attachments: [pic('image')] }), false],
-      ['the terminal, with the file by its name', sent('mira esto', ['Plano final (2).pdf']), said('Plano-final--2-.pdf\nmira esto', { attachments: [doc('Plano-final--2-.pdf')] }), true],
-      ['the terminal, with the picture taken in', sent('mira esto', ['foto.png']), said('mira esto', { images: 1, attachments: [pic('image')] }), true],
-      ['a worker, words and files apart', sent('mira esto', ['foto.png', 'a.pdf']), said('mira esto\nAttached file: a.pdf', { images: 1, attachments: [pic('foto.png'), doc('a.pdf')] }), true],
-      ['a photo with no words', sent('', ['foto.png']), said('foto.png', { attachments: [pic('foto.png')] }), true],
-      ['his words are the name of the file', sent('a.pdf', ['a.pdf']), said('a.pdf\na.pdf', { attachments: [doc('a.pdf')] }), true],
-      ['a long paste kept apart', sent('mira\n\nuno\ndos'), said('mira', { pasted: [{ text: 'uno\ndos', lines: 2 }] }), true],
-      ['only words', sent('hola  a todos'), said('hola a todos'), true],
-      ['a photo, its name written as words', sent('', ['blue.png']), said('blue.png'), false],
-      ['a document, its name written as words', sent('mira', ['plan.pdf']), said('plan.pdf\nmira'), false],
-      ['a document, its line written by hand', sent('mira', ['plan.pdf']), said('mira\nAttached file: plan.pdf'), false],
-      ['two lines, the same words on one', sent('rows\n  red'), said('rows red'), false],
-      ['two lines, another indentation', sent('rows\n  red'), said('rows\n    red'), false],
-      ['a line, the same words on two', sent('rows red'), said('rows\nred'), false],
-      ['two lines, as the server cleans them', sent('rows\n  red'), said('rows\n red'), true],
-    ]) check(lands(x, [e], []) === is, `${tag} ${what}: ${is ? 'it is his message' : 'it is not his message'}`);
-    // (the queue has only words: it proves words alone, never that a file came with them)
-    check(lands(sent('ok'), [], ['ok']) && !lands(sent('ok', ['a.pdf']), [], ['a.pdf\nok']) && !lands(sent('ok', ['foto.png']), [], ['revisa el okr']), `${tag} in the queue, only words are settled`);
-    // what each agent really wrote for this message, typed into it by Forge (recorded: Claude Code 2.1.354, Codex 0.179.0)
+    // what each agent really wrote for a message that Forge typed into it (recorded: Claude Code 2.1.354, Codex 0.179.0),
+    // as the server shows it
     const { normalizeClaude, normalizeCodex } = await import('../shared/transcript.mjs');
-    const typed = 'Reply only ok. rows\n  red\n\tone tab\tinside\ntrailing  \n\n\nafter two  blank lines\n    four';
     const at = new Date().toISOString();
-    const recorded = {
-      'Claude Code': normalizeClaude([{ type: 'user', uuid: 'r1', timestamp: at, message: { role: 'user', content: 'Reply only ok. rows\n  red\n    one tab    inside\ntrailing  \n\n\nafter two  blank lines\n    four' } }]).events[0],
-      Codex: normalizeCodex([{ type: 'event_msg', timestamp: at, payload: { type: 'item_completed', item: { type: 'UserMessage', id: 'r2', content: [{ type: 'text', text: typed }] } } }]).events[0],
-    };
-    for (const [agent, e] of Object.entries(recorded)) {
-      check(lands(sent(typed), [e], []), `${tag} ${agent} wrote it: it is his message`);
-      for (const other of [typed.replace('\n  red', ' red'), typed.replace('\n\n\n', '\n'), typed.replace('one tab', 'onetab')]) check(!lands(sent(other), [e], []), `${tag} ${agent}: other lines are another message: ${JSON.stringify(other)}`);
-    }
-    // the same, for messages the server shows in another shape: longer than it keeps, with "[Image #1]" in his words, with
-    // a tag before them, or folded by Claude Code as a paste (all recorded; a tab is the only thing an agent changed)
     const claude = (content) => normalizeClaude([{ type: 'user', uuid: 'r3', timestamp: at, message: { role: 'user', content } }]).events[0];
     const codex = (text) => normalizeCodex([{ type: 'event_msg', timestamp: at, payload: { type: 'item_completed', item: { type: 'UserMessage', id: 'r4', content: [{ type: 'text', text }] } } }]).events[0];
+    const typed = 'Reply only ok. rows\n  red\n\tone tab\tinside\ntrailing  \n\n\nafter two  blank lines\n    four';
     const long = `${`Reply only ok. ${'word '.repeat(4797)}`.slice(0, 23999)} tail after the cut`;
     const tagged = '[NOTA] Reply only ok.\n  second  line\tend';
     const marked = 'Reply only ok. It shows [Image #1] in the text';
     const folded = 'Reply only ok.\na\tb\n\tc\nd  e\n    f\ng';
+    const paste = `\n\n<pasted_content id="53a8">\n${folded.replaceAll('\t', '    ')}\n</pasted_content id="53a8">\n`;
+    // (an invented address: the server hides those, like a key)
+    const secret = 'Escribe a nadie@example.com y avisa';
     const inPath = '/home/me/.forge/uploads/20261223/0b0e8f7a-1111-4222-8333-944445555666-plan.pdf\n';
-    for (const [what, x, e, is] of [
-      ['a long one, cut on a space, Claude Code', sent(long), claude(long), true],
-      ['a long one, cut on a space, Codex', sent(long), codex(long), true],
-      ['a long one with a file', sent(long, ['plan.pdf']), { ...claude(inPath + long), attachments: [doc('plan.pdf')] }, true],
-      ['a long one, other words before the cut', sent(long.replace('word word', 'word other')), claude(long), false],
-      ['with a tag, Claude Code', sent(tagged), claude(tagged.replace('\t', '    ')), true],
-      ['with a tag, Codex', sent(tagged), codex(tagged), true],
-      ['with a tag, other lines', sent(tagged.replace('\n', ' ')), codex(tagged), false],
-      ['with a tag and a file, only the words', sent(tagged, ['plan.pdf']), codex(tagged), false],
-      ['"[Image #1]" in his words, Claude Code', sent(marked), claude(marked), true],
-      // (of Codex's the server drops it and says nothing: the same without it looks just alike, so the line stays)
-      ['"[Image #1]" in his words, Codex', sent(marked), codex(marked), false],
-      ['"[Image #1]" in his words, the same without it', sent(marked), claude(marked.replace(' [Image #1]', '')), false],
-      ['the same without "[Image #1]", a message that has it', sent(marked.replace(' [Image #1]', '')), claude(marked), false],
-      ['"[Image #1]" and a photo, only the words', sent(marked, ['foto.png']), claude(marked), false],
-      ['"[Image #1]" and a photo, both', sent(marked, ['foto.png']), { ...claude(marked), attachments: [pic('image')] }, true],
-      ['a folded paste with tabs', sent(folded), claude(`\n\n<pasted_content id="53a8">\n${folded.replaceAll('\t', '    ')}\n</pasted_content id="53a8">\n`), true],
-      ['a folded paste, other lines', sent(folded.replace('\nd', ' d')), claude(`\n\n<pasted_content id="53a8">\n${folded.replaceAll('\t', '    ')}\n</pasted_content id="53a8">\n`), false],
-    ]) check(lands(x, [e], []) === is, `${tag} ${what}: ${is ? 'it is his message' : 'it is not his message'}`);
-    // (two just alike with a tag: the first one's does not stand for the second)
-    const first = { ...codex(tagged), id: 'v1' };
-    const second = M.firstTry('tagged', { text: tagged, files: [] }, { events: [first], queued: [] });
-    M.sendingNow.delete(second.key);
-    outbox.back('tagged', second, { say: '', act: 'retry', maybe: true });
-    check(!settleShown('tagged', { events: [first], queued: [] }).there.length && settleShown('tagged', { events: [first, { ...first, id: 'v2' }], queued: [] }).there.length === 1, `${tag} one with a tag counts only from when he sent it`);
+    check(!codex(secret).text.includes('nadie@example.com'), `${tag} the server hides it: ${codex(secret).text}`);
+    for (const [what, text, files, e, is] of [
+      ['the same words, Claude Code', typed, [], claude(typed.replaceAll('\t', '    ')), true],
+      ['the same words, Codex', typed, [], codex(typed), true],
+      ['a long one that the server cuts, Claude Code', long, [], claude(long), true],
+      ['a long one that the server cuts, Codex', long, [], codex(long), true],
+      ['a long one with a file', long, ['plan.pdf'], { ...claude(inPath + long), attachments: [doc('plan.pdf')] }, true],
+      ['another long one', long.replace('word word', 'word other'), [], claude(long), false],
+      ['one that starts with a tag, Claude Code', tagged, [], claude(tagged.replace('\t', '    ')), true],
+      ['one that starts with a tag, Codex', tagged, [], codex(tagged), true],
+      ['"[Image #1]" in his words, Claude Code', marked, [], claude(marked), true],
+      ['"[Image #1]" in his words, Codex', marked, [], codex(marked), true],
+      ['"[Image #1]" and a photo', marked, ['foto.png'], { ...claude(marked), attachments: [pic('image')] }, true],
+      ['a paste kept apart', folded, [], claude(paste), true],
+      ['his words and a paste kept apart', `mira\n\n${folded}`, [], claude(`mira${paste}`), true],
+      ['another paste kept apart', folded.replace('d  e', 'd x'), [], claude(paste), false],
+      ['words that the server hides', secret, [], codex(secret), true],
+      ['the terminal, with the file by its name', 'mira esto', ['plan.pdf'], said('plan.pdf\nmira esto', { attachments: [doc('plan.pdf')] }), true],
+      ['a worker, words and files apart', 'mira esto', ['foto.png', 'a.pdf'], said('mira esto\nAttached file: a.pdf', { images: 1, attachments: [pic('foto.png'), doc('a.pdf')] }), true],
+      ['the terminal, with the picture taken in', 'mira esto', ['foto.png'], said('mira esto', { images: 1, attachments: [pic('image')] }), true],
+      ['a photo with no words', '', ['foto.png'], said('foto.png', { attachments: [pic('foto.png')] }), true],
+      ['a photo with no words, another message', '', ['foto.png'], said('revisa el tablero'), false],
+      ['two photos, one', '', ['a.png', 'b.png'], said('', { images: 1 }), false],
+      ['"ok", words that contain it', 'ok', [], said('book it'), false],
+      ['"ok", a photo that says ok', 'ok', [], said('ok', { images: 1 }), false],
+      ['"ok" with a photo, "ok" alone', 'ok', ['foto.png'], said('ok'), false],
+    ]) check(D.shows(e, { text, files }) === is, `${tag} ${what}: ${is ? 'its bubble goes' : 'its bubble stays'}`);
+    // each message there is one bubble's only, and what was said before he sent it is nobody's
+    const oks = [said('ok', { id: 'a' }), said('ok', { id: 'b' })];
+    const ok = { text: 'ok', files: [], at: Date.now() };
+    check(D.landed(ok, oks, new Set())?.id === 'a' && D.landed(ok, oks, new Set(['a']))?.id === 'b' && !D.landed(ok, oks, new Set(['a', 'b'])) && D.landed({ ...ok, after: 'a' }, oks, new Set())?.id === 'b' && !D.landed({ ...ok, after: 'b' }, oks, new Set()), `${tag} one message, one bubble`);
     // a message the stream brought before the newest page was read stays, though the page does not have it
     const old = [1, 2, 3].map((n) => ({ id: `p${n}`, k: 'text', md: '', at: new Date(1e12 + n * 1000).toISOString() }));
     const news = { id: 'n1', k: 'user', text: 'x', at: new Date(1e12 + 4000).toISOString() };
     const merged = feed.mergeNewest([news], old, new Map([[news.id, news]])).events.map((e) => e.id).join();
     check(merged === 'p1,p2,p3,n1', `${tag} a message the page lacks stays: ${merged}`);
-    // several just alike (a terminal session keeps no name for a picture): none is cleared until the conversation shows
-    // enough for all of them, whatever order the events and the answers come in
-    const photo = (key, more = {}) => ({ ...sent('ok', [`${key}.png`]), key: `k-${key}-000`, ...more });
-    const maybe = { held: { say: '', act: 'check', maybe: true } };
-    const refused = { held: { say: '', act: 'retry', maybe: false } };
-    const event = () => said('ok', { images: 1, attachments: [pic('image')] });
-    const kept = (events) => {
-      const list = outbox.get('card');
-      const there = goes(list, events).map((x) => x.key);
-      return list.filter((x) => !there.includes(x.key)).map((x) => x.key.split('-')[1]).join();
-    };
-    const only = (...list) => { outbox.drop('card', ...outbox.get('card').map((x) => x.key)); for (const x of list) outbox.put('card', x); };
-    // a: A may have arrived; B goes, and the conversation shows B before B's own answer comes
-    const one = event();
-    only(photo('A', maybe), photo('B', { held: undefined }));
-    check(kept([one]).split(',').includes('A'), `${tag} B's event before its answer does not clear A: ${kept([one])}`);
-    outbox.settle('card', outbox.get('card')[1].key);
-    check(kept([one]).split(',').includes('A'), `${tag} nor after its answer: ${kept([one])}`);
-    // b: A was refused, B may have arrived; A goes again and arrives
-    only(photo('A', refused), photo('B', maybe));
-    outbox.put('card', photo('A', { held: undefined }));
-    check(kept([one]).split(',').includes('B'), `${tag} A's retry on its way does not clear B: ${kept([one])}`);
-    outbox.settle('card', outbox.get('card')[0].key);
-    check(kept([one]).split(',').includes('B'), `${tag} nor once it is answered: ${kept([one])}`);
-    // c: both may have arrived, and only one did
-    only(photo('A', maybe), photo('B', maybe));
-    check(kept([one]) === 'A,B', `${tag} one event for two unconfirmed ones clears neither: ${kept([one])}`);
-    check(kept([one, event()]) === '', `${tag} two events clear both: ${kept([one, event()])}`);
-    only(photo('A', maybe));
-    check(kept([one]) === '', `${tag} one alone is cleared by its event`);
-    // no words, two photos: the same rule
-    only({ ...photo('A', maybe), text: '' }, { ...photo('B', maybe), text: '' });
-    check(kept([said('', { images: 1 })]) === 'A,B', `${tag} two photos with no words: ${kept([said('', { images: 1 })])}`);
     // its thread deleted: a file on its line no longer holds a new build
-    only();
     inHand.set('k-A-000', [{}]);
-    outbox.put('card', photo('A', maybe));
+    outbox.put('card', { key: 'k-A-000', text: 'ok', files: ['A.png'], at: Date.now(), held: maybe });
     check(unsent(), `${tag} its file holds a new build`);
     outbox.letFilesGo('card');
     check(!unsent() && outbox.get('card')[0]?.text === 'ok', `${tag} not once its thread is deleted, and its words stay`);
   } finally {
     await close();
   }
-  // any order of all of it, thousands of times, in two tabs (it says the seed and the shortest one that breaks)
-  const pair = await loadModules('/src/chat/outbox.ts', '/src/chat/outbox.ts?tab=2');
+  // any order of all of it, thousands of times, in two tabs and on another device (it says the seed and the shortest one
+  // that breaks)
+  const pages = await loadModules('/src/chat/outbox.ts', '/src/chat/outbox.ts?tab=2', '/src/chat/outbox.ts?device');
   try {
-    const { failed } = randomSequences(pair.loaded);
+    const { failed } = randomSequences(pages.loaded);
     check(!failed, `${tag} ${failed}`);
   } finally {
-    await pair.close();
+    await pages.close();
   }
 }
 
@@ -5112,7 +5507,17 @@ async function unconfirmedSends(view, scheme) {
   const held = () => new Promise((r) => (release = r));
   /** Answers the one that waits, once it is there (a photo goes up first). */
   const letGo = async () => { await until(async () => !!release, `${tag} it reached the server`, 15000); const go = release; release = null; go?.(); };
+  // what the server says of a key: of one these answers left in doubt, the same; `deaf`, nothing
+  let deaf = false;
+  const doubtful = new Set();
+  await page.route(`**${URL_}s/*`, async (route) => {
+    if (deaf) { failed.push(route.request().url()); return route.abort('failed'); }
+    if (doubtful.has(route.request().url().split('/').at(-1))) return route.fulfill({ json: { state: 'uncertain' } });
+    return route.continue();
+  });
   await page.route(`**${URL_}`, async (route) => {
+    // (refused on its way there, the server's word on the try before stays as it was)
+    if (mode !== 'forbidden') doubtful[mode === 'uncertain' ? 'add' : 'delete'](JSON.parse(route.request().postData()).idempotencyKey);
     if (mode === 'pass') return route.continue();
     if (mode === 'wait') await held();
     failed.push(URL_);
@@ -5181,6 +5586,29 @@ async function unconfirmedSends(view, scheme) {
   const keys = await sends(PHOTO);
   check(keys.length === 2 && keys[0] === keys[1] && (await unsent()) === false, `${tag} the same message, and nothing is left unsent: ${keys}`);
 
+  // a photo that did not go, and his phone sends another one of the same name to the same thread: his stays, with its
+  // picture, also after a reload, until he sends it again; then the thread has both
+  await open();
+  mode = 'lost';
+  const photo = (buffer) => page.locator('.ccf input[type="file"]').setInputFiles([{ name: 'image.png', mimeType: 'image/png', buffer }]);
+  await photo(samplePng());
+  await page.waitForSelector('.ccth .th img');
+  await submit(page, box);
+  await until(async () => (await line.count()) === 1 && (await page.locator('.ccth .th[title="image.png"]').count()) === 1, `${tag} the photo did not go`);
+  const phone = await session('phone');
+  await phone.page.goto(`${WEB}/#/card/${CARD}`);
+  await phone.page.locator('.ccb textarea').waitFor();
+  await phone.page.locator('.ccf input[type="file"]').setInputFiles([{ name: 'image.png', mimeType: 'image/png', buffer: Buffer.concat([samplePng(), Buffer.from('another')]) }]);
+  await phone.page.waitForSelector('.ccth .th img');
+  await submit(phone.page, phone.page.locator('.ccb textarea'));
+  await until(async () => (await page.locator('.ccol .cbk.k-user:not(.pend) img').count()) === 1, `${tag} the phone's photo is in the thread`);
+  await page.waitForTimeout(2500);
+  check((await line.count()) === 1 && (await page.locator('.ccth .th[title="image.png"] img').count()) === 1 && (await outboxOf(page, CARD)).length === 1, `${tag} another photo of the same name does not take his: ${await text(line)}`);
+  mode = 'pass';
+  await again(line).click();
+  await until(async () => (await page.locator('.ccol .cbk.k-user:not(.pend) img').count()) === 2 && !(await line.count()) && !(await page.locator('.ccol .cbk.pend').count()), `${tag} sent again, both are there`, 20000);
+  await phone.close();
+
   // two photos with the same words: the conversation shows the second one before its own answer comes, and the first,
   // still unconfirmed, keeps its line, its file and its key
   const twin = async () => {
@@ -5218,6 +5646,7 @@ async function unconfirmedSends(view, scheme) {
   await box.fill('Va!');
   await box.fill('');
   mode = 'taken';
+  deaf = true;
   await box.fill('Va');
   await submit(page, box);
   await until(async () => (await mine('Va')) === '0' && (await line.count()) === 1, `${tag} the second one arrived, and its answer was lost`);
@@ -5225,6 +5654,7 @@ async function unconfirmedSends(view, scheme) {
   await again(line).click();
   await until(async () => (await sends('Va')).length === 2, `${tag} it goes again, with its key`);
   await until(async () => !(await page.locator('.ccol .cbk.pend').count()), `${tag} its bubble goes: the conversation has it already`);
+  deaf = false;
   check((await mine('Va')) === '0', `${tag} and it arrived once: ${await mine('Va')}`);
 
   // one goes again while a turn runs, with one just like it already in the conversation: it waits in the queue, and its
@@ -5346,14 +5776,30 @@ async function unconfirmedSends(view, scheme) {
     await box.fill('');
   }
 
+  // more than a week later, what he had not sent is still there: only the server's word or his own takes it away
+  await open();
+  mode = 'uncertain';
+  const WEEK = 'De hace más de una semana';
+  await box.fill(WEEK);
+  await submit(page, box);
+  await until(async () => (await line.count()) === 1, `${tag} it may have arrived`);
+  await page.evaluate((id) => {
+    for (const k of Object.keys(localStorage).filter((x) => x.startsWith(`forge.send.${id}/`))) localStorage.setItem(k, JSON.stringify({ ...JSON.parse(localStorage.getItem(k)), at: Date.now() - 8 * 86400_000 }));
+  }, CARD);
+  await page.reload();
+  await until(async () => (await line.count()) === 1 && (await box.inputValue()) === WEEK && (await outboxOf(page, CARD)).length === 1, `${tag} eight days later it is still there: ${await text(line)}`);
+
   // a day later the server no longer remembers its key: it does not promise it, and says it before he sends it again
   await open();
   mode = 'lost';
+  deaf = true;
   const DAY = 'De hace más de un día';
   await box.fill(DAY);
   await submit(page, box);
   await until(async () => (await text(line)).includes(T.sendUnknown), `${tag} within the day it is never sent twice, and it says so: ${await text(line)}`);
   await fresh({ at: Date.now() - 25 * 3600_000 });
+  // (it answers again, and says that it does not know it)
+  deaf = false;
   await page.reload();
   await until(async () => (await line.count()) === 1, `${tag} the next day it is still there`);
   check((await line.locator('p').innerText()) === T.sendForgotten && (await again(line).innerText()) === T.sendAnyway, `${tag} after a day it warns that it could arrive twice: ${await text(line)}`);
@@ -5364,7 +5810,7 @@ async function unconfirmedSends(view, scheme) {
   await until(async () => (await mine(DAY)) === '0', `${tag} he sends it anyway`, 20000);
   await page.unroute(`**${URL_}`);
   // (every one of those answers was this check's own)
-  for (const x of problems.requests.filter((r) => new RegExp(`(POST \\S*/${CARD}/(send|wake)|DELETE \\S*/${CARD})( |$)`).test(r))) problems.requests.splice(problems.requests.indexOf(x), 1);
+  for (const x of [...sessionProbes(), ...problems.requests.filter((r) => new RegExp(`(POST \\S*/${CARD}/(send|wake)|GET \\S*/${CARD}/sends/\\S+|DELETE \\S*/${CARD})( |$)`).test(r))]) problems.requests.splice(problems.requests.indexOf(x), 1);
   await s.close();
 }
 

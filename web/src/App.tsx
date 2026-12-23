@@ -218,7 +218,7 @@ export function App({ forja }: { forja: ReturnType<typeof useForja> }) {
   } else if (!state) {
     body = <Skeleton phone={phone} />;
   } else if (route.name === 'page') {
-    body = <PageScreen key={route.id} id={route.id} cards={cards} inbox={inbox} acts={pageActs} />;
+    body = <PageScreen key={route.id} id={route.id} cards={cards} inbox={inbox} acts={pageActs} toast={show} />;
   } else {
     const home = route.name === 'home';
     const listScreen = phone && home;

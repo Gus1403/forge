@@ -111,6 +111,18 @@ function useHold(hold: Hold, slides?: { current: Animation[] }, own?: string) {
     for (const a of slides?.current.splice(0) ?? []) if (a.playState === 'running') a.finish();
     point(e.clientX, e.clientY);
   };
+  const leave = () => {
+    aim.current = null;
+    setHeld(hold, false);
+  };
+  // the browser does not say that he left when what he was over is gone (a drop, an answer): it only says what he is over
+  // now. `inside`: the last one the list heard of, its menus drawn elsewhere too
+  const inside = useRef<Event | null>(null);
+  useEffect(() => {
+    const over = (e: PointerEvent) => void (e.pointerType === 'mouse' && aim.current && inside.current !== e && leave());
+    window.addEventListener('pointerover', over);
+    return () => window.removeEventListener('pointerover', over);
+  }, []);
   /** A press (at `when`) on what had just come under him does nothing (true). */
   const guard = (e: React.MouseEvent, when = Date.now()) => {
     look();
@@ -124,16 +136,17 @@ function useHold(hold: Hold, slides?: { current: Animation[] }, own?: string) {
     handlers: {
       onPointerEnter: mouse,
       onPointerMove: mouse,
-      onPointerLeave: (e: React.PointerEvent) => {
-        if (e.pointerType !== 'mouse') return;
-        aim.current = null;
-        setHeld(hold, false);
-      },
+      onPointerOver: (e: React.PointerEvent) => void (inside.current = e.nativeEvent),
+      onPointerLeave: (e: React.PointerEvent) => void (e.pointerType === 'mouse' && leave()),
       onWheel: () => void (wheel.current = Date.now()),
       onScroll: () => (aim.current && Date.now() - wheel.current < WHEEL_MS ? point(aim.current.x, aim.current.y) : look()),
       onPointerDownCapture: (e: React.PointerEvent) => {
         pressed.current = Date.now();
-        if (e.pointerType === 'mouse') return void (guard(e) || here());
+        if (e.pointerType === 'mouse') {
+          // (after a long rest his first press is blind; it also says that he is there, so the next one counts)
+          if (guard(e) && aim.current?.since === Infinity) aim.current.since = pressed.current;
+          return here();
+        }
         point(e.clientX, e.clientY);
         seen.current = 0;
         window.clearTimeout(lift.current);

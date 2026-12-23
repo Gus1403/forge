@@ -1,5 +1,6 @@
 import type { AccountsView, Card, ClosedQuestion, DeletedThread, GiveOption, HealthView, HostsView, InboxPlace, KeyName, ListMode, Lists, MoveAllRow, MoveResult, Options, Place, State, SwitchPreflight } from './types';
 import type { ControlOp, ControlResult, ConversationFrame, ConversationPage, ConversationStatus, Expanded, SkillsPayload, TaskChunk, TasksPayload } from './chat/types';
+import type { SendState } from './chat/outbox';
 import { boardRoute, setPublicUrl, type Link } from './links';
 import { m } from './messages';
 import { setNamePrefixes } from './format';
@@ -352,6 +353,8 @@ export const api = {
   /** `replaceDraft`: the owner chose to empty the terminal's box first (iteración 16); never sent on its own. */
   /** `idempotencyKey`: the message's own key (chat/outbox.ts); the server delivers it once however often it is sent. */
   compose: (id: string, text: string, uploadIds: string[], idempotencyKey: string, replaceDraft = false) => request<{ ok: true }>('POST', `${card(id)}/send`, { text, idempotencyKey, ...(uploadIds.length ? { uploadIds } : {}), requireComposer: true, ...(replaceDraft ? { replaceDraft: true } : {}) }),
+  /** What became of the send with this key (docs/ref-api.md, "Retrying a send"); gives up after a few seconds. */
+  sent: (id: string, key: string) => request<SendState>('GET', `${card(id)}/sends/${encodeURIComponent(key)}`, undefined, undefined, AbortSignal.timeout(5000)),
   /** Iteration 9: the card's own Conversación switch (owner only; 409 while the server's general switch is off). */
   /** Iteration 9: one page of the conversation, newest first page when `before` is empty (docs/ref-api.md). */
   conversation: (id: string, before: string | null, limit: number, signal?: AbortSignal) =>

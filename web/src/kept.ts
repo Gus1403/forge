@@ -5,22 +5,25 @@
 const WEEK = 7 * 86400_000;
 
 /** This tab's own name, the same after a reload. */
-const tab = (() => {
-  const fresh = Math.random().toString(36).slice(2, 10);
+const newName = () => Math.random().toString(36).slice(2, 10);
+const blocked = newName();
+export const thisTab = (): string => {
   try {
-    const was = sessionStorage.getItem('forge.tab');
-    if (was) return was;
-    sessionStorage.setItem('forge.tab', fresh);
-  } catch { /* blocked */ }
-  return fresh;
-})();
+    const name = sessionStorage.getItem('forge.tab') ?? newName();
+    sessionStorage.setItem('forge.tab', name);
+    return name;
+  } catch {
+    return blocked;
+  }
+};
+const tab = thisTab();
 
 const keysOf = (store: Storage, prefix: string): string[] => Array.from({ length: store.length }, (_, i) => store.key(i) ?? '').filter((k) => k.startsWith(prefix));
-/** What localStorage has under a name, while it is fresh. */
-function fresh(key: string): { v: string; at: number } | null {
+/** What localStorage has under a name, while it is fresh (`always`: however old it is). */
+function fresh(key: string, always = false): { v: string; at: number } | null {
   try {
     const value = JSON.parse(localStorage.getItem(key) ?? 'null') as { v?: unknown; at?: unknown } | null;
-    if (typeof value?.v === 'string' && typeof value.at === 'number' && Date.now() - value.at < WEEK) return { v: value.v, at: value.at };
+    if (typeof value?.v === 'string' && typeof value.at === 'number' && (always || Date.now() - value.at < WEEK)) return { v: value.v, at: value.at };
     if (value) localStorage.removeItem(key);
   } catch { /* blocked or not ours */ }
   return null;
@@ -66,7 +69,8 @@ export const kept = {
   },
 };
 
-/** Records every tab reads and any of them may finish, one per name: writing one never touches another. */
+/** Records every tab reads and any of them may finish, one per name: writing one never touches another. They have no age
+ * limit: only whoever finishes one removes it. */
 export const records = {
   all(prefix: string): string[] {
     const out = new Map<string, string>();
@@ -75,7 +79,7 @@ export const records = {
     } catch { /* blocked */ }
     try {
       for (const k of keysOf(localStorage, prefix)) {
-        const one = fresh(k);
+        const one = fresh(k, true);
         if (one) out.set(k, one.v);
       }
     } catch { /* blocked */ }
@@ -83,7 +87,7 @@ export const records = {
   },
   get(name: string): string | null {
     try {
-      return fresh(name)?.v ?? sessionStorage.getItem(name);
+      return fresh(name, true)?.v ?? sessionStorage.getItem(name);
     } catch {
       return null;
     }

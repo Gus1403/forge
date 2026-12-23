@@ -261,6 +261,10 @@ function boot() {
   d.engine = createEngine({ boards: BOARDS, agents: AGENTS, cards: d.cards, external: d.external, closed: d.closed, conversation: true, replyMs: REPLY_MS, later: (fn, ms) => setTimeout(fn, ms).unref(), onChange: () => emit() });
   Object.defineProperty(d, 'cards', { get: () => d.engine.cards, set: (v) => { d.engine.cards = v; } });
   d.sentKeys = new Map();
+  // (the last try was refused before anything was submitted)
+  d.refusedKeys = new Set();
+  // (the server has kept every key since then; `loseKeys`: a state file without them)
+  d.keysSince = iso(23 * 60);
   d.autos = createAutomations({ cards: () => d.engine.cards, emit: () => emit() });
   return d;
 }
@@ -885,6 +889,8 @@ const server = http.createServer(async (req, res) => {
         for (const say of db.holdSaid ?? []) say();
         db.holdSaid = body.holdSaid ? [] : null;
       }
+      if (body.loseKeys) (db.sentKeys.clear(), db.refusedKeys.clear(), (db.keysSince = new Date().toISOString()));
+      if (body.keepKeys) db.keysSince = iso(23 * 60);
       if (body.forgetUploads) pendingUploads.clear();
       if (body.priority) seedPriority();
       if (body.cards) seedCards();
@@ -1198,6 +1204,7 @@ const server = http.createServer(async (req, res) => {
           const words = q.message ? messageAnswerText(q.message, { optionIds, text, message: mine }) : [labels, text].filter(Boolean).join(' — ');
           delete q.pendingAnswer;
           db.engine.answer(heldCard.id, q.id, words);
+          if (db.pages.has(q.id)) db.pages.get(q.id).state = 'answered';
           deliver(heldCard, words, q.label || q.text);
           db.log.push({ method: 'DELIVER', path: '/__mock/delivered', body: { cardId: heldCard.id, questionId: q.id, line: `[OWNER] Sobre «${q.label || q.text}»: ${words}` }, at: Date.now() });
           emit();
@@ -1416,6 +1423,16 @@ const server = http.createServer(async (req, res) => {
       const jobs = db.engine.hasConversation(c) ? (conv.tasks(c, 0).tasks || []).filter((t) => t.status === 'running').map((t) => ({ label: t.label, kind: t.kind, survives: t.kind !== 'shell' })) : [];
       return send(res, 200, { state: !c.session ? 'asleep' : running ? 'turn' : 'idle', interrupts: running, jobs: running ? jobs : [], queued: 0 });
     }
+    // what became of a send, by its key
+    const sm = req.method === 'GET' && !db.oldServer && p.match(/^\/api\/cards\/([^/]+)\/sends\/([^/]+)$/);
+    if (sm) {
+      const [id, key] = sm.slice(1).map(decodeURIComponent);
+      const c = find(id);
+      if (!c) return send(res, 404, { error: 'card not found' });
+      const { keysSince } = db;
+      if (db.engine.hasConversation(c) && (conv.get(c).status.held ?? []).some((x) => x.id === key)) return send(res, 200, { state: 'delivered', held: true, keysSince });
+      return send(res, 200, { state: db.sentKeys.has(`${id}\n${key}`) ? 'delivered' : db.refusedKeys.has(`${id}\n${key}`) ? 'refused' : 'unknown', keysSince });
+    }
     const cm = p.match(/^\/api\/cards\/([^/]+)(?:\/([a-z-]+))?$/);
     if (cm) {
       const c = find(decodeURIComponent(cm[1]));
@@ -1534,6 +1551,7 @@ const server = http.createServer(async (req, res) => {
         if (bound.files.some(([, f], i) => took.files[i][1] !== f)) return send(res, 409, { error: 'key reused' });
         return send(res, 200, { ok: true });
       }
+      if (sentKey) db.refusedKeys.add(sentKey);
       if (action === 'send') {
         if (!c.session) return send(res, 409, { error: 'no session' });
         // like the server: /model <x> and /effort <x> are never typed (they rewrite the home's default)
@@ -1561,7 +1579,7 @@ const server = http.createServer(async (req, res) => {
         // `holdSaid`: taken, but the conversation does not show it until it is released
         if (db.holdSaid) db.holdSaid.push(say);
         else say();
-        if (sentKey) db.sentKeys.set(sentKey, bound);
+        if (sentKey) (db.sentKeys.set(sentKey, bound), db.refusedKeys.delete(sentKey));
         return send(res, 200, { ok: true });
       }
       if (action === 'key') {

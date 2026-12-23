@@ -1,12 +1,11 @@
 // What he sent and the session has not taken yet, one record per message (docs/ref-api.md, "Retrying a send"). Each
-// keeps its own key, words and files until the server takes it or the conversation shows it, also across a reload and
-// while another thread is open: sent again it is the same message, so it never arrives twice, and what he writes
-// meanwhile is another message, never joined to it.
-import { useSyncExternalStore } from 'react';
+// keeps its own key, words and files until the server says that key was delivered, or he discards it, also across a
+// reload and while another thread is open: sent again it is the same message, so it never arrives twice, and what he
+// writes meanwhile is another message, never joined to it. What the conversation shows never settles one.
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { api } from '../api';
 import { holdReload } from '../fresh';
-import { queuedText, redact } from '../../../shared/transcript.mjs';
-import { records } from '../kept';
-import type { ChatEvent } from './types';
+import { records, thisTab } from '../kept';
 import type { Attachment } from './Composer';
 
 export interface Outgoing {
@@ -16,19 +15,16 @@ export interface Outgoing {
   files: string[];
   /** Their upload ids, once uploaded: a retry sends the same ones. */
   uploads?: string[];
-  /** His last message in the transcript when he first sent it (`null`: none; absent: the transcript was not read yet),
-   * and how many just like it the session's queue held then. */
-  after?: string | null;
-  before: number;
-  /** When its key was first sent. */
+  /** When its key was first sent, and the tab that sends it. */
   at: number;
-  /** An older version of it went with another key and may have arrived. */
+  by?: string;
+  /** A try may have arrived, or may still arrive, and the server cannot tell of it: it went with another key, its key is
+   * lost, or another tab was sending it and says nothing (it can be frozen). */
   older?: true;
+  /** The server has lost the keys of that time: sent again it could arrive twice. */
+  forgot?: true;
   /** Absent while it is on its way. */
   held?: Held;
-  /** It asks nothing more of him (the session took it, or he let go of one that may have arrived), but the conversation
-   * does not show it yet: when it does, it must not pass for another one just like it. */
-  done?: true;
 }
 /** Why it is not taken, as he reads it, and what its button does: send it again, ask the server again, send it as a new
  * message, in place of what the terminal's box holds, or for the first time (words that were not a message: an answer to a
@@ -54,11 +50,11 @@ function parse(raw: string | null): Outgoing | null {
     return null;
   }
 }
-function stored(cardId: string): Outgoing[] {
-  const list = records.all(slot(cardId)).flatMap((raw) => parse(raw) ?? []);
-  for (const x of list) if (x.done && forgotten(x)) records.set(slot(cardId, x.key), '');
-  return list.filter((x) => !(x.done && forgotten(x))).sort((a, b) => a.at - b.at || (a.key < b.key ? -1 : 1));
-}
+const stored = (cardId: string): Outgoing[] =>
+  records
+    .all(slot(cardId))
+    .flatMap((raw) => parse(raw) ?? [])
+    .sort((a, b) => a.at - b.at || (a.key < b.key ? -1 : 1));
 function read(cardId: string): Outgoing[] {
   const now = lists.get(cardId);
   if (now) return now;
@@ -109,18 +105,12 @@ export const outbox = {
     for (const y of gone) records.set(slot(cardId, y.key), '');
     if (gone.length) show(cardId, read(cardId).filter((y) => !gone.includes(y)));
   },
-  /** Nothing of it is left to do; the conversation may still show it. */
-  settle(cardId: string, key: string) {
-    inHand.delete(key);
-    const x = read(cardId).find((y) => y.key === key);
-    if (x) outbox.put(cardId, { ...x, held: undefined, done: true });
-  },
   /** A try that failed leaves it to him again, unless another tab finished it meanwhile (sent it, or let go of it). */
   back(cardId: string, x: Outgoing, held: Held): boolean {
-    const now = onlyHere.has(x.key) ? x : parse(records.get(slot(cardId, x.key)));
-    if (now && !now.done) outbox.put(cardId, { ...x, held });
+    const there = onlyHere.has(x.key) || !!parse(records.get(slot(cardId, x.key)));
+    if (there) outbox.put(cardId, { ...x, held });
     else sync(cardId);
-    return !!now && !now.done;
+    return there;
   },
   /** Its thread was deleted: its files no longer hold a new build. The words stay, for when he restores it. */
   letFilesGo(cardId: string) {
@@ -147,22 +137,22 @@ window.addEventListener('storage', (e) => {
 const ANSWER_MS = 400;
 const ASK_AGAIN_MS = 3000;
 const away = new Map<string, boolean>();
-const heard = new Set<string>();
+const claimed = new Set<string>();
 const others = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('forge.send');
 others?.addEventListener('message', (e: MessageEvent<{ whose?: string; mine?: string }>) => {
   const { whose, mine } = e.data;
   if (whose && (sendingNow.has(whose) || inHand.has(whose))) others.postMessage({ mine: whose });
-  if (mine) heard.add(mine);
+  if (mine) claimed.add(mine);
 });
 function itsPageIsGone(cardId: string, key: string): boolean {
   if (!others) return true;
   if (!away.has(key)) {
     away.set(key, false);
-    heard.delete(key);
+    claimed.delete(key);
     others.postMessage({ whose: key });
     const again = () => lists.has(cardId) && show(cardId, [...read(cardId)]);
     window.setTimeout(() => {
-      if (!heard.has(key)) return void (away.set(key, true), again());
+      if (!claimed.has(key)) return void (away.set(key, true), again());
       window.setTimeout(() => void (away.delete(key), again()), ASK_AGAIN_MS);
     }, ANSWER_MS);
   }
@@ -173,13 +163,10 @@ const noFiles = (x: Outgoing) => x.files.length > 0 && !x.uploads && !inHand.has
 /** Its files are in another page that is open: it is that page's to send. */
 export const elsewhere = (cardId: string, x: Outgoing) => !!x.held?.act && noFiles(x) && !itsPageIsGone(cardId, x.key);
 
-/** What the conversation shows since he sent it, and the messages like it among that. */
-function after(x: Outgoing, events: ChatEvent[]): ChatEvent[] {
-  const at = x.after === null ? 0 : events.findIndex((e) => e.id === x.after) + 1;
-  if (x.after === undefined || (x.after !== null && !at)) return [];
-  return events.slice(at);
-}
-const since = (x: Outgoing, events: ChatEvent[]) => after(x, events).filter((e) => isSaid(e) && same(x, e));
+/** One on its way that a reload of this tab cut. Of another tab's nobody can say that it stopped: it may only be frozen. */
+export const cutHere = (x: Outgoing) => !x.held && x.by === thisTab();
+/** The ones whose files went with the page that had them. */
+export const bare = (cardId: string) => read(cardId).filter((x) => !sendingNow.has(x.key) && (!x.held || x.held.act) && noFiles(x) && itsPageIsGone(cardId, x.key));
 export function useOutbox(cardId: string): Outgoing[] {
   return useSyncExternalStore(
     (fn) => {
@@ -194,120 +181,9 @@ export function useOutbox(cardId: string): Outgoing[] {
 const REMEMBERED_MS = 24 * 3600_000;
 export const forgotten = (x: Pick<Outgoing, 'at'>, now = Date.now()) => !(now - x.at < REMEMBERED_MS);
 
-const PICTURE = /\.(png|jpe?g|gif|webp)$/i;
-type Said = Pick<Extract<ChatEvent, { k: 'user' }>, 'text' | 'images' | 'attachments' | 'pasted'> & { k?: 'user' | 'event' };
-/** What the conversation shows as said to the session: a message, or one that starts with a tag ("[NOTE] …"), which the
- * server keeps as an event. */
-const isSaid = (e: ChatEvent): e is Extract<ChatEvent, { k: 'user' | 'event' }> => e.k === 'user' || e.k === 'event';
-export const isTagged = (text: string) => /^\s*\[[A-Z][A-Z0-9-]{1,30}\]/.test(text);
-/** Of an event the server keeps this much, and changes nothing in it. */
-const EVENT_CHARS = 4000;
-/** His words as the agents write them: Claude Code writes four spaces for a tab (recorded with 2.1.354) and Codex changes
- * nothing (0.179.0); line breaks and indentation stay in both, so the same words on other lines are another message. */
-const written = (text: string) => [text, text.replace(/\t/g, '    ')];
-/** And as the server cleans every message (shared/transcript.mjs; one longer than it keeps can end in a space). */
-const cleaned = (text: string) => queuedText(text).trim();
-/** A file's name as the server keeps it (server/src/uploads.ts, `safeName`). */
-const saved = (name: string) => name.split(/[\\/]/).at(-1)!.replace(/[^\p{L}\p{N}._-]/gu, '-').replace(/^\.+/, '').slice(0, 120);
-const PICTURE_MARK = /\[Image #\d+\]/g;
-/** The files a message carries, among `names`: only what the conversation lists as a file of it counts, never its words.
- * An agent that takes a picture in keeps no name for it ("image"). `marks`: how many "[Image #1]" he wrote himself; the
- * server counts those as pictures, so then only the ones it lists are. */
-function carries(names: string[], e: Said, marks: number): boolean {
-  if (marks > (e.images ?? 0)) return false;
-  const listed = (e.attachments ?? []).map((a) => a.name);
-  const left = [...names];
-  for (const n of listed) {
-    if (n === 'image') continue;
-    const at = left.indexOf(n);
-    if (at < 0) return false;
-    left.splice(at, 1);
-  }
-  const pictures = listed.filter((n) => n === 'image').length;
-  const nameless = marks ? pictures : (e.images ?? pictures);
-  return left.length ? left.length === nameless && left.every((n) => PICTURE.test(n)) : nameless <= names.filter((n) => PICTURE.test(n)).length;
-}
-/** A message's text in two: the lines Forge wrote before the words for its files (a terminal), and the rest without the
- * ones it wrote after them ("Attached file: …", a worker). A line counts only for a file the message really carries. */
-function withoutFiles(text: string, listed: string[]): { names: string[]; rest: string } {
-  const lines = text.split('\n');
-  const left = [...listed];
-  const isFile = (name: string | undefined) => {
-    const at = left.indexOf(name ?? '');
-    if (at >= 0) left.splice(at, 1);
-    return at >= 0;
-  };
-  const names: string[] = [];
-  while (lines.length && isFile(lines[0])) names.push(lines.shift()!);
-  while (lines.length && isFile(/^Attached file: (.+)$/.exec(lines.at(-1)!)?.[1])) lines.pop();
-  return { names, rest: lines.join('\n').trim() };
-}
-/** The very same message as the session has it: exactly his words, with exactly his files. */
-function same(x: Pick<Outgoing, 'text' | 'files'>, e: Said): boolean {
-  if (e.k === 'event') return !x.files.length && written(x.text).some((his) => redact(his.trim().slice(0, EVENT_CHARS)) === e.text);
-  if (!carries(x.files.map(saved), e, x.text.match(PICTURE_MARK)?.length ?? 0)) return false;
-  const { names, rest } = withoutFiles(e.text, (e.attachments ?? []).map((a) => a.name).filter((n) => n !== 'image'));
-  return written(x.text).some((his) => {
-    // (a long paste the agent kept apart: his words without it are the rest)
-    for (const p of e.pasted ?? []) {
-      const at = his.indexOf(p.text);
-      if (at < 0) return false;
-      his = `${his.slice(0, at)} ${his.slice(at + p.text.length)}`;
-    }
-    // (the server cuts a long one counting the names before the words)
-    return his.trim() === rest || cleaned([...names, his].join('\n')) === [...names, rest].join('\n').trim();
-  });
-}
-const alikeNames = (a: string[], b: string[]) => {
-  const rest = b.map(saved);
-  const odd = a.map(saved).filter((n) => {
-    const at = rest.indexOf(n);
-    if (at >= 0) rest.splice(at, 1);
-    return at < 0;
-  });
-  return odd.length === rest.length && [...odd, ...rest].every((n) => PICTURE.test(n));
-};
-/** The conversation could show either as the other: words it shows the same way, and the same files or as many pictures
- * (an agent keeps no name for those). */
-const alike = (x: Pick<Outgoing, 'text' | 'files'>, y: Pick<Outgoing, 'text' | 'files'>) => cleaned(written(x.text)[1]) === cleaned(written(y.text)[1]) && alikeNames(x.files, y.files);
-// The queue has only words, so whatever could be the message counts there against it, and never as the proof of a file.
-const words = (s: string) => s.replace(/\s+/g, ' ').trim();
-const couldBe = (x: Pick<Outgoing, 'text' | 'files'>, q: string) => {
-  const names = x.files.map(saved);
-  return words(q.split('\n').filter((line) => !names.includes(line.trim().replace(/^Attached file:\s*/i, ''))).join('\n')) === words(x.text) || words(q) === words(x.text);
-};
-/** How many of these waiting messages could be taken for it later. */
-const before = (x: Pick<Outgoing, 'text' | 'files'>, queued: string[]) => queued.filter((q) => couldBe(x, q)).length;
-/** The ones the conversation shows. Of several just alike, whichever it shows, none is known to be there until it shows
- * enough for all of them that may be (on their way, unconfirmed, or taken and not seen yet): keeping one more is safe,
- * sent again it is the same message. */
-function showing(list: Outgoing[], events: ChatEvent[], queued: string[]): Outgoing[] {
-  return list.filter((x) => {
-    if (x.held && !x.held.maybe) return false;
-    const twins = list.filter((y) => !(y.held && !y.held.maybe) && alike(x, y));
-    // (the queue shows only words, never that a file is with them, and one read from it is for a moment in both places: it
-    // counts only for words that nothing else he sent could be, with nothing in the conversation that they could be)
-    const said = (text: string) => words(text).includes(words(x.text));
-    const alone = !x.before && !x.files.length && x.after !== undefined && !after(x, events).some((e) => isSaid(e) && said(e.text));
-    const waits = (q: string) => alone && same(x, { text: q }) && list.filter((y) => couldBe(y, q)).length === 1;
-    // (any of them counts: one can show its picture's name, which is not this one's)
-    const seen = after(x, events).filter((e) => isSaid(e) && twins.some((y) => same(y, e))).length + queued.filter(waits).length;
-    return seen >= x.before + twins.length;
-  });
-}
-
-/** The conversation as the page has it now (`events` null: not read yet), and the words its queue shows. */
-export interface Seen {
-  events: ChatEvent[] | null;
-  queued: string[];
-}
-const from = (x: Pick<Outgoing, 'text' | 'files'>, seen: Seen) => ({
-  ...(seen.events ? { after: seen.events.filter(isSaid).at(-1)?.id ?? null } : {}),
-  before: before(x, seen.queued),
-});
 /** A message he sends for the first time. */
-export function firstTry(cardId: string, said: Pick<Outgoing, 'text' | 'files'>, seen: Seen, its: Attachment[] = []): Outgoing {
-  const x: Outgoing = { ...said, key: newKey(), at: Date.now(), ...from(said, seen) };
+export function firstTry(cardId: string, said: Pick<Outgoing, 'text' | 'files'>, its: Attachment[] = []): Outgoing {
+  const x: Outgoing = { ...said, key: newKey(), at: Date.now(), by: thisTab() };
   if (its.length) inHand.set(x.key, its);
   sendingNow.add(x.key);
   outbox.put(cardId, x);
@@ -315,55 +191,127 @@ export function firstTry(cardId: string, said: Pick<Outgoing, 'text' | 'files'>,
 }
 /** Words of his that nothing took and that are not in the thread's box: they wait there, on their own line, to be sent. */
 export function leaveUnsent(cardId: string, text: string, say: string) {
-  outbox.put(cardId, { key: newKey(), text, files: [], before: 0, at: Date.now(), held: { say, act: 'send', maybe: false } });
+  outbox.put(cardId, { key: newKey(), text, files: [], at: Date.now(), held: { say, act: 'send', maybe: false } });
 }
-/** One that came back goes again: with its key, unless the server gave that to another version. What the conversation
- * shows for it counts from its first try that may have arrived; one that did not arrive starts now, or it would take
- * for its own what others like it sent meanwhile. */
-export function nextTry(cardId: string, was: Outgoing, seen: Seen): Outgoing {
-  const asNew = was.held?.act === 'new';
-  const { held, after, ...rest } = was;
-  const x: Outgoing = held?.maybe && !asNew ? { ...was, held: undefined } : { ...rest, ...(asNew ? { key: newKey(), at: Date.now(), older: true as const } : {}), ...from(was, seen) };
-  const its = inHand.get(was.key);
-  if (asNew) {
-    // (what went with the old key can still show up)
-    outbox.settle(cardId, was.key);
+/** One that came back goes again: with its key, unless the server gave that to another version. */
+export function nextTry(cardId: string, was: Outgoing): Outgoing {
+  const { held, ...rest } = was;
+  const x: Outgoing = { ...rest, by: thisTab(), ...(held?.act === 'new' ? { key: newKey(), at: Date.now(), older: true } : {}) };
+  if (x.key !== was.key) {
+    const its = inHand.get(was.key);
+    outbox.drop(cardId, was.key);
     if (its) inHand.set(x.key, its);
   }
   sendingNow.add(x.key);
   outbox.put(cardId, x);
   return x;
 }
-/** Sent again and taken: the conversation has one that may be it already (the server had taken an earlier try), and none
- * like it waits in the queue. */
-export const mayBeThere = (x: Outgoing, events: ChatEvent[], queued: string[]) => !before(x, queued) && since(x, events).length > x.before;
-/** How a try that failed leaves its message: `uncertain` and `reused` as the server says it, `lost` without an answer,
- * `earlier` when it says nothing about a try before it that may have arrived; null: it did not arrive. */
-export function doubt(was: Outgoing, a: { status: number; reason: string; posted: boolean; ruledOut: boolean; late: boolean }): 'uncertain' | 'reused' | 'lost' | 'earlier' | null {
-  if (a.reason === 'delivery uncertain') return 'uncertain';
-  if (a.reason === 'key reused') return 'reused';
-  if (a.posted && (!a.status || a.status >= 500)) return 'lost';
-  // only the server's own refusal, which comes after it looked for the key, says an earlier try did not arrive (sent as
-  // new, it says so only of its new key)
-  return was.held?.maybe && (a.late || was.older || was.held.act === 'new' || !(a.ruledOut || (a.posted && a.status === 409 && a.reason))) ? 'earlier' : null;
+
+/** It goes out now. When the server no longer has its key, from here on it remembers this try, and cannot tell of the one
+ * before. */
+export function goesOut(cardId: string, x: Outgoing, was: Outgoing) {
+  if (!x.forgot && !forgotten(x)) return;
+  delete x.forgot;
+  outbox.put(cardId, Object.assign(x, { at: Date.now() }, was.held?.maybe && { older: true as const }));
 }
-/** Settles what the conversation shows by now: `there`, the ones it shows (their lines go), and `cut`, the ones a reload
- * left on their way, and `bare`, the ones whose files went with the page that had them. */
-export function settleShown(cardId: string, seen: Seen): { there: Outgoing[]; cut: Outgoing[]; bare: Outgoing[] } {
-  const { events, queued } = seen;
-  if (!events) return { there: [], cut: [], bare: [] };
-  const list = sync(cardId);
-  const still = (x: Outgoing) => !sendingNow.has(x.key);
-  const there = showing(list, events, []).filter(still);
-  // (one only its queue shows leaves its line, and waits for the conversation to show it too)
-  const waits = showing(list, events, queued).filter((x) => still(x) && !x.done && !there.includes(x));
-  if (there.length) outbox.drop(cardId, ...there.map((x) => x.key));
-  for (const x of waits) outbox.settle(cardId, x.key);
-  there.push(...waits);
-  const rest = list.filter((x) => !there.includes(x) && still(x));
-  return {
-    there,
-    cut: rest.filter((x) => !x.held && !x.done && itsPageIsGone(cardId, x.key)),
-    bare: rest.filter((x) => x.held?.act && noFiles(x) && itsPageIsGone(cardId, x.key)),
-  };
+
+// ---------- did it arrive? the server says it, by its key ----------
+/** `held`: delivered, and a switch between agents gave it back: it is one of the thread's held lines. `forgotten`: the
+ * server does not have its key, and has not kept every key since it was sent. null: no answer (an older server, or the
+ * thread's host, has no such route). */
+export type Word = 'delivered' | 'held' | 'sending' | 'uncertain' | 'refused' | 'unknown' | 'forgotten' | null;
+export interface SendState { state: string; held?: boolean; /** The server has kept every key since then. */ keysSince?: string }
+/** This device's clock and the server's can differ this much. */
+export const CLOCKS_MS = 5 * 60_000;
+export function wordOf(x: Outgoing, { state, held, keysSince }: SendState): Word {
+  if (state === 'delivered') return held ? 'held' : state;
+  if (state === 'unknown') return Date.parse(keysSince ?? '') + CLOCKS_MS < x.at ? state : 'forgotten';
+  return state === 'sending' || state === 'uncertain' || state === 'refused' ? state : null;
+}
+const asking = new Map<string, Promise<Word>>();
+const SOON_MS = 1000;
+const RARELY_MS = 60_000;
+/** When each one was last asked about, and how long to wait before the next time. */
+const clocks = new Map<string, { asked: number; pause: number }>();
+/** One request at a time for each message: one asked meanwhile waits, and asks again (the answer on its way is from before). */
+export function ask(cardId: string, x: Outgoing): Promise<Word> {
+  const { key } = x;
+  const next = (asking.get(key) ?? Promise.resolve(null)).then(() =>
+    api.sent(cardId, key).then(
+      (answer) => wordOf(x, answer),
+      () => null,
+    ),
+  );
+  asking.set(key, next);
+  void next.then(() => {
+    clocks.set(key, { asked: Date.now(), pause: Math.min(Math.max(SOON_MS, (clocks.get(key)?.pause ?? 0) * 2), RARELY_MS) });
+    if (asking.get(key) === next) asking.delete(key);
+  });
+  return next;
+}
+/** The server knows of no try of it that could have arrived. */
+const never = (x: Outgoing, w: Word) => (w === 'unknown' || w === 'refused') && !x.older;
+/** Whether a try that failed leaves a doubt that only the server can settle. */
+export const inDoubt = (was: Outgoing, a: Failure) => a.reason === 'delivery uncertain' || lost(a) || !!was.held?.maybe;
+/** How a try ended; `posted`: it went out (not its files, nor the call that wakes the session). */
+export interface Failure { status: number; reason: string; posted: boolean }
+const lost = (a: Failure) => a.posted && (!a.status || a.status >= 500);
+/** How a try that failed leaves its message, with the server's word: `uncertain`, `reused` (its key belongs to another
+ * version), `lost` without an answer, `earlier` when only a try before it may have arrived; null: it did not arrive. */
+export function outcome(x: Outgoing, was: Outgoing, a: Failure, w: Word): 'delivered' | 'held' | 'uncertain' | 'reused' | 'lost' | 'earlier' | null {
+  if (a.reason === 'key reused') return 'reused';
+  if (w === 'delivered' || w === 'held') return w;
+  if (!inDoubt(was, a) || never(x, w)) return null;
+  return a.reason === 'delivery uncertain' ? 'uncertain' : lost(a) ? 'lost' : 'earlier';
+}
+/** What the server's word changes in one that waited, or that a reload cut on its way: it goes, it was `not` sent, `maybe`,
+ * or nothing. (Sent again, or let go of, since he asked: it says nothing of that.) */
+export function heard(cardId: string, x: Outgoing, w: Word): 'delivered' | 'held' | 'not' | 'maybe' | null {
+  if (!unchanged(cardId, x)) return null;
+  if (w === 'delivered' || w === 'held') return outbox.drop(cardId, x.key), w;
+  if (never(x, w)) return x.held ? (x.held.maybe ? 'not' : null) : cutHere(x) || w === 'refused' ? 'not' : 'maybe';
+  // (from now on, sending it again could deliver it twice)
+  if (w === 'forgotten' && x.held?.maybe) return x.forgot ? null : 'maybe';
+  return !x.held || (!x.held.maybe && (w === 'uncertain' || w === 'sending')) ? 'maybe' : null;
+}
+/** One to ask about: it waits with a key the server may know, or a reload cut it on its way. */
+export const toAsk = (cardId: string, x: Outgoing) =>
+  !sendingNow.has(x.key) && !noFiles(x) && (x.held ? x.held.maybe ? x.held.act !== 'new' : !!x.held.act && x.held.act !== 'send' : itsPageIsGone(cardId, x.key));
+
+/** Asks about them when the thread opens, when its conversation has `news`, when the connection comes back, and then less
+ * and less often. One that was delivered goes, and `hear` hears of it too. */
+export function useAsked(cardId: string, news: string, hear: (x: Outgoing, is: NonNullable<ReturnType<typeof heard>>, w: Word) => void) {
+  const mail = useOutbox(cardId);
+  const [turn, setTurn] = useState(0);
+  const latest = useRef(hear);
+  latest.current = hear;
+  useEffect(() => {
+    const soon = () => {
+      for (const x of read(cardId)) if (clocks.has(x.key)) clocks.get(x.key)!.pause = SOON_MS;
+      setTurn((n) => n + 1);
+    };
+    soon();
+    window.addEventListener('online', soon);
+    return () => window.removeEventListener('online', soon);
+  }, [cardId, news]);
+  useEffect(() => {
+    let wait = Infinity;
+    for (const x of mail) {
+      if (!toAsk(cardId, x) || asking.has(x.key)) continue;
+      const { asked, pause } = clocks.get(x.key) ?? { asked: 0, pause: 0 };
+      const left = asked + pause - Date.now();
+      if (left > 0) {
+        wait = Math.min(wait, left);
+        continue;
+      }
+      void ask(cardId, x).then((w) => {
+        const is = heard(cardId, x, w);
+        if (is) latest.current(x, is, w);
+        setTurn((n) => n + 1);
+      });
+    }
+    if (wait === Infinity) return;
+    const timer = window.setTimeout(() => setTurn((n) => n + 1), wait);
+    return () => window.clearTimeout(timer);
+  }, [cardId, mail, turn]);
 }

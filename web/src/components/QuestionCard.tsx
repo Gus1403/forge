@@ -11,7 +11,7 @@ import { Check, ChevronDown, CircleHelp, ExternalLink, FileText, Mic, Pencil, Ro
 import { api, ApiError } from '../api';
 import { cx, saidOn } from '../format';
 import { m } from '../messages';
-import { docs, hide, refreshBoard, useNow, type ToastAction } from '../store';
+import { docs, hide, isMine, refreshBoard, useNow, type ToastAction } from '../store';
 import type { PendingAnswer, Question, QuestionMessage, QuestionOption } from '../types';
 import { clock, useDictation, useDictationReady } from '../chat/dictation';
 import { LevelBadge, Reason } from './Priority';
@@ -56,7 +56,7 @@ export const answeredHere = (id: string) => heldAnswers.has(id);
 function heldOf(q: Question): Held | null {
   if (q.answerUncertain) return null;
   const mine = heldAnswers.get(q.id);
-  if (mine) return mine;
+  if (mine && isMine(q.id)) return mine;
   const p = q.pendingAnswer;
   // only a hold still inside its window can be undone; one without `deliverAt` (a Sí/No or page answer) or past it is
   // on its way (the server retries a session that could not take it yet): `answerPending` shows that
@@ -89,12 +89,13 @@ const timers = new Map<string, number>();
 /** At its delivery the question leaves this page (the server closes it); an Undo before that cancels this. */
 function armDelivery(id: string, deliverAt: number) {
   window.clearTimeout(timers.get(id));
+  if (!isMine(id)) hide.answering(id);
   timers.set(
     id,
     window.setTimeout(() => {
       timers.delete(id);
-      drafts.delete(id);
-      hide.question(id, true);
+      if (isMine(id)) drafts.delete(id);
+      hide.answered(id);
       setHeld(id, null);
     }, Math.max(0, deliverAt - Date.now()) + 150),
   );
@@ -108,6 +109,7 @@ export async function sendFromCard(q: Question, cardId: string | null, picked: s
   const text = words.trim();
   if (!picked.length && !text) return false;
   const what = choiceText(q, picked, text, !!message);
+  hide.answering(q.id);
   setHeld(q.id, { optionIds: picked, text, deliverAt: Date.now() + HOLD_MS });
   try {
     // his own version of a message question's text goes as he wrote it, byte for byte (never trimmed)
@@ -117,7 +119,7 @@ export async function sendFromCard(q: Question, cardId: string | null, picked: s
     if (delivered) {
       drafts.delete(q.id);
       setHeld(q.id, null);
-      hide.question(q.id, true);
+      hide.answered(q.id);
       toast(m.answered(what));
       return true;
     }
@@ -129,6 +131,9 @@ export async function sendFromCard(q: Question, cardId: string | null, picked: s
     return true;
   } catch (err) {
     setHeld(q.id, null);
+    // (a slow refusal comes when it had left already: it is back, with what he chose)
+    if (!message) drafts.set(q.id, { picked, text: words });
+    hide.question(q.id, false);
     // (his words exactly as he wrote them; with an answer picked, its name first)
     if (await alreadyAnswered(err, q, cardId, message ? message.join('\n\n') : picked.length ? what : words, toast)) drafts.delete(q.id);
     else if (!(err instanceof ApiError && err.status === 401)) toast(m.answerFailed);

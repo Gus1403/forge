@@ -237,6 +237,8 @@ a { color: inherit; text-decoration: none; }
 .pgx .t span { font-size: 12.5px; }
 .pgscreen { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
 .pgscreen .pgbar { height: calc(48px + var(--sat)); padding: var(--sat) calc(12px + var(--sar)) 0 calc(4px + var(--sal)); }
+.pgsure { flex: none; margin: 0; padding: 8px 12px; border-bottom: 1px solid var(--bd); }
+.pgsure .qsw { max-height: 7.5em; overflow-y: auto; }
 .pgscreen .pgbar .pgb { width: 40px; height: 40px; }
 .pgscreen .pgbar .nm { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pgscreen .pgbar .ok { flex: none; display: inline-flex; align-items: center; gap: 4px; font-weight: 600; color: var(--tx); }
