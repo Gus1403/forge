@@ -1748,39 +1748,42 @@ export class BoardService {
    * Manual; `shown` (that list's ids as the owner sees it) seeds its order the first time.
    */
   async placeInList(id: string, input: { list?: unknown; before?: unknown; after?: unknown; position?: unknown; shown?: unknown }) {
-    const card = this.card(id); if (!card) throw new Error('card not found');
-    const anchors = [input.before, input.after, input.position].filter(value => value !== undefined && value !== null);
-    if (anchors.length > 1) throw new Error('invalid place');
-    if (input.position !== undefined && input.position !== null && input.position !== 'top' && input.position !== 'bottom') throw new Error('invalid place');
-    for (const value of [input.before, input.after, input.list]) if (value !== undefined && value !== null && typeof value !== 'string') throw new Error('invalid place');
-    if (input.shown !== undefined && (!Array.isArray(input.shown) || input.shown.length > 2000 || !input.shown.every(value => typeof value === 'string'))) throw new Error('invalid place');
-    if (!this.listed(card)) throw new Error('cannot place an archived card');
-    const list = (input.list as string | undefined) ?? this.listOfCard(card);
-    if (list !== 'pinned' && list !== card.board) throw new Error(this.config.boards.some(board => board.id === list) ? 'different folder' : 'invalid place');
-    const pinned = list === 'pinned';
-    const next = { ...card, pinned } as Card;
-    const members = this.members(this.state.cards.map(other => other.id === id ? next : other), list);
-    const current = list === 'pinned' ? this.state.lists?.pinned ?? [] : this.state.lists?.folders[list]?.mode === 'manual' ? this.state.lists.folders[list].ids : [];
-    const ids = new Set(members.map(other => other.id));
-    const seed = Array.isArray(input.shown) && (list === 'pinned' || this.store.listModes[list] !== 'manual') ? (input.shown as string[]) : current;
-    const base = [...new Set(seed.filter(other => ids.has(other)))];
-    const seeded = new Set(base);
-    for (const other of members) if (!seeded.has(other.id)) base.push(other.id);
-    const order = base.filter(other => other !== id);
-    const anchor = (input.before ?? input.after) as string | undefined;
-    if (anchor !== undefined && anchor !== null && !order.includes(anchor)) throw new Error(anchor === id ? 'invalid place' : 'different folder');
-    const at = input.before ? order.indexOf(input.before as string) : input.after ? order.indexOf(input.after as string) + 1 : input.position === 'top' ? 0 : order.length;
-    order.splice(at, 0, id);
-    const fields = !!card.pinned === pinned ? {} : { pinned, updatedAt: this.clock().toISOString() };
-    await this.saveEdit(() => ({
-      order: {
-        ...this.withHiddenSlots(this.listKey(list), order),
-        ...(!pinned && card.pinned ? { [BoardService.PINNED]: (this.store.order[BoardService.PINNED] || []).filter(other => other !== id) } : {}),
-      },
-      mode: pinned ? undefined : { list, manual: true },
-      card: { id, fields },
-    }));
-    return this.publishRow({ ...this.card(id)!, ...fields });
+    await this.saveEdit(() => {
+      const card = this.card(id); if (!card) throw new Error('card not found');
+      const anchors = [input.before, input.after, input.position].filter(value => value !== undefined && value !== null);
+      if (anchors.length > 1) throw new Error('invalid place');
+      if (input.position !== undefined && input.position !== null && input.position !== 'top' && input.position !== 'bottom') throw new Error('invalid place');
+      for (const value of [input.before, input.after, input.list]) if (value !== undefined && value !== null && typeof value !== 'string') throw new Error('invalid place');
+      if (input.shown !== undefined && (!Array.isArray(input.shown) || input.shown.length > 2000 || !input.shown.every(value => typeof value === 'string'))) throw new Error('invalid place');
+      if (!this.listed(card)) throw new Error('cannot place an archived card');
+      const list = (input.list as string | undefined) ?? this.listOfCard(card);
+      if (list !== 'pinned' && list !== card.board) throw new Error(this.config.boards.some(board => board.id === list) ? 'different folder' : 'invalid place');
+      const pinned = list === 'pinned';
+      const next = { ...card, pinned } as Card;
+      const members = this.members(this.state.cards.map(other => other.id === id ? next : other), list);
+      const current = list === 'pinned' ? this.state.lists?.pinned ?? [] : this.state.lists?.folders[list]?.mode === 'manual' ? this.state.lists.folders[list].ids : [];
+      const ids = new Set(members.map(other => other.id));
+      const seed = Array.isArray(input.shown) && (list === 'pinned' || this.store.listModes[list] !== 'manual') ? (input.shown as string[]) : current;
+      const base = [...new Set(seed.filter(other => ids.has(other)))];
+      const seeded = new Set(base);
+      for (const other of members) if (!seeded.has(other.id)) base.push(other.id);
+      const order = base.filter(other => other !== id);
+      const anchor = (input.before ?? input.after) as string | undefined;
+      if (anchor !== undefined && anchor !== null && !order.includes(anchor)) throw new Error(anchor === id ? 'invalid place' : 'different folder');
+      const at = input.before ? order.indexOf(input.before as string) : input.after ? order.indexOf(input.after as string) + 1 : input.position === 'top' ? 0 : order.length;
+      order.splice(at, 0, id);
+      const fields = !!card.pinned === pinned ? {} : { pinned, updatedAt: this.clock().toISOString() };
+      return {
+        order: {
+          ...this.withHiddenSlots(this.listKey(list), order),
+          ...(!pinned && card.pinned ? { [BoardService.PINNED]: (this.store.order[BoardService.PINNED] || []).filter(other => other !== id) } : {}),
+        },
+        mode: pinned ? undefined : { list, manual: true },
+        card: { id, fields },
+        publish: () => this.publishRow({ ...this.card(id)!, ...fields }),
+      };
+    });
+    return this.card(id)!;
   }
   /** A folder's sort mode: Prioridad (Forge's rule) or Manual (the owner's order, seeded with `shown`). */
   async setListMode(list: string, mode: unknown, shown?: unknown) {
@@ -1805,15 +1808,17 @@ export class BoardService {
     return { [key]: ids };
   }
   async order(id: string, before: unknown) {
-    const card = this.card(id); if (!card) throw new Error('card not found');
-    if (before !== null && typeof before !== 'string') throw new Error('invalid before');
-    const same = this.state.cards.filter(other => other.board === card.board && other.column === card.column);
-    if (before !== null && !same.some(other => other.id === before)) throw new Error('different column');
-    if (before === id) return card;
-    const ids = same.map(other => other.id).filter(other => other !== id);
-    ids.splice(before === null ? ids.length : ids.indexOf(before), 0, id);
-    await this.saveEdit(() => ({ order: this.withHiddenSlots(this.orderKey(card), ids) }));
-    return this.publishRow(this.card(id)!, true);
+    await this.saveEdit(() => {
+      const card = this.card(id); if (!card) throw new Error('card not found');
+      if (before !== null && typeof before !== 'string') throw new Error('invalid before');
+      const same = this.state.cards.filter(other => other.board === card.board && other.column === card.column);
+      if (before !== null && !same.some(other => other.id === before)) throw new Error('different column');
+      if (before === id) return;
+      const ids = same.map(other => other.id).filter(other => other !== id);
+      ids.splice(before === null ? ids.length : ids.indexOf(before), 0, id);
+      return { order: this.withHiddenSlots(this.orderKey(card), ids), publish: () => this.publishRow(this.card(id)!, true) };
+    });
+    return this.card(id)!;
   }
   next(after: string | null) {
     const ordered = this.state.inbox.filter(item => item.cardId && !item.old).map(item => item.cardId!);
@@ -2100,10 +2105,12 @@ export class BoardService {
     return this.publishRow(next);
   }
   async unread(id: string) {
-    const card = this.card(id);
-    if (!card) throw new Error('card not found');
-    await this.editCard(id, { unreadReason: 'manual' });
-    return this.publishRow({ ...this.card(id)!, dot: true, markedUnread: true });
+    await this.saveEdit(() => {
+      if (!this.card(id)) throw new Error('card not found');
+      return { card: { id, fields: { unreadReason: 'manual' } },
+        publish: () => this.publishRow({ ...this.card(id)!, dot: true, markedUnread: true }) };
+    });
+    return this.card(id)!;
   }
   /** Despertar, `forge wake` for a customer, reopening: starts it and logs the wake (iteration 12, sleeper.jsonl). */
   async wake(id: string, reason = 'despertar') {
@@ -2893,11 +2900,11 @@ export class BoardService {
       }
     } finally { this.switching.delete(id); }
   }
-  private async saveEdit(prepare: () => BoardEdit) {
+  private async saveEdit(prepare: () => BoardEdit | undefined) {
     try {
       await this.store.saveEdit(() => {
         const edit = prepare();
-        if (edit.card) {
+        if (edit?.card) {
           const { id, fields } = edit.card;
           if (this.store.cards[id]?.deletedAt && !fields?.restoredAt) throw new Error('card not found');
           if (!this.store.cards[id] && fields && !fields.kind) {
@@ -2914,29 +2921,40 @@ export class BoardService {
       throw error;
     }
   }
+  // A hidden row may already have a restore ahead of a target check.
+  // An empty prepare observes its result without writing another snapshot.
+  waitForRestore() { return this.saveEdit(() => undefined); }
   private editCard(id: string, fields: Partial<StoredCard> | null) {
     return this.saveEdit(() => ({ card: { id, fields } }));
   }
   private async saveRemoval(id: string, fields: Partial<StoredCard>, stopped: boolean) {
     const reason = fields.deletedAt ? 'deleted' : 'closed';
-    const questions = this.questionsFor(id);
-    const close = { questions, fields: { closedAt: this.clock().toISOString(), closeReason: reason, closedBy: 'owner' as const, pendingAnswer: undefined } };
-    if (!stopped) await this.saveEdit(() => ({ card: { id, fields }, close }));
-    else {
-      // A real session stop cannot be undone. Retain the tombstone and closure
-      // even if the following save fails.
-      Object.assign(this.store.cards[id], fields);
-      for (const q of questions) {
-        Object.assign(q, close.fields);
-        if (q.externalId && !this.store.dismissed.includes(q.externalId)) this.store.dismissed.push(q.externalId);
-      }
+    const prepare = () => {
+      const questions = this.questionsFor(id);
+      const close = { questions, fields: { closedAt: this.clock().toISOString(), closeReason: reason, closedBy: 'owner' as const, pendingAnswer: undefined } };
+      const publish = () => {
+        for (const q of questions) {
+          this.notifyAborts.get(q.id)?.abort();
+          if (q.externalId && this.config.hooks?.answerExternalAsk) void runHook(this.config.hooks.answerExternalAsk, [q.externalId, '--close', reason], 20000).catch(() => {});
+        }
+        if (this.refreshPromise) this.removedDuringRefresh.add(id);
+        this.forgetPane(id);
+        if (fields.deletedAt) this.publishSingleCardMutation(this.state.cards.filter(item => item.id !== id));
+        else this.publishRow(this.restingCard(this.store.cards[id], this.card(id)?.conversationKept ?? true));
+      };
+      return { card: { id, fields }, close, publish };
+    };
+    if (!stopped) return this.saveEdit(prepare);
+    // A real session stop cannot be undone. Retain the tombstone and closure
+    // even if the following save fails.
+    const { close, publish } = prepare();
+    Object.assign(this.store.cards[id], fields);
+    for (const q of close.questions) {
+      Object.assign(q, close.fields);
+      if (q.externalId && !this.store.dismissed.includes(q.externalId)) this.store.dismissed.push(q.externalId);
     }
-    for (const q of questions) {
-      this.notifyAborts.get(q.id)?.abort();
-      if (q.externalId && this.config.hooks?.answerExternalAsk) void runHook(this.config.hooks.answerExternalAsk, [q.externalId, '--close', reason], 20000).catch(() => {});
-    }
-    if (this.refreshPromise) this.removedDuringRefresh.add(id);
-    this.forgetPane(id);
+    publish();
+    await this.store.save();
   }
   private updateCrosses(cards: Card[]) {
     const touching = cards.filter(card => card.touches?.length && !archivedColumn(this.config, card));
@@ -3045,29 +3063,36 @@ export class BoardService {
     return card;
   }
   async endCard(id: string, force = false, expected?: { sessionId: string; sessionCreated: string }) {
+    if (this.store.cards[id]?.deletedAt) await this.waitForRestore();
     const { card, stopped } = await this.stopForRemoval(id, force, expected);
     const at = this.clock().toISOString();
     await this.saveRemoval(id, { board: card.board, sessionId: card.sessionId, sessionCreated: card.sessionCreated,
       closedAt: at, goneSince: at, seenAt: at, delivery: null, repliedAt: undefined }, stopped);
-    const result = this.publishRow(this.restingCard(this.store.cards[id], card.conversationKept ?? true));
-    if (stopped) await this.store.save();
-    return result;
+    return this.card(id)!;
   }
   async closeCard(id: string, force = false, expected?: { sessionId: string; sessionCreated: string }) { return this.endCard(id, force, expected); }
   async reopenCard(id: string) {
+    if (this.store.cards[id]?.deletedAt) await this.waitForRestore();
     await this.requireConversation(id);
-    const card = this.card(id);
-    if (!card || card.kind !== 'session' || !this.config.boards.find(item => item.id === card.board)?.groups.includes('archived')) throw new Error('cannot reopen');
-    if (!card.closedAt) return card;
-    const at = this.clock().toISOString();
-    if (card.canWake) {
-      const reopened = await this.wake(id, 'reabrir');
-      await this.store.set({ ...this.store.cards[id], reopenedAt: at });
-      return reopened;
-    }
-    await this.editCard(id, { closedAt: null, reopenedAt: at, seenAt: at });
-    await this.refresh();
-    return this.card(id)!;
+    let wakeAt: string | undefined;
+    await this.saveEdit(() => {
+      const card = this.card(id);
+      if (!card) throw new Error('card not found');
+      if (card.kind !== 'session' || !this.config.boards.find(item => item.id === card.board)?.groups.includes('archived')) throw new Error('cannot reopen');
+      if (!card.closedAt) return;
+      const at = this.clock().toISOString();
+      if (card.canWake) { wakeAt = at; return; }
+      return { card: { id, fields: { closedAt: null, reopenedAt: at, seenAt: at } },
+        publish: () => {
+          if (this.refreshPromise) this.removedDuringRefresh.add(id);
+          this.publishRow(this.restingCard(this.store.cards[id], true));
+        } };
+    });
+    if (!wakeAt) return this.card(id)!;
+    // Starting a session can itself save. Never hold the writer across it.
+    const reopened = await this.wake(id, 'reabrir');
+    await this.store.set({ ...this.store.cards[id], reopenedAt: wakeAt });
+    return reopened;
   }
   async move(id: string, to: unknown, before: unknown = null, expected?: { sessionId: string; sessionCreated: string }) {
     const card = this.card(id); if (!card) throw new Error('card not found');
@@ -3092,6 +3117,7 @@ export class BoardService {
     return this.card(id)!;
   }
   async deleteCard(id: string, force = false, expected?: { sessionId: string; sessionCreated: string }) {
+    if (this.store.cards[id]?.deletedAt) await this.waitForRestore();
     const card = this.card(id); if (!card) return;
     if (card.kind === 'note') { await this.removeNote(id); return; }
     let stopped: boolean;
@@ -3103,10 +3129,8 @@ export class BoardService {
     }
     if (this.store.cards[id]?.deletedAt) return;
     const deletedAt = this.clock().toISOString();
-    try { await this.saveRemoval(id, { board: card.board, closedAt: card.closedAt, deletedAt, goneSince: deletedAt }, stopped); }
+    try { await this.saveRemoval(id, { board: card.board, deletedAt, goneSince: deletedAt }, stopped); }
     catch (error) { if (!stopped && this.store.cards[id]?.deletedAt) return; throw error; }
-    this.publishSingleCardMutation(this.state.cards.filter(item => item.id !== id));
-    if (stopped) await this.store.save();
   }
   private async remoteDeleted() {
     const hosts = this.hosts;
@@ -3134,25 +3158,30 @@ export class BoardService {
         return { ...card, host };
       }
     }
-    if (!saved || saved.kind !== 'session') throw new Error('card not found');
-    if (!saved.deletedAt) {
-      const visible = this.card(id);
-      if (!visible) throw new Error('card not found');
-      return visible;
-    }
-    const kept = await conversationCheck(this.config)(saved);
-    const occupied = (await panes(this.config)).some(pane => pane.session === id);
-    if (this.store.cards[id] !== saved || !saved.deletedAt) return this.restoreCard(id);
-    const at = this.clock().toISOString();
-    if (purgeAt(saved.deletedAt) <= at) throw new Error('card not found');
-    await this.editCard(id, { deletedAt: undefined, restoredAt: at, sleptAt: at, seenAt: at, repliedAt: undefined, reopenedAt: saved.closedAt ? saved.reopenedAt : at });
-    if (this.refreshPromise) this.removedDuringRefresh.add(id);
-    const card = this.restingCard(this.store.cards[id], kept);
-    if (occupied) {
-      this.flagSessionConflict(card);
-      if (!this.state.others.some(other => other.session === id)) this.state = { ...this.state, others: [...this.state.others, { session: id }] };
-    }
-    return this.publishRow(card);
+    // Slow probes stay outside the writer. Decide whether to restore only
+    // once the previous edit (including a pending delete) has committed.
+    const [kept, live] = await Promise.all([conversationCheck(this.config)(saved), panes(this.config)]);
+    await this.saveEdit(() => {
+      const current = this.store.cards[id];
+      if (!current || current.kind !== 'session') throw new Error('card not found');
+      if (!current.deletedAt) {
+        if (!this.card(id)) throw new Error('card not found');
+        return;
+      }
+      const at = this.clock().toISOString();
+      if (purgeAt(current.deletedAt) <= at) throw new Error('card not found');
+      const fields = { deletedAt: undefined, restoredAt: at, sleptAt: at, seenAt: at, repliedAt: undefined, reopenedAt: current.closedAt ? current.reopenedAt : at };
+      return { card: { id, fields }, publish: () => {
+        if (this.refreshPromise) this.removedDuringRefresh.add(id);
+        const card = this.restingCard(this.store.cards[id], kept);
+        if (live.some(pane => pane.session === id)) {
+          this.flagSessionConflict(card);
+          if (!this.state.others.some(other => other.session === id)) this.state = { ...this.state, others: [...this.state.others, { session: id }] };
+        }
+        this.publishRow(card);
+      } };
+    });
+    return this.card(id)!;
   }
   private async purgeDeleted() {
     const now = this.clock().toISOString();
@@ -3195,6 +3224,7 @@ export class BoardService {
   async answerExternal(id: string, text: unknown) { await this.answerQuestion(id, text); }
   async dismissExternal(ids: unknown) { if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string')) throw new Error('invalid ids'); for (const id of ids) await this.closeQuestion(id, 'dismissed', 'owner'); }
   async patch(id: string, input: Record<string, unknown>) {
+    if (this.store.cards[id]?.deletedAt) await this.waitForRestore();
     const current = this.card(id); if (!current) throw new Error('card not found');
     const allowed = ['board', 'column', 'work', 'touches', 'need', 'needReason', 'title', 'requestedBy', 'resultUrl', 'lastRunAt', 'pinned', 'name', 'provisional'];
     if (Object.keys(input).some(key => !allowed.includes(key))) throw new Error('invalid field');
@@ -3219,20 +3249,22 @@ export class BoardService {
     const fields: Partial<StoredCard> = { ...patch, updatedAt: this.clock().toISOString() };
     if (input.name !== undefined) fields.nameSource = provisional ? 'first-words' : 'owner';
     if (input.work !== undefined || input.touches !== undefined || input.requestedBy !== undefined) fields.noteAt = fields.updatedAt;
+    const quick = Object.keys(input).every(key => ['name', 'pinned', 'provisional'].includes(key));
+    const publish = quick ? () => {
+      const { name, nameSource, pinned, updatedAt } = this.store.cards[id];
+      const live = this.card(id)!;
+      this.publishRow({ ...live, name: name ?? null, nameSource: nameSource ?? live.nameSource, pinned: !!pinned, updatedAt });
+    } : undefined;
     await this.saveEdit(() => {
       const latest = this.store.cards[id] || current;
       if (provisional && (latest.nameSource === 'owner' || latest.nameSource === 'auto')) return {};
       const card = { id, fields };
-      if (typeof input.pinned !== 'boolean' || input.pinned === !!latest.pinned) return { card };
+      if (typeof input.pinned !== 'boolean' || input.pinned === !!latest.pinned) return { card, publish };
       const pins = (this.store.order[BoardService.PINNED] || []).filter(other => other !== id);
-      return { card, order: { [BoardService.PINNED]: input.pinned ? [...(this.state.lists?.pinned ?? []).filter(other => other !== id && !pins.includes(other)), ...pins, id] : pins } };
+      return { card, publish, order: { [BoardService.PINNED]: input.pinned ? [...(this.state.lists?.pinned ?? []).filter(other => other !== id && !pins.includes(other)), ...pins, id] : pins } };
     });
-    if (Object.keys(input).every(key => ['name', 'pinned', 'provisional'].includes(key))) {
-      const { name, nameSource, pinned, updatedAt } = this.store.cards[id];
-      const live = this.card(id)!;
-      return this.publishRow({ ...live, name: name ?? null, nameSource: nameSource ?? live.nameSource, pinned: !!pinned, updatedAt });
-    }
-    await this.refresh(); return this.card(id)!;
+    if (!quick) await this.refresh();
+    return this.card(id)!;
   }
   async recordStartedBy(id: string, session: string) {
     const card = this.card(id); if (!card) throw new Error('card not found');

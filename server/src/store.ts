@@ -13,6 +13,8 @@ export const SEND_KEY_MS = 24 * 60 * 60 * 1000;
 
 // Only board edits with no external effect can wait for disk before becoming visible.
 export type BoardEdit = {
+  // Publish the committed view before the next prepare reads it.
+  publish?: () => void;
   card?: { id: string; fields: Partial<StoredCard> | null };
   order?: Record<string, string[]>;
   mode?: { list: string; manual: boolean };
@@ -73,9 +75,10 @@ export class Store {
   // Serialize at the head of the queue. A later write sees a preceding edit
   // only if its rename succeeded. Never rewind live delivery or run state.
   save() { return this.saveEdit(() => ({})); }
-  saveEdit(prepare: () => BoardEdit) {
+  saveEdit(prepare: () => BoardEdit | undefined) {
     this.pending = this.pending.catch(() => {}).then(async () => {
       const edit = prepare();
+      if (!edit) return;
       const data = this.snapshot(edit);
       await mkdir(dirname(this.path), { recursive: true });
       const tmp = `${this.path}.${randomUUID()}.tmp`;
@@ -97,6 +100,7 @@ export class Store {
         Object.assign(q, edit.close.fields);
         if (q.externalId && !this.dismissed.includes(q.externalId)) this.dismissed.push(q.externalId);
       }
+      edit.publish?.();
     });
     return this.pending;
   }
