@@ -2704,7 +2704,10 @@ async function run() {
     const mover = (await state()).lists.folders.programas.ids.find(id => id.startsWith('prog-') && cliPanes.has(id)) ?? 'prog-alpha';
     await cli(mover, 'card', 'move', '--top');
     await until(async () => (await state()).lists.folders.programas.ids[0] === mover, 10000);
-    await until(async () => (await folderIds())[0] === mover);
+    await until(async () => (await folderIds())[0] === mover).catch(async error => {
+      const lists = (await state()).lists;
+      throw new Error(`${error.message}: moved ${mover}; page ${await folderIds()}; server ${lists.folders.programas.mode} ${lists.folders.programas.ids}; pinned ${lists.pinned}`);
+    });
     await d.reload(); await d.locator('.side .row[data-id]').first().waitFor();
     assert.equal((await folderIds())[0], mover, 'the order survives a reload');
     await snap(d, 'orden-arrastrar');
