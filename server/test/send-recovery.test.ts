@@ -1,5 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -24,7 +25,14 @@ async function fixture(t: TestContext, protocol = false, env = '') {
     boards: [{ id: 'work', name: 'Work', groups: ['you', 'working', 'rest'], columns: ['You', 'Working', 'Rest'], default: true }],
     agents: { claude: { label: 'Test', process: 'fixture', models: ['test'], homesGlob: dir, homeEnv: 'CLAUDE_CONFIG_DIR', launch: 'false' } } };
   const path = join(dir, 'state.json'), log = join(dir, 'keys');
-  t.after(async () => { await tmux(config, ['kill-server']).catch(() => {}); await rm(dir, { recursive: true, force: true }); });
+  const shutdown: (() => Promise<void>)[] = [];
+  t.after(async () => {
+    // TestContext runs after hooks in registration order. Stop every poller
+    // and drain any pass already writing before removing the shared store.
+    await Promise.all(shutdown.map(close => close()));
+    await tmux(config, ['kill-server']).catch(() => {});
+    await rm(dir, { recursive: true, force: true });
+  });
   const initial = new Store(path);
   const journal = protocolDir(initial, 'sample');
   const transcript = join(dir, 'projects', 'sample', 'example.jsonl');
@@ -48,14 +56,18 @@ async function fixture(t: TestContext, protocol = false, env = '') {
     const board = new BoardService(config, store); await board.refresh();
     const http = createHttp(board);
     await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
-    t.after(() => new Promise<void>(resolve => http.close(() => resolve())));
+    shutdown.push(async () => {
+      await new Promise<void>(resolve => http.close(() => resolve()));
+      // The first pass can still be appending sleeper.jsonl after refresh resolves.
+      while (board.refreshing() || board['sleeperRunning']) await wait(10);
+    });
     async function send(input: object = {}) {
       const result = await fetch(`http://127.0.0.1:${(http.address() as import('node:net').AddressInfo).port}/api/cards/sample/send`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ idempotencyKey: key, text, requireComposer: true, ...input }),
       });
       return [result.status, await result.json()];
     }
-    return { send, board, store };
+    return { send, board, store, http };
   }
   return { restart, transcript, log, journal };
 }
@@ -166,4 +178,16 @@ test('protocol refusal before dispatch frees the key, an ordinary error with the
   await writeFile(join(f.journal, 'events.jsonl'), JSON.stringify({ type: 'user', seq: 2, at: new Date().toISOString(), text: edited.text }) + '\n');
   assert.deepEqual(await send(edited), [200, { queued: false }]);
   assert.equal(count, 2);
+});
+
+test('the recovery fixture stops polling before removing its state directory', async t => {
+  const f = await fixture(t);
+  const { http, store, board } = await f.restart();
+  let stoppedBeforeRemoval = false;
+  http.once('close', () => { stoppedBeforeRemoval = existsSync(store.path); });
+  t.after(() => {
+    assert.equal(stoppedBeforeRemoval, true);
+    assert.equal(board['sleeperRunning'], false);
+    assert.equal(existsSync(join(store.path, '..')), false);
+  });
 });
