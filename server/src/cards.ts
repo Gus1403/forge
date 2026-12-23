@@ -187,7 +187,9 @@ export class BoardService {
   private paneHints = new Map<string, { at: number; summary: string; said?: string; saidKey?: string; contextPct: number | null }>();
   private listeners = new Set<(state: State, force: boolean) => void>();
   private followers = new Map<string, string[]>();
-  private answering = new Map<string, 'closing' | 'delivering'>();
+  private answering = new Set<string>();
+  private closing = new Set<string>();
+  private questionBusy(id: string) { return this.answering.has(id) || this.closing.has(id); }
   private questionPoll: Promise<void> | null = null;
   private externalAsks: ExternalAsk[] = [];
   private customerStatuses: Record<string, CustomerStatus> = {};
@@ -464,7 +466,7 @@ export class BoardService {
       this.externalFetched = false;
       const open = new Set(this.externalAsks.map(ask => ask.id));
       let confirmations = 0;
-      for (const q of Object.values(this.store.questions)) if (q.externalId && !q.closedAt && !q.pendingAnswer && !open.has(q.externalId) && !this.answering.has(q.id)) {
+      for (const q of Object.values(this.store.questions)) if (q.externalId && !q.closedAt && !q.pendingAnswer && !open.has(q.externalId) && !this.questionBusy(q.id)) {
         if (!this.config.hooks?.answerExternalAsk || confirmations >= 4) break;
         const now = this.clock().getTime();
         if (now - (this.externalConfirmAt.get(q.externalId) ?? -Infinity) < 600000) continue;
@@ -473,7 +475,7 @@ export class BoardService {
         try { await runHook(this.config.hooks.answerExternalAsk, [q.externalId, '--close', 'check'], 20000, undefined, { FORJA_HOOK_DRY_RUN: '1' }); }
         catch (error) {
           const message = (error as Error).message;
-          if (!this.answering.has(q.id) && !q.closedAt && (message === `ask ${q.externalId} was already answered` || message === `unknown ask id ${q.externalId}`)) {
+          if (!this.questionBusy(q.id) && !q.closedAt && (message === `ask ${q.externalId} was already answered` || message === `unknown ask id ${q.externalId}`)) {
             this.notifyAborts.get(q.id)?.abort();
             q.closedAt = this.clock().toISOString(); q.closeReason = 'answered outside'; changed = true;
           }
@@ -3636,12 +3638,12 @@ export class BoardService {
     if (this.config.hooks?.answerQuestion && !q.externalId) void hook(this.config.hooks.answerQuestion, [id, answerText]).catch(() => console.error('answerQuestion hook failed'));
   }
   private retryPendingAnswers() {
-    for (const q of Object.values(this.store.questions)) if (q.pendingAnswer && !q.pendingAnswer.uncertain && !q.closedAt && !this.answering.has(q.id) && (!q.pendingAnswer.deliverAt || Date.parse(q.pendingAnswer.deliverAt) <= this.clock().getTime()) && (!q.pendingAnswer.nextAt || Date.parse(q.pendingAnswer.nextAt) <= this.clock().getTime())) void this.deliverPendingAnswer(q.id).catch(() => console.error(`answer ${q.id} to ${q.session} pending: retry failed`));
+    for (const q of Object.values(this.store.questions)) if (q.pendingAnswer && !q.pendingAnswer.uncertain && !q.closedAt && !this.questionBusy(q.id) && (!q.pendingAnswer.deliverAt || Date.parse(q.pendingAnswer.deliverAt) <= this.clock().getTime()) && (!q.pendingAnswer.nextAt || Date.parse(q.pendingAnswer.nextAt) <= this.clock().getTime())) void this.deliverPendingAnswer(q.id).catch(() => console.error(`answer ${q.id} to ${q.session} pending: retry failed`));
   }
   private async deliverPendingAnswer(id: string) {
     const q = this.store.questions[id];
-    if (!q?.pendingAnswer || q.pendingAnswer.uncertain || q.closedAt || this.answering.has(id) || q.pendingAnswer.deliverAt && Date.parse(q.pendingAnswer.deliverAt) > this.clock().getTime()) return;
-    this.answering.set(id, 'delivering');
+    if (!q?.pendingAnswer || q.pendingAnswer.uncertain || q.closedAt || this.questionBusy(id) || q.pendingAnswer.deliverAt && Date.parse(q.pendingAnswer.deliverAt) > this.clock().getTime()) return;
+    this.answering.add(id);
     const pending = q.pendingAnswer;
     const { answerText, line } = this.answerDelivery(q);
     try {
@@ -3672,8 +3674,8 @@ export class BoardService {
   async answerCardQuestion(id: string, input: unknown) {
     const q = this.store.questions[id];
     if (!q) throw new Error('question not found');
-    if (this.answering.get(id) === 'closing') throw new Error('question already answered');
-    if (q.closedAt || this.answering.has(id) || q.pendingAnswer && !q.pendingAnswer.uncertain && (!q.pendingAnswer.deliverAt || Date.parse(q.pendingAnswer.deliverAt) <= this.clock().getTime())) throw new Error('already delivered');
+    if (this.closing.has(id)) throw new Error('question already answered');
+    if (q.closedAt || this.questionBusy(id) || q.pendingAnswer && !q.pendingAnswer.uncertain && (!q.pendingAnswer.deliverAt || Date.parse(q.pendingAnswer.deliverAt) <= this.clock().getTime())) throw new Error('already delivered');
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('answer required');
     const { optionIds, text, message } = input as { optionIds?: unknown; text?: unknown; message?: unknown };
     if (optionIds !== undefined && (!Array.isArray(optionIds) || !optionIds.length || optionIds.some(value => typeof value !== 'string') || new Set(optionIds).size !== optionIds.length)) throw new Error('invalid optionIds');
@@ -3690,7 +3692,7 @@ export class BoardService {
   }
   async answerQuestion(id: string, value: unknown, deliveredText?: string, via = 'board', relayedBy?: string) {
     const q = this.store.questions[id]; if (!q) throw new Error('question not found');
-    if (q.closedAt || !openForOwner(q) || this.answering.has(id)) throw new Error('question already answered');
+    if (q.closedAt || !openForOwner(q) || this.questionBusy(id)) throw new Error('question already answered');
     if (typeof value !== 'string' || !value.trim() || value.length > 65536) throw new Error('text required');
     await this.acceptAnswer(q, { text: value.trim(), at: this.clock().toISOString(), via, relayedBy, deliveredText });
     return q.cardId ? this.card(q.cardId) : { ok: true };
@@ -3698,7 +3700,7 @@ export class BoardService {
   async undoCardAnswer(id: string) {
     const q = this.store.questions[id];
     if (!q) throw new Error('question not found');
-    if (q.closedAt || this.answering.has(id) || !q.pendingAnswer?.uncertain && (!q.pendingAnswer?.deliverAt || Date.parse(q.pendingAnswer.deliverAt) <= this.clock().getTime())) throw new Error('already delivered');
+    if (q.closedAt || this.questionBusy(id) || !q.pendingAnswer?.uncertain && (!q.pendingAnswer?.deliverAt || Date.parse(q.pendingAnswer.deliverAt) <= this.clock().getTime())) throw new Error('already delivered');
     delete q.pendingAnswer;
     await this.store.save(); void this.refresh().catch(() => console.error('board refresh failed'));
     return this.publicQuestion(q);
@@ -3726,7 +3728,7 @@ export class BoardService {
         if (!same) throw new Error('already delivered');
         return;
       }
-      if (this.answering.get(id) === 'closing') throw new Error('question already answered');
+      if (this.closing.has(id)) throw new Error('question already answered');
       if (q.closedAt || q.pendingAnswer !== previous || !previous.uncertain) throw new Error('already delivered');
       if (same) { delete previous.uncertain; previous.attempts ||= 1; pending = previous; }
     }
@@ -3772,7 +3774,7 @@ export class BoardService {
   async relayAnswer(relayer: string, questionId: unknown, notifyId: unknown, words: unknown) {
     const q = typeof questionId === 'string' ? this.store.questions[questionId] : Object.values(this.store.questions).find(item => !item.closedAt && item.notifyId && item.notifyId === notifyId);
     if (!q) throw new Error('question not found');
-    if (q.closedAt || !openForOwner(q) || this.answering.has(q.id)) throw new Error('question already answered');
+    if (q.closedAt || !openForOwner(q) || this.questionBusy(q.id)) throw new Error('question already answered');
     if (typeof words !== 'string' || !words.trim() || words.length > 65536) throw new Error('text required');
     const card = this.card(relayer);
     const source = this.conversationSource(relayer);
@@ -3790,7 +3792,7 @@ export class BoardService {
   }
   openStoredPage(id: string) {
     const q = this.store.questions[id];
-    if (!q?.storedPage || q.closedAt || !openForOwner(q) || this.answering.has(id)) throw new Error('page not found');
+    if (!q?.storedPage || q.closedAt || !openForOwner(q) || this.questionBusy(id)) throw new Error('page not found');
   }
   async answerPage(id: string, text: unknown, deliveredText?: string) {
     const q = this.store.questions[id];
@@ -3825,7 +3827,7 @@ export class BoardService {
   async draftPage(id: string, text: unknown) {
     const q = this.store.questions[id];
     if (!q?.storedPage || !q.pageId && !q.pageDrafts) throw new Error('page not found');
-    if (q.closedAt || !openForOwner(q) || this.answering.has(id)) throw new Error('question already answered');
+    if (q.closedAt || !openForOwner(q) || this.questionBusy(id)) throw new Error('question already answered');
     if (typeof text !== 'string' || !text.trim() || text.length > 65536) throw new Error('text required');
     this.savePageAnswers(q, text);
     await this.store.save();
@@ -3852,10 +3854,10 @@ export class BoardService {
   }
 
   private async whileClosing<T>(questions: StoredQuestion[], write: () => Promise<T>) {
-    if (questions.some(q => this.answering.has(q.id))) throw new Error('question already answered');
-    for (const q of questions) this.answering.set(q.id, 'closing');
+    if (questions.some(q => this.closing.has(q.id))) throw new Error('question already answered');
+    for (const q of questions) this.closing.add(q.id);
     try { return await write(); }
-    finally { for (const q of questions) this.answering.delete(q.id); }
+    finally { for (const q of questions) this.closing.delete(q.id); }
   }
   async closeQuestion(id: string, reason: unknown, by: QuestionCloser = 'system') {
     const q = this.store.questions[id]; if (!q || q.closedAt) throw new Error('question not found');
