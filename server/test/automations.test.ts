@@ -943,7 +943,8 @@ for (const state of ['missing', 'dead', 'shell']) test(`fresh automation after l
   await board.store.set({ ...board.store.cards[card], agent: 'codex', resumeHome: dir, resumeId: '00000000-0000-0000-0000-000000000001' });
   await board.automations.run(id);
   assert.equal(board.store.cards[card].resumeId, undefined);
-  assert.match(await tmux(config, ['capture-pane', '-p', '-t', session]), /ECHO:Automatización/);
+  // (-J: a word that the pane's edge wrapped is still that word)
+  assert.match(await tmux(config, ['capture-pane', '-p', '-J', '-t', session]), /ECHO:Automatización/);
 });
 
 test('fixed automation binding survives a deleted display name', async () => {
