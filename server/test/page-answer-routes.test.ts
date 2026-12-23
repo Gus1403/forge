@@ -102,3 +102,20 @@ test('an invalid routes shape is ignored and the page answer is saved; no routes
   assert.ok(store.questions[plain.id].closedAt);
   assert.equal(store.questions[review.id].closedAt, undefined);
 });
+
+for (const [route, error] of [
+  ['board', 'already delivered'], ['page', 'question already answered'],
+  ['card', 'question already answered'], ['phone', 'question already answered'],
+  ['external', 'question already answered'],
+]) test('answer conflict on ' + route + ' returns ' + error, async () => {
+  const { id } = await page('conflict-' + route);
+  await board.answerQuestion(id, 'First');
+  await until(() => !!store.questions[id].closedAt);
+  const external = 'x:' + id;
+  store.questions[external] = { ...store.questions[id], id: external, cardId: null, externalId: id };
+  const path = route === 'board' ? '/api/questions/' + id + '/answer'
+    : route === 'page' ? '/api/pages/' + id + '/answers'
+    : route === 'card' ? '/api/cards/prog-routine/answer'
+    : (route === 'phone' ? '/api/inbox/' : '/api/questions/') + external + '/answer';
+  assert.deepEqual(await post(path, { questionId: id, text: 'Second' }), { status: 409, data: { error } });
+});
