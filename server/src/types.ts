@@ -22,7 +22,7 @@ export interface Question extends QuestionFacts { id: string; label?: string; te
 /** An open question of a card whose `requestedBy` is this card, with the asking card's id (docs/ref-api.md, Card.waiting). */
 export type WaitingQuestion = Question & { cardId: string };
 export interface StoredQuestion extends QuestionFacts {
-  answerAttempt?: { at: number; session: string; target?: import('./send-recovery.js').Attempt };
+  answerAttempt?: { at: number; session: string; target?: import('./send-recovery.js').Attempt } | null;
   id: string; cardId: string | null; session: string; label?: string; text: string; recommendation?: string; context?: string; options?: QuestionOption[]; multi?: boolean; optionsBy?: 'session' | 'backfill' | 'owner'; message?: QuestionMessage; askedAt: string; factsBy?: string; factsAt?: string; recheckedAt?: string; recheckOutcome?: 'session_closed' | 'answered' | 'reasked' | 'no_action'; url?: string; storedPage?: boolean; pageId?: string; pageKey?: string; pageDrafts?: boolean; savedAnswers?: unknown; republishRequestedAt?: string; pageUnrecoverable?: boolean; via: string; notifyId?: string; notifyAfter?: string; notifyAttempts?: number; notifyLastAttemptAt?: string; notifyError?: string; externalId?: string; legacyId?: string; for?: string; formatMissing?: string[]; reopenedAt?: string; pendingAnswer?: PendingQuestionAnswer; closedAt?: string; closeReason?: string; closedBy?: QuestionCloser }
 
 /** Who closed a question (iteration 13): the owner (Ya no aplica, Cerrar or Borrar the card), its session, an agent outside

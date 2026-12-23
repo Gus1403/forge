@@ -3842,7 +3842,7 @@ export class BoardService {
       if (same) pending = { ...previous, uncertain: undefined, attempts: previous.attempts || 1 };
     }
     const page = pending.via === 'page' && (q.pageId || q.pageDrafts) ? { savedAnswers: this.pageDraft(pending.text!) } : {};
-    await this.editQuestion(q, { pendingAnswer: pending, answerAttempt: undefined, ...page }, () => {
+    await this.editQuestion(q, { pendingAnswer: pending, answerAttempt: null, ...page }, () => {
       // References to the original pending answer survive an explicit retry.
       if (previous && retry) {
         Object.assign(previous, pending);

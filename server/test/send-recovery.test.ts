@@ -1016,3 +1016,21 @@ for (const recorded of [false, true]) test('answer restart between Enter and res
     assert.equal(next.store.answers.length, 0);
   }
 });
+
+test('restart treats a legacy first delivery without a receipt as uncertain', async t => {
+  const f = await fixture(t);
+  const { board, store } = await f.restart();
+  const { id } = await board.ask('sample', 'Which sample?', undefined, undefined, undefined, undefined, { silent: true });
+  const at = new Date().toISOString();
+  store.questions[id].pendingAnswer = { at, via: 'board', text: 'First', deliverAt: at };
+  await store.save();
+  const next = await f.restart();
+  const end = Date.now() + 5000;
+  while (next.board['answering'].has(id)) { assert.ok(Date.now() < end); await wait(20); }
+  assert.equal(next.store.questions[id].pendingAnswer?.uncertain, true);
+  assert.deepEqual(await lines(f.log), []);
+  await appendFile(f.transcript, userRow(answerLine));
+  await next.board.refresh();
+  assert.equal(next.store.questions[id].closeReason, 'answered');
+  assert.deepEqual(await lines(f.log), []);
+});
