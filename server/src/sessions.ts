@@ -129,8 +129,8 @@ async function initialDelivery(board: BoardService, cardId: string, task: string
     await board.refresh();
     const history = await conversationRead(board, cardId, Math.max(65536, task.length * 2), { last: 3 }).catch(() => null);
     const userTurns = history?.text.match(/^user:/gm)?.length || 0;
-    if (userTurns === 1) return;
-    if (userTurns > 1) throw new Error('first message not delivered: native session recorded multiple user turns');
+    // More than one turn: he already sent another message, so the first arrived too.
+    if (userTurns) return;
     await new Promise(resolve => setTimeout(resolve, 250));
   }
   throw new Error('first message not delivered: no prompt or native user event after submit');

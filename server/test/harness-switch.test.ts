@@ -487,6 +487,26 @@ test('first prompt survives a blank redraw after submission', async () => {
   } finally { agent.launch = launch; }
 });
 
+test('a new thread stays open when his second message arrives before the first is confirmed', async () => {
+  const agent = config.agents.claude, { launch, process: name } = agent, refresh = board.refresh, script = join(dir, 'claude');
+  await writeFile(script, await readFile(join(dir, 'fakeclaude'), 'utf8')); await chmod(script, 0o755);
+  agent.process = 'claude'; agent.launch = launch.replaceAll(join(dir, 'fakeclaude'), script);
+  try {
+    let second: Promise<void> | undefined;
+    await createSession(board, { name: 'quick-second', task: 'First words', agent: 'claude', model: 'claude-test' }, undefined, undefined, card => {
+      const pane = board.pane(card.id)!.id;
+      second = (async () => {
+        await agentLog('claude', line => line === 'First words');
+        await send(config, pane, 'Second words');
+        await agentLog('claude', line => line === 'Second words');
+      })();
+      board.refresh = async (...args) => { await second; return refresh.apply(board, args); };
+    });
+    board.refresh = refresh;
+    assert.ok(second); assert.ok(board.pane('quick-second'));
+  } finally { board.refresh = refresh; agent.process = name; agent.launch = launch; }
+});
+
 for (const action of ['archive', 'switch']) test('slow Claude /exit during ' + action, async () => {
   const name = 'slow-' + action, log = join(dir, name + '.log');
   await launchFake(name, `FAKE_BLANK=2400 FAKE_LOG='${log}'`);
