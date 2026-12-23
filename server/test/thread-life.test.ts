@@ -822,3 +822,30 @@ test('HTTP edits wait for a pending restore on the same thread', async t => {
   assert.equal(disk.cards.sample.pinned, true);
   assert.equal(disk.cards.sample.unreadReason, 'manual');
 });
+
+for (const action of ['delete', 'end']) test('HTTP live stop reports unsaved removal and keeps it for the next save: ' + action, async t => {
+  const { board, store, config } = await fixture(t);
+  const dir = store.cards.sample.resumeHome!;
+  const script = join(dir, 'fixture');
+  await writeFile(script, '#!/bin/sh\nwhile read line; do [ "$line" = /exit ] && exit 0; done\n', { mode: 0o700 });
+  config.agents.fixture = { ...config.agents.claude, launch: script, process: 'fixture' };
+  delete config.agents.claude;
+  await tmux(config, ['new-session', '-d', '-s', 'sample', '-c', dir, `exec '${script}'`]);
+  await board.refresh();
+  const { sessionId, sessionCreated } = board.card('sample')!;
+  const base = await localApi(t, board);
+  const fault = writeFault(t, store);
+  fault.fail(Infinity);
+  const response = await fetch(base + 'cards/sample' + (action === 'end' ? '/end' : ''), {
+    method: action === 'end' ? 'POST' : 'DELETE', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ force: true, sessionId, sessionCreated }),
+  });
+  assert.equal(response.status, 503);
+  assert.deepEqual(await panes(config), []);
+  assert.deepEqual(await response.json(), { error: 'stopped, but not saved yet' });
+  fault.reset();
+  await board.patch('other', { pinned: false });
+  const disk = new Store(store.path); await disk.load();
+  assert.equal(disk.cards.sample[action === 'end' ? 'closedAt' : 'deletedAt'], start);
+  assert.deepEqual(disk.tombstones.sample, store.tombstones.sample);
+});

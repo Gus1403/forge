@@ -2980,7 +2980,8 @@ export class BoardService {
       if (q.externalId && !this.store.dismissed.includes(q.externalId)) this.store.dismissed.push(q.externalId);
     }
     publish();
-    await this.store.save();
+    try { await this.store.save(); }
+    catch (cause) { throw new Error('stopped, but not saved yet', { cause }); }
   }
   private updateCrosses(cards: Card[]) {
     const touching = cards.filter(card => card.touches?.length && !archivedColumn(this.config, card));
