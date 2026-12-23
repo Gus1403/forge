@@ -1,6 +1,8 @@
 // Random short sequences against src/chat/outbox.ts, the module that decides when a message he sent leaves its line: the
-// real code, with a model of what the server received and of when the conversation shows it. Two rules: no line goes
-// unless its message arrived or he dismissed it, and no message is delivered twice unless he sent it as a new one.
+// real code, with a model of what the server received and of when the conversation shows it. Four rules: no line goes
+// unless its message arrived or he dismissed it; no message is delivered twice unless he sent it as a new one; none that
+// may have arrived is said not to have been sent; and once the conversation shows all there is, no line stays that should
+// have gone.
 // Known limit, not generated: a message just like his sent from another device.
 //   node outbox-random.mjs [seed] [sequences]
 import path from 'node:path';
@@ -16,7 +18,7 @@ const random = (seed) => () => {
 const FILES = [[], ['a.png'], ['b.png'], ['a.png'], ['a.pdf']];
 // what can happen, and how often; the number each step carries picks among what is there at that moment
 const STEPS = Object.entries({ send: 5, sendPhoto: 4, take: 6, answer: 5, refused: 4, lostBefore: 4, lostAfter: 4, uncertain: 2, noWay: 2, reused: 1, forgotFiles: 1, event: 7, queue: 2, unqueue: 1, other: 1, retry: 7, dismiss: 2, reload: 1, unread: 1 });
-// (WITHOUT=reused,queue leaves steps out, to look past a known break)
+// (WITHOUT=reused,queue leaves steps out, and `fixed` the fixed case, to look past a known break)
 const BAG = STEPS.flatMap(([name, n]) => ((process.env.WITHOUT ?? '').split(',').includes(name) ? [] : Array(n).fill(name)));
 
 let cards = 0;
@@ -62,9 +64,17 @@ function play(M, steps) {
     if (!outbox.get(card).some((x) => x.key === f.x.key)) return `the line of ${named(f.x)} went while it was on its way`;
     if (d === 'earlier') outbox.put(card, { ...f.x, held: f.was.held });
     else comeBack(f.x, d === 'uncertain' ? 'check' : d === 'reused' ? 'new' : 'retry', !!d);
+    // (whatever key it went with: a message sent as new may have arrived before)
+    if (!d && messages.get(f.m).delivered) return `${named(f.x)} is said not to have been sent, and it arrived`;
     return null;
   };
   const names = new Map();
+  const show = (x, r) => {
+    const bare = x.files.some((n) => /png$/.test(n)) && r < 0.6;
+    const text = bare || r < 0.8 ? x.text : [...x.files, x.text].filter(Boolean).join('\n');
+    events.push({ id: `e${events.length + 1}`, k: 'user', text, ...(x.files.length ? { attachments: x.files.map((n) => (bare ? { kind: 'image', name: 'image' } : { kind: /png$/.test(n) ? 'image' : 'file', name: n })) } : {}), ...(bare ? { images: 1 } : {}) });
+    log.push(`the conversation shows ${named(x)}${bare ? ', its picture without a name' : ''}`);
+  };
   for (const [name, r] of steps) {
     const pick = (list) => list[Math.floor(r * list.length)];
     const f = pick([...flying.values()]);
@@ -122,10 +132,7 @@ function play(M, steps) {
     } else if (name === 'event' && toShow.length) {
       const x = toShow.shift();
       wasQueued.add(x.key);
-      const bare = x.files.some((n) => /png$/.test(n)) && r < 0.6;
-      const text = bare || r < 0.8 ? x.text : [...x.files, x.text].filter(Boolean).join('\n');
-      events.push({ id: `e${events.length + 1}`, k: 'user', text, ...(x.files.length ? { attachments: x.files.map((n) => (bare ? { kind: 'image', name: 'image' } : { kind: /png$/.test(n) ? 'image' : 'file', name: n })) } : {}), ...(bare ? { images: 1 } : {}) });
-      log.push(`the conversation shows ${named(x)}${bare ? ', its picture without a name' : ''}`);
+      show(x, r);
       // (for a moment it can still be in the queue too)
       if (r * 10 % 1 < 0.7) queue = queue.filter((q) => q.key !== x.key);
     } else if (name === 'other') {
@@ -166,8 +173,24 @@ function play(M, steps) {
     for (const [m, { delivered, asked }] of messages) if (delivered > asked) broke ??= `message ${m} was delivered ${delivered} times`;
     if (broke) return fail(broke);
   }
+  // everything on its way is over and the conversation shows all of it: what is left is only what nobody can tell
   read = true;
-  const end = settle();
+  queue = [];
+  for (const f of [...flying.values()]) if (received.has(f.x.key)) land(f, {}); else land(f, { status: 409, reason: 'screen blocked' });
+  while (toShow.length) show(toShow.shift(), 0.9);
+  let end = null;
+  for (let left = -1; !end && left !== outbox.get(card).length; ) {
+    left = outbox.get(card).length;
+    end = settle();
+  }
+  const list = outbox.get(card).filter((x) => !x.held || x.held.maybe);
+  for (const x of lines()) {
+    if (end || !x.held.maybe || !received.has(x.key)) continue;
+    // (one just like it that never arrived, one sent before the page had read the conversation, or a queue that showed
+    // another: it cannot be told apart, and it stays)
+    const twins = list.filter((y) => y.text === x.text && (y.files.length > 0) === (x.files.length > 0));
+    if (twins.every((y) => received.has(y.key) && y.after !== undefined && !y.before)) end = `the line of ${named(x)} stays, and the conversation shows it`;
+  }
   const out = end ? fail(end) : null;
   outbox.drop(card, ...outbox.get(card).map((x) => x.key));
   return out;
@@ -187,7 +210,35 @@ function shortest(M, steps) {
   return best;
 }
 
+/** The one this test was written for, in its own words: A is refused; B, just like it, arrives and is seen; A goes again
+ * and the connection drops before the server. A must keep its line. */
+export function refusedThenLost({ outbox, firstTry, nextTry, doubt, settleShown, sendingNow }) {
+  const card = 'refused-then-lost';
+  const said = { text: 'ok', files: ['a.png'] };
+  const seen = { events: [], queued: [] };
+  const failed = (was, x, a) => {
+    sendingNow.delete(x.key);
+    const maybe = !!doubt(was, { status: 0, reason: '', posted: true, ruledOut: false, late: false, ...a });
+    outbox.put(card, { ...x, held: { say: '', act: 'retry', maybe } });
+    settleShown(card, seen);
+    return outbox.get(card).find((y) => y.key === x.key);
+  };
+  const a = firstTry(card, said, seen);
+  const refused = failed(a, a, { status: 409, reason: 'screen blocked' });
+  const b = firstTry(card, said, seen);
+  sendingNow.delete(b.key);
+  outbox.settle(card, b.key);
+  seen.events = [{ id: 'e1', k: 'user', text: 'ok', images: 1, attachments: [{ kind: 'image', name: 'image' }] }];
+  settleShown(card, seen);
+  if (outbox.get(card).some((y) => y.key === b.key)) return 'B is seen, and its record stays';
+  const kept = failed(refused, nextTry(card, refused, seen), {});
+  outbox.drop(card, ...outbox.get(card).map((y) => y.key));
+  return kept?.held?.maybe ? null : 'A went with what B sent: refused, then lost before the server';
+}
+
 export function randomSequences(M, seed = Math.floor(Math.random() * 1e9), count = 6000) {
+  const fixed = process.env.WITHOUT?.includes('fixed') ? null : refusedThenLost(M);
+  if (fixed) return { seed, count, failed: fixed };
   const next = random(seed);
   let worst = null;
   for (let n = 0; n < count; n++) {

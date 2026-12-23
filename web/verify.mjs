@@ -3396,6 +3396,12 @@ async function lostAnswer(view, scheme) {
     const text = await l.innerText();
     check(!/not sent|no se envi/i.test(text), `${tag} ${what}: it never says it was not sent: ${text}`);
   };
+  // (read again before anything new is said: unlike the server, the sample stream does not start with the newest turns,
+  // so what is said before the page is read would be left out)
+  const reloaded = async () => {
+    await page.reload();
+    await page.waitForSelector('.ccol .cbk.k-text');
+  };
   const idle = async () => {
     await until(async () => !(await page.locator('.ccol .cbk.pend').count()), `${tag} no bubble is left waiting`, 20000);
     await page.waitForSelector('.ccol .cbk.k-work[data-running="1"]', { state: 'detached', timeout: 20000 });
@@ -3454,7 +3460,7 @@ async function lostAnswer(view, scheme) {
   await noOverflow('a lost answer');
   await shot('04-respuesta-perdida');
   mode = 'pass';
-  await page.reload();
+  await reloaded();
   await line.waitFor();
   check((await says(line)) === T.sendUnknown && (await box.inputValue()) === TWO && !(await own.count()), `${tag} a reload keeps the text and the line`);
   await line.locator('[data-act="resend"]').click();
@@ -3552,7 +3558,7 @@ async function lostAnswer(view, scheme) {
   await withFile('cut', EIGHT);
   await line.waitFor();
   mode = 'pass';
-  await page.reload();
+  await reloaded();
   await own.waitFor();
   check((await own.innerText()).includes(EIGHT) && (await own.innerText()).includes('plano.png') && (await box.inputValue()) === '', `${tag} after a reload it waits on its own line with its file: ${await own.innerText()}`);
   await shot('08-con-archivo-tras-recargar');
@@ -3596,7 +3602,7 @@ async function lostAnswer(view, scheme) {
   await own.locator('[data-act="discard"]').click();
   await own.waitFor({ state: 'detached' });
   mode = 'pass';
-  await page.reload();
+  await reloaded();
   await box.waitFor();
   await page.waitForTimeout(500);
   check(!(await own.count()) && !(await line.count()) && (await box.inputValue()) === 'otra cosa' && !(await sends(C)).length, `${tag} dismissed, it does not come back`);
@@ -3609,7 +3615,7 @@ async function lostAnswer(view, scheme) {
     await there;
     const held = await page.evaluate((id) => JSON.parse(sessionStorage.getItem(`forge.send.${id}`)).at(-1).key, CARD);
     mode = 'pass';
-    await page.reload();
+    await reloaded();
     await box.waitFor();
     return held;
   };
@@ -4234,6 +4240,37 @@ async function unconfirmedSends(view, scheme) {
   await until(async () => (await sends('Va')).length === 2, `${tag} it goes again, with its key`);
   await until(async () => !(await page.locator('.ccol .cbk.pend').count()), `${tag} its bubble goes: the conversation has it already`);
   check((await mine('Va')) === '0', `${tag} and it arrived once: ${await mine('Va')}`);
+
+  // one goes again while a turn runs, with one just like it already in the conversation: it waits in the queue, and its
+  // bubble and Enviar ya stay until it is read
+  await open();
+  mode = 'uncertain';
+  await box.fill('Sigue');
+  await submit(page, box);
+  await until(async () => (await line.count()) === 1, `${tag} the first one is unconfirmed`);
+  await mock('/__mock/conversation', { card: CARD, append: [{ k: 'user', text: 'Otra' }] });
+  await box.fill('');
+  mode = 'pass';
+  await box.fill('Sigue');
+  await submit(page, box);
+  await until(async () => (await mine('Sigue')) === '0', `${tag} one like it is in the conversation`);
+  await page.waitForSelector('.ccol .cbk.k-work[data-running="1"]', { state: 'detached', timeout: 20000 });
+  mode = 'uncertain';
+  await box.fill('Sigue');
+  await submit(page, box);
+  await until(async () => (await line.count()) === 1, `${tag} and another one is unconfirmed`);
+  await mock('/__mock/conversation', { card: CARD, status: { working: { verb: 'Working', elapsedMs: 0, tokens: 0 }, phase: 'running', screen: { kind: 'running' } } });
+  await page.waitForSelector('.ccol .cbk.k-work[data-running="1"]');
+  await mock('/__mock/conversation', { card: CARD, append: [{ k: 'user', text: 'Sigue' }] });
+  await until(async () => (await mine('Sigue')) === '0,0', `${tag} one more like it shows`);
+  mode = 'pass';
+  await again(line).click();
+  const now = page.locator('.ccol .cbk.pend [data-act="send-now"]');
+  await until(async () => (await now.count()) === 1, `${tag} it waits in the queue, with Enviar ya`);
+  await page.waitForTimeout(1500);
+  check((await now.count()) === 1, `${tag} and stays there until it is read`);
+  if (await now.count()) await now.click();
+  await until(async () => (await mine('Sigue')) === '0,0,0' && !(await page.locator('.ccol .cbk.pend').count()), `${tag} read, its bubble is its message: ${await mine('Sigue')}`, 20000);
 
   // its thread is deleted: refused, its line and its file are still there; accepted, they do not hold a new build
   await open();
@@ -6285,7 +6322,7 @@ async function tenStop(view) {
   // Terminarlo: one click, no confirmation, then Terminado
   const mark = (await log()).length;
   await page.locator('.calive[data-task="b9"] [data-act="end-task"]').click();
-  await page.locator('.calive[data-task="b9"] .r', { hasText: tr('Terminado') }).waitFor();
+  await page.locator('.calive[data-task="b9"] .r', { hasText: L.chat.ended }).waitFor();
   check((await log()).slice(mark).filter((e) => e.path === `/api/cards/${card}/conversation/tasks/b9/stop`).length === 1 && !(await page.locator('.cdlg').count()), `${tag} Terminarlo is one request, no confirmation`);
   // a command that already ended on the server: "Ya había terminado"
   page.expectedStatus = 409;
@@ -6295,7 +6332,7 @@ async function tenStop(view) {
   page.expectedStatus = undefined;
   await page.unroute(`**/api/cards/${card}/conversation/tasks/b10/stop`);
   await page.waitForTimeout(400);
-  check((await page.locator('.calive[data-task="b9"] .r').textContent()) === tr('Terminado'), `${tag} the line keeps its answer after the command left the running list`);
+  check((await page.locator('.calive[data-task="b9"] .r').textContent()) === L.chat.ended, `${tag} the line keeps its answer after the command left the running list`);
   await s.shot(`${scheme}-ten-4-terminado`);
   // Enviar ya is not a stop: the turn it ends is not "Lo detuviste"
   await conv({ append: [{ id: 's4:u2', k: 'user', text: 'Ahora corre las pruebas de resultados.', at: new Date().toISOString() }], status: { working: { verb: 'Thinking', elapsedMs: 0, tokens: 0 }, screen: { kind: 'running' } } });
@@ -7892,9 +7929,9 @@ async function hostsSection(view) {
   await page.waitForSelector('.thead[data-id="prog-limite"]');
   const label = await page.evaluate(() => {
     const el = document.querySelector('.thead .hostl');
-    return { text: el?.textContent, title: el?.title, size: el && parseFloat(getComputedStyle(el).fontSize), inRow: !!el && Math.abs(el.getBoundingClientRect().top + el.offsetHeight / 2 - (document.querySelector('.thead h1').getBoundingClientRect().top + document.querySelector('.thead h1').offsetHeight / 2)) < 6, name: document.querySelector('.thead h1').getBoundingClientRect().width };
+    return { text: el?.textContent, title: el?.title, size: el && parseFloat(getComputedStyle(el).fontSize), inRow: !!el && Math.abs(el.getBoundingClientRect().top + el.offsetHeight / 2 - (document.querySelector('.thead h1').getBoundingClientRect().top + document.querySelector('.thead h1').offsetHeight / 2)) < 6, name: document.querySelector('.thead h1').textContent, whole: document.querySelector('.thead h1').scrollWidth <= document.querySelector('.thead h1').clientWidth };
   });
-  check(label.text === 'Mac' && label.title === H.runsOn('Mac') && label.size < 14 && label.inRow && label.name > 60, `${tag} a small label beside the name: ${JSON.stringify(label)}`);
+  check(label.text === 'Mac' && label.title === H.runsOn('Mac') && label.size < 14 && label.inRow && label.name && label.whole, `${tag} a small label beside the name: ${JSON.stringify(label)}`);
   await noOverflow('thread with its machine');
   await s.shot('maquinas-3-hilo');
   await openThreadMenu(page);

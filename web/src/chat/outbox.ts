@@ -21,6 +21,8 @@ export interface Outgoing {
   before: number;
   /** When its key was first sent. */
   at: number;
+  /** An older version of it went with another key and may have arrived. */
+  older?: true;
   /** Absent while it is on its way. */
   held?: Held;
   /** It asks nothing more of him (the session took it, or he let go of one that may have arrived), but the conversation
@@ -169,13 +171,14 @@ const before = (x: Pick<Outgoing, 'text' | 'files'>, queued: string[]) => queued
 function showing(list: Outgoing[], events: ChatEvent[], queued: string[]): Outgoing[] {
   return list.filter((x) => {
     if (x.held && !x.held.maybe) return false;
-    const twins = list.filter((y) => !(y.held && !y.held.maybe) && alike(x, y)).length;
+    const twins = list.filter((y) => !(y.held && !y.held.maybe) && alike(x, y));
     // (the queue shows only words, never a picture, and one read from it is for a moment in both places: it counts only
     // for one alone, with nothing in the conversation that it could be)
     const said = (text: string) => words(text).includes(words(x.text));
     const alone = !x.before && list.filter((y) => words(y.text) === words(x.text)).length === 1 && !after(x, events).some((e) => e.k === 'user' && said(e.text));
-    const seen = since(x, events).length + (alone && x.after !== undefined ? queued.filter((q) => same(x, { text: q })).length : 0);
-    return seen >= x.before + twins;
+    // (any of them counts: one can show its picture's name, which is not this one's)
+    const seen = after(x, events).filter((e) => e.k === 'user' && twins.some((y) => same(y, e))).length + (alone && x.after !== undefined ? queued.filter((q) => same(x, { text: q })).length : 0);
+    return seen >= x.before + twins.length;
   });
 }
 
@@ -202,7 +205,7 @@ export function firstTry(cardId: string, said: Pick<Outgoing, 'text' | 'files'>,
 export function nextTry(cardId: string, was: Outgoing, seen: Seen): Outgoing {
   const asNew = was.held?.act === 'new';
   const { held, after, ...rest } = was;
-  const x: Outgoing = held?.maybe && !asNew ? { ...was, held: undefined } : { ...rest, ...(asNew ? { key: newKey(), at: Date.now() } : {}), ...from(was, seen) };
+  const x: Outgoing = held?.maybe && !asNew ? { ...was, held: undefined } : { ...rest, ...(asNew ? { key: newKey(), at: Date.now(), older: true as const } : {}), ...from(was, seen) };
   const its = inHand.get(was.key);
   if (asNew) {
     // (what went with the old key can still show up)
@@ -213,16 +216,18 @@ export function nextTry(cardId: string, was: Outgoing, seen: Seen): Outgoing {
   outbox.put(cardId, x);
   return x;
 }
-/** Sent again and taken: the conversation has one that may be it already (the server had taken an earlier try). */
-export const mayBeThere = (x: Outgoing, events: ChatEvent[]) => since(x, events).length > x.before;
+/** Sent again and taken: the conversation has one that may be it already (the server had taken an earlier try), and none
+ * like it waits in the queue. */
+export const mayBeThere = (x: Outgoing, events: ChatEvent[], queued: string[]) => !before(x, queued) && since(x, events).length > x.before;
 /** How a try that failed leaves its message: `uncertain` and `reused` as the server says it, `lost` without an answer,
  * `earlier` when it says nothing about a try before it that may have arrived; null: it did not arrive. */
 export function doubt(was: Outgoing, a: { status: number; reason: string; posted: boolean; ruledOut: boolean; late: boolean }): 'uncertain' | 'reused' | 'lost' | 'earlier' | null {
   if (a.reason === 'delivery uncertain') return 'uncertain';
   if (a.reason === 'key reused') return 'reused';
   if (a.posted && (!a.status || a.status >= 500)) return 'lost';
-  // only the server's own refusal, which comes after it looked for the key, says an earlier try did not arrive
-  return was.held?.maybe && (a.late || !(a.ruledOut || (a.posted && a.status === 409 && a.reason))) ? 'earlier' : null;
+  // only the server's own refusal, which comes after it looked for the key, says an earlier try did not arrive (sent as
+  // new, it says so only of its new key)
+  return was.held?.maybe && (a.late || was.older || was.held.act === 'new' || !(a.ruledOut || (a.posted && a.status === 409 && a.reason))) ? 'earlier' : null;
 }
 /** Settles what the conversation shows by now: `there`, the ones it shows (their lines go), and `cut`, the ones a reload
  * left on their way. */

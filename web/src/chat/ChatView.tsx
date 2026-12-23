@@ -1547,7 +1547,9 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   useEffect(() => {
     let arrived = userCount;
     const keep = pending.filter((p) => {
-      if (p.state !== 'sending' && p.again && (!mail.some((x) => x.key === p.key) || mayBeThere(p.again, events))) {
+      // (one that went while a turn ran waits in the queue until the session reads it: one like it is not it yet)
+      const waits = p.queued && working;
+      if (p.state !== 'sending' && p.again && (!mail.some((x) => x.key === p.key) || (!waits && mayBeThere(p.again, events, line?.queued ?? [])))) {
         for (const f of p.files) if (f.url) URL.revokeObjectURL(f.url);
         return false;
       }
@@ -1566,7 +1568,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       return true;
     });
     if (keep.length !== pending.length) setPending(keep);
-  }, [userCount, pending, events, mail]);
+  }, [userCount, pending, events, mail, working, line?.queued]);
 
   const dialogRef = useRef(dialog);
   dialogRef.current = dialog;
