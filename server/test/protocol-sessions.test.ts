@@ -1214,3 +1214,25 @@ test('protocol to terminal returns both waiting messages after uncertain handoff
   const disk = new Store(store.path); await disk.load();
   assert.deepEqual(disk.cards[id].held?.map(m => [m.text, m.state]), messages.map(text => [text, 'not_sent']));
 });
+
+async function waitingWorker(id: string) {
+  workers.push(id);
+  assert.equal((await api('/api/sessions', 'POST', { name: id, agent: 'claude', model: 'fake-claude', account: 'claude-1', task: 'context', transport: 'protocol' })).status, 201);
+  await until(async () => (await protocolStatus(store, id))?.state === 'idle');
+  await protocolRequest(store, id, { cmd: 'send', text: 'long answer' });
+  assert.equal((await protocolRequest(store, id, { cmd: 'send', text: 'waiting' })).queued, true);
+}
+
+test('legacy prepare and cancel return the queue once and unblock sends', async () => {
+  const id = 'switch-queued-legacy';
+  await waitingWorker(id);
+  const prepared = await protocolRequest(store, id, { cmd: 'prepareSwitch' });
+  assert.deepEqual(prepared, { interrupted: true, queued: [{ text: 'waiting', files: [] }] });
+  await assert.rejects(protocolRequest(store, id, { cmd: 'send', text: 'too early' }), /switch in progress/);
+  await protocolRequest(store, id, { cmd: 'cancelSwitch', queued: prepared.queued });
+  await until(async () => (await protocolStatus(store, id))?.state === 'idle');
+  await board.sendThreadMessage(id, 'next');
+  await until(async () => (await protocolStatus(store, id))?.state === 'idle');
+  const page = await api('/api/cards/' + id + '/conversation');
+  assert.deepEqual(page.value.events.filter((e: any) => e.k === 'user').map((e: any) => e.text).slice(-3), ['long answer', 'waiting', 'next']);
+});

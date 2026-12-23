@@ -192,13 +192,25 @@ export class WireAgent {
   }
   get switchQueue() { return this.queue; }
   async prepareSwitch(expected: unknown) {
-    if (JSON.stringify(this.queue) !== JSON.stringify(expected)) throw new Error('queue changed');
-    const interrupted = this.busy;
+    const legacy = expected === undefined;
+    if (this.switching) throw new Error('switch in progress');
+    if (!legacy && JSON.stringify(this.queue) !== JSON.stringify(expected)) throw new Error('queue changed');
+    const interrupted = this.busy, queued = this.queue;
     this.queue = [];
     this.switching = true;
     try { if (interrupted) await this.interrupt(); }
-    finally { this.switching = false; }
-    return { interrupted };
+    catch (error) {
+      if (legacy) this.cancelSwitch(queued);
+      throw error;
+    } finally { if (!legacy) this.switching = false; }
+    return legacy ? { interrupted, queued } : { interrupted };
+  }
+  cancelSwitch(queued: { text: string; files?: string[] }[]) {
+    if (!this.switching) return;
+    this.switching = false;
+    this.queue.unshift(...queued);
+    const next = !this.busy && this.queue.shift();
+    if (next) void this.send(next.text, next.files).catch(() => {});
   }
   setModel(model: string) { this.launch.model = model; }
   setEffort(effort: string) { this.launch.effort = effort; }

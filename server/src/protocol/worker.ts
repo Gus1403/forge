@@ -178,6 +178,7 @@ export async function runWorker(dir: string) {
       case 'interrupt': await agent.interrupt(); reply(socket, command.id, { ok: true }); return;
       case 'switchQueue': reply(socket, command.id, agent.switchQueue); return;
       case 'prepareSwitch': reply(socket, command.id, await agent.prepareSwitch(command.queued)); return;
+      case 'cancelSwitch': agent.cancelSwitch(Array.isArray(command.queued) ? command.queued : []); reply(socket, command.id, { ok: true }); return;
       case 'setModel': { if (typeof command.model !== 'string') throw new Error('model required'); const busy = agent.working; state.model = command.model; agent.setModel(state.model); await save(); if (config.kind === 'claude') { if (busy) settingPending = true; else await restartForSetting(); } reply(socket, command.id, { ok: true, applied: busy ? 'next-turn' : 'now' }); return; }
       case 'setEffort': { if (typeof command.effort !== 'string') throw new Error('effort required'); const busy = agent.working; state.effort = command.effort; agent.setEffort(state.effort); await save(); if (config.kind === 'claude') { if (busy) settingPending = true; else await restartForSetting(); } reply(socket, command.id, { ok: true, applied: busy ? 'next-turn' : 'now' }); return; }
       case 'setPermissionMode': {
