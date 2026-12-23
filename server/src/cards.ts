@@ -3962,7 +3962,15 @@ export class BoardService {
             await this.addCardLine(target, `[FORGE] ${card.id} tiene trabajo aprobado pendiente. ${stalled ? 'Dos intentos sin avance.' : 'No hay sesión disponible para continuarlo.'}`, 'forge');
           } else {
             const line = `[FORGE] Trabajo aprobado pendiente: ${card.pending!.map(item => item.title).join(', ')}. Termínalo y ciérralo con forge card done --reason "<resumen>". Si ya está hecho, ciérralo ahora. Si necesitas una decisión de ${ownerLabel(this.config)}, usa forge ask.`;
-            if (action === 'wake') await this.wakeReady(card.id, 'waker');
+            if (action === 'wake') {
+              try { await this.wakeReady(card.id, 'waker'); }
+              catch (error) {
+                if (!(error instanceof Error && error.message === 'agent startup blocked: running')) throw error;
+                // Resume already started work. Count the attempt without typing into a running session.
+                await append({ ...row, outcome: 'sent' });
+                return;
+              }
+            }
             // The assignment may have moved or been delivered while the session resumed.
             const current = this.store.cards[card.id]?.pending;
             if (current?.length !== pending.length || !current.every(item => pending.includes(item.noteId)) || this.questionsFor(card.id).some(q => !q.pendingAnswer?.uncertain)) throw new Error('work changed');

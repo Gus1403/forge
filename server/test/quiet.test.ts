@@ -209,3 +209,24 @@ test('a delivery while resuming prevents a stale send', async t => {
   assert.deepEqual(messages, []);
   assert.equal((await rows()).at(-1).outcome, 'failed');
 });
+
+test('waker counts a running resume as sent without typing, then escalates after two attempts', async t => {
+  const { board, pass, rows, store, messages } = await fixture(t);
+  board.wakeReady = async () => { throw new Error('agent startup blocked: running'); };
+  await pass(0);
+  board['wakerHistory'] = null;
+  await pass(day - 1); await pass(day); await pass(2 * day);
+  assert.deepEqual(messages, []);
+  assert.deepEqual((await rows()).map(row => [row.action, row.outcome]), [
+    ['wake', 'started'], ['wake', 'sent'], ['wake', 'started'], ['wake', 'sent'], ['escalate', 'started'], ['escalate', 'sent'],
+  ]);
+  assert.equal(store.cards.inbox.lines?.length, 1);
+});
+
+test('waker still fails on a blocked resume', async t => {
+  const { board, pass, rows, messages } = await fixture(t);
+  board.wakeReady = async () => { throw new Error('agent startup blocked: permission'); };
+  await pass(0);
+  assert.deepEqual(messages, []);
+  assert.equal((await rows()).at(-1).outcome, 'failed');
+});
