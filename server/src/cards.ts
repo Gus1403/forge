@@ -1760,6 +1760,7 @@ export class BoardService {
    * Manual; `shown` (that list's ids as the owner sees it) seeds its order the first time.
    */
   async placeInList(id: string, input: { list?: unknown; before?: unknown; after?: unknown; position?: unknown; shown?: unknown }) {
+    if (this.removalChecks.size) await this.observeRemoval(id);
     await this.saveEdit(() => {
       const card = this.card(id); if (!card) throw new Error('card not found');
       const anchors = [input.before, input.after, input.position].filter(value => value !== undefined && value !== null);
@@ -1820,6 +1821,7 @@ export class BoardService {
     return { [key]: ids };
   }
   async order(id: string, before: unknown) {
+    if (this.removalChecks.size) await this.observeRemoval(id);
     await this.saveEdit(() => {
       const card = this.card(id); if (!card) throw new Error('card not found');
       if (before !== null && typeof before !== 'string') throw new Error('invalid before');
@@ -2117,6 +2119,7 @@ export class BoardService {
     return this.publishRow(next);
   }
   async unread(id: string) {
+    if (this.removalChecks.size) await this.observeRemoval(id);
     await this.saveEdit(() => {
       if (!this.card(id)) throw new Error('card not found');
       return { card: { id, fields: { unreadReason: 'manual' } },
@@ -3012,9 +3015,22 @@ export class BoardService {
     if (this.store.cards[id]?.deletedAt) throw new Error('card not found');
     if (!kept) throw new Error('conversation gone');
   }
+  // A second click can arrive even before the first pane check has
+  // finished. Observe only checks already running on this target. They run
+  // concurrently, hold no writer, and never wait for the edits observing them.
+  private removalChecks = new Set<{ id: string; ready: Promise<unknown> }>();
+  private observeRemoval(id: string) {
+    return Promise.allSettled([...this.removalChecks].filter(check => check.id === id).map(check => check.ready));
+  }
+  private async stopForRemoval(id: string, force: boolean, expected?: { sessionId: string; sessionCreated: string }) {
+    const check = { id, ready: this.checkRemoval(id, force, expected) };
+    this.removalChecks.add(check);
+    try { return await check.ready; }
+    finally { this.removalChecks.delete(check); }
+  }
   // Inspect only the target. A pane that appeared after a paneless snapshot,
   // even with the same name, has never been authorized for this operation.
-  private async stopForRemoval(id: string, force: boolean, expected?: { sessionId: string; sessionCreated: string }) {
+  private async checkRemoval(id: string, force: boolean, expected?: { sessionId: string; sessionCreated: string }) {
     const card = this.archivable(id);
     const pane = this.pane(id);
     let stopped = false;
@@ -3084,6 +3100,7 @@ export class BoardService {
   }
   async closeCard(id: string, force = false, expected?: { sessionId: string; sessionCreated: string }) { return this.endCard(id, force, expected); }
   async reopenCard(id: string) {
+    if (this.removalChecks.size) await this.observeRemoval(id);
     if (this.store.cards[id]?.deletedAt) await this.waitForRestore();
     await this.requireConversation(id);
     let wakeAt: string | undefined;
@@ -3161,6 +3178,7 @@ export class BoardService {
     return [...local, ...remote.map(row => row.item)].sort((a, b) => b.deletedAt.localeCompare(a.deletedAt));
   }
   async restoreCard(id: string): Promise<Card> {
+    if (this.removalChecks.size) await this.observeRemoval(id);
     const saved = this.store.cards[id];
     if (!saved && this.hosts && !this.config.hostMode) {
       const host = this.hosts.cardHost(id) || (await this.remoteDeleted()).find(row => row.item.id === id)?.host;
@@ -3236,6 +3254,7 @@ export class BoardService {
   async answerExternal(id: string, text: unknown) { await this.answerQuestion(id, text); }
   async dismissExternal(ids: unknown) { if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string')) throw new Error('invalid ids'); for (const id of ids) await this.closeQuestion(id, 'dismissed', 'owner'); }
   async patch(id: string, input: Record<string, unknown>) {
+    if (this.removalChecks.size) await this.observeRemoval(id);
     if (this.store.cards[id]?.deletedAt) await this.waitForRestore();
     const current = this.card(id); if (!current) throw new Error('card not found');
     const allowed = ['board', 'column', 'work', 'touches', 'need', 'needReason', 'title', 'requestedBy', 'resultUrl', 'lastRunAt', 'pinned', 'name', 'provisional'];

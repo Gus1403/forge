@@ -12,6 +12,9 @@ import { Store } from '../src/store.js';
 process.env.FORJA_TMUX_SOCKET = `quick-actions-${process.pid}`;
 const now = '2026-02-01T00:00:00.000Z';
 const clock = () => new Date(now);
+const config = (): Config => ({ listen: { host: '127.0.0.1', port: 0 }, auth: { mode: 'none' }, timezone: 'UTC',
+  boards: [{ id: 'work', name: 'Work', groups: ['you', 'working', 'rest', 'archived'], columns: ['You', 'Working', 'Rest', 'Archive'], default: true }],
+  agents: {}, cleanup: { finished: 'off', empty: 'off' } });
 const actions = {
   pin: (b: BoardService, id: string) => b.patch(id, { pinned: true }),
   unpin: (b: BoardService, id: string) => b.patch(id, { pinned: false }),
@@ -30,9 +33,6 @@ const moves = ['place', 'order'] as const;
 
 test('100 same-thread pairs and four two-thread moves match sequential replies, board and disk', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'quick-'));
-  const config: Config = { listen: { host: '127.0.0.1', port: 0 }, auth: { mode: 'none' }, timezone: 'UTC',
-    boards: [{ id: 'work', name: 'Work', groups: ['you', 'working', 'rest', 'archived'], columns: ['You', 'Working', 'Rest', 'Archive'], default: true }],
-    agents: {}, cleanup: { finished: 'off', empty: 'off' } };
   const write = fs.writeFile;
   const slow = new Map<string, () => void>();
   fs.writeFile = async (path, data, options) => {
@@ -49,7 +49,7 @@ test('100 same-thread pairs and four two-thread moves match sequential replies, 
 
   async function pair(first: Action, second: Action, target: string, overlap: boolean) {
     const store = new Store(join(dir, [first, second, target, overlap].join('-')));
-    const board = new BoardService(config, store, clock);
+    const board = new BoardService(config(), store, clock);
     for (const id of ['a', 'b', 'c', 'd']) store.cards[id] = { id, board: 'work', kind: 'session', updatedAt: now, goneSince: now };
     await board.refresh();
     await board.setListMode('work', 'manual', ['a', 'b', 'c', 'd']);
@@ -94,4 +94,37 @@ test('100 same-thread pairs and four two-thread moves match sequential replies, 
     }));
   }
   assert.deepEqual(failures, []);
+});
+
+test('reopen observes a simultaneous archive even before its pane check reaches the writer', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'quick-'));
+  const store = new Store(join(dir, 'state.json'));
+  const board = new BoardService(config(), store, clock);
+  for (const id of ['a', 'b']) store.cards[id] = { id, board: 'work', kind: 'session', updatedAt: now, goneSince: now };
+  await board.refresh();
+  const write = fs.writeFile;
+  fs.writeFile = async (path, data, options) => {
+    if (String(path).startsWith(store.path + '.')) await wait(100);
+    return write(path, data, options);
+  };
+  syncBuiltinESMExports();
+  t.after(async () => { fs.writeFile = write; syncBuiltinESMExports(); await rm(dir, { recursive: true, force: true }); });
+  const stop = board['stopSession'].bind(board);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => release = resolve);
+  board['stopSession'] = async (...args) => { await gate; return stop(...args); };
+  const pair = Promise.all([board.endCard('a'), board.reopenCard('a')]);
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([board.patch('b', { name: 'Other' }), new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('unrelated edit blocked')), 2000);
+    })]);
+    assert.equal(JSON.parse(await readFile(store.path, 'utf8')).cards.b.name, 'Other');
+    assert.equal(board.publicState().cards.find(card => card.id === 'b')?.name, 'Other');
+  } finally { clearTimeout(timer); release(); }
+  const [closed, opened] = await pair;
+  assert.ok(closed.closedAt);
+  assert.equal(opened.closedAt, null);
+  assert.equal(board.card('a')?.closedAt, null);
+  assert.equal(JSON.parse(await readFile(store.path, 'utf8')).cards.a.closedAt, null);
 });
