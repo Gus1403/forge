@@ -1046,7 +1046,8 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       return;
     }
     // The poll keeps the snapshot current; a full pass here cost ~250 ms before every terminal opened.
-    if (!board.pane(id)) await board.refresh();
+    // A protocol thread never has a pane: a pass would find nothing new and holds its log for seconds on a busy board.
+    if (!board.pane(id) && board.card(id)?.transport !== 'protocol') await board.refresh();
     if (!board.pane(id) && board.card(id)?.kind !== 'session') { sendUpgradeError(socket, 403); return; }
     if (url.searchParams.has('sessionId') && url.searchParams.get('sessionId') !== board.card(id)?.sessionId) { sendUpgradeError(socket, 409); return; }
     const max = board.config.maxTerminals || 12;

@@ -7,7 +7,7 @@ import { api, ApiError } from '../api';
 import { m } from '../messages';
 import type { Card, ListMode, Place } from '../types';
 import type { ToastAction } from '../store';
-import { act, forgetPatch, patchCard } from './actions';
+import { act, answeredTo, doing, forgetPatch, patchCard } from './actions';
 
 type Toast = (text: string, action?: ToastAction) => void;
 
@@ -60,6 +60,7 @@ const listOf = (c: Card) => (c.pinned ? 'pinned' : c.board);
 /** Puts a thread at a place in a list: Fijados (pins it), or its folder (unpins it, the folder becomes Manual). */
 export async function placeThread(c: Card, place: Place & { list: string }, toast: Toast, upsert: (card: Card) => void): Promise<boolean> {
   act(c.id);
+  const did = doing(c.id);
   const shown = listShown.get(place.list) ?? [];
   const ids = shown.filter((id) => id !== c.id);
   const at = place.before ? ids.indexOf(place.before) : place.after ? ids.indexOf(place.after) + 1 : place.position === 'top' ? 0 : ids.length;
@@ -72,7 +73,7 @@ export async function placeThread(c: Card, place: Place & { list: string }, toas
   bump();
   try {
     const out = await api.place(c.id, { ...place, shown: shown.filter((id) => id !== c.id || fromList === place.list) });
-    act(c.id);
+    answeredTo(c.id, did);
     if (out && typeof out === 'object' && 'id' in out) upsert(out);
     if (fromList !== place.list) toast(place.list === 'pinned' ? m.forge.pinned1 : m.forge.unpinned);
     else if (wasPriority) toast(m.forge.order.nowManual, { label: m.forge.order.undo, run: () => void setFolderMode(place.list, 'priority', toast) });
@@ -83,7 +84,7 @@ export async function placeThread(c: Card, place: Place & { list: string }, toas
     return true;
   } catch (err) {
     if (!(err instanceof ApiError && err.status === 401)) toast(m.forge.order.failed);
-    act(c.id, true);
+    answeredTo(c.id, did, true);
     orders.delete(place.list);
     modes.delete(place.list);
     bump();

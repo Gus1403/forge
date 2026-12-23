@@ -4,7 +4,7 @@
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Spinner } from '../components/Glyph';
 import { createPortal, flushSync } from 'react-dom';
-import { forgotten, inHand, landed, like, newKey, outbox, sendingNow, taken, useOutbox, type Held, type Outgoing } from './outbox';
+import { before, forgotten, inHand, newKey, outbox, sendingNow, showing, useOutbox, type Held, type Outgoing } from './outbox';
 import { attach, Composer, draft, type Attachment, type SendOpts } from './Composer';
 import { useThreads } from './mention';
 import { useFileDrop } from './drop';
@@ -1141,8 +1141,10 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     if (!x) return;
     setBoxed(null);
     setAside(x.held?.maybe ? t.sendEdited : null);
-    outbox.drop(card.id, x.key);
+    letGo(x);
   };
+  /** One he no longer wants: one that may have arrived can still show up in the conversation. */
+  const letGo = (x: Outgoing) => (x.held?.maybe ? outbox.settle(card.id, x.key) : outbox.drop(card.id, x.key));
   // files dropped anywhere on the conversation go to the composer (while a dialog waits, they are not taken)
   const drop = useFileDrop((list) => {
     if (dialog) return;
@@ -1545,7 +1547,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   useEffect(() => {
     let arrived = userCount;
     const keep = pending.filter((p) => {
-      if (p.state !== 'sending' && p.again && landed(p.again, events, [])) {
+      if (p.state !== 'sending' && p.again && !mail.some((x) => x.key === p.key)) {
         for (const f of p.files) if (f.url) URL.revokeObjectURL(f.url);
         return false;
       }
@@ -1564,7 +1566,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       return true;
     });
     if (keep.length !== pending.length) setPending(keep);
-  }, [userCount, pending, events]);
+  }, [userCount, pending, events, mail]);
 
   const dialogRef = useRef(dialog);
   dialogRef.current = dialog;
@@ -1605,12 +1607,11 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
   // cut on its way says it may have arrived, unless the conversation shows it.
   useEffect(() => {
     if (status === 'loading') return;
+    const there = showing(mail, events, line?.queued ?? []).filter((x) => !sendingNow.has(x.key));
+    if (there.some((x) => x.key === boxedRef.current)) clearBox();
+    if (there.length) outbox.drop(card.id, ...there.map((x) => x.key));
     for (const x of mail) {
-      if (sendingNow.has(x.key) || (x.held && !x.held.maybe)) continue;
-      if (landed(x, events, line?.queued ?? [])) {
-        if (boxedRef.current === x.key) clearBox();
-        outbox.drop(card.id, x.key);
-      } else if (!x.held) comesBack(x, x.files.length && !x.uploads ? { say: t.sendFilesGone, act: null, maybe: false } : { say: t.sendUnknown, act: 'retry', maybe: true });
+      if (!there.includes(x) && !sendingNow.has(x.key) && !x.held && !x.done) comesBack(x, x.files.length && !x.uploads ? { say: t.sendFilesGone, act: null, maybe: false } : { say: t.sendUnknown, act: 'retry', maybe: true });
     }
   }, [mail, events, line?.queued, status]);
   // the file on its way (each send's files go one after another), and how to stop every send still uploading
@@ -1692,7 +1693,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
       key: newKey(),
       at: Date.now(),
       ...(status === 'loading' ? {} : { after: events.filter((e) => e.k === 'user').at(-1)?.id ?? null }),
-      before: like(said, [...(line?.queued ?? []), ...outbox.get(card.id).filter((y) => sendingNow.has(y.key) || y.held?.maybe).map((y) => y.text)]),
+      before: before(said, line?.queued ?? []),
     };
     if (sending.length) inHand.set(x.key, sending);
     deliver(x, opts);
@@ -1724,7 +1725,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     const wake = asleep;
     let wakeFailed = false;
     let posted = false;
-    // (the server refused it by its key: no earlier try of it arrived)
+    // (the server asked for its files again: it knows its key took nothing before)
     let ruledOut = false;
     const late = forgotten(x);
     /** Its upload ids: the first ones, unless `anew` (the server no longer has them). */
@@ -1779,7 +1780,9 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
           await post(await uploads(true));
         });
         sendingNow.delete(x.key);
-        taken(card.id, x);
+        // (a command leaves no message in the conversation)
+        if (command) outbox.drop(card.id, x.key);
+        else outbox.settle(card.id, x.key);
         setTermDraft(null);
         // a command that answers in a terminal dialog leaves no transcript message: it shows where it answers
         if (command?.pane) {
@@ -1795,8 +1798,10 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
         // the terminal's box already holds text: say what it is, and let him send his own in its place
         // (only real text: an empty or unknown draft is never shown as one)
         const occupied = status === 409 && reason === 'draft in composer' && holds?.trim() && !dialogRef.current ? holds : null;
-        // an earlier try may have arrived, and this one says nothing about it
-        const earlier = was.held?.maybe && (late || (!posted && !ruledOut)) ? was.held : null;
+        // an earlier try may have arrived: only the server's own refusal, which comes after it looked for the key, says it
+        // did not
+        const proved = !late && (ruledOut || (posted && status === 409 && !!reason));
+        const earlier = was.held?.maybe && !proved ? was.held : null;
         const held =
           stop.signal.aborted ? (earlier ?? no(t.sendCancelled))
           : wakeFailed && reason === 'conversation gone' ? no(m.forge.conversationLost, null, !!earlier)
@@ -2266,7 +2271,7 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
                       {actLabel(x)}
                     </button>
                   )}
-                  <button className="ib" data-act="discard" aria-label={t.sendDiscard} title={t.sendDiscard} onClick={() => outbox.drop(card.id, x.key)}>
+                  <button className="ib" data-act="discard" aria-label={t.sendDiscard} title={t.sendDiscard} onClick={() => letGo(x)}>
                     <X size={14} />
                   </button>
                 </div>

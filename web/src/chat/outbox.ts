@@ -16,13 +16,16 @@ export interface Outgoing {
   /** Their upload ids, once uploaded: a retry sends the same ones. */
   uploads?: string[];
   /** His last message in the transcript when he first sent it (`null`: none; absent: the transcript was not read yet),
-   * and how many with the same words were on their way then. */
+   * and how many just like it the session's queue held then. */
   after?: string | null;
   before: number;
   /** When its key was first sent. */
   at: number;
   /** Absent while it is on its way. */
   held?: Held;
+  /** It asks nothing more of him (the session took it, or he let go of one that may have arrived), but the conversation
+   * does not show it yet: when it does, it must not pass for another one just like it. */
+  done?: true;
 }
 /** Why it is not taken, as he reads it, and what its button does: send it again, ask the server again, send it as a new
  * message, or in place of what the terminal's box holds. `maybe`: it may have arrived. */
@@ -43,7 +46,7 @@ function read(cardId: string): Outgoing[] {
   let list = NONE;
   try {
     const v = JSON.parse(kept.get(slot(cardId)) || '[]') as Outgoing[];
-    if (Array.isArray(v) && v.length) list = v.filter((x) => typeof x?.key === 'string' && typeof x.text === 'string' && Array.isArray(x.files));
+    if (Array.isArray(v) && v.length) list = v.filter((x) => !(x?.done && forgotten(x)) && typeof x?.key === 'string' && typeof x.text === 'string' && Array.isArray(x.files));
   } catch {
     /* not ours */
   }
@@ -72,19 +75,20 @@ export const outbox = {
     const list = read(cardId);
     write(cardId, list.some((y) => y.key === was) ? list.map((y) => (y.key === was ? x : y)) : [...list, x]);
   },
-  drop(cardId: string, key: string) {
+  drop(cardId: string, ...keys: string[]) {
+    for (const key of keys) inHand.delete(key);
+    if (read(cardId).some((y) => keys.includes(y.key))) write(cardId, read(cardId).filter((y) => !keys.includes(y.key)));
+  },
+  /** Nothing of it is left to do; the conversation may still show it. */
+  settle(cardId: string, key: string) {
     inHand.delete(key);
-    if (read(cardId).some((y) => y.key === key)) write(cardId, read(cardId).filter((y) => y.key !== key));
+    write(cardId, read(cardId).map((y) => (y.key === key ? { ...y, held: undefined, done: true as const } : y)));
+  },
+  /** Its thread was deleted: nothing of it can be sent. */
+  forget(cardId: string) {
+    outbox.drop(cardId, ...read(cardId).map((y) => y.key));
   },
 };
-/** The session took it: an earlier one just like it, still unconfirmed, is not the one the conversation will show. */
-export function taken(cardId: string, x: Outgoing) {
-  const list = read(cardId);
-  const at = list.findIndex((y) => y.key === x.key);
-  const twin = (y: Outgoing) => words(y.text) === words(x.text) && y.files.length === x.files.length;
-  if (list.slice(0, at).some(twin)) write(cardId, list.map((y, i) => (i < at && twin(y) ? { ...y, before: y.before + 1 } : y)));
-  outbox.drop(cardId, x.key);
-}
 export function useOutbox(cardId: string): Outgoing[] {
   return useSyncExternalStore(
     (fn) => {
@@ -99,6 +103,7 @@ export function useOutbox(cardId: string): Outgoing[] {
 const REMEMBERED_MS = 24 * 3600_000;
 export const forgotten = (x: Pick<Outgoing, 'at'>, now = Date.now()) => !(now - x.at < REMEMBERED_MS);
 
+const PICTURE = /\.(png|jpe?g|gif|webp)$/i;
 type Said = Pick<Extract<ChatEvent, { k: 'user' }>, 'text' | 'images' | 'attachments' | 'pasted'>;
 const words = (s: string) => s.replace(/\s+/g, ' ').trim();
 /** A file's name as the server keeps it (server/src/uploads.ts, `safeName`). */
@@ -130,18 +135,37 @@ function same(x: Pick<Outgoing, 'text' | 'files'>, e: Said): boolean {
       if (at >= 0) loose.splice(at, 1);
       return at < 0;
     });
-    return !missing.length || (missing.every((n) => /\.(png|jpe?g|gif|webp)$/i.test(n)) && pictures === missing.length);
+    return !missing.length || (missing.every((n) => PICTURE.test(n)) && pictures === missing.length);
   };
   const lines = apart(all, names);
   return (lines.rest === words(x.text) && there(lines.left)) || (words(all) === words(x.text) && there(names));
 }
-/** How many of these waiting messages could be taken for it later (the queue does not say which pictures they carry). */
-export const like = (x: Pick<Outgoing, 'text' | 'files'>, queued: string[]) => queued.filter((q) => apart(q, x.files.map(saved)).rest === words(x.text)).length;
-/** The conversation shows it: more messages like it since he sent it (read, or waiting in the queue) than were on
- * their way before. */
-export function landed(x: Outgoing, events: ChatEvent[], queued: string[]): boolean {
-  if (x.after === undefined) return false;
-  const from = x.after === null ? 0 : events.findIndex((e) => e.id === x.after) + 1;
-  if (x.after !== null && !from) return false;
-  return events.slice(from).filter((e) => e.k === 'user' && same(x, e)).length + queued.filter((q) => same(x, { text: q })).length > x.before;
+const alikeNames = (a: string[], b: string[]) => {
+  const rest = b.map(saved);
+  const odd = a.map(saved).filter((n) => {
+    const at = rest.indexOf(n);
+    if (at >= 0) rest.splice(at, 1);
+    return at < 0;
+  });
+  return odd.length === rest.length && [...odd, ...rest].every((n) => PICTURE.test(n));
+};
+/** The conversation could show either as the other: the same words, and the same files or as many pictures (an agent
+ * keeps no name for those). */
+const alike = (x: Pick<Outgoing, 'text' | 'files'>, y: Pick<Outgoing, 'text' | 'files'>) => words(x.text) === words(y.text) && alikeNames(x.files, y.files);
+/** How many of these waiting messages could be taken for it later. */
+export const before = (x: Pick<Outgoing, 'text' | 'files'>, queued: string[]) => queued.filter((q) => apart(q, x.files.map(saved)).rest === words(x.text)).length;
+/** The ones the conversation shows. Of several just alike, whichever it shows, none is known to be there until it shows
+ * enough for all of them that may be (on their way, unconfirmed, or taken and not seen yet): keeping one more is safe,
+ * sent again it is the same message. */
+export function showing(list: Outgoing[], events: ChatEvent[], queued: string[]): Outgoing[] {
+  return list.filter((x) => {
+    if (x.after === undefined || (x.held && !x.held.maybe)) return false;
+    const from = x.after === null ? 0 : events.findIndex((e) => e.id === x.after) + 1;
+    if (x.after !== null && !from) return false;
+    const twins = list.filter((y) => !(y.held && !y.held.maybe) && alike(x, y)).length;
+    // (the queue shows only words, and one read from it is for a moment in both places: it counts only for one alone)
+    const alone = !x.before && list.filter((y) => words(y.text) === words(x.text)).length === 1;
+    const seen = events.slice(from).filter((e) => e.k === 'user' && same(x, e)).length + (alone ? queued.filter((q) => same(x, { text: q })).length : 0);
+    return seen >= x.before + twins;
+  });
 }

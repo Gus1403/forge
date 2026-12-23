@@ -3,6 +3,7 @@
 // saying why, only if the server refused it.
 import { useSyncExternalStore } from 'react';
 import { api, ApiError } from '../api';
+import { outbox } from '../chat/outbox';
 import { cannotStart, cardName } from '../format';
 import { m } from '../messages';
 import { go, href, type ToastAction } from '../store';
@@ -21,6 +22,10 @@ const KEPT_DAYS = 30;
 const acted = new Map<string, { at: number; back: boolean }>();
 /** `back`: the server refused it (a restore, a new place in its list), so it returns to where it was. */
 export const act = (id: string, back = false) => void acted.set(id, { at: Date.now(), back });
+/** What he did last, to say when it was answered. */
+export const doing = (id: string) => acted.get(id);
+/** The server answered it: it counts from now, unless he did something else with the thread since (archived it). */
+export const answeredTo = (id: string, was: ReturnType<typeof doing>, back = false) => void (acted.get(id) === was && was && act(id, back));
 export const actedOn = (id: string) => Date.now() - (acted.get(id)?.at ?? 0) < 2 * HOLD_MS;
 export const sentBack = (id: string) => actedOn(id) && !!acted.get(id)?.back;
 
@@ -162,6 +167,8 @@ async function readDeleted() {
   // (an answer from before the last delete or restore says nothing new)
   if (!items || n !== reads) return;
   listed = items;
+  // (what was waiting to be sent to them has nowhere to go, and its files would hold a new build for good)
+  for (const x of items) if (!restoring.has(x.id)) outbox.forget(x.id);
   for (const x of items) added.delete(x.id);
   bump();
 }
@@ -197,6 +204,7 @@ export async function deleteCard(c: Card, toast: Toast, upsert: Upsert): Promise
   bump();
   try {
     await api.remove(c, true);
+    outbox.forget(c.id);
     toast(m.deleted, { label: m.forge.restore, run: () => void restoreCard(item, toast, upsert, c) });
     window.setTimeout(() => gone.delete(c.id) && bump(), HOLD_MS);
     void readDeleted();
@@ -245,15 +253,16 @@ export const ownerNamed = new Set<string>();
 export async function patchCard(c: Card, patch: { pinned?: boolean; name?: string | null }, toast: Toast, upsert: Upsert, done?: string): Promise<boolean> {
   if ('name' in patch) ownerNamed.add(c.id);
   const n = show(c.id, patch);
+  const did = 'pinned' in patch ? doing(c.id) : undefined;
   try {
     const out = await api.patchCard(c.id, patch);
-    if ('pinned' in patch) act(c.id);
+    answeredTo(c.id, did);
     if (out && typeof out === 'object' && 'id' in out) upsert(out);
     if (done) toast(done);
     window.setTimeout(() => unshow(c.id, n), HOLD_MS);
     return true;
   } catch (err) {
-    if ('pinned' in patch) act(c.id);
+    answeredTo(c.id, did);
     unshow(c.id, n);
     const not = m.forge.notDone;
     refused(err, toast, ('name' in patch ? not.rename : patch.pinned ? not.pin : not.unpin)(cardName(c)));
@@ -300,9 +309,10 @@ export function useThreadAsk(): ThreadAsk | null {
 /** Reabrir an archived card: the server resumes its session. */
 export async function reopenCard(c: Card, toast: Toast, upsert: Upsert): Promise<boolean> {
   act(c.id);
+  const did = doing(c.id);
   try {
     const out = await api.reopen(c.id);
-    act(c.id);
+    answeredTo(c.id, did);
     archiving.delete(c.id);
     if (out && typeof out === 'object' && 'id' in out) upsert(out);
     bump();

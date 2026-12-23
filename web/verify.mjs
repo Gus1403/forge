@@ -3648,7 +3648,7 @@ async function heldActions() {
   const settledList = async () => { await away(); await page.waitForFunction(() => !document.querySelector('.side .list[data-hold]')); };
   const open = async () => { await page.goto('about:blank'); await page.goto(`${WEB}/#/inbox`); await row('prog-build').waitFor(); };
   /** The next `method` to `glob` answers 12 s later by his clock, with `status` (0: the server's own). */
-  const slow = async (glob, method, status) => {
+  const slow = async (glob, method, status, later = 12000) => {
     let asked;
     const reached = new Promise((r) => (asked = r));
     let go;
@@ -3659,7 +3659,7 @@ async function heldActions() {
       await answer;
       return status ? route.fulfill({ status, contentType: 'application/json', body: '{"error":"no"}' }) : route.continue();
     });
-    return async () => { await reached; await page.evaluate(() => { window.__skew += 12000; }); go(); await page.waitForTimeout(700); await page.unroute(glob); };
+    return async () => { await reached; await page.evaluate((ms) => { window.__skew += ms; }, later); go(); await page.waitForTimeout(700); await page.unroute(glob); };
   };
 
   // Reabrir, answered after 12 s
@@ -3732,6 +3732,21 @@ async function heldActions() {
   await until(async () => (await log()).some((e) => e.path === '/api/cards/prog-build/place'), `${tag} the drop is sent`);
   const place = (await log()).filter((e) => e.path === '/api/cards/prog-build/place').at(-1)?.body ?? {};
   check(place.before !== 'prog-queue' && place.after !== 'prog-queue' && !!(place.before || place.after || place.position), `${tag} never beside a thread that is no longer there: ${JSON.stringify(place)}`);
+
+  // pinned, and archived before the pin is answered: the answer does not undo the hold, nothing moves under the pointer
+  await mock('/__mock/reset');
+  await open();
+  await row('prog-export').hover();
+  const answer = await slow('**/api/cards/prog-export', 'PATCH', 0, 0);
+  await row('prog-export').locator('[data-act="pin"]').click();
+  await until(async () => (await at('prog-export')) === 'pin', `${tag} pinned at once`);
+  await row('prog-export').hover();
+  await row('prog-export').locator('[data-act="archive"]').click();
+  await until(async () => (await at('prog-export')) === 'pin left', `${tag} archived, it dims in its place`);
+  const all = () => page.evaluate(() => [...document.querySelectorAll('.side .row[data-id]')].map((r) => r.dataset.id).join());
+  const still = await all();
+  await answer();
+  check((await all()) === still && (await at('prog-export')) === 'pin left', `${tag} the late answer of the pin moves nothing: ${await at('prog-export')}`);
 
   // the name he is writing, with the pointer on the list, while its thread changes folder and is archived elsewhere
   await mock('/__mock/reset');
@@ -3998,8 +4013,9 @@ async function sameMessage() {
   globalThis.addEventListener ??= () => {};
   const vite = await createServer({ root, server: { middlewareMode: true, hmr: false, ws: false, watch: null }, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true } });
   try {
-    const { landed, outbox, taken, sendingNow } = await vite.ssrLoadModule('/src/chat/outbox.ts');
+    const { landed, outbox, showing, taken } = await vite.ssrLoadModule('/src/chat/outbox.ts');
     const sent = (text, files = [], more = {}) => ({ key: 'k-000001', text, files, before: 0, after: null, at: Date.now(), ...more });
+    const lands = (x, events, queued) => (showing ? showing([x], events, queued).length > 0 : landed(x, events, queued));
     const said = (text, more = {}) => ({ id: `e${Math.random()}`, k: 'user', text, ...more });
     const pic = (name) => ({ kind: 'image', name });
     const doc = (name) => ({ kind: 'file', name });
@@ -4018,17 +4034,52 @@ async function sameMessage() {
       ['his words are the name of the file', sent('a.pdf', ['a.pdf']), said('a.pdf\na.pdf', { attachments: [doc('a.pdf')] }), true],
       ['a long paste kept apart', sent('mira\n\nuno\ndos'), said('mira', { pasted: [{ text: 'uno\ndos', lines: 2 }] }), true],
       ['only words', sent('hola  a todos'), said('hola a todos'), true],
-    ]) check(landed(x, [e], []) === is, `${tag} ${what}: ${is ? 'it is his message' : 'it is not his message'}`);
-    check(landed(sent('ok', ['a.pdf']), [], ['a.pdf\nok']) && !landed(sent('ok', ['foto.png']), [], ['revisa el okr']), `${tag} in the queue, the same rule`);
-    // two alike: the one that was taken is the one the conversation shows, not the earlier one nobody confirmed
-    const first = { ...sent('ok'), key: 'k-first-1', held: { say: '', act: 'check', maybe: true } };
-    const second = { ...sent('ok'), key: 'k-second1' };
-    outbox.put('card', first);
-    outbox.put('card', second);
-    if (taken) taken('card', second);
-    else outbox.drop('card', second.key);
-    check(!landed(outbox.get('card')[0], [said('ok')], []) && landed(outbox.get('card')[0], [said('ok'), said('ok')], []), `${tag} of two alike, the unconfirmed one waits for its own`);
-    void sendingNow;
+    ]) check(lands(x, [e], []) === is, `${tag} ${what}: ${is ? 'it is his message' : 'it is not his message'}`);
+    check(lands(sent('ok', ['a.pdf']), [], ['a.pdf\nok']) && !lands(sent('ok', ['foto.png']), [], ['revisa el okr']), `${tag} in the queue, the same rule`);
+    // several just alike (a terminal session keeps no name for a picture): none is cleared until the conversation shows
+    // enough for all of them, whatever order the events and the answers come in
+    const photo = (key, more = {}) => ({ ...sent('ok', [`${key}.png`]), key: `k-${key}-000`, ...more });
+    const maybe = { held: { say: '', act: 'check', maybe: true } };
+    const refused = { held: { say: '', act: 'retry', maybe: false } };
+    const event = () => said('ok', { images: 1, attachments: [pic('image')] });
+    const kept = (events) => {
+      const list = outbox.get('card');
+      const there = showing ? showing(list, events, []) : list.filter((x) => landed(x, events, []));
+      const left = list.filter((x) => !there.includes(x) || !x.held).map((x) => x.key.split('-')[1] + (x.held ? '' : '*'));
+      return left.join();
+    };
+    const take = (x) => (outbox.settle ? outbox.settle('card', x.key) : taken('card', x));
+    const only = (...list) => { for (const x of [...outbox.get('card')]) outbox.drop('card', x.key); for (const x of list) outbox.put('card', x); };
+    // a: A may have arrived; B goes, and the conversation shows B before B's own answer comes
+    const one = event();
+    only(photo('A', maybe), photo('B'));
+    check(kept([one]).split(',').includes('A'), `${tag} B's event before its answer does not clear A: ${kept([one])}`);
+    take(outbox.get('card')[1]);
+    check(kept([one]).split(',').includes('A'), `${tag} nor after its answer: ${kept([one])}`);
+    // b: A was refused, B may have arrived; A goes again and arrives
+    only(photo('A', refused), photo('B', maybe));
+    outbox.put('card', photo('A'));
+    check(kept([one]).split(',').includes('B'), `${tag} A's retry on its way does not clear B: ${kept([one])}`);
+    take(outbox.get('card')[0]);
+    check(kept([one]).split(',').includes('B'), `${tag} nor once it is answered: ${kept([one])}`);
+    // c: both may have arrived, and only one did
+    only(photo('A', maybe), photo('B', maybe));
+    check(kept([one]) === 'A,B', `${tag} one event for two unconfirmed ones clears neither: ${kept([one])}`);
+    check(kept([one, event()]) === '', `${tag} two events clear both: ${kept([one, event()])}`);
+    only(photo('A', maybe));
+    check(kept([one]) === '', `${tag} one alone is cleared by its event`);
+    // no words, two photos: the same rule
+    only({ ...photo('A', maybe), text: '' }, { ...photo('B', maybe), text: '' });
+    check(kept([said('', { images: 1 })]) === 'A,B', `${tag} two photos with no words: ${kept([said('', { images: 1 })])}`);
+    // its thread deleted: a file on its line no longer holds a new build
+    const { inHand } = await vite.ssrLoadModule('/src/chat/outbox.ts');
+    const { unsent } = await vite.ssrLoadModule('/src/fresh.ts');
+    only();
+    inHand.set('k-A-000', [{}]);
+    outbox.put('card', photo('A', maybe));
+    check(unsent(), `${tag} its file holds a new build`);
+    outbox.forget?.('card');
+    check(!unsent() && !outbox.get('card').length, `${tag} not once its thread is deleted`);
   } finally {
     await vite.close();
     delete globalThis.window;
@@ -4044,7 +4095,7 @@ async function unconfirmedSends(view, scheme) {
   const CARD = 'prog-tablero';
   const URL_ = `/api/cards/${CARD}/send`;
   const s = await session(view, {
-    ignoreConsole: /ERR_FAILED|status of (409|502)/,
+    ignoreConsole: /ERR_FAILED|status of (403|409|502|503)/,
     context: { colorScheme: scheme },
     // a microphone that hears a tone, once the check lets it be granted
     initScript: `navigator.mediaDevices && (navigator.mediaDevices.getUserMedia = async () => { await new Promise((r) => (window.__grant = r)); const c = new AudioContext(); const o = c.createOscillator(); const d = c.createMediaStreamDestination(); o.connect(d); o.start(); return d.stream; });`,
@@ -4058,6 +4109,7 @@ async function unconfirmedSends(view, scheme) {
   const text = async (l) => (await l.count()) ? l.first().innerText() : '(no line)';
   const mine = (t) => page.evaluate((x) => [...document.querySelectorAll('.ccol .cbk.k-user:not(.pend)')].filter((b) => (b.querySelector('.cut')?.textContent.trim() ?? '') === x).map((b) => b.querySelectorAll('img').length).join(), t);
   const sends = async (t) => (await log()).filter((e) => e.path === URL_ && e.body.text === t).map((e) => e.body.idempotencyKey);
+  const unsent = () => page.evaluate(() => window.forgeUnsent?.());
   const failed = [];
   page.on('response', (r) => r.status() >= 400 && failed.push(r.url()));
   let mode = 'pass';
@@ -4066,6 +4118,8 @@ async function unconfirmedSends(view, scheme) {
     if (mode === 'pass') return route.continue();
     if (mode === 'wait') await new Promise((r) => (release = r));
     failed.push(URL_);
+    if (mode === 'late') { failed.pop(); const response = await route.fetch(); await new Promise((r) => (release = r)); return route.fulfill({ response }); }
+    if (mode === 'forbidden') { failed.pop(); return route.fulfill({ status: 403, contentType: 'application/json', body: '{"error":"forbidden"}' }); }
     if (mode === 'uncertain') { failed.pop(); return route.fulfill({ status: 409, contentType: 'application/json', body: '{"error":"delivery uncertain"}' }); }
     return route.abort('failed');
   });
@@ -4108,12 +4162,11 @@ async function unconfirmedSends(view, scheme) {
   await page.waitForSelector('.ccth .th img');
   await box.fill(PHOTO);
   await submit(page, box);
-  await until(async () => failed.length >= 0 && (await page.locator('.ccol .cbk.pend').count()) === 1, `${tag} on its way`);
+  await until(async () => (await page.locator('.ccol .cbk.pend').count()) === 1, `${tag} on its way`);
   await box.fill('Otra cosa');
   await page.waitForTimeout(600);
   release();
   await until(async () => (await own.count()) === 1, `${tag} it waits on its own line`);
-  const unsent = () => page.evaluate(() => window.forgeUnsent?.());
   check((await unsent()) === true, `${tag} a file on its line counts as unsent: a new build waits`);
   await page.evaluate(() => { location.hash = '#/card/prog-sync'; });
   await page.waitForSelector('.thead[data-id="prog-sync"]');
@@ -4126,6 +4179,70 @@ async function unconfirmedSends(view, scheme) {
   await until(async () => (await mine(PHOTO)) === '1', `${tag} it arrives once, with its file: ${await mine(PHOTO)}`, 20000);
   const keys = await sends(PHOTO);
   check(keys.length === 2 && keys[0] === keys[1] && (await unsent()) === false, `${tag} the same message, and nothing is left unsent: ${keys}`);
+
+  // two photos with the same words: the conversation shows the second one before its own answer comes, and the first,
+  // still unconfirmed, keeps its line, its file and its key
+  const twin = async () => {
+    await pic();
+    await page.waitForSelector('.ccth .th img');
+    await box.fill('Mira');
+    await submit(page, box);
+    await until(async () => (await page.locator('.ccol .cbk.pend').count()) === 1, `${tag} on its way`);
+  };
+  await open();
+  mode = 'wait';
+  await twin();
+  await box.fill('Mi');
+  await page.waitForTimeout(600);
+  release();
+  await until(async () => (await own.count()) === 1, `${tag} the first one waits on its own line`);
+  mode = 'late';
+  await twin();
+  await until(async () => (await mine('Mira')) === '1', `${tag} the second one shows up`);
+  await page.waitForTimeout(500);
+  check((await own.count()) === 1, `${tag} before its answer, the first one keeps its line`);
+  release();
+  await page.waitForTimeout(800);
+  check((await own.count()) === 1 && (await unsent()) === true, `${tag} and after it, with its file`);
+  mode = 'pass';
+  if (await own.count()) await again(own).click();
+  await until(async () => (await mine('Mira')) === '1,1' && !(await own.count()), `${tag} sent again it arrives, and nothing is left: ${await mine('Mira')}`, 20000);
+
+  // its thread is deleted: refused, its line and its file are still there; accepted, they do not hold a new build
+  await open();
+  mode = 'wait';
+  await twin();
+  await box.fill('Otra');
+  await page.waitForTimeout(600);
+  release();
+  await until(async () => (await own.count()) === 1, `${tag} a photo on its line`);
+  const remove = async () => {
+    await openThreadMenu(page);
+    await page.locator('.cmpop [data-act="delete"]').click();
+    await page.locator('.cdlg .btn.danger').click();
+  };
+  await page.route(`**/api/cards/${CARD}`, (route) => (route.request().method() === 'DELETE' ? route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"no"}' }) : route.continue()));
+  await remove();
+  await page.waitForSelector('.toast.show');
+  await until(async () => (await own.count()) === 1 && (await unsent()) === true, `${tag} a refused delete keeps its line and its file`);
+  await page.unroute(`**/api/cards/${CARD}`);
+  await remove();
+  await until(async () => !(await apiState()).cards.some((c) => c.id === CARD), `${tag} deleted`);
+  await until(async () => (await unsent()) === false, `${tag} once its thread is deleted, nothing holds a new build`, 3000);
+
+  // it may have arrived; sent again, the way there refuses it (a proxy, a session that expired): it says nothing about
+  // the first one
+  await open();
+  mode = 'uncertain';
+  await box.fill('Reintento sin permiso');
+  await submit(page, box);
+  await until(async () => (await line.count()) === 1, `${tag} uncertain`);
+  mode = 'forbidden';
+  const refusal = page.waitForResponse((r) => r.status() === 403);
+  await again(line).click();
+  await refusal;
+  await until(async () => (await line.count()) === 1, `${tag} its line is back`);
+  check((await line.locator('p').innerText()) === T.retryFailed, `${tag} a 403 keeps that the first may have arrived: ${await text(line)}`);
 
   // it may have arrived; sent again, the session does not wake: nobody knows more than before
   await open();
@@ -4192,7 +4309,7 @@ async function unconfirmedSends(view, scheme) {
   await until(async () => (await mine(DAY)) === '0', `${tag} he sends it anyway`, 20000);
   await page.unroute(`**${URL_}`);
   // (every one of those answers was this check's own)
-  for (const x of problems.requests.filter((r) => r.includes(URL_) || r.includes(`/api/cards/${CARD}/wake`))) problems.requests.splice(problems.requests.indexOf(x), 1);
+  for (const x of problems.requests.filter((r) => new RegExp(`(POST \\S*/${CARD}/(send|wake)|DELETE \\S*/${CARD})( |$)`).test(r))) problems.requests.splice(problems.requests.indexOf(x), 1);
   await s.close();
 }
 

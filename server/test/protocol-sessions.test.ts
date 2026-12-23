@@ -1,5 +1,6 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { appendFile, chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -227,6 +228,25 @@ test('a starting thread answers its newest conversation page with 200 pending, n
   assert.equal((await api(`/api/cards/${card}/conversation?limit=20`)).status, 409);
   await rm(protocolDir(store, card), { recursive: true, force: true });
   await store.delete(card);
+});
+
+test('a protocol thread opens its terminal without a board pass; an unknown id still asks for one', async () => {
+  const card = 'readable-log-now'; workers.push(card);
+  assert.equal((await api('/api/sessions', 'POST', { name: card, agent: 'codex', model: 'fake-codex', account: 'codex-1', task: 'context', transport: 'protocol' })).status, 201);
+  await until(() => board.card(card)?.transport === 'protocol');
+  const original = board.refresh;
+  let passes = 0;
+  board.refresh = async () => { passes++; return original.call(board); };
+  const open = (id: string) => new WebSocket(`${base.replace('http', 'ws')}/ws/term?card=${id}`, { headers: { Origin: base } });
+  const log = open(card);
+  try {
+    const [first, binary] = await once(log, 'message');
+    assert.equal(binary, false); assert.equal(JSON.parse(first.toString()).type, 'size');
+    assert.equal(passes, 0);
+    const unknown = open('nobody-here');
+    await once(unknown, 'error');
+    assert.equal(passes, 1);
+  } finally { board.refresh = original; log.close(); }
 });
 
 test('D03b: a protocol thread terminal answers with a size first and after every resize, like a tmux one', async () => {
