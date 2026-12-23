@@ -699,3 +699,65 @@ test('write failure saving retained switch messages delivers each only once', as
   assert.deepEqual(sent, ['one', 'two']);
   assert.equal(store.cards.sample.pendingHarnessMessages, undefined);
 });
+
+async function typeDraft(board: BoardService, value: string) {
+  const pane = board.pane('sample')!.id;
+  await tmux(board.config, ['send-keys', '-t', pane, '-l', value]);
+  const end = Date.now() + 3000;
+  while (parseClaudeScreen(await paneScreen(board.config, pane)).draft !== value) {
+    assert.ok(Date.now() < end, 'waiting for draft');
+    await wait(20);
+  }
+}
+
+for (const draft of ['leftover', 'collapsed', 'exact', 'near', 'recorded']) test('retained queue with ' + draft + ' draft', async t => {
+  const f = await fixture(t);
+  const { board, store, send } = await f.restart();
+  const first = 'queued first', tail = ['queued second', 'queued third'];
+  const previous = draft !== 'leftover' && draft !== 'collapsed';
+  store.cards.sample.pendingHarnessMessages = previous ? [first, ...tail] : [...tail];
+  if (!previous) await typeDraft(board, draft === 'collapsed' ? 'queuedsecond' : 'unrelated draft');
+  else {
+    const deliver = board.sendMessageToPane.bind(board);
+    t.mock.method(board, 'sendMessageToPane', async (...args: Parameters<typeof deliver>) => {
+      if (args[1] !== first) return deliver(...args);
+      await typeDraft(board, draft === 'near' ? 'queuedfirst' : first);
+      if (draft === 'recorded') await appendFile(f.transcript, userRow(first));
+      throw new Error('delivery uncertain');
+    });
+  }
+  assert.deepEqual(await send(), ok);
+  await board.refresh();
+  assert.deepEqual(await send(), ok);
+  const log = await readFile(f.log, 'utf8');
+  assert.deepEqual(log.split('\n').filter(line => line.startsWith('line:')),
+    [...(draft === 'exact' ? [first] : []), ...tail, text].map(line => 'line:' + line));
+  if (draft === 'exact') assert.ok(!log.includes('key:"\\u0015"'), 'no Ctrl+U on the uncertain draft');
+  assert.equal(store.cards.sample.pendingHarnessMessages, undefined);
+});
+
+test('retained queue waits for a dialog to close before recovering an uncertain handoff after restart', async t => {
+  const f = await fixture(t, false, 'FAKE_TOGGLE_DIALOG=permission');
+  const { board } = await f.restart();
+  const pane = board.pane('sample')!;
+  const prompt = 'Read the sample history';
+  const deliver = board.sendMessageToPane.bind(board);
+  t.mock.method(board, 'sendMessageToPane', async (...args: Parameters<typeof deliver>) => {
+    if (args[1] !== prompt) return deliver(...args);
+    await typeDraft(board, prompt);
+    process.kill(pane.pid, 'SIGUSR2');
+    await f.waitScreen('permission');
+    throw new Error('delivery uncertain');
+  });
+  await assert.rejects(board.terminalHandoff('sample', prompt, ['queued next'], true), /delivery uncertain/);
+  const later = await f.restart();
+  await assert.rejects(later.board.beforeOwnerMessage('sample'), /screen blocked/);
+  assert.doesNotMatch(await readFile(f.log, 'utf8'), /permission:answered/);
+  process.kill(pane.pid, 'SIGUSR2');
+  await f.waitScreen('composer');
+  assert.deepEqual(await later.send(), ok);
+  await later.board.refresh();
+  await later.board.beforeOwnerMessage('sample');
+  assert.deepEqual((await readFile(f.log, 'utf8')).split('\n').filter(line => line.startsWith('line:')),
+    [prompt, 'queued next', text].map(line => 'line:' + line));
+});

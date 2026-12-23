@@ -15,7 +15,7 @@ export type Attempt =
   | { transport: 'terminal'; pane: string; pid: number; session: string; created: string; kind?: string; home?: string; nativeId?: string; composed: string };
 const uncertain = () => new Error('delivery uncertain');
 
-export async function terminalAttempt(board: BoardService, id: string, pane: Pane, composed: string): Promise<Attempt> {
+export async function terminalAttempt(board: BoardService, id: string, pane: Pane, composed: string): Promise<Extract<Attempt, { transport: 'terminal' }>> {
   const source = board.conversationSource(id), kind = board.card(id)?.agent || undefined;
   const nativeId = source && (kind === 'codex' ? (await codexRollout(source.home, source.pid, source.id))?.id :
     kind === 'claude' && source.pid ? await sessionId(board.config, source.home, source.pid) : source.id);

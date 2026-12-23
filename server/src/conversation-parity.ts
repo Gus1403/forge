@@ -1496,10 +1496,13 @@ export function routineDraftWait() {
  * conversation's composer does; automatic lines never replace. */
 export async function automaticSend(config: Config, pane: string, text: string, source?: SendSource | null, waitMs = 0, replace = false, kind: 'claude' | 'codex' = 'claude', reserve?: (check: () => Promise<void>) => Promise<void>) {
   const deadline = Date.now() + waitMs;
+  // An existing draft can be someone else's input. Only reuse it verbatim
+  // when replacing drafts. A fresh paste still uses the CLI's folded display.
+  const matches = (draft: string) => replace ? draft === text : ownTyped(draft, text);
   const check = async () => {
     const screen = await settledScreen(config, pane, source, kind);
     if (!SENDABLE.includes(screen.screen.kind)) return 'screen blocked';
-    if (screen.draft) return ownTyped(screen.draft, text) ? 'own text' : 'draft in composer';
+    if (screen.draft) return matches(screen.draft) ? 'own text' : 'draft in composer';
     return null;
   };
   const submitted = (at: number) => confirmedSubmission(config, pane, text, kind, at, !reserve, source);
@@ -1513,7 +1516,7 @@ export async function automaticSend(config: Config, pane: string, text: string, 
     await guardedEnter(config, pane, { before: () => beforeEnter(async () => {
       const screen = await readScreen(config, pane, null, kind);
       if (!SENDABLE.includes(screen.screen.kind) || !screen.draft) throw screenBlocked(screen.screen.kind);
-      if (!ownTyped(screen.draft, text)) throw new Error('draft in composer');
+      if (!matches(screen.draft)) throw new Error('draft in composer');
     }), submitted });
     return;
   }

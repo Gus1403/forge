@@ -26,6 +26,7 @@ import { addLink, conversationFiles, lastSentence, linkTitle as defaultLinkTitle
 import { isSubswitchHandoff, isUsageLimitError } from '../../shared/transcript.mjs';
 import { currentSetting } from './session-setting.js';
 import { column, place, type Facts } from './turns.js';
+import { recoverSend, terminalAttempt } from './send-recovery.js';
 import { protocolStatus, protocolRequest, wakeProtocol, protocolDir, waitProtocolStopped, protocolBinding } from './protocol/client.js';
 import { handoffContinuation, handoffPrompt, switchProtocolToProtocol, switchProtocolToTerminal, switchTerminalToProtocol, verifyTerminalHandoff } from './protocol/switch.js';
 import { codexPrompt, createSession, waitForSessionReady } from './sessions.js';
@@ -113,6 +114,8 @@ function mergePass(base: StoredCard | undefined, ours: StoredCard, latest: Store
   const out: Record<string, unknown> = { ...latest };
   const a = base as Record<string, unknown>, b = ours as Record<string, unknown>;
   for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) if (JSON.stringify(b[key]) !== JSON.stringify(a[key])) out[key] = b[key];
+  // The drain owns the queue and its delivery proof even across a concurrent refresh.
+  for (const key of ['pendingHarnessMessages', 'pendingHarnessDraft'] as const) out[key] = latest[key];
   // A harness switch owns these facts even when an older board pass saw the previous process.
   for (const key of ['agent', 'model', 'transport', 'segments', 'resumeId', 'session', 'sessionId', 'sessionCreated', 'name', 'nameSource'] as const) {
     if (JSON.stringify(latest[key]) !== JSON.stringify(base[key])) out[key] = latest[key];
@@ -1217,7 +1220,7 @@ export class BoardService {
       card.questionsOpen = card.questions.filter(openForOwner).length;
       if (card.waiting) card.waiting = card.waiting.filter(question => !this.store.questions[question.id]?.closedAt);
     }
-    this.state = { ...this.state, cards: ordered.cards.map(card => { const { unreadReason: _unread, restoredAt: _restored, resumeId: _resumeId, resumeHome: _home, resumeCwd: _cwd, sleptAt: _sleep, pendingBriefs: _private, noteAt: _noteAt, pendingHarnessMessages: _messages, pendingHarnessSetting: _pendingSetting, pendingWakeSwitch: _pendingWake, namingAttempted: _namingAttempted, activityJob: _activityJob, stoppedNotices: _stoppedNotices, stoppedLatched: _stoppedLatched, fileProblems: _fileProblems, ...publicCard } = card as StoredCard & Card; const desired = this.store.cards[card.id]?.pendingWakeSwitch; return { ...publicCard, ...harnessFacts.get(card.id), ...(desired ? { agent: desired.agent, model: desired.model, ...(desired.effort ? { effort: desired.effort } : {}), transport: desired.transport } : {}), ...(this.store.cards[card.id]?.lines ? { lines: this.store.cards[card.id].lines } : {}), stuck: legacyStuck(this.stuckReason(card), card), conversation: card.transport === 'protocol' ? this.hasConversation(card) && !!card.sessionId : this.hasConversation(card) && (card.agent === 'codex' ? !!this.conversationSource(card.id) : !!card.session || !!this.conversationSource(card.id)), canMessage: !card.sessionConflict && (card.conversationKept && card.transport === 'protocol' || !!this.messageRoute(card)), ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}), ...this.fileProblemsOf(card) }; }), ...this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString(), lists: lists.view };
+    this.state = { ...this.state, cards: ordered.cards.map(card => { const { unreadReason: _unread, restoredAt: _restored, resumeId: _resumeId, resumeHome: _home, resumeCwd: _cwd, sleptAt: _sleep, pendingBriefs: _private, noteAt: _noteAt, pendingHarnessMessages: _messages, pendingHarnessDraft: _draft, pendingHarnessSetting: _pendingSetting, pendingWakeSwitch: _pendingWake, namingAttempted: _namingAttempted, activityJob: _activityJob, stoppedNotices: _stoppedNotices, stoppedLatched: _stoppedLatched, fileProblems: _fileProblems, ...publicCard } = card as StoredCard & Card; const desired = this.store.cards[card.id]?.pendingWakeSwitch; return { ...publicCard, ...harnessFacts.get(card.id), ...(desired ? { agent: desired.agent, model: desired.model, ...(desired.effort ? { effort: desired.effort } : {}), transport: desired.transport } : {}), ...(this.store.cards[card.id]?.lines ? { lines: this.store.cards[card.id].lines } : {}), stuck: legacyStuck(this.stuckReason(card), card), conversation: card.transport === 'protocol' ? this.hasConversation(card) && !!card.sessionId : this.hasConversation(card) && (card.agent === 'codex' ? !!this.conversationSource(card.id) : !!card.session || !!this.conversationSource(card.id)), canMessage: !card.sessionConflict && (card.conversationKept && card.transport === 'protocol' || !!this.messageRoute(card)), ...(card.kind === 'routine' ? { history: card.history?.slice(0, 14) } : {}), ...this.fileProblemsOf(card) }; }), ...this.makeInbox(ordered.cards), others, features: { conversation: !!this.config.conversation?.enabled }, stuck: ordered.cards.filter(card => this.stuckReason(card)).length, now: this.clock().toISOString(), lists: lists.view };
     const inboxIds = this.state.inbox.filter(item => item.cardId && !item.old).map(item => item.cardId!);
     inboxIds.forEach((id, index) => this.followers.set(id, inboxIds.slice(index + 1)));
     if (dirty || ordered.changed || lists.changed) await this.store.save();
@@ -2601,16 +2604,26 @@ export class BoardService {
     await this.refresh();
     return { accepted: true, applied: 'next-turn', observed: { model: op === 'model' ? value : card.model, effort: op === 'effort' ? value : null } };
   }
+  private async sendHarnessLine(id: string, text: string, replace: boolean, requireSource: boolean) {
+    const pane = this.pane(id);
+    const attempt = pane && await terminalAttempt(this, id, pane, text);
+    const at = Date.now();
+    try { await this.sendMessageToPane(id, text, 0, replace, requireSource); }
+    catch (error) {
+      if (deliveryUncertain(error) && attempt) this.store.cards[id].pendingHarnessDraft = { attempt, at };
+      throw error;
+    }
+  }
   async terminalHandoff(id: string, prompt: string, queued: string[], requireSource: boolean) {
     let next = 0;
     try {
-      await this.sendMessageToPane(id, prompt, 0, false, false);
+      await this.sendHarnessLine(id, prompt, false, false);
       await verifyTerminalHandoff(this, id);
-      while (next < queued.length) await this.sendMessageToPane(id, queued[next++], 0, true, requireSource);
+      while (next < queued.length) await this.sendHarnessLine(id, queued[next++], true, requireSource);
     } catch (error) {
-      if (deliveryUncertain(error) && next < queued.length) {
+      if (deliveryUncertain(error)) {
         // The new agent owns the thread. Only the untouched tail can be replayed.
-        this.store.cards[id].pendingHarnessMessages = queued.slice(next).concat(this.store.cards[id].pendingHarnessMessages || []);
+        if (next < queued.length) this.store.cards[id].pendingHarnessMessages = queued.slice(next).concat(this.store.cards[id].pendingHarnessMessages || []);
         // A failed save must not turn uncertainty into a rollback and replay the whole queue.
         try { await this.store.save(); await this.drainHarness(id); }
         catch { console.error('harness queue save failed'); }
@@ -2624,26 +2637,46 @@ export class BoardService {
     return { queued, queuedCount: queued?.length ?? null };
   }
   private drains = new Map<string, Promise<void>>();
+  private harnessPending(id: string) {
+    const saved = this.store.cards[id];
+    return !!(saved?.pendingHarnessMessages?.length || saved?.pendingHarnessDraft);
+  }
   private drainHarness(id: string) {
-    const queue = this.store.cards[id]?.pendingHarnessMessages;
-    if (!queue?.length || this.drains.has(id)) return this.drains.get(id);
-    const drain = this.flushHarnessMessages(id, queue).finally(() => this.drains.delete(id));
+    if (!this.harnessPending(id) || this.drains.has(id)) return this.drains.get(id);
+    const drain = this.flushHarnessMessages(id).finally(() => this.drains.delete(id));
     this.drains.set(id, drain);
     return drain;
   }
   async beforeOwnerMessage(id: string) {
     if (this.switchJobs.has(id)) throw new Error('switch in progress');
     await this.drainHarness(id);
-    if (this.store.cards[id]?.pendingHarnessMessages?.length || this.switchJobs.has(id)) throw new Error('screen blocked');
+    if (this.harnessPending(id) || this.switchJobs.has(id)) throw new Error('screen blocked');
   }
-  private async flushHarnessMessages(id: string, queue: string[]) {
-    while (queue.length) {
-      try {
-        if (this.card(id)?.transport === 'protocol') await protocolRequest(this.store, id, { cmd: 'send', text: queue[0] });
-        else await this.sendMessageToPane(id, queue[0], 0, false, false);
-      } catch (error) { if (!deliveryUncertain(error)) return; }
-      queue.shift();
-      if (!queue.length) delete this.store.cards[id].pendingHarnessMessages;
+  private async flushHarnessMessages(id: string) {
+    const queue = this.store.cards[id].pendingHarnessMessages || [];
+    while (this.harnessPending(id)) {
+      const draft = this.store.cards[id].pendingHarnessDraft;
+      if (draft) {
+        // This line already left the queue. Never paste it again. Wait out dialogs,
+        // then allow one guarded Enter only on the exact draft in the original pane.
+        const { attempt, at } = draft;
+        if (this.pane(id)?.id === attempt.pane && this.card(id)?.agent === attempt.kind) {
+          const screen = (attempt.kind === 'codex' ? parseCodexScreen : parseClaudeScreen)(await paneScreen(this.config, attempt.pane));
+          if (!['composer', 'running'].includes(screen.screen.kind)) return;
+          if (screen.draft === attempt.composed) {
+            try { await recoverSend(this, id, attempt.composed, attempt, at); }
+            catch (error) { if (!deliveryUncertain(error)) throw error; }
+          }
+        }
+        delete this.store.cards[id].pendingHarnessDraft;
+      } else {
+        try {
+          if (this.card(id)?.transport === 'protocol') await protocolRequest(this.store, id, { cmd: 'send', text: queue[0] });
+          else await this.sendHarnessLine(id, queue[0], true, false);
+        } catch (error) { if (!deliveryUncertain(error)) return; }
+        queue.shift();
+        if (!queue.length) delete this.store.cards[id].pendingHarnessMessages;
+      }
       await this.store.save();
     }
   }
@@ -2969,7 +3002,7 @@ export class BoardService {
     return { card, stopped };
   }
   private restingCard(saved: StoredCard, conversationKept: boolean): Card {
-    const { deletedAt, unreadReason, restoredAt, pendingBriefs, resumeHome, resumeCwd, resumeId, sleptAt, lastSeenAt, pendingHarnessMessages, pendingHarnessSetting,
+    const { deletedAt, unreadReason, restoredAt, pendingBriefs, resumeHome, resumeCwd, resumeId, sleptAt, lastSeenAt, pendingHarnessMessages, pendingHarnessDraft, pendingHarnessSetting,
       pendingWakeSwitch, namingAttempted, activityJob, stoppedNotices, stoppedLatched, noteAt, ...fields } = saved;
     const board = this.config.boards.find(item => item.id === saved.board) || boardFor(this.config, saved.id, this.customerMembers);
     const protocol = saved.transport === 'protocol';
