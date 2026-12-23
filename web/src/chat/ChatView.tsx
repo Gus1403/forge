@@ -2273,12 +2273,16 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
             <>
               {bottom}
               {/* one that did not go while he wrote another: its own line, its own button */}
-              {waiting.map((x) => (
-                <UnsentLine key={x.key} id={x.key} text={x.text} files={x.files} say={sayOf(x)} action={x.held!.act && actLabel(x)} disabled={dialog || !canWrite} onSend={() => !warnFirst(x) && again(x, x.held!.act === 'replace' ? { replaceDraft: true } : undefined)} onDiscard={() => letGo(x)} />
-              ))}
-              {back.map((x) => (
-                <UnsentLine key={x.id} id={x.id} text={x.text} files={x.files} author={x.author} say={x.say} action={x.action} disabled={dialog || !canWrite} busy={x.busy} onSend={x.send} onDiscard={x.discard} />
-              ))}
+              {waiting.length + back.length > 0 && (
+                <div className="cunsent">
+                  {waiting.map((x) => (
+                    <UnsentLine key={x.key} id={x.key} text={x.text} files={x.files} say={sayOf(x)} action={x.held!.act && actLabel(x)} disabled={dialog || !canWrite} onSend={() => !warnFirst(x) && again(x, x.held!.act === 'replace' ? { replaceDraft: true } : undefined)} onDiscard={() => letGo(x)} />
+                  ))}
+                  {back.map((x) => (
+                    <UnsentLine key={x.id} id={x.id} text={x.text} files={x.files} author={x.author} say={x.say} action={x.action} disabled={dialog || !canWrite} busy={x.busy} onSend={x.send} onDiscard={x.discard} />
+                  ))}
+                </div>
+              )}
               {/* the one in the box: why it came back, until he sends or edits it */}
               {inBox && termDraft === null && inBox.held!.say !== t.sendCancelled && (
                 <div className="cdraft cnosent" role="alert">

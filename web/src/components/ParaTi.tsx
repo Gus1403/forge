@@ -57,7 +57,7 @@ export function ParaTi({ inbox: latest, questionOrder, cards, boards, touch, ite
   const [did, setDid] = useState(0);
   const mine = useCallback(() => setDid((n) => n + 1), []);
   const own = `${useHiddenVersion()} ${did} ${item ?? ''}`;
-  const { held, handlers } = useParaTiHold();
+  const { held, handlers } = useParaTiHold(own);
   const still = useRef<View | null>(null);
   const was = still.current;
   let view: View = { own, inbox: latest, order: questionOrder, gone: NONE };
@@ -444,7 +444,7 @@ function Row({ r, card, onOpen, placed, under }: { r: DecisionRowItem; card: Car
   const name = itemName(r.item, card);
   const p = r.q ? r.q.priority : r.item.computedPriority;
   return (
-    <button className="it" data-id={r.item.id} data-q={r.q?.id} onClick={() => onOpen(r)}>
+    <button className="it" data-id={r.item.id} data-q={r.q?.id} data-place={rowKey(r)} onClick={() => onOpen(r)}>
       <Glyph status="ask" />
       <span className="itb">
         <small>
@@ -678,7 +678,8 @@ function OldItems({ items, byId, acts, toast }: { items: InboxItem[]; byId: Map<
                   </span>
                   <ItemAgo at={i.since} />
                   {q && (
-                    <button className="b sm quiet" onClick={() => void acts.dismiss(s, q)}>
+                    // (the next question of the same thread takes this very button)
+                    <button className="b sm quiet" data-place={q.id} onClick={() => void acts.dismiss(s, q)}>
                       {m.notApplicable}
                     </button>
                   )}

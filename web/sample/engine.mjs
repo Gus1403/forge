@@ -273,7 +273,8 @@ export function createEngine(opts) {
         // an item with only old questions dates from its newest question
         since: live ? c.since : c.questions[0].askedAt,
         ...(c.why === 'finished' && c.delivery?.result ? { url: c.delivery.result } : {}),
-        ...(live ? {} : { old: true }),
+        // (`mockOld`, a test control: every question of it is old, as the server says it)
+        ...(live && !c.mockOld ? {} : { old: true }),
       });
     }
     // outside questions whose session has no card: one item each

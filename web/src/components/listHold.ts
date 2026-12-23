@@ -63,8 +63,9 @@ const WHEEL_MS = 600;
 
 /** Whether the list is held now, and what its element listens to for it. `slides`: the rows still sliding to their place. */
 export const useListHold = (slides: { current: Animation[] }) => useHold(threads, slides);
-export const useParaTiHold = () => useHold(paraTi);
-function useHold(hold: Hold, slides?: { current: Animation[] }) {
+/** `own` changes with everything he does there. */
+export const useParaTiHold = (own: string) => useHold(paraTi, undefined, own);
+function useHold(hold: Hold, slides?: { current: Animation[] }, own?: string) {
   const on = useHeld(hold);
   const seen = useRef(0);
   const lift = useRef(0);
@@ -87,6 +88,13 @@ function useHold(hold: Hold, slides?: { current: Animation[] }) {
     const at = a && thing(document.elementFromPoint(a.x, a.y));
     if (a && at !== a.at) Object.assign(a, { at, since: rested.current ? Infinity : Date.now() });
   };
+  // (a key of his, or what he did, brings what comes next: that is no longer the rest's)
+  const awake = () => void (rested.current = false);
+  useLayoutEffect(awake, [own]);
+  useEffect(() => {
+    window.addEventListener('keydown', awake, true);
+    return () => window.removeEventListener('keydown', awake, true);
+  }, []);
   useLayoutEffect(look);
   /** He is there: he moved, or pressed. */
   const here = () => {

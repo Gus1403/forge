@@ -4305,6 +4305,57 @@ async function aimInbox() {
   }
   await s3.close();
 
+  // after a long rest he goes on with the arrow key: he is there, and the answer under his pointer takes his press
+  const p4 = (await session('desk')).page;
+  const at4 = (x, y) => p4.evaluate(([a, b]) => { const e = document.elementFromPoint(a, b); return `${e?.closest('.dec')?.dataset.q} ${e?.closest('[data-opt]')?.dataset.opt}`; }, [x, y]);
+  const free = () => until(async () => !(await p4.evaluate(() => document.querySelector('.ptb').dataset.hold)), `${tag} the list goes on after a while`, 25000);
+  const fresh4 = async (...patches) => {
+    await p4.goto('about:blank');
+    await mock('/__mock/reset');
+    await mock('/__mock/scenario', { cards: true });
+    for (const patch of patches) await mock('/__mock/scenario', { patch });
+    await p4.goto(`${WEB}/#/inbox`);
+    await p4.waitForSelector('.dec');
+    await p4.waitForTimeout(700);
+  };
+  await fresh4();
+  await p4.mouse.move(px, py);
+  await free();
+  await p4.keyboard.press('ArrowRight');
+  await until(async () => (await at4(px, py)) === `${next} o1`, `${tag} the arrow brings the next question under him`);
+  await p4.waitForTimeout(700);
+  await p4.mouse.click(px, py);
+  await until(async () => (await p4.locator('.dec [data-opt="o1"][aria-checked="true"]').count()) === 1, `${tag} and its answer takes his press, without moving`);
+
+  // Antiguas: a double click drops one, never the next one of the same thread that takes its place
+  const longAgo = new Date(Date.now() - 9 * 86400000).toISOString();
+  await fresh4({ id: 'prog-export', mockOld: true, questions: ['a', 'b', 'c'].map((x) => ({ id: `q-old-${x}`, text: `Vieja ${x}`, askedAt: longAgo, via: 'board' })) });
+  await p4.locator('.ptv [role="tab"]').nth(1).click();
+  await p4.locator('.g-old .tg').click();
+  const drop = p4.locator('.g-old li[data-id="c:prog-export"] button');
+  await drop.scrollIntoViewIfNeeded();
+  await p4.waitForTimeout(600);
+  await drop.dblclick({ delay: 20 });
+  await p4.waitForTimeout(600);
+  const dropped = (await log()).filter((e) => e.method === 'POST' && /^\/api\/questions\/q-old-.\/dismiss$/.test(e.path)).map((e) => e.path.split('/')[3]);
+  check(dropped.length === 1, `${tag} a double click drops one old question: ${dropped}`);
+
+  // Todas: another question of the same thread takes the row he pointed at, while he rests: his press does not open it
+  await fresh4();
+  await p4.locator('.ptv [role="tab"]').nth(1).click();
+  const theirs = await asks('qn1');
+  const rowOf = p4.locator('.all .it[data-q="qn1"]');
+  const [rx, ry] = await middle(rowOf);
+  await p4.mouse.move(rx, ry);
+  // (once the list no longer waits for him: before that, the one that goes is dimmed in its place)
+  await free();
+  await mock('/__mock/scenario', { patch: { id: theirs.id, questions: [{ ...theirs.questions[0], id: 'q-in-place', text: 'Otra del mismo hilo' }] } });
+  await until(async () => (await p4.evaluate(([a, b]) => document.elementFromPoint(a, b)?.closest('.it')?.dataset.q, [rx, ry])) === 'q-in-place', `${tag} another one of the same thread takes its row`, 25000);
+  await p4.mouse.click(rx, ry);
+  await p4.waitForTimeout(400);
+  check((await p4.locator('.all').count()) === 1, `${tag} a press on it, without moving, does not open it`);
+  await p4.context().close();
+
   // the search: what works or rests goes to another place; the results do not, while he writes nothing else
   const s2 = await session('desk');
   const p2 = s2.page;
@@ -4769,6 +4820,47 @@ async function heldLines(view, scheme) {
   await line(A.id).locator('[data-act="resend"]').click();
   await until(async () => !(await line(A.id).count()) && (await posts()).join() === `${A.id} send again`, `${tag} sent anyway, it goes again: ${await posts()}`);
   await page.unroute(glob);
+  // the same when the server cannot confirm the send itself
+  await open([A]);
+  await line(A.id).waitFor();
+  let unsureNow = true;
+  await page.route(glob, (r) => (unsureNow ? ((unsureNow = false), r.fulfill({ status: 409, contentType: 'application/json', body: '{"error":"delivery uncertain"}' })) : r.continue()));
+  await line(A.id).locator('[data-act="resend"]').click();
+  await until(async () => (await line(A.id).innerText()).includes(T.heldUncertain) && (await line(A.id).locator('[data-act="resend"]').innerText()) === T.sendAnyway, `${tag} not confirmed: the warning, and "de todos modos": ${await line(A.id).innerText()}`);
+  await line(A.id).locator('[data-act="resend"]').click();
+  await until(async () => (await posts()).join() === `${A.id} send again`, `${tag} and it goes only as "again": ${await posts()}`);
+  await page.unroute(glob);
+  // over is over: with the live connection down the status still lists it, also when he comes back to the thread
+  for (const [how, answer] of [['sent', { status: 200, body: '{"ok":true}' }], ['gone', { status: 404, body: '{"error":"not held"}' }]]) {
+    const E = { ...A, id: `held-line-${how}` };
+    page.expectedStatus = 404;
+    await open([E]);
+    await line(E.id).waitFor();
+    await page.route(glob, (r) => r.fulfill({ ...answer, contentType: 'application/json' }));
+    await line(E.id).locator('[data-act="resend"]').click();
+    await until(async () => !(await line(E.id).count()), `${tag} ${how}: its line goes`);
+    await page.waitForTimeout(5600);
+    check(!(await line(E.id).count()), `${tag} ${how}: and it does not come back, though the status still lists it`);
+    await page.evaluate(() => { location.hash = '#/card/prog-reporte'; });
+    await page.waitForSelector('.thead[data-id="prog-reporte"]');
+    await page.evaluate((id) => { location.hash = `#/card/${id}`; }, CARD);
+    await page.waitForSelector(`.thead[data-id="${CARD}"]`);
+    await page.waitForSelector('.ccol .cbk.k-text');
+    await page.waitForTimeout(500);
+    check(!(await line(E.id).count()), `${tag} ${how}: nor when he opens the thread again`);
+    await page.unroute(glob);
+    page.expectedStatus = 409;
+  }
+  // many of them scroll in their own box, and what he writes in stays in sight
+  await open(Array.from({ length: 14 }, (_, i) => ({ ...A, id: `held-line-many-${i}`, text: `Mensaje ${i + 1}\n${'con varias palabras '.repeat(6)}` })));
+  await until(async () => (await page.locator('.cc .cnosent.own').count()) === 14, `${tag} fourteen lines`);
+  const seen = await page.evaluate(() => { const b = document.querySelector('.ccb').getBoundingClientRect(); const l = document.querySelector('.cunsent'); const c = document.querySelector('.cmain, .ccol')?.getBoundingClientRect(); return { top: Math.round(b.top), bottom: Math.round(b.bottom), high: innerHeight, scrolls: !!l && l.scrollHeight > l.clientHeight + 40, reading: Math.round(c?.height ?? 0) }; });
+  check(seen.top > 0 && seen.bottom <= seen.high && seen.scrolls && seen.reading > 120, `${tag} the box stays in sight with fourteen of them: ${JSON.stringify(seen)}`);
+  const lastOne = line('held-line-many-13').locator('[data-act="discard"]');
+  await lastOne.scrollIntoViewIfNeeded();
+  await s.shot(`${scheme}-de-vuelta-04-muchos`);
+  await lastOne.click();
+  await until(async () => (await page.locator('.cc .cnosent.own').count()) === 13, `${tag} and the last one can be reached`);
   // Descartar while another device sends it: it stays, and he is told
   await open([B]);
   await line(B.id).waitFor();

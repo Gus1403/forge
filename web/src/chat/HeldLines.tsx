@@ -1,7 +1,7 @@
 // A message of his that did not go: its own line over the composer, with why and what to do. The ones this page sent
 // (outbox.ts) and the ones a switch between Claude and Codex could not hand over, which the server gives back
 // (`held` in the conversation's status, docs/ref-api.md), look and act the same.
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { api, ApiError } from '../api';
 import { m } from '../messages';
@@ -31,21 +31,19 @@ export function UnsentLine({ id, text, files = [], author, say, action, disabled
   );
 }
 
-/** How long one the server took stays away: a status read just before cannot bring it back. */
-const TAKEN_MS = 5000;
+/** The ones that are over (sent, discarded, or gone when he pressed): a status read before that, or kept while the live
+ * connection is down, never brings them back. */
+const taken = new Set<string>();
 
 /** The ones the server gave back, and what he does with each. */
 export function useHeldLines(cardId: string, lines: HeldLine[] | undefined, o: { /** The session, awake. */ ready: () => Promise<void>; refused: string; failed: string; toast: (text: string) => void }) {
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
-  const [taken, setTaken] = useState<ReadonlySet<string>>(new Set());
   const [says, setSays] = useState<ReadonlyMap<string, string>>(new Map());
   // the ones the server found doubtful at his press, before its status says so
   const [doubtful, setDoubtful] = useState<ReadonlySet<string>>(new Set());
   const unsure = (x: HeldLine) => x.state === 'uncertain' || doubtful.has(x.id);
   // (pressed twice before it is drawn again: once)
   const now = useRef(new Set<string>());
-  const timers = useRef<number[]>([]);
-  useEffect(() => () => timers.current.forEach((x) => window.clearTimeout(x)), []);
   const say = (id: string, text?: string) =>
     setSays((was) => {
       const next = new Map(was);
@@ -60,28 +58,24 @@ export function useHeldLines(cardId: string, lines: HeldLine[] | undefined, o: {
     now.current.add(id);
     setBusy(new Set(now.current));
     say(id);
-    const over = () => {
-      setTaken((was) => new Set(was).add(id));
-      timers.current.push(window.setTimeout(() => setTaken((was) => new Set([...was].filter((x) => x !== id))), TAKEN_MS));
-    };
     let awake = false;
     try {
       if (action === 'send') await o.ready();
       awake = true;
       // (one that may have arrived goes again only because he says so, and its line says what that can do)
       await api.held(cardId, id, action, action === 'send' && unsure(one));
-      over();
+      taken.add(id);
     } catch (err) {
       const { status, reason } = err instanceof ApiError ? err : { status: 0, reason: '' };
       const t = m.chat;
       // (another tab, or the session's own record, was first)
-      if (status === 404 && reason === 'not held') over();
+      if (status === 404 && reason === 'not held') taken.add(id);
       else if (quiet(err)) say(id);
       // (it never left)
       else if (!awake) say(id, reason === 'conversation gone' ? m.forge.conversationLost : status === 404 ? m.wakeCannot : t.wakeFailed);
       else if (action === 'discard') o.toast(noAnswer(err) ? m.forge.notDone.unknown(short(one.text)) : status === 409 && reason === 'sending' ? t.heldSending : m.actionFailed);
-      else if ((status === 409 && reason === 'may have arrived') || (unsure(one) && noAnswer(err))) setDoubtful((was) => new Set(was).add(id));
-      else say(id, noAnswer(err) ? t.sendUnknown : reason === 'delivery uncertain' ? t.sendUncertain : reason === 'text not confirmed' ? t.sendUnconfirmed : status === 409 ? o.refused : o.failed);
+      else if ((status === 409 && (reason === 'may have arrived' || reason === 'delivery uncertain')) || (unsure(one) && noAnswer(err))) setDoubtful((was) => new Set(was).add(id));
+      else say(id, noAnswer(err) ? t.sendUnknown : reason === 'text not confirmed' ? t.sendUnconfirmed : status === 409 ? o.refused : o.failed);
     } finally {
       now.current.delete(id);
       setBusy(new Set(now.current));

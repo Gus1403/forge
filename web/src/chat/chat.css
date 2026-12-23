@@ -382,6 +382,9 @@ button.cwork:focus-visible { outline: 2px solid var(--pri); outline-offset: 2px;
 .cabove .lim { max-width: none; margin: 0; border: 0; border-radius: 0; background: transparent; padding: 10px 10px 10px 14px; }
 .cabove .lim .b { height: 30px; border-radius: 9px; font-size: 13px; font-weight: 550; }
 .cabove .cdraft { max-width: none; margin: 0; border: 0; border-radius: 0; background: transparent; }
+/* (many of them scroll in their own box: what he writes in is always in sight) */
+.cunsent { max-height: calc(var(--app-h, 100dvh) * .3); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.cunsent > * + * { border-top: 1px solid var(--bd); }
 .cabove .nserr { max-width: none; margin: 0; padding: 10px 14px; }
 .phone .cabove .qp .b.yn { flex: 1; height: 40px; justify-content: center; }
 .phone .cabove .lim .b { height: 40px; }
