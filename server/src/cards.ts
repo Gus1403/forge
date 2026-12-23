@@ -191,7 +191,8 @@ export class BoardService {
   private followers = new Map<string, string[]>();
   private answering = new Set<string>();
   private closing = new Set<string>();
-  private questionBusy(id: string) { return this.answering.has(id) || this.closing.has(id); }
+  private questionEdits = new Map<string, Promise<void>>();
+  private questionBusy(id: string) { return this.answering.has(id) || this.closing.has(id) || this.questionEdits.has(id); }
   private questionPoll: Promise<void> | null = null;
   private externalAsks: ExternalAsk[] = [];
   private customerStatuses: Record<string, CustomerStatus> = {};
@@ -3782,6 +3783,7 @@ export class BoardService {
     await this.refresh();
   }
   async answerCardQuestion(id: string, input: unknown) {
+    while (this.questionEdits.has(id) && !this.closing.has(id)) await this.questionEdits.get(id);
     const q = this.store.questions[id];
     if (!q) throw new Error('question not found');
     if (this.closing.has(id)) throw new Error('question already answered');
@@ -3801,18 +3803,25 @@ export class BoardService {
     return this.publicQuestion(q);
   }
   async answerQuestion(id: string, value: unknown, deliveredText?: string, via = 'board', relayedBy?: string) {
+    while (this.questionEdits.has(id) && !this.closing.has(id)) await this.questionEdits.get(id);
     const q = this.store.questions[id]; if (!q) throw new Error('question not found');
     if (q.closedAt || !openForOwner(q) || this.questionBusy(id)) throw new Error('question already answered');
     if (typeof value !== 'string' || !value.trim() || value.length > 65536) throw new Error('text required');
     await this.acceptAnswer(q, { text: value.trim(), at: this.clock().toISOString(), via, relayedBy, deliveredText });
     return q.cardId ? this.card(q.cardId) : { ok: true };
   }
-  private editQuestion(row: StoredQuestion, fields: Partial<StoredQuestion>, publish?: () => void) {
+  private async editQuestion(row: StoredQuestion, fields: Partial<StoredQuestion>, publish?: () => void) {
     const { id, pendingAnswer, closedAt } = row;
-    return this.whileClosing([row], () => this.saveEdit(() => {
+    if (this.closing.has(id)) throw new Error('question already answered');
+    const write = this.saveEdit(() => {
       if (this.store.questions[id] !== row || row.pendingAnswer !== pendingAnswer || row.closedAt !== closedAt) throw new Error('question already answered');
       return { question: { row, fields }, publish };
-    }));
+    });
+    // The writer owns any error. Waiters validate against whichever state committed.
+    const settled = write.catch(() => {});
+    this.questionEdits.set(id, settled);
+    try { await write; }
+    finally { if (this.questionEdits.get(id) === settled) this.questionEdits.delete(id); }
   }
   async undoCardAnswer(id: string) {
     const q = this.store.questions[id];
@@ -3892,6 +3901,7 @@ export class BoardService {
   async relayAnswer(relayer: string, questionId: unknown, notifyId: unknown, words: unknown) {
     const q = typeof questionId === 'string' ? this.store.questions[questionId] : Object.values(this.store.questions).find(item => !item.closedAt && item.notifyId && item.notifyId === notifyId);
     if (!q) throw new Error('question not found');
+    while (this.questionEdits.has(q.id) && !this.closing.has(q.id)) await this.questionEdits.get(q.id);
     if (q.closedAt || !openForOwner(q) || this.questionBusy(q.id)) throw new Error('question already answered');
     if (typeof words !== 'string' || !words.trim() || words.length > 65536) throw new Error('text required');
     const card = this.card(relayer);
@@ -3943,6 +3953,7 @@ export class BoardService {
     await this.store.save();
   }
   async draftPage(id: string, text: unknown) {
+    while (this.questionEdits.has(id) && !this.closing.has(id)) await this.questionEdits.get(id);
     const q = this.store.questions[id];
     if (!q?.storedPage || !q.pageId && !q.pageDrafts) throw new Error('page not found');
     if (q.closedAt || !openForOwner(q) || this.questionBusy(id)) throw new Error('question already answered');

@@ -107,3 +107,22 @@ test('sample legacy page exposes drafts and sample current page keeps its own su
     assert.equal(reloaded.walkPages.walk.nativeSubmit, !drafts);
   }
 });
+
+for (const next of ['draft', 'page answer', 'option answer']) test('overlapping question saves: ' + next, async () => {
+  const { store, board } = await service('overlap');
+  store.questions.q = { id: 'q', cardId: null, session: 'sample', text: 'Choice?', askedAt: at.toISOString(), via: 'board', storedPage: true, pageDrafts: true };
+  board.refresh = async () => board.state;
+  board['deliverPendingAnswer'] = async () => {};
+  if (next === 'option answer') {
+    await Promise.all([
+      board.setQuestionOptions('q', { options: [{ label: 'First' }, { label: 'Second' }] }, 'session'),
+      board.answerCardQuestion('q', { optionIds: ['o2'] }),
+    ]);
+    assert.equal(board['answerDelivery'](store.questions.q).answerText, 'Second');
+  } else {
+    await Promise.all([board.draftPage('q', 'one'), next === 'draft' ? board.draftPage('q', 'two') : board.answerPage('q', 'two')]);
+    const q = JSON.parse(await readFile(store.path, 'utf8')).questions.q;
+    assert.equal(q.savedAnswers, 'two');
+    assert.equal(q.pendingAnswer?.text, next === 'draft' ? undefined : 'two');
+  }
+});
