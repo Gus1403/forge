@@ -4,7 +4,7 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { BoardService } from '../src/cards.js';
@@ -1257,4 +1257,32 @@ for (const change of ['none', 'text', 'session', 'dialog', 'late edit']) test('s
   assert.equal(parseClaudeScreen(await paneScreen(f.config, pane.id)).draft, change === 'none' ? '' : answerLine + (change === 'text' || change === 'late edit' ? ' edit' : ''));
   if (change === 'none') assert.equal(q.closeReason, 'answered');
   else assert.equal(q.pendingAnswer?.uncertain, true);
+});
+
+test('send coverage survives ordinary restarts and resets after key loss or a legacy save', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'coverage-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'state.json');
+  const since = async (store: Store) => Date.parse((await store.sendStatus('sample', key, async () => undefined)).keysSince);
+  const store = new Store(path);
+  const start = await since(store);
+  await store.save();
+  for (const withKey of [false, true]) {
+    if (withKey) {
+      store.sendKeys['sample\0other-key'] = { at: Date.now(), result: { ok: true } };
+      await store.save();
+    }
+    await wait(10);
+    const restarted = new Store(path); await restarted.load();
+    assert.equal(await since(restarted), start);
+  }
+  const saved = JSON.parse(await readFile(path, 'utf8'));
+  const { mtime } = await stat(path);
+  for (const changed of [{ ...saved, sendKeys: {} }, { sendKeys: saved.sendKeys }]) {
+    await writeFile(path, JSON.stringify(changed));
+    await utimes(path, mtime, mtime);
+    const time = Date.now();
+    const restored = new Store(path); await restored.load();
+    assert.ok(await since(restored) >= time);
+  }
 });
