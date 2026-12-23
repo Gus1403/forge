@@ -36,7 +36,7 @@ export class Store {
   restoredWakes: Record<string, { token: string; home: string }> = Object.create(null);
   /** `uploads`: the ids a message's files had and what each file was, so the same files uploaded again are the same message. */
   sendKeys: Record<string, SendEntry> = Object.create(null);
-  private keysSince = Date.now();
+  private keysSince: number;
   private keysStamp() { return sendDigest(Object.keys(this.sendKeys)); }
   // An ordinary copy can have equal creation and modification times. Mark our
   // atomic writes one millisecond earlier so a copy or rewrite breaks coverage.
@@ -65,7 +65,7 @@ export class Store {
   lastHost = 'local';
   readonly path: string;
   private pending: Promise<void> = Promise.resolve();
-  constructor(path = statePath()) { this.path = path; }
+  constructor(path = statePath(), startedAt = Date.now()) { this.path = path; this.keysSince = startedAt; }
   async load() { try { const data = JSON.parse(await readFile(this.path, 'utf8')); this.cards = Object.assign(Object.create(null), data.cards || {}); this.questions = Object.assign(Object.create(null), data.questions || {}); this.walkPages = Object.assign(Object.create(null), data.walkPages || {}); this.answers = data.answers || []; this.subscriptions = Array.isArray(data.subscriptions) ? data.subscriptions.slice(-20) : []; this.devices = Array.isArray(data.devices) ? data.devices : []; this.pairCodes = Array.isArray(data.pairCodes) ? data.pairCodes : []; this.routineDay = data.routineDay || ''; this.dismissed = Array.isArray(data.dismissed) ? data.dismissed : []; this.sessionAliases = Object.assign(Object.create(null), data.sessionAliases || {}); this.order = Object.assign(Object.create(null), data.order || {}); this.recheckEvents = Array.isArray(data.recheckEvents) ? data.recheckEvents : []; this.listModes = Object.assign(Object.create(null), data.listModes || {}); this.tombstones = Object.assign(Object.create(null), data.tombstones || {}); this.customerDismissed = Object.assign(Object.create(null), data.customerDismissed || {}); this.automations = Object.assign(Object.create(null), data.automations || {}); this.automationRuns = Object.assign(Object.create(null), data.automationRuns || {}); this.deletedAutomations = Array.isArray(data.deletedAutomations) ? data.deletedAutomations : []; this.restoredWakes = Object.assign(Object.create(null), data.restoredWakes || {}); this.sendKeys = Object.assign(Object.create(null), data.sendKeys || {}); this.lastHost = typeof data.lastHost === 'string' ? data.lastHost : 'local';
     this.keysSince = Date.now();
     this.refused.clear();
