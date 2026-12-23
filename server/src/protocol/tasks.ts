@@ -7,12 +7,12 @@ import { processes, type Process } from '../agents.js';
 import { liveOutputOwner, stopVerifiedOutput, stopVerifiedProcess } from '../work-active.js';
 import { waitTargetFromCommand } from '../stuck.js';
 
-type Event = { seq: number; at?: string; type: string; phase?: string; item?: Record<string, any>; parentToolUseId?: string; taskId?: string; status?: string; text?: string; result?: Record<string, any>; content?: any[]; threadId?: string };
+type Event = { deliveryId?: string; files?: string[]; seq: number; at?: string; type: string; phase?: string; item?: Record<string, any>; parentToolUseId?: string; taskId?: string; status?: string; text?: string; result?: Record<string, any>; content?: any[]; threadId?: string };
 type Task = { id: string; kind: 'shell' | 'monitor' | 'agent' | 'lane'; toolEventId: string | null; label: string; status: 'running' | 'done' | 'failed' | 'stopped' | 'ended'; startedAt: string | null; endedAt: string | null; durationMs: number | null; elapsedMs: number | null; outputBytes: number | null; quietMs?: number | null; alive?: boolean; childId: string | null; processId?: number; outputPath?: string; outputUpdatedAt?: string; outputText?: string; header: string; result: string; updates: { seq: number; text: string }[]; childThreads: string[]; truncatedRuns: number; startedSeq: number };
 const valid = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(value);
 const title = (item: Record<string, any>) => [item.input?.description, item.description, item.input?.command, item.command, item.input?.prompt, item.prompt, item.input?.name, item.agent_name, typeof item.agentPath === 'string' ? item.agentPath.split('/').filter(Boolean).at(-1) : null].find(value => typeof value === 'string' && value.trim())?.replace(/\s+/g, ' ').trim().slice(0, 60) || '';
 const cache = new Map<string, { stamp: string; events: Event[] }>();
-async function journal(store: Store, card: string): Promise<Event[]> {
+export async function journal(store: Store, card: string): Promise<Event[]> {
   const dir = protocolDir(store, card), files = ['events.jsonl.1', 'events.jsonl'].map(name => join(dir, name));
   const info = await Promise.all(files.map(path => stat(path).catch(() => null)));
   const stamp = info.map(value => value ? `${value.ino}:${value.size}:${value.mtimeMs}` : '-').join('|');

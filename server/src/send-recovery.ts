@@ -1,12 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { open } from 'node:fs/promises';
-import { join } from 'node:path';
+import { journal } from './protocol/tasks.js';
 import type { BoardService } from './cards.js';
-import { conversationFiles, sessionId } from './links.js';
+import { sessionId } from './links.js';
 import { codexRollout } from './rollouts.js';
-import { protocolDir, protocolRequest } from './protocol/client.js';
+import { protocolRequest } from './protocol/client.js';
 import { guardedEnter, paneScreen, type Pane } from './tmux.js';
-import { confirmedSubmission, userText } from './conversation-parity.js';
+import { confirmedSubmission, recordedLine } from './conversation-parity.js';
 import { parseClaudeScreen } from './claude-screen.js';
 import { parseCodexScreen } from './codex-screen.js';
 
@@ -23,29 +22,14 @@ export async function terminalAttempt(board: BoardService, id: string, pane: Pan
     created: pane.sessionCreated, kind, home: source?.home, nativeId: nativeId || source?.id, composed };
 }
 
-async function* records(path: string) {
-  const file = await open(path, 'r');
-  try {
-    for await (const line of file.readLines()) {
-      try { yield JSON.parse(line); } catch { /* Partial final line */ }
-    }
-  } finally { await file.close(); }
-}
-
 // Only an exact draft in the same live box authorizes another Enter.
 // The normal delivery matcher also accepts suffixes and folded paste tokens.
 export async function recoverSend(board: BoardService, id: string, text: string, attempt: Attempt, at: number) {
   if (attempt.transport === 'protocol') {
-    for (const name of ['events.jsonl.1', 'events.jsonl']) {
-      try {
-        for await (const row of records(join(protocolDir(board.store, id), name))) {
-          if (row.type !== 'user' && row.type !== 'queued' || !(Date.parse(row.at) >= at)) continue;
-          if (row.deliveryId === attempt.token || !attempt.worker && !row.deliveryId && row.seq > attempt.seq &&
-              board.card(id)?.sessionId === attempt.nativeId && row.text === text && JSON.stringify(row.files || []) === JSON.stringify(attempt.files)) {
-            return { queued: row.type === 'queued' };
-          }
-        }
-      } catch { /* Missing or rotating journal. Ask the original worker. */ }
+    for (const row of await journal(board.store, id)) {
+      if (row.type !== 'user' && row.type !== 'queued' || !(Date.parse(row.at || '') >= at)) continue;
+      if (row.deliveryId === attempt.token || !attempt.worker && !row.deliveryId && row.seq > attempt.seq &&
+          board.card(id)?.sessionId === attempt.nativeId && row.text === text && JSON.stringify(row.files || []) === JSON.stringify(attempt.files)) return { queued: row.type === 'queued' };
     }
     if (!attempt.worker || board.card(id)?.transport !== 'protocol') throw uncertain();
     const proof = await protocolRequest(board.store, id, { cmd: 'delivery', worker: attempt.worker, deliveryId: attempt.token }, 1200);
@@ -56,12 +40,7 @@ export async function recoverSend(board: BoardService, id: string, text: string,
     throw uncertain();
   }
   const { home, nativeId, kind, composed } = attempt;
-  if (home && nativeId && (kind === 'claude' || kind === 'codex')) {
-    const files = kind === 'claude' ? await conversationFiles(board.config, home, undefined, nativeId) : [await codexRollout(home, undefined, nativeId)];
-    for (const file of files) if (file) for await (const row of records(file.path)) {
-      if (Date.parse(row.timestamp) >= at && userText(row, kind) === composed) return { ok: true };
-    }
-  }
+  if (home && nativeId && (kind === 'claude' || kind === 'codex') && await recordedLine(board.config, { home, id: nativeId }, kind, composed, at, attempt)) return { ok: true };
   if (kind !== 'claude' && kind !== 'codex' || !composed) throw uncertain();
   await guardedEnter(board.config, attempt.pane, {
     before: async () => {

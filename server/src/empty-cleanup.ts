@@ -58,6 +58,7 @@ export async function emptyCardDecision(config: Config, card: StoredCard, allCar
   if (hasPane || card.transport === 'protocol' && card.agentState !== 'gone') return keep('session exists');
   if (!card.goneSince || !Number.isFinite(Date.parse(card.goneSince)) || now - Date.parse(card.goneSince) < MIN_GONE_MS) return keep('gone less than 30 minutes');
   if (card.sleptAt) return keep('asleep and wakeable');
+  if (card.held?.length) return keep('unsent messages');
   if (card.pinned) return keep('pinned');
   if (automated || config.boards.find(board => board.id === card.board)?.routines || config.routines?.some(routine => routine.session === card.id)) return keep('routine or automation');
   if (card.createdAt || card.createdBy || card.startedBy) return keep('deliberate Forge thread');

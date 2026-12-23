@@ -26,7 +26,7 @@ test('every independent record of intent or work keeps a gone card', async () =>
     const decide = (card: StoredCard, questions: Record<string, StoredQuestion> = {}, cards: Record<string, StoredCard> = { probe: card }, answers: { card: string }[] = [], automated = false) => emptyCardDecision(cfg, card, cards, questions, answers, Date.now(), false, automated);
     assert.equal((await decide(base())).remove, true);
     for (const extra of [
-      { sleptAt: old }, { pinned: true }, { createdAt: old }, { createdBy: 'owner' }, { startedBy: 'owner' }, { nameSource: 'owner' as const },
+      { held: [{ id: 'unsent-1', text: 'Keep', at: old, state: 'not_sent' as const }] }, { sleptAt: old }, { pinned: true }, { createdAt: old }, { createdBy: 'owner' }, { startedBy: 'owner' }, { nameSource: 'owner' as const },
       { work: 'Build it' }, { touches: ['server'] }, { requestedBy: 'owner' }, { pending: [{ noteId: 'n', title: 'Task', at: old, by: 'owner' }] }, { pendingBriefs: { n: 'Do it' } }, { need: 'ask' as const },
       { delivery: { reason: 'Done', at: old } }, { links: [{ title: 'Result', url: '/result', at: old }] }, { lines: [{ by: 'owner', text: 'Keep', at: old }] },
       { thread: [{ from: 'owner' as const, text: 'Keep', at: old }] }, { customer: { name: 'Customer', lastFrom: 'customer' as const, lastAt: old, lastText: 'Help' } },

@@ -82,6 +82,7 @@ export interface ConversationStatus {
   working: { verb: string | null; elapsedMs: number | null; tokens: number | null } | null;
   branch: string | null;
   cwd: string | null;
+  held?: { id: string; text: string; at: string; state: 'not_sent' | 'uncertain'; from?: string; files?: string[] }[];
   queuedCount: number | null;
   /** The texts the CLI holds in its queue now, oldest first; null when unknown. (Requested of the server, 2026-11-13.) */
   queued?: string[] | null;

@@ -1813,6 +1813,24 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
     })();
   };
   const inBox = mail.find((x) => x.key === boxed && x.held);
+  const [acting, setActing] = useState<Set<string>>(new Set());
+  const held = line?.held ?? [];
+  const { refreshStatus } = feed;
+  useEffect(() => {
+    if ((card.heldCount ?? 0) !== held.length) refreshStatus();
+  }, [card.heldCount, held.length, refreshStatus]);
+  const resolveHeld = async (item: (typeof held)[number], action: 'send' | 'discard') => {
+    setActing((prev) => new Set(prev).add(item.id));
+    try {
+      await api.held(card.id, item.id, action, action === 'send' && item.state === 'uncertain');
+      if (action === 'send') feed.refresh();
+    } catch (error) {
+      if (!(error instanceof ApiError && error.reason === 'not held')) toast(t.controlFailed);
+    } finally {
+      refreshStatus();
+      setActing((prev) => { const next = new Set(prev); next.delete(item.id); return next; });
+    }
+  };
   const waiting = mail.filter((x) => x.held && x.key !== boxed);
   // one that may have arrived, once the server no longer remembers its key: sending it again could deliver it twice
   const [warned, setWarned] = useState(0);
@@ -2241,9 +2259,29 @@ export function ChatView({ card, feed, models, agents, active, touch, seenAtOpen
           />
         }
         above={
-          bottom || termDraft !== null || inBox || aside || waiting.length ? (
+          bottom || termDraft !== null || inBox || aside || waiting.length || held.length ? (
             <>
               {bottom}
+              {held.length > 0 && (
+                <div className="held-messages">
+                  {held.map((item) => (
+                    <div className="cdraft cnosent own" key={item.id}>
+                      <p>
+                        {item.from && <span className="fn">{item.from}</span>}
+                        <b>{item.text}</b>
+                        {item.files && <span className="fn">{item.files.join(', ')}</span>}
+                        {item.state === 'uncertain' ? t.heldUncertain : t.heldMessage}
+                      </p>
+                      <button className="b" disabled={acting.has(item.id)} onClick={() => void resolveHeld(item, 'send')}>
+                        {item.state === 'uncertain' ? t.sendAnyway : m.send}
+                      </button>
+                      <button className="ib" disabled={acting.has(item.id)} aria-label={t.sendDiscard} title={t.sendDiscard} onClick={() => void resolveHeld(item, 'discard')}>
+                        <X size={14} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
               {/* one that did not go while he wrote another: its own line, its own button */}
               {waiting.map((x) => (
                 <div key={x.key} className="cdraft cnosent own" role="alert" data-key={x.key}>

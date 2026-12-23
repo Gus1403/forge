@@ -131,6 +131,7 @@ export interface DeletedThread {
 }
 
 export interface Card {
+  heldCount?: number;
   /** Protocol sessions (docs/ref-api.md): absent means `terminal`. */
   transport?: 'terminal' | 'protocol';
   id: string;

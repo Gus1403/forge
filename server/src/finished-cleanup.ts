@@ -10,6 +10,7 @@ export function finishedCardDecision(config: Config, card: Card, saved: StoredCa
   if (hasPane || card.agentState !== 'gone') return keep('session exists');
   // canWake is derived from the actual resume route, including customer hooks and protocol sessions.
   if (card.canWake || saved.sleptAt) return keep('asleep or can wake');
+  if (saved.held?.length) return keep('unsent messages');
   if (card.pinned) return keep('pinned');
   const board = config.boards.find(item => item.id === card.board);
   if (!board?.groups.includes('archived')) return keep('folder has no archive');

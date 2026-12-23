@@ -50,6 +50,7 @@ export interface Feed {
   /** Reads the newest page again and merges it (what the server adds to its pages but not to its stream: the owner's
    * `stopped` notice after Detener). */
   refresh: () => void;
+  refreshStatus: () => void;
 }
 
 // Routes of the parity contract a server answered 404 to: asked once per page load, then left alone.
@@ -399,6 +400,10 @@ export function useConversationFeed(cardId: string, readable = true): Feed {
 
   const watchTask = useCallback((taskId: string | null) => setWatched(taskId), []);
 
+  const refreshStatus = useCallback(() => {
+    const gen = generation.current;
+    void api.conversationStatus(cardId).then((s) => { if (gen === generation.current) setStatus(newer(s)); }, () => {});
+  }, [cardId]);
   const refresh = useCallback(() => refreshNow.current?.(), []);
-  return { events, live, phase, status, tasks, tasksNext, taskCounts, onTask, watchTask, reconnecting, hasOlder: !!before, loadingOlder, loadOlder, retry, partials, streamed, streamKeys, refresh };
+  return { events, live, phase, status, tasks, tasksNext, taskCounts, onTask, watchTask, reconnecting, hasOlder: !!before, loadingOlder, loadOlder, retry, partials, streamed, streamKeys, refresh, refreshStatus };
 }

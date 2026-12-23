@@ -16,7 +16,7 @@ import type { PushService } from './push.js';
 import { ConversationService } from './conversation.js';
 import { ConversationParity, automaticSend, confirmedSubmission, sendGuard, waitSendable } from './conversation-parity.js';
 import { Uploads } from './uploads.js';
-import type { State } from './types.js';
+import type { HeldMessage, State } from './types.js';
 import { AccountsReader } from './accounts.js';
 import { Dictation } from './dictation.js';
 import { discoverSkills, primeCodexPlugins } from './skills.js';
@@ -25,7 +25,7 @@ import { protocolRequest, protocolStatus, subscribeProtocol, protocolLog, protoc
 import { protocolAgentEvents, protocolTask, protocolTasks, stopProtocolTask, protocolUserAttachment } from './protocol/tasks.js';
 import { AutoNamer } from './naming.js';
 import { Hosts } from './hosts.js';
-import { noteBrief } from './cards.js';
+import { composedLine, noteBrief } from './cards.js';
 import { prepareMove, rollbackMove, importMove, commitMove, abortImportedMove } from './move.js';
 import { protocolDir } from './protocol/client.js';
 import { conversationRead } from './conversation.js';
@@ -51,7 +51,7 @@ async function body(req: IncomingMessage, max = 64 * 1024): Promise<Buffer> {
 }
 /** A failure of the machine (a missing socket or file, a refused connection) is not the caller's mistake. */
 const systemError = (error: unknown) => typeof (error as { code?: unknown })?.code === 'string' && /^E[A-Z]+$/.test((error as { code: string }).code);
-function badRequest(error: unknown) { if (systemError(error)) return 503; if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return /^(delivery uncertain|key reused|login required|not logged in|setting did not apply on wake)$/.test(message) ? 409 : /task gone/.test(message) ? 410 : /task not running|task group not isolated/.test(message) ? 409 : /upload quota/.test(message) ? 507 : /body too large|file too large/.test(message) ? 413 : /not found|not running|not a note|cannot wake/.test(message) ? 404 : /^(?:idle|dismiss|interrupt|draft):|exists|already on host|already answered|already delivered|stale session|stale upload|incomplete upload|stale screen|screen blocked|draft in composer|text not confirmed|stale cursor|session running|automation running|automation already running|session not created by Forge|conversation gone|conversation unavailable|working|has open questions|different column|different folder|cannot place|invalid column|invalid move|only the session decides it is working|cannot archive|cannot delete|cannot reopen|same agent|no pane|not a session|dialog open|switch in progress|agent working|cannot resume previous agent|agent did not stop|no account home/.test(message) ? 409 : /^handoff:|hook unavailable|did not start|agent startup blocked|first message not delivered|hook failed/.test(message) ? 502 : 400; }
+function badRequest(error: unknown) { if (systemError(error)) return 503; if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'hook timeout')) return 504; const message = error instanceof Error ? error.message : String(error); return message === 'not held' ? 404 : /^(delivery uncertain|key reused|sending|may have arrived|login required|not logged in|setting did not apply on wake|queue changed)$/.test(message) ? 409 : /task gone/.test(message) ? 410 : /task not running|task group not isolated/.test(message) ? 409 : /upload quota/.test(message) ? 507 : /body too large|file too large/.test(message) ? 413 : /not found|not running|not a note|cannot wake/.test(message) ? 404 : /^(?:idle|dismiss|interrupt|draft):|exists|already on host|already answered|already delivered|stale session|stale upload|incomplete upload|stale screen|screen blocked|draft in composer|text not confirmed|stale cursor|session running|automation running|automation already running|session not created by Forge|conversation gone|conversation unavailable|working|has open questions|different column|different folder|cannot place|invalid column|invalid move|only the session decides it is working|cannot archive|cannot delete|cannot reopen|same agent|no pane|not a session|dialog open|switch in progress|agent working|cannot resume previous agent|agent did not stop|no account home/.test(message) ? 409 : /^handoff:|hook unavailable|did not start|agent startup blocked|first message not delivered|hook failed/.test(message) ? 502 : 400; }
 function originAllowed(req: IncomingMessage, websocket = false, publicOrigin?: string) {
   try {
     if (!req.headers.origin) return !websocket && (!req.headers['sec-fetch-site'] || ['same-origin', 'none'].includes(String(req.headers['sec-fetch-site'])));
@@ -777,7 +777,13 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           }
         }
         if (identity.owner.startsWith('service:')) { json(res, 403, { error: 'forbidden' }); return; }
-        if (req.method === 'GET' && route === 'status') { json(res, 200, await parity.status(id)); return; }
+        if (req.method === 'GET' && route === 'status') {
+          const status = await parity.status(id).catch(error => {
+            if (board.card(id)?.heldCount) return protocolConversationStatus(board, id, null);
+            throw error;
+          });
+          json(res, 200, status); return;
+        }
         if (req.method === 'GET' && route === 'tasks') { json(res, 200, await parity.tasks(id, Number(new URL(req.url || '/', 'http://localhost').searchParams.get('page') || 0))); return; }
         if (req.method === 'GET' && route.startsWith('tasks/')) {
           const query = new URL(req.url || '/', 'http://localhost').searchParams;
@@ -847,7 +853,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         }
         json(res, 404, { error: 'not found' }); return;
       }
-      const match = path.match(/^\/api\/cards\/([^/]+)(?:\/(send|key|answer|message|close|end|move|order|reopen|restore|unread|missing|history|file|seen|wake|sleep|screen|give|give-options|conversation|harness|place))?$/);
+      const match = path.match(/^\/api\/cards\/([^/]+)(?:\/(send|key|answer|message|close|end|move|order|reopen|restore|unread|missing|history|file|seen|wake|sleep|screen|give|give-options|conversation|harness|held|place))?$/);
       const preflight = path.match(/^\/api\/cards\/([^/]+)\/switch\/preflight$/);
       if (preflight && req.method === 'GET') {
         const query = new URL(req.url || '/', 'http://localhost').searchParams;
@@ -855,7 +861,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       }
       if (match) {
         const id = decodeURIComponent(match[1]);
-        if (identity.owner.startsWith('service:') && (board.card(id)?.transport === 'protocol' && req.method !== 'GET' || req.method === 'DELETE' && !match[2] || req.method === 'POST' && ['order', 'move', 'end', 'close', 'reopen', 'restore', 'unread', 'harness', 'place'].includes(match[2] || ''))) { json(res, 403, { error: 'forbidden' }); return; }
+        if (identity.owner.startsWith('service:') && (board.card(id)?.transport === 'protocol' && req.method !== 'GET' || req.method === 'DELETE' && !match[2] || req.method === 'POST' && ['order', 'move', 'end', 'close', 'reopen', 'restore', 'unread', 'harness', 'held', 'place'].includes(match[2] || ''))) { json(res, 403, { error: 'forbidden' }); return; }
         if (req.method === 'POST' && match[2] === 'restore') { json(res, 200, await board.restoreCard(id)); return; }
         if (board.store.cards[id]?.deletedAt) {
           if (req.method === 'DELETE' && !match[2]) { await board.deleteCard(id); res.writeHead(204); res.end(); return; }
@@ -898,9 +904,9 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
           const raw = (await body(req)).toString();
           const input = raw.trim() ? JSON.parse(raw) : {};
           if ((match[2] === 'send' || match[2] === 'message') && input.nudge !== undefined && (typeof input.nudge !== 'string' || !['closed', 'asleep', 'gone', 'idle', 'job-died', 'job-finished-idle'].includes(input.nudge))) throw new Error('invalid nudge');
-          if (match[2] === 'send' || match[2] === 'message' && board.card(id)?.transport === 'protocol') {
+          const sendOwner = async (input: { text: string; [key: string]: any }, held?: HeldMessage) => {
             let delivered = false;
-            const result = await board.store.sendOnce(id, match[2] === 'send' ? input.idempotencyKey : undefined, input,
+            const result = await board.store.sendOnce(id, match[2] === 'message' ? undefined : input.idempotencyKey, input,
               async (attempt, at) => {
                 const receipt = await recoverSend(board, id, input.text, attempt, at);
                 delivered = !!receipt;
@@ -909,7 +915,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
               delivered = true;
               sessionMatches(board, id, req.headers['x-forja-session-id']);
               sessionMatches(board, id, input.sessionId);
-              await board.beforeOwnerMessage(id);
+              board.assertNotSwitching(id);
               if (board.card(id)?.transport === 'protocol') {
                 if (board.card(id)?.agentState === 'gone' || await board.protocolSignInLost(id)) await board.wakeReady(id, `mensaje: ${String(input.text || '').slice(0, 80)}`);
                 if (input.uploadIds !== undefined && (!Array.isArray(input.uploadIds) || input.uploadIds.length > 20 || input.uploadIds.some((value: unknown) => typeof value !== 'string'))) throw new Error('invalid uploadIds');
@@ -961,13 +967,20 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
               } else { await beforeSubmit?.(); await send(board.config, pane.id, composed); }
               if (kind === 'claude' || kind === 'codex') await board.assertLiveTerminal(id);
               return { ok: true };
-            }, uploadId => { const item = pendingUploads.get(uploadId); return item?.cardId === id ? item.content : undefined; });
+            }, uploadId => { const item = pendingUploads.get(uploadId); return item?.cardId === id ? item.content : undefined; }, held);
             if (delivered) {
               for (const uploadId of input.uploadIds || []) pendingUploads.delete(uploadId);
               if (input.nudge !== undefined) await board.nudgeStuck(id, input.nudge);
             }
-            json(res, 200, result); return;
+            return result;
+          };
+          if (match[2] === 'held') {
+            board.assertNotSwitching(id);
+            await board.actHeld(id, input, (line, idempotencyKey) => sendOwner({ idempotencyKey, requireComposer: true,
+              ...(board.card(id)?.transport === 'protocol' ? { text: line.text, files: line.files } : { text: composedLine(line) }) }, line));
+            json(res, 200, { ok: true }); return;
           }
+          if (match[2] === 'send' || match[2] === 'message' && board.card(id)?.transport === 'protocol') { json(res, 200, await sendOwner(input)); return; }
           sessionMatches(board, id, input.sessionId);
           if (board.card(id)?.transport === 'protocol') {
             if (match[2] === 'answer') {
@@ -1033,7 +1046,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
       catch { file = resolve(dist, 'index.html'); }
       try { const content = await readFile(file); res.writeHead(200, { 'Content-Type': mime[extname(file)] || 'application/octet-stream', 'Cache-Control': /[\\/]assets[\\/]/.test(file) ? 'public, max-age=31536000, immutable' : 'no-cache', 'X-Content-Type-Options': 'nosniff' }); res.end(req.method === 'HEAD' ? undefined : content); }
       catch { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(req.method === 'HEAD' ? undefined : 'Forge server running'); }
-    } catch (error) { if (!res.headersSent) { const reason = error instanceof Error ? error.message : ''; if (systemError(error) || path === '/api/events') console.error(`${req.method} ${path} failed: ${reason}`); else if (path.endsWith('/send') && badRequest(error) === 409) console.error(`${req.method} ${path} refused: ${reason}${typeof (error as { screen?: unknown })?.screen === 'string' ? ` (${(error as { screen?: string }).screen})` : ''}`); json(res, badRequest(error), { error: path.endsWith('/send') && ['session not running', 'stale screen'].includes(reason) || reason.startsWith('automation already running') || reason.startsWith('automation running:') || path.endsWith('/harness') || path.endsWith('/wake') && ['cannot wake', 'agent did not start', 'worker did not start', 'session running', 'no account home'].includes(reason) || reason === 'page not found' || reason.startsWith('invalid uploads:') || reason.startsWith('agent startup blocked:') || reason.startsWith('first message not delivered:') || [SESSION_CONFLICT, 'login required', 'not logged in', 'setting did not apply on wake', 'already delivered', 'question already answered', 'delivery uncertain', 'key reused', 'conversation gone', 'derived board', 'working', 'agent working', 'no account home', 'target path exists with different content', 'already on host', 'invalid host', 'has open questions', 'different column', 'invalid column', 'invalid move', 'only the session decides it is working', 'cannot archive', 'cannot delete', 'stale session', 'stale upload', 'draft in composer', 'text not confirmed', 'screen blocked', 'different folder'].includes(reason) ? reason : 'request failed', ...(reason === 'draft in composer' && typeof (error as { draft?: unknown }).draft === 'string' ? { draft: (error as { draft: string }).draft } : {}) }); } else res.end(); }
+    } catch (error) { if (!res.headersSent) { const reason = error instanceof Error ? error.message : ''; if (systemError(error) || path === '/api/events') console.error(`${req.method} ${path} failed: ${reason}`); else if (path.endsWith('/send') && badRequest(error) === 409) console.error(`${req.method} ${path} refused: ${reason}${typeof (error as { screen?: unknown })?.screen === 'string' ? ` (${(error as { screen?: string }).screen})` : ''}`); json(res, badRequest(error), { error: /\/(send|held)$/.test(path) && ['session not running', 'stale screen'].includes(reason) || reason.startsWith('automation already running') || reason.startsWith('automation running:') || path.endsWith('/harness') || path.endsWith('/wake') && ['cannot wake', 'agent did not start', 'worker did not start', 'session running', 'no account home'].includes(reason) || reason === 'page not found' || reason.startsWith('invalid uploads:') || reason.startsWith('agent startup blocked:') || reason.startsWith('first message not delivered:') || [SESSION_CONFLICT, 'not held', 'sending', 'may have arrived', 'login required', 'not logged in', 'setting did not apply on wake', 'queue changed', 'switch in progress', 'already delivered', 'question already answered', 'delivery uncertain', 'key reused', 'conversation gone', 'derived board', 'working', 'agent working', 'no account home', 'target path exists with different content', 'already on host', 'invalid host', 'has open questions', 'different column', 'invalid column', 'invalid move', 'only the session decides it is working', 'cannot archive', 'cannot delete', 'stale session', 'stale upload', 'draft in composer', 'text not confirmed', 'screen blocked', 'different folder'].includes(reason) ? reason : 'request failed', ...(reason === 'draft in composer' && typeof (error as { draft?: unknown }).draft === 'string' ? { draft: (error as { draft: string }).draft } : {}) }); } else res.end(); }
   });
   server.on('upgrade', async (req, socket, head) => {
     try {

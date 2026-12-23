@@ -768,7 +768,7 @@ for (const from of ['claude', 'codex'] as const) test(`switch ${from} protocol m
   assert.equal(board.card(id)?.segments?.length, 1);
 });
 
-test('a failed target handoff restores the old protocol agent and its queued owner message once', async () => {
+test('a failed target handoff restores the old protocol agent and returns its message for one explicit send', async () => {
   const id = 'switch-auth-rollback'; workers.push(id);
   assert.equal((await api('/api/sessions', 'POST', { name: id, agent: 'claude', model: 'fake-claude', account: 'claude-1', task: 'context', transport: 'protocol' })).status, 201);
   await until(async () => (await protocolStatus(store, id))?.state === 'idle');
@@ -783,6 +783,10 @@ test('a failed target handoff restores the old protocol agent and its queued own
   assert.match(failed.value.error, /^handoff:/);
   assert.equal(board.card(id)?.agent, 'claude');
   assert.equal(board.card(id)?.segments?.length || 0, 0);
+  const status = (await api(`/api/cards/${id}/conversation/status`)).value;
+  assert.deepEqual(status.held.map((m: any) => [m.text, m.state]), [['rollback owner message', 'not_sent']]);
+  assert.equal((await api(`/api/cards/${id}/conversation`)).value.events.some((event: any) => event.k === 'user' && event.text === 'rollback owner message'), false);
+  assert.equal((await api(`/api/cards/${id}/held`, 'POST', { id: status.held[0].id, action: 'send' })).status, 200);
   await until(async () => {
     const page = await api(`/api/cards/${id}/conversation`);
     return page.value.events.filter((event: any) => event.k === 'user' && event.text === 'rollback owner message').length === 1;
@@ -1190,7 +1194,7 @@ test('uncertain handoff leaves the new terminal alive', async t => {
   assert.equal((await tmux(config, ['display-message', '-p', '-t', '=' + id + ':', '#{pane_dead}'])).trim(), '0');
 });
 
-test('recovery: protocol to terminal keeps both queued messages after uncertain handoff', async t => {
+test('protocol to terminal returns both waiting messages after uncertain handoff', async t => {
   const id = 'handoff-tail'; workers.push(id);
   assert.equal((await api('/api/sessions', 'POST', { name: id, agent: 'codex', model: 'fake-codex', account: 'codex-1', task: 'context', transport: 'protocol' })).status, 201);
   await until(async () => (await protocolStatus(store, id))?.state === 'idle');
@@ -1206,5 +1210,7 @@ test('recovery: protocol to terminal keeps both queued messages after uncertain 
   const result = await api(`/api/cards/${id}/harness`, 'POST', { agent: 'claude', model: 'fake-claude', transport: 'terminal' });
   assert.deepEqual([result.status, result.value.error], [409, 'delivery uncertain']);
   assert.match(lines[0], /^\[FORGE_HARNESS_HANDOFF\]/);
-  assert.deepEqual(lines.slice(1), messages);
+  assert.deepEqual(lines.slice(1), []);
+  const disk = new Store(store.path); await disk.load();
+  assert.deepEqual(disk.cards[id].held?.map(m => [m.text, m.state]), messages.map(text => [text, 'not_sent']));
 });

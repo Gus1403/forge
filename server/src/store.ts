@@ -4,7 +4,7 @@ import type { Attempt } from './send-recovery.js';
 import { WorkerRefusal } from './protocol/client.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { statePath } from './config.js';
-import type { StoredCard, StoredQuestion, StoredWalkPage } from './types.js';
+import type { HeldMessage, StoredCard, StoredQuestion, StoredWalkPage } from './types.js';
 import type { PushSubscriptionRecord } from './push.js';
 import type { Automation, AutomationRun } from './automations.js';
 import type { DeviceRecord, PairCode } from './devices.js';
@@ -51,7 +51,14 @@ export class Store {
   readonly path: string;
   private pending: Promise<void> = Promise.resolve();
   constructor(path = statePath()) { this.path = path; }
-  async load() { try { const data = JSON.parse(await readFile(this.path, 'utf8')); this.cards = Object.assign(Object.create(null), data.cards || {}); this.questions = Object.assign(Object.create(null), data.questions || {}); this.walkPages = Object.assign(Object.create(null), data.walkPages || {}); this.answers = data.answers || []; this.subscriptions = Array.isArray(data.subscriptions) ? data.subscriptions.slice(-20) : []; this.devices = Array.isArray(data.devices) ? data.devices : []; this.pairCodes = Array.isArray(data.pairCodes) ? data.pairCodes : []; this.routineDay = data.routineDay || ''; this.dismissed = Array.isArray(data.dismissed) ? data.dismissed : []; this.sessionAliases = Object.assign(Object.create(null), data.sessionAliases || {}); this.order = Object.assign(Object.create(null), data.order || {}); this.recheckEvents = Array.isArray(data.recheckEvents) ? data.recheckEvents : []; this.listModes = Object.assign(Object.create(null), data.listModes || {}); this.tombstones = Object.assign(Object.create(null), data.tombstones || {}); this.customerDismissed = Object.assign(Object.create(null), data.customerDismissed || {}); this.automations = Object.assign(Object.create(null), data.automations || {}); this.automationRuns = Object.assign(Object.create(null), data.automationRuns || {}); this.deletedAutomations = Array.isArray(data.deletedAutomations) ? data.deletedAutomations : []; this.restoredWakes = Object.assign(Object.create(null), data.restoredWakes || {}); this.sendKeys = Object.assign(Object.create(null), data.sendKeys || {}); this.lastHost = typeof data.lastHost === 'string' ? data.lastHost : 'local'; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } }
+  async load() { try { const data = JSON.parse(await readFile(this.path, 'utf8')); this.cards = Object.assign(Object.create(null), data.cards || {}); this.questions = Object.assign(Object.create(null), data.questions || {}); this.walkPages = Object.assign(Object.create(null), data.walkPages || {}); this.answers = data.answers || []; this.subscriptions = Array.isArray(data.subscriptions) ? data.subscriptions.slice(-20) : []; this.devices = Array.isArray(data.devices) ? data.devices : []; this.pairCodes = Array.isArray(data.pairCodes) ? data.pairCodes : []; this.routineDay = data.routineDay || ''; this.dismissed = Array.isArray(data.dismissed) ? data.dismissed : []; this.sessionAliases = Object.assign(Object.create(null), data.sessionAliases || {}); this.order = Object.assign(Object.create(null), data.order || {}); this.recheckEvents = Array.isArray(data.recheckEvents) ? data.recheckEvents : []; this.listModes = Object.assign(Object.create(null), data.listModes || {}); this.tombstones = Object.assign(Object.create(null), data.tombstones || {}); this.customerDismissed = Object.assign(Object.create(null), data.customerDismissed || {}); this.automations = Object.assign(Object.create(null), data.automations || {}); this.automationRuns = Object.assign(Object.create(null), data.automationRuns || {}); this.deletedAutomations = Array.isArray(data.deletedAutomations) ? data.deletedAutomations : []; this.restoredWakes = Object.assign(Object.create(null), data.restoredWakes || {}); this.sendKeys = Object.assign(Object.create(null), data.sendKeys || {}); this.lastHost = typeof data.lastHost === 'string' ? data.lastHost : 'local';
+    for (const card of Object.values(this.cards)) {
+      const legacy = card as StoredCard & { pendingHarnessMessages?: string[]; pendingHarnessDraft?: unknown; pendingHarnessKey?: string };
+      for (const text of legacy.pendingHarnessMessages || []) (card.held ||= []).push({ id: randomUUID(), text, at: card.updatedAt, state: 'not_sent' });
+      if (legacy.pendingHarnessKey) delete this.sendKeys[card.id + '\u0000' + legacy.pendingHarnessKey];
+      delete legacy.pendingHarnessMessages; delete legacy.pendingHarnessDraft; delete legacy.pendingHarnessKey;
+    }
+  } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } }
   private snapshot(edit: BoardEdit) {
     const cards: Record<string, StoredCard> = Object.create(null);
     for (const [id, card] of Object.entries(this.cards)) {
@@ -128,8 +135,9 @@ export class Store {
     // An outstanding task may finish with the snapshot it took before deletion.
     // Only restoreCard may clear the marker. Pending reassignment keeps it.
     if (previous?.deletedAt && (previous === card || previous.deletedAt !== card.deletedAt)) throw new Error('card not found');
-    const kept = previous ? Object.fromEntries((['lastStartedAt', 'lastSeenAt', 'goneSince', 'unreadReason', 'restoredAt', 'pendingHarnessMessages', 'pendingHarnessDraft', 'pendingHarnessKey'] as const).filter(key => !(key in card) && previous[key] !== undefined).map(key => [key, previous[key]])) : {};
-    const { questions: _derived, waiting: _waiting, tasks: _tasks, ...saved } = card;
+    const kept = previous ? Object.fromEntries((['lastStartedAt', 'lastSeenAt', 'goneSince', 'unreadReason', 'restoredAt'] as const).filter(key => !(key in card) && previous[key] !== undefined).map(key => [key, previous[key]])) : {};
+    const { questions: _derived, waiting: _waiting, tasks: _tasks, heldCount, ...saved } = card;
+    if (previous) saved.held = previous.held;
     this.cards[card.id] = { ...saved, ...kept }; return this.save();
   }
   delete(id: string) { delete this.cards[id]; return this.save(); }
@@ -141,7 +149,7 @@ export class Store {
     recover: (attempt: Attempt, at: number) => Promise<unknown>,
     deliver: (reserve?: (attempt: Attempt, check?: () => Promise<void>) => Promise<void>) => Promise<unknown>,
     /** An upload's file as its name, size and content hash; undefined once the server forgot it. */
-    fileOf: (uploadId: string) => string | undefined = () => undefined) {
+    fileOf: (uploadId: string) => string | undefined = () => undefined, held?: HeldMessage) {
     if (clientKey === undefined) return deliver();
     if (typeof clientKey !== 'string' || !/^[A-Za-z0-9._:-]{8,100}$/.test(clientKey)) throw new Error('invalid idempotencyKey');
     const key = card + '\u0000' + clientKey;
@@ -173,16 +181,21 @@ export class Store {
       if (!seen || result === null) {
         // Persist before the last terminal check. Only a failure before dispatch
         // can release a saved reservation without reconciling the attempt.
+        const prior = held && { state: held.state, attempt: held.attempt };
         let dispatching = false;
         try {
           result = await deliver(async (attempt, check) => {
-            this.sendKeys[key] = { at: Date.now(), fingerprint, uploads, attempt };
+            const at = Date.now(), saved = this.cards[card];
+            if (held) Object.assign(held, { state: 'uncertain', attempt: { at, kind: saved.agent, id: attempt.nativeId,
+              home: attempt.transport === 'terminal' ? attempt.home : saved.resumeHome, token: attempt.transport === 'protocol' ? attempt.token : undefined } });
+            this.sendKeys[key] = { at, fingerprint, uploads, attempt };
             await this.save();
             if (check) await check();
             dispatching = true;
           });
         } catch (error) {
           if (dispatching && !(error instanceof WorkerRefusal)) throw new Error('delivery uncertain');
+          if (held) Object.assign(held, prior);
           if (this.sendKeys[key]) {
             delete this.sendKeys[key];
             await this.save().catch(() => console.error('send key release failed'));

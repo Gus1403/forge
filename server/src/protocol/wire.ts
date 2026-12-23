@@ -190,18 +190,15 @@ export class WireAgent {
     if (this.launch.kind === 'claude') this.write({ type: 'control_request', request_id: randomUUID(), request: { subtype: 'interrupt', cancel_queued: true } });
     else if (this.turnId) await this.call('turn/interrupt', { threadId: this.nativeId, turnId: this.turnId });
   }
-  async prepareSwitch() {
-    this.switching = true;
-    const queued = this.queue.splice(0);
+  get switchQueue() { return this.queue; }
+  async prepareSwitch(expected: unknown) {
+    if (JSON.stringify(this.queue) !== JSON.stringify(expected)) throw new Error('queue changed');
     const interrupted = this.busy;
+    this.queue = [];
+    this.switching = true;
     try { if (interrupted) await this.interrupt(); }
-    catch (error) { this.queue.unshift(...queued); this.switching = false; throw error; }
-    return { queued, interrupted };
-  }
-  cancelSwitch(queued: { text: string; files?: string[] }[]) {
-    this.queue.unshift(...queued);
-    this.switching = false;
-    if (!this.busy) { const next = this.queue.shift(); if (next) void this.send(next.text, next.files).catch(() => {}); }
+    finally { this.switching = false; }
+    return { interrupted };
   }
   setModel(model: string) { this.launch.model = model; }
   setEffort(effort: string) { this.launch.effort = effort; }

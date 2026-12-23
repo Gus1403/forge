@@ -348,6 +348,7 @@ export const api = {
    * dialog (Enter would pick one of its options). */
   /** `replaceDraft`: the owner chose to empty the terminal's box first (iteración 16); never sent on its own. */
   /** `idempotencyKey`: the message's own key (chat/outbox.ts); the server delivers it once however often it is sent. */
+  held: (cardId: string, id: string, action: 'send' | 'discard', again: boolean) => request<{ ok: true }>('POST', `${card(cardId)}/held`, { id, action, ...(again ? { again } : {}) }),
   compose: (id: string, text: string, uploadIds: string[], idempotencyKey: string, replaceDraft = false) => request<{ ok: true }>('POST', `${card(id)}/send`, { text, idempotencyKey, ...(uploadIds.length ? { uploadIds } : {}), requireComposer: true, ...(replaceDraft ? { replaceDraft: true } : {}) }),
   /** Iteration 9: the card's own Conversación switch (owner only; 409 while the server's general switch is off). */
   /** Iteration 9: one page of the conversation, newest first page when `before` is empty (docs/ref-api.md). */

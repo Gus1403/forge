@@ -1,4 +1,5 @@
-import type { Attempt } from './send-recovery.js';
+export type HeldMessage = { id: string; text: string; files?: string[]; state: 'not_sent' | 'uncertain'; at: string;
+  attempt?: { id?: string; home?: string; kind: string; at: number; token?: string; used?: string[] } };
 import type { StuckMark } from './stuck.js';
 
 export type Need = 'ask' | 'stuck' | null;
@@ -41,6 +42,7 @@ export interface DeletedCard {
   deletedAt: string; purgeAt: string; wasArchived: boolean; conversationKept: boolean;
 }
 export interface Card {
+  heldCount?: number;
   conversationKept: boolean;
   id: string; kind: 'session' | 'note' | 'routine'; session: string | null; board: string; column: number;
   host?: string;
@@ -90,4 +92,4 @@ export interface AccountWindow { kind: string; usedPercent: number | null; reset
 export interface AccountView { id: string; label: string; email: string | null; active: boolean; usable: boolean; error: string | null; limitObserved: boolean; limitResetsAt: string | null; windows: AccountWindow[]; loginExpiresAt: string | null }
 export interface AccountsView { observedAt: string | null; providers: { id: 'claude' | 'codex'; activeAccountId: string | null; accounts: AccountView[] }[]; autoResumes: number }
 export interface HealthView { state: { checkedAt: string | null; mismatches24h: number }; terminal: { opens7d: number }; stuck: { today: { entered: number; cleared: number; nudges: number; autoNudges: number; autoCleared: number; medianDetectMs: number | null }; last7: { day: string; entered: number; nudges: number }[] } }
-export type StoredCard = Partial<Card> & { deletedAt?: string; restoredAt?: string; unreadReason?: 'manual' | 'result'; id: string; kind: Card['kind']; updatedAt: string; lastSeenAt?: string; lastStartedAt?: string; goneSince?: string; sleptAt?: string; wokeAt?: string; reopenedAt?: string; resumeId?: string; resumeHome?: string; resumeCwd?: string; namingAttempted?: boolean; activityJob?: Activity['job']; lastTurnAt?: string; jobDiedAt?: string; noteAt?: string; stoppedNotices?: { id: string; k: 'notice'; kind: 'stopped'; by: 'owner'; at: string; text: string }[]; stoppedLatched?: boolean; pendingBriefs?: Record<string, string>; pendingHarnessMessages?: string[]; pendingHarnessDraft?: { attempt: Extract<Attempt, { transport: 'terminal' }>; at: number }; pendingHarnessKey?: string; pendingHarnessSetting?: { model?: string; effort?: string; permissionMode?: string }; pendingWakeSwitch?: { agent: string; model: string; effort?: string; transport: 'terminal' | 'protocol' }; question?: { id: string; text: string; recommendation?: string; askedAt: string } | null; laterQuestions?: { id: string; text: string; recommendation?: string; askedAt: string }[] };
+export type StoredCard = Partial<Card> & { deletedAt?: string; restoredAt?: string; unreadReason?: 'manual' | 'result'; id: string; kind: Card['kind']; updatedAt: string; lastSeenAt?: string; lastStartedAt?: string; goneSince?: string; sleptAt?: string; wokeAt?: string; reopenedAt?: string; resumeId?: string; resumeHome?: string; resumeCwd?: string; namingAttempted?: boolean; activityJob?: Activity['job']; lastTurnAt?: string; jobDiedAt?: string; noteAt?: string; stoppedNotices?: { id: string; k: 'notice'; kind: 'stopped'; by: 'owner'; at: string; text: string }[]; stoppedLatched?: boolean; pendingBriefs?: Record<string, string>; held?: HeldMessage[]; pendingHarnessSetting?: { model?: string; effort?: string; permissionMode?: string }; pendingWakeSwitch?: { agent: string; model: string; effort?: string; transport: 'terminal' | 'protocol' }; question?: { id: string; text: string; recommendation?: string; askedAt: string } | null; laterQuestions?: { id: string; text: string; recommendation?: string; askedAt: string }[] };

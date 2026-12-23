@@ -32,7 +32,7 @@ test('finished cards require absence, no wake route, no obligation, and three qu
   };
   assert.equal(decide().archive, true);
   for (const [stored, visible] of [
-    [{ pinned: true }, { pinned: true }], [{ sleptAt: old }, {}], [{ resumeId: 'native' }, { canWake: true }],
+    [{ held: [{ id: 'unsent-1', text: 'Keep', at: old, state: 'not_sent' as const }] }, {}], [{ pinned: true }, { pinned: true }], [{ sleptAt: old }, {}], [{ resumeId: 'native' }, { canWake: true }],
     [{ pending: [{ noteId: 'n', title: 'Approved', at: old, by: 'owner' }] }, {}], [{ pendingBriefs: { n: 'Approved' } }, {}],
     [{ requestedBy: 'owner' }, {}], [{ awaitingReply: true }, {}], [{ need: 'ask' }, { need: 'ask' }],
   ] as [Partial<StoredCard>, Partial<Card>][]) assert.equal(decide(stored, visible).archive, false, JSON.stringify(stored));

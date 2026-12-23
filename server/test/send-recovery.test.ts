@@ -82,7 +82,7 @@ async function fixture(t: TestContext, protocol = false, env = '') {
     }
     return { send, board, store, http, base };
   }
-  return { restart, transcript, log, journal, waitScreen };
+  return { restart, transcript, log, journal, waitScreen, dir, config };
 }
 
 for (const swallowed of [false, true]) test('terminal recovery after Enter and restart, swallowed=' + swallowed, async t => {
@@ -580,21 +580,6 @@ for (const action of ['open', 'draft', 'submit', 'notice', 'route', 'conflict'])
   assert.equal(send.mock.callCount(), 1);
 });
 
-test('last pass: owner cannot overtake the retained queue', async t => {
-  const f = await fixture(t, false, 'FAKE_TOGGLE_DIALOG=permission');
-  const { board, store, send } = await f.restart();
-  const queue = ['old one', 'old two'];
-  store.cards.sample.pendingHarnessMessages = [...queue];
-  const toggle = () => process.kill(board.pane('sample')!.pid, 'SIGUSR2');
-  toggle(); await f.waitScreen('permission');
-  assert.deepEqual(await send(), [409, { error: 'screen blocked' }]);
-  assert.deepEqual(store.cards.sample.pendingHarnessMessages, queue);
-  toggle(); await f.waitScreen('composer');
-  assert.deepEqual(await send(), ok);
-  assert.deepEqual((await readFile(f.log, 'utf8')).split('\n').filter(l => l.startsWith('line:')), [...queue, text].map(line => 'line:' + line));
-  assert.equal(store.cards.sample.pendingHarnessMessages, undefined);
-});
-
 for (const scenario of ['delivered', 'uncertain', 'unrelated edit']) test('write failure during answer: ' + scenario, async t => {
   const { board, store } = await (await fixture(t)).restart();
   const { id } = await board.ask('sample', 'Which sample?', undefined, undefined, undefined, undefined, { silent: true });
@@ -685,21 +670,6 @@ for (const release of [false, true]) test('write failure ' + (release ? 'releasi
   assert.deepEqual([retry, calls], release ? ['retry', 1] : ['sent', 0]);
 });
 
-test('write failure saving retained switch messages delivers each only once', async t => {
-  const { board, store } = await (await fixture(t)).restart();
-  const fault = writeFault(t, store);
-  store.cards.sample.pendingHarnessMessages = ['one', 'two'];
-  await store.save();
-  const sent: string[] = [];
-  t.mock.method(board, 'sendMessageToPane', async (_id: string, line: string) => { sent.push(line); });
-  fault.fail();
-  await assert.rejects(board.beforeOwnerMessage('sample'), { code: 'EISDIR' });
-  assert.deepEqual(store.cards.sample.pendingHarnessMessages, ['two']);
-  await board.beforeOwnerMessage('sample');
-  assert.deepEqual(sent, ['one', 'two']);
-  assert.equal(store.cards.sample.pendingHarnessMessages, undefined);
-});
-
 async function typeDraft(board: BoardService, value: string) {
   const pane = board.pane('sample')!.id;
   await tmux(board.config, ['send-keys', '-t', pane, '-l', value]);
@@ -710,99 +680,262 @@ async function typeDraft(board: BoardService, value: string) {
   }
 }
 
-for (const draft of ['leftover', 'collapsed', 'exact', 'near', 'recorded']) test('retained queue with ' + draft + ' draft', async t => {
+function hold(value: string, id = 'held-line') {
+  return { text: value, id, at: new Date().toISOString(), state: 'not_sent' as const };
+}
+async function held(base: string, id = 'held-line', action = 'send', again = false) {
+  const response = await fetch(base + '/api/cards/sample/held', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id, action, again }),
+  });
+  return [response.status, await response.json()];
+}
+const statusOf = (base: string) => fetch(base + '/api/cards/sample/conversation/status').then(r => r.json());
+const lines = async (log: string) => (await readFile(log, 'utf8').catch(() => '')).split('\n').filter(line => line.startsWith('line:'));
+const unproven = [409, { error: 'may have arrived' }];
+const missing = [404, { error: 'not held' }];
+
+test('legacy messages survive restart, refresh preserves a live draft and only the owner sends', async t => {
   const f = await fixture(t);
-  const { board, store, send } = await f.restart();
-  const first = 'queued first', tail = ['queued second', 'queued third'];
-  const previous = draft !== 'leftover' && draft !== 'collapsed';
-  store.cards.sample.pendingHarnessMessages = previous ? [first, ...tail] : [...tail];
-  if (!previous) await typeDraft(board, draft === 'collapsed' ? 'queuedsecond' : 'unrelated draft');
-  else {
-    const deliver = board.sendMessageToPane.bind(board);
-    t.mock.method(board, 'sendMessageToPane', async (...args: Parameters<typeof deliver>) => {
-      if (args[1] !== first) return deliver(...args);
-      await typeDraft(board, draft === 'near' ? 'queuedfirst' : first);
-      if (draft === 'recorded') await appendFile(f.transcript, userRow(first));
-      throw new Error('delivery uncertain');
-    });
-  }
-  assert.deepEqual(await send(), ok);
+  const old = new Store(join(f.dir, 'state.json'));
+  old.cards.sample = { id: 'sample', kind: 'session', updatedAt: new Date().toISOString() };
+  Object.assign(old.cards.sample, { pendingHarnessMessages: ['old one', 'old two'], pendingHarnessDraft: {}, pendingHarnessKey: key });
+  old.sendKeys['sample\0' + key] = { at: Date.now() };
+  await old.save();
+  const { board, store, send, base } = await f.restart();
+  await typeDraft(board, 'still writing');
   await board.refresh();
+  await wait(600);
+  assert.equal(parseClaudeScreen(await paneScreen(board.config, 'sample')).draft, 'still writing');
+  assert.deepEqual(await lines(f.log), []);
+  const status = await statusOf(base);
+  assert.deepEqual(status.held.map((m: any) => [m.text, m.state]), [['old one', 'not_sent'], ['old two', 'not_sent']]);
+  assert.deepEqual([status.queued, status.queuedCount], [[], 0]);
+  assert.equal(board.card('sample')?.heldCount, 2);
+  assert.equal(JSON.stringify(board.publicState()).includes('old one'), false);
   assert.deepEqual(await send(), ok);
-  const log = await readFile(f.log, 'utf8');
-  assert.deepEqual(log.split('\n').filter(line => line.startsWith('line:')),
-    [...(draft === 'exact' ? [first] : []), ...tail, text].map(line => 'line:' + line));
-  if (draft === 'exact') assert.ok(!log.includes('key:"\\u0015"'), 'no Ctrl+U on the uncertain draft');
-  assert.equal(store.cards.sample.pendingHarnessMessages, undefined);
+  assert.deepEqual(await lines(f.log), ['line:' + text]);
+  const disk = new Store(store.path); await disk.load();
+  assert.deepEqual(disk.cards.sample.held, status.held);
+  assert.doesNotMatch(JSON.stringify(disk.cards), /pendingHarness(Messages|Draft|Key)/);
 });
 
-test('retained queue reconciles a worker timeout after restart before sending the tail', async t => {
+test('two devices send once, cannot discard during send, and cannot send after discard', async t => {
+  const f = await fixture(t);
+  const { board, store, base } = await f.restart();
+  store.cards.sample.held = [hold('shared'), hold('discard me', 'held-next')];
+  await store.save();
+  const first = held(base);
+  const until = Date.now() + 5000;
+  while (!board['heldActions'].size) { assert.ok(Date.now() < until); await wait(5); }
+  const second = held(base);
+  assert.deepEqual(await held(base, 'held-line', 'discard'), [409, { error: 'sending' }]);
+  assert.deepEqual(await first, ok);
+  assert.deepEqual(await second, ok);
+  assert.deepEqual(await held(base), missing);
+  assert.ok(store.sendKeys['sample\0held-line']?.result);
+  const discard = held(base, 'held-next', 'discard');
+  assert.deepEqual(await held(base, 'held-next'), missing);
+  assert.deepEqual(await discard, ok);
+  assert.deepEqual(await held(base, 'held-next', 'discard'), missing);
+  assert.deepEqual(await lines(f.log), ['line:shared']);
+  assert.equal((await statusOf(base)).held, undefined);
+  assert.equal(board.card('sample')?.heldCount, undefined);
+});
+
+test('failed held writes leave the line recoverable and a refused send leaves it untouched', async t => {
+  const f = await fixture(t, false, 'FAKE_TOGGLE_DIALOG=permission');
+  const { board, store, base } = await f.restart();
+  const line = hold('try once');
+  store.cards.sample.held = [line];
+  await store.save();
+  const fault = writeFault(t, store);
+  fault.fail();
+  assert.equal((await held(base, line.id, 'discard'))[0], 503);
+  process.kill(board.pane('sample')!.pid, 'SIGUSR2');
+  await f.waitScreen('permission');
+  assert.deepEqual(await held(base), [409, { error: 'screen blocked' }]);
+  assert.deepEqual(store.cards.sample.held, [line]);
+  assert.deepEqual(await lines(f.log), []);
+  const later = await f.restart();
+  await later.board.refresh();
+  assert.doesNotMatch(await readFile(f.log, 'utf8').catch(() => ''), /permission:answered/);
+  process.kill(board.pane('sample')!.pid, 'SIGUSR2');
+  await f.waitScreen('composer');
+  assert.deepEqual(await later.send(), ok);
+  assert.deepEqual(await held(later.base), ok);
+  assert.deepEqual(await lines(f.log), ['line:' + text, 'line:try once']);
+});
+
+test('write failure after transfer does not replay the confirmed prefix', async t => {
+  const f = await fixture(t);
+  const { board, store, base } = await f.restart();
+  const fault = writeFault(t, store);
+  const deliver = board.sendMessageToPane.bind(board);
+  t.mock.method(board, 'sendMessageToPane', async (...args: Parameters<typeof deliver>) => { await deliver(...args); fault.fail(); });
+  await assert.rejects(board['transferMessages']('sample', async keep => {
+    await keep([{ text: 'first' }, { text: 'second' }]);
+    return board.card('sample')!;
+  }), { code: 'EISDIR' });
+  assert.equal(fault.failures(), 1);
+  assert.deepEqual(store.cards.sample.held?.map(m => m.text), ['second']);
+  await store.save();
+  await board.refresh();
+  assert.deepEqual(await held(base, store.cards.sample.held![0].id), ok);
+  assert.deepEqual(await lines(f.log), ['line:first', 'line:second']);
+});
+
+test('a failed snapshot leaves the source running and never enters the transfer', async t => {
+  const f = await fixture(t);
+  const { board, store } = await f.restart();
+  const fault = writeFault(t, store);
+  fault.fail();
+  await assert.rejects(board['transferMessages']('sample', async keep => {
+    await keep([{ text: 'first' }]);
+    return assert.fail('must not stop');
+  }), { code: 'EISDIR' });
+  assert.equal(store.cards.sample.held, undefined);
+  assert.deepEqual(await lines(f.log), []);
+});
+
+test('a wrapped uncertain line survives a refresh, then send anyway uses one fresh key', async t => {
+  const f = await fixture(t, false, 'FAKE_CLIP_ROWS=5');
+  const { board, store, base } = await f.restart();
+  const long = 'Read the whole history of the sample carefully and '.repeat(6).trim();
+  store.cards.sample.held = [{ ...hold(long), state: 'uncertain' }];
+  await store.save();
+  await tmux(board.config, ['send-keys', '-t', 'sample', '-l', long]);
+  await wait(300);
+  const draft = () => paneScreen(board.config, 'sample').then(raw => parseClaudeScreen(raw).draft);
+  const before = await draft();
+  assert.ok(before && before !== long);
+  await board.refresh();
+  assert.deepEqual(await held(base), unproven);
+  assert.equal(await draft(), before);
+  assert.deepEqual(await lines(f.log), []);
+  assert.deepEqual(await Promise.all([held(base, 'held-line', 'send', true), held(base, 'held-line', 'send', true)]), [ok, ok]);
+  assert.deepEqual(await lines(f.log), ['line:' + long]);
+  assert.equal(Object.keys(store.sendKeys).length, 1);
+  assert.equal(store.sendKeys['sample\0held-line'], undefined);
+});
+
+for (const value of ['leftover', 'queuedsecond', 'queued second']) test('switch leaves a preexisting draft untouched: ' + value, async t => {
+  const f = await fixture(t);
+  const { board, store } = await f.restart();
+  await typeDraft(board, value);
+  await assert.rejects(board['transferMessages']('sample', async keep => {
+    await keep([{ text: 'queued second' }, { text: 'queued third' }]);
+    return board.card('sample')!;
+  }), /draft in composer/);
+  await board.refresh();
+  assert.deepEqual(store.cards.sample.held?.map(m => m.state), ['not_sent', 'not_sent']);
+  assert.equal(parseClaudeScreen(await paneScreen(board.config, 'sample')).draft, value);
+  assert.deepEqual(await lines(f.log), []);
+});
+
+test('an uncertain attempt clears only its own unsubmitted text', async t => {
+  const f = await fixture(t, false, 'FAKE_SWALLOW_ENTER=1');
+  const { board, store } = await f.restart();
+  await assert.rejects(board['transferMessages']('sample', async keep => {
+    await keep([{ text: 'own draft' }]);
+    return board.card('sample')!;
+  }), /delivery uncertain/);
+  assert.equal(store.cards.sample.held?.[0].state, 'uncertain');
+  assert.equal(parseClaudeScreen(await paneScreen(board.config, 'sample')).draft, '');
+  assert.deepEqual(await lines(f.log), []);
+});
+
+test('one fresh original-session record clears one twin, even after restart and rebinding', async t => {
+  const f = await fixture(t);
+  const { board, store, base } = await f.restart();
+  const at = Date.now() - 5000, value = 'repeated';
+  store.cards.sample.held = ['held-one', 'held-two'].map(id => ({ ...hold(value, id), state: 'uncertain', attempt: { id: 'original', home: f.dir, at, kind: 'claude' } }));
+  const file = join(f.dir, 'projects', 'sample', 'original.jsonl');
+  await writeFile(file, userRow(value, 'user', new Date(at).toISOString()));
+  await appendFile(f.transcript, userRow(value));
+  await store.save();
+  assert.deepEqual(await held(base, 'held-one'), unproven);
+  await appendFile(file, userRow(value));
+  assert.deepEqual(await held(base, 'held-one'), ok);
+  const later = await f.restart();
+  await later.board.refresh();
+  assert.deepEqual(await held(later.base, 'held-two'), unproven);
+  await appendFile(file, userRow(value));
+  await later.board.refresh();
+  const end = Date.now() + 3000;
+  while (later.store.cards.sample.held) { assert.ok(Date.now() < end); await wait(10); }
+  assert.deepEqual(await lines(f.log), []);
+  assert.equal(board.card('sample')?.heldCount, 1);
+});
+
+test('lost protocol proof cannot block new sends and a late journal row clears only its own line', async t => {
   const f = await fixture(t, true);
-  const sent: string[] = [];
-  let token: string | undefined;
+  const sent: any[] = [];
   const worker = createServer(socket => {
     socket.on('error', () => {});
     socket.once('data', data => {
       const req = JSON.parse(data.toString());
-      const reply = (result: object) => socket.end(JSON.stringify({ id: req.id, result }) + '\n');
-      if (req.cmd === 'status') return reply({ worker: 'original', state: 'idle', seq: 4, nativeId: 'native' });
-      if (req.cmd === 'delivery') return reply({ worker: 'original', nativeId: 'native' });
-      if (req.cmd === 'send') {
-        sent.push(req.text);
-        if (sent.length === 1) { token = req.deliveryId; return; }
-        reply({ queued: false });
-      }
+      if (req.cmd === 'send') sent.push(req);
+      const result = req.cmd === 'status' ? { queued: [], worker: 'next', state: 'idle', seq: 4, nativeId: 'native' } : { queued: false };
+      socket.end(JSON.stringify({ id: req.id, result }) + '\n');
     });
   });
   await new Promise<void>(resolve => worker.listen(join(f.journal, 'control.sock'), resolve));
   t.after(() => { worker.close(); });
   const first = await f.restart();
-  first.store.cards.sample.pendingHarnessMessages = ['first', 'second'];
+  const file = join(f.dir, 'notes.txt');
+  await writeFile(file, 'notes');
+  first.store.cards.sample.held = [
+    { ...hold('first'), state: 'uncertain', attempt: { kind: 'claude', home: f.dir, id: 'previous', at: Date.now() - 10, token: 'original' } },
+    { ...hold('[de writer] second', 'held-next'), files: [file] },
+  ];
   await first.store.save();
-  await assert.rejects(first.board.beforeOwnerMessage('sample'), /screen blocked/);
   const later = await f.restart();
-  await assert.rejects(later.board.beforeOwnerMessage('sample'), /screen blocked/);
-  assert.deepEqual(sent, ['first']);
-  assert.ok(token);
-  await appendFile(join(f.journal, 'events.jsonl'), JSON.stringify({ type: 'queued', text: 'first', deliveryId: token, at: new Date().toISOString(), seq: 5 }) + '\n');
-  await later.board.beforeOwnerMessage('sample');
-  assert.deepEqual(sent, ['first', 'second']);
-  assert.equal(later.store.cards.sample.pendingHarnessMessages, undefined);
+  const status = await statusOf(later.base);
+  assert.equal(status.held[1].from, 'writer');
+  assert.equal(status.held[1].text, 'second');
+  assert.deepEqual(status.held[1].files, ['notes.txt']);
+  assert.equal(JSON.stringify(status.held).includes(f.dir), false);
+  assert.equal(status.queuedCount, 0);
+  assert.deepEqual(await held(later.base), unproven);
+  for (let i = 0; i < 3; i++) assert.equal((await later.send({ idempotencyKey: 'new-send-' + i }))[0], 200);
+  assert.deepEqual(sent.map(r => r.text), [text, text, text]);
+  await appendFile(join(f.journal, 'events.jsonl'), JSON.stringify({ type: 'queued', text: 'first', deliveryId: 'original', at: new Date().toISOString(), seq: 5 }) + '\n');
+  assert.deepEqual(await held(later.base), ok);
+  assert.deepEqual(await held(later.base, 'held-next'), ok);
+  assert.deepEqual(sent.map(r => r.text), [text, text, text, '[de writer] second']);
+  assert.deepEqual(sent.at(-1).files, [file]);
 });
 
-test('retained queue waits for a dialog to close before recovering an uncertain handoff after restart', async t => {
-  const f = await fixture(t, false, 'FAKE_TOGGLE_DIALOG=permission');
-  const { board } = await f.restart();
-  const pane = board.pane('sample')!;
-  const prompt = 'Read the sample history';
-  const deliver = board.sendMessageToPane.bind(board);
-  t.mock.method(board, 'sendMessageToPane', async (...args: Parameters<typeof deliver>) => {
-    if (args[1] !== prompt) return deliver(...args);
-    await typeDraft(board, prompt);
-    process.kill(pane.pid, 'SIGUSR2');
-    await f.waitScreen('permission');
-    throw new Error('delivery uncertain');
-  });
-  await assert.rejects(board.terminalHandoff('sample', prompt, ['queued next'], true), /delivery uncertain/);
-  const later = await f.restart();
-  await assert.rejects(later.board.beforeOwnerMessage('sample'), /screen blocked/);
-  assert.doesNotMatch(await readFile(f.log, 'utf8'), /permission:answered/);
-  process.kill(pane.pid, 'SIGUSR2');
-  await f.waitScreen('composer');
-  assert.deepEqual(await later.send(), ok);
-  await later.board.refresh();
-  await later.board.beforeOwnerMessage('sample');
-  assert.deepEqual((await readFile(f.log, 'utf8')).split('\n').filter(line => line.startsWith('line:')),
-    [prompt, 'queued next', text].map(line => 'line:' + line));
-});
-
-test('failed wake returns the login refusal', async t => {
+test('failed wake returns the login refusal and the next send does not drain held text', async t => {
   const f = await fixture(t);
   const { board, store, send } = await f.restart();
+  store.cards.sample.held = [hold('kept')];
   const pane = board.pane.bind(board);
   let gone = true, attempts = 0;
   t.mock.method(board, 'pane', (id: string) => gone ? undefined : pane(id));
   t.mock.method(board, 'wakeReady', async () => { if (!attempts++) throw new Error('login required'); gone = false; });
   assert.deepEqual(await send(), [409, { error: 'login required' }]);
   assert.deepEqual(await send(), ok);
+  assert.deepEqual(await lines(f.log), ['line:' + text]);
+  assert.equal(store.cards.sample.held.length, 1);
+});
+
+test('a switch never clears the owner’s edit to its unsubmitted draft', async t => {
+  const f = await fixture(t, false, 'FAKE_SWALLOW_ENTER=1');
+  const { board, store } = await f.restart();
+  const stopped = assert.rejects(board['transferMessages']('sample', async keep => {
+    await keep([{ text: 'first' }, { text: 'next' }]);
+    return board.card('sample')!;
+  }), /delivery uncertain/);
+  const end = Date.now() + 5000;
+  while (!(await readFile(f.log, 'utf8').catch(() => '')).includes('enter:swallowed')) {
+    assert.ok(Date.now() < end);
+    await wait(10);
+  }
+  await tmux(board.config, ['send-keys', '-t', 'sample', '-l', ' edit']);
+  await stopped;
+  await board.refresh();
+  assert.equal(parseClaudeScreen(await paneScreen(board.config, 'sample')).draft, 'first edit');
+  assert.deepEqual(store.cards.sample.held?.map(m => [m.text, m.state]), [['first', 'uncertain'], ['next', 'not_sent']]);
+  assert.deepEqual(await lines(f.log), []);
 });

@@ -47,6 +47,12 @@ A state snapshot contains `boards`, `cards`, `inbox`, `others`, `tool`, `feature
 | `GET`, `POST` | `/api/cards/:id/switch/preflight`, `/api/cards/:id/harness` | Check and apply an agent switch. |
 | `GET`, `POST` | `/api/cards/:id/conversation/status`, `/tasks`, `/control` | Read or control a conversation. Task detail and stop routes live under `/tasks/:task-id`. |
 
+### Messages left after a harness switch
+
+A card with undelivered messages has a `heldCount`. The conversation status lists them in `held`, oldest first, separately from the live `queued` messages. Each item has `id`, `text`, `at` and `state` (`not_sent` or `uncertain`). Optional `from` names the sending session and `files` lists attachment names. Empty lists omit both `held` and `heldCount`.
+
+Send `{"id":"…","action":"send"}` or `{"id":"…","action":"discard"}` to `POST /api/cards/:id/held`. Success returns `200 {"ok":true}`. An uncertain message already in the original session's record is removed without another send. Otherwise a send returns `409 may have arrived` unless the owner includes `"again":true`, which risks a duplicate. Discard during a send returns `409 sending`. A missing item returns `404 not held`. Ordinary sends and refreshes never retry these messages.
+
 ### Retrying a send
 
 For each new composer submission, generate `crypto.randomUUID()` once and send it as the JSON field `idempotencyKey` in `POST /api/cards/:id/send` alongside the usual text, session, composer guard and upload fields. Save the key with the pending message before sending. On disconnect, reload or **Try again**, resend the same body to the same card with the same key. An edit or intentional new send gets a new key, even for identical text.

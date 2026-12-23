@@ -41,7 +41,7 @@ const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 // eslint-disable-next-line no-control-regex
 const ANSI = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g;
 /** Codex's live queue is drawn above its composer; the rollout records these prompts only after delivery. */
-function codexScreenQueue(screen: string, working: boolean): string[] | null {
+function codexScreenQueue(screen: string, working: boolean, raw: boolean): string[] | null {
   const lines = screen.replace(ANSI, '').split('\n');
   const heading = lines.findIndex(line => /Messages to be submitted after next tool call/.test(line));
   if (heading < 0) return working ? null : [];
@@ -54,7 +54,8 @@ function codexScreenQueue(screen: string, working: boolean): string[] | null {
     if (queue.length && /^\s{4,}\S/.test(line)) queue[queue.length - 1] += ` ${line.trim()}`;
     else break;
   }
-  return queue.length ? queue.map(queuedText).filter(Boolean) : working ? null : [];
+  if (!queue.length) return working ? null : [];
+  return raw ? queue.filter(text => queuedText(text)) : queue.map(queuedText).filter(Boolean);
 }
 const DIALOGS = ['menu', 'permission', 'question', 'planApproval'];
 /** The only screens a message may be typed into: the input box idle, or while a turn runs (the CLI queues it). */
@@ -129,7 +130,7 @@ export function ownTyped(draft: string, text: string) {
   }
   return true;
 }
-async function confirmTyped(config: Config, pane: string, source: SendSource | null | undefined, text: string, kind: 'claude' | 'codex', idleOnly = false) {
+async function confirmTyped(config: Config, pane: string, source: SendSource | null | undefined, text: string, kind: 'claude' | 'codex', idleOnly = false, switching = false) {
   const kinds = idleOnly ? ['composer'] : SENDABLE;
   const deadline = Date.now() + PASTE_SHOW_MS;
   for (;;) {
@@ -140,7 +141,7 @@ async function confirmTyped(config: Config, pane: string, source: SendSource | n
     if (kinds.includes(screen.screen.kind)) {
       if (screen.draft && (idleOnly ? screen.draft === text : ownTyped(screen.draft, text))) return;
       if (Date.now() >= deadline) {
-        if (screen.draft) await clearBox(config, pane, source, screen, kinds, kind);
+        if (screen.draft && !switching) await clearBox(config, pane, source, screen, kinds, kind);
         throw new Error(idleOnly ? 'screen blocked' : 'text not confirmed');
       }
     } else if (screen.screen.kind !== 'unknown' || Date.now() >= deadline) throw screenBlocked(screen.screen.kind);
@@ -152,9 +153,10 @@ async function confirmTyped(config: Config, pane: string, source: SendSource | n
  * line break and a scrolled box shows only its last rows, so it goes on while the box keeps changing: it stops when the
  * box is empty, another screen shows, or CLEAR_STUCK presses in a row change nothing. */
 const CLEAR_STUCK = 20;
-async function clearBox(config: Config, pane: string, source: { home: string; pid?: number } | null | undefined, screen: Awaited<ReturnType<typeof readScreen>>, kinds = SENDABLE, kind: 'claude' | 'codex' = 'claude') {
+async function clearBox(config: Config, pane: string, source: { home: string; pid?: number } | null | undefined, screen: Awaited<ReturnType<typeof readScreen>>, kinds = SENDABLE, kind: 'claude' | 'codex' = 'claude', own?: string) {
   for (let same = 0; same < CLEAR_STUCK && screen.draft && kinds.includes(screen.screen.kind);) {
     const shown = screen.draft;
+    if (own && !own.startsWith(shown)) break;
     await tmux(config, ['send-keys', '-t', pane, 'C-u']);
     await wait(60);
     screen = await settledScreen(config, pane, source, kind);
@@ -875,12 +877,13 @@ export class ConversationParity {
     const kind = card.agent as 'claude' | 'codex';
     const source = this.board.conversationSource(id);
     const screen = await readScreen(this.config, pane.id, source, kind);
-    const status = await this.status(id, false);
-    const queuedAt = kind === 'claude' && source ? (await indexed((await bound(this.board, id)).path)).queue.map(item => item.at) : [];
-    return { pane: pane.id, kind, screen, queued: status.queued || [], queuedAt, queuedCount: status.queuedCount ?? 0 };
+    const status = await this.status(id, true);
+    const rows = kind === 'claude' && source ? (await indexed((await bound(this.board, id)).path)).queue.filter(item => item.text) : [];
+    return { pane: pane.id, kind, screen, queued: rows.length ? rows.map(item => item.raw) : status.queued || [], queuedAt: rows.map(item => item.at), queuedCount: status.queuedCount ?? 0 };
   }
-  async prepareSwitch(id: string) {
+  async prepareSwitch(id: string, keep: (lines: { text: string }[]) => Promise<void>) {
     const first = await this.switchInput(id);
+    await keep(first.queued.map(text => ({ text })));
     let interrupted = false;
     let current = first.screen;
     if (DIALOGS.includes(current.screen.kind)) {
@@ -945,7 +948,7 @@ export class ConversationParity {
       } catch { /* An unreadable old transcript cannot contribute a duplicate event. */ }
       finally { conversation.close(); }
     }
-    return { interrupted, queued: first.queued, replayedUserIds };
+    return { interrupted, replayedUserIds };
   }
   /** Reads the pane until `done` holds or `ms` pass; the last reading either way. */
   private async settle(pane: string, source: Bound, done: (screen: ClaudeScreen) => boolean, ms: number) {
@@ -955,7 +958,7 @@ export class ConversationParity {
     return screen;
   }
 
-  async status(id: string, includeHeld = true) {
+  async status(id: string, rawQueue = false) {
     const card = this.board.card(id);
     if (card?.conversation && card.agent === 'codex') {
       const source = this.board.conversationSource(id);
@@ -966,13 +969,13 @@ export class ConversationParity {
       const kind = pane && source.pid ? working ? 'running' : 'composer' : 'unknown';
       const nonce = createHash('sha1').update(`${file.id}:${kind}`).digest('base64url');
       const screenText = pane ? await paneScreen(this.config, pane.id).catch(() => null) : null;
-      const queued = screenText === null ? null : codexScreenQueue(screenText, working);
+      const queued = screenText === null ? null : codexScreenQueue(screenText, working, rawQueue);
       const native = await codexSetting(file.path);
       const shown = screenText === null ? null : parseCodexScreen(screenText);
       const pending = this.board.store.cards[id]?.pendingHarnessSetting;
       const desired = this.board.store.cards[id]?.pendingWakeSwitch;
       const setting = await currentSetting({ kind: 'codex', path: file.path, home: source.home, pid: source.pid, screen: shown, pending, desired, fallback: { model: card.model, effort: card.effort ?? null } });
-      return { cardId: id, sessionId: file.id, agent: 'codex', model: { configured: setting.model, actual: native.model }, effort: setting.effort, context: { usedTokens: null, sizeTokens: null, usedPercent: null }, usage: { fiveHourPercent: null, sevenDayPercent: null }, permissionMode: null, phase: working ? 'working' : 'idle', working: working ? { verb: null, elapsedMs: null, tokens: null } : null, branch: null, cwd: pane?.path || null, ...this.board.queueStatus(includeHeld ? id : undefined, queued), screen: { kind, nonce }, observedAt: new Date().toISOString() };
+      return { cardId: id, sessionId: file.id, agent: 'codex', model: { configured: setting.model, actual: native.model }, effort: setting.effort, context: { usedTokens: null, sizeTokens: null, usedPercent: null }, usage: { fiveHourPercent: null, sevenDayPercent: null }, permissionMode: null, phase: working ? 'working' : 'idle', working: working ? { verb: null, elapsedMs: null, tokens: null } : null, branch: null, cwd: pane?.path || null, ...this.board.queueStatus(id, queued), screen: { kind, nonce }, observedAt: new Date().toISOString() };
     }
     const file = await bound(this.board, id);
     const pane = this.board.pane(id);
@@ -984,7 +987,7 @@ export class ConversationParity {
     const desired = this.board.store.cards[id]?.pendingWakeSwitch;
     const choices = this.config.agents.claude?.models || [];
     const setting = await currentSetting({ kind: 'claude', path: file.path, home: file.home, pid: file.pid, choices, screen: { model: parsed.model, effort: parsed.effort }, pending, desired, fallback: { model: card?.model || index.model, effort: card?.effort ?? null } });
-    return { cardId: id, sessionId: file.sessionId, agent: 'claude', model: { configured: setting.model, actual: index.model }, effort: setting.effort, context: parsed.context, usage: parsed.usage, permissionMode: parsed.permissionMode, phase: parsed.phase, working: parsed.working, branch: parsed.branch, cwd: pane?.path || null, ...this.board.queueStatus(includeHeld ? id : undefined, queued), screen: parsed.screen, observedAt: new Date().toISOString() };
+    return { cardId: id, sessionId: file.sessionId, agent: 'claude', model: { configured: setting.model, actual: index.model }, effort: setting.effort, context: parsed.context, usage: parsed.usage, permissionMode: parsed.permissionMode, phase: parsed.phase, working: parsed.working, branch: parsed.branch, cwd: pane?.path || null, ...this.board.queueStatus(id, queued), screen: parsed.screen, observedAt: new Date().toISOString() };
   }
 
   /** Running tasks and one page of finished ones (newest first). */
@@ -1375,8 +1378,8 @@ async function submissionRows(config: Config, source: SendSource, kind: 'claude'
 type Progress = { partial: Buffer | null; size: number; mtimeMs: number; next: string | null };
 const answerOffsets = new WeakMap<object, Map<string, Progress>>();
 
-export async function recordedLine(config: Config, source: SendSource, kind: 'claude' | 'codex', text: string, since: number, attempt?: object) {
-  const matches = ({ row }: DetailRow) => Date.parse(row.timestamp) >= since && userText(row, kind) === text;
+export async function recordedLine(config: Config, source: SendSource, kind: 'claude' | 'codex', text: string, since: number, attempt?: object, accept?: (key: string) => boolean) {
+  const matches = ({ row, offset }: DetailRow) => Date.parse(row.timestamp) >= since && userText(row, kind) === text && (!accept || accept(row.timestamp + ':' + offset));
   if (!attempt) return (await submissionRows(config, source, kind))?.some(matches) ?? false;
   const offsets = answerOffsets.get(attempt) ?? new Map<string, Progress>();
   answerOffsets.set(attempt, offsets);
@@ -1494,7 +1497,7 @@ export function routineDraftWait() {
  * automatic line (a routine run, a delivery notice) waits (routineDraftWait). */
 /** `replace` (the owner's own answer or board message): text another hand left in the box is emptied first, as the
  * conversation's composer does; automatic lines never replace. */
-export async function automaticSend(config: Config, pane: string, text: string, source?: SendSource | null, waitMs = 0, replace = false, kind: 'claude' | 'codex' = 'claude', reserve?: (check: () => Promise<void>) => Promise<void>) {
+export async function automaticSend(config: Config, pane: string, text: string, source?: SendSource | null, waitMs = 0, replace = false, kind: 'claude' | 'codex' = 'claude', reserve?: (check: () => Promise<void>) => Promise<void>, switching = false) {
   const deadline = Date.now() + waitMs;
   // An existing draft can be someone else's input. Only reuse it verbatim
   // when replacing drafts. A fresh paste still uses the CLI's folded display.
@@ -1502,10 +1505,10 @@ export async function automaticSend(config: Config, pane: string, text: string, 
   const check = async () => {
     const screen = await settledScreen(config, pane, source, kind);
     if (!SENDABLE.includes(screen.screen.kind)) return 'screen blocked';
-    if (screen.draft) return matches(screen.draft) ? 'own text' : 'draft in composer';
+    if (screen.draft) return !switching && matches(screen.draft) ? 'own text' : 'draft in composer';
     return null;
   };
-  const submitted = (at: number) => confirmedSubmission(config, pane, text, kind, at, !reserve, source);
+  const submitted = (at: number) => confirmedSubmission(config, pane, text, kind, at, !reserve && !switching, source);
   const beforeEnter = (verify: () => Promise<void>) => reserve ? reserve(verify) : verify();
   let blocked = await check();
   while (blocked && blocked !== 'own text' && Date.now() < deadline) {
@@ -1521,14 +1524,23 @@ export async function automaticSend(config: Config, pane: string, text: string, 
     return;
   }
   if (blocked && !(replace && blocked === 'draft in composer')) throw new Error(blocked);
+  let typed = false;
   await guardedSend(config, pane, text, {
     before: async () => {
       let reason = await check();
       if (replace && reason === 'draft in composer') { await clearBox(config, pane, source, await readScreen(config, pane, source, kind), SENDABLE, kind); reason = await check(); }
       if (reason) throw new Error(reason === 'own text' ? 'draft in composer' : reason);
+      typed = true;
     },
-    beforeEnter: async () => { await closeCodexSkillCompletion(config, pane, text, kind); await beforeEnter(() => confirmTyped(config, pane, source, text, kind)); },
+    beforeEnter: async () => { await closeCodexSkillCompletion(config, pane, text, kind); await beforeEnter(() => confirmTyped(config, pane, source, text, kind, false, switching)); },
     submitted,
     delivery: deliveryFor(kind),
+  }).catch(async error => {
+    if (switching && typed) {
+      error.typed = true;
+      const screen = await readScreen(config, pane, source, kind).catch(() => null);
+      if (screen?.draft === text) await clearBox(config, pane, source, screen, SENDABLE, kind, text);
+    }
+    throw error;
   });
 }

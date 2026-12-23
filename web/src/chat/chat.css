@@ -371,6 +371,9 @@ button.cwork:focus-visible { outline: 2px solid var(--pri); outline-offset: 2px;
 
 /* attached to the box's top as one piece: the pinned question, the usage wall, the terminal's draft */
 .cabove { margin: 0 10px; border: 1px solid var(--bd); border-bottom: 0; border-radius: 16px 16px 0 0; background: var(--bg2); overflow: hidden; }
+.held-messages { max-height: 30dvh; overflow-y: auto; }
+.held-messages > * + * { border-top: 1px solid var(--bd); }
+.phone .held-messages .b { max-width: 34%; white-space: normal; height: auto; }
 .cabove:empty { display: none; }
 .cabove:has(> .qp:not(.old)) { border-color: var(--pri-bd); background: var(--pri-s); }
 .cabove > * + * { border-top: 1px solid var(--bd); }

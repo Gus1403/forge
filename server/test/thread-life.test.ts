@@ -55,6 +55,7 @@ for (const [label, fields] of Object.entries<Partial<StoredCard>>({
   idle: {}, archived: { closedAt: start }, asleep: { sleptAt: start }, protocol: { transport: 'protocol' },
 })) test(`${label} delete, restart and restore keep work, identity and order without opening questions or a pane`, async t => {
   const { board, store, config, clock } = await fixture(t, fields);
+  store.cards.sample.held = [{ id: 'unsent-1', text: 'Keep', state: 'not_sent', at: start }];
   store.questions.q = { id: 'q', cardId: 'sample', session: 'sample', text: 'Ready?', askedAt: start, via: 'board' };
   await board.refresh();
   if (fields.closedAt) await board.endCard('sample');
@@ -81,6 +82,9 @@ for (const [label, fields] of Object.entries<Partial<StoredCard>>({
   assert.equal(restored.column, fields.closedAt ? 3 : 2);
   assert.equal(restored.asleep, true);
   assert.equal(restored.questionsOpen, 0);
+  assert.equal(restored.heldCount, 1);
+  assert.deepEqual(disk.cards.sample.held, store.cards.sample.held);
+  assert.equal('held' in restored, false);
   assert.equal(restored.work, 'Notes');
   assert.deepEqual(restored.links, store.cards.sample.links);
   assert.deepEqual(restored.pending, store.cards.sample.pending);

@@ -50,7 +50,7 @@ export async function handoffFile(board: BoardService, card: Card, context = '',
   return path;
 }
 
-export async function switchProtocolToProtocol(board: BoardService, card: Card, targetKind: string, model: string, context = '', queued: { text: string; files?: string[] }[] = [], interrupted = false) {
+export async function switchProtocolToProtocol(board: BoardService, card: Card, targetKind: string, model: string, context = '', interrupted = false) {
   if (card.transport !== 'protocol') throw new Error('conversation unavailable');
   const target = board.config.agents[targetKind], old = board.store.cards[card.id] as StoredCard;
   if (!target || !['claude', 'codex'].includes(targetKind) || !old.resumeId || !old.resumeHome) throw new Error('conversation unavailable');
@@ -67,7 +67,6 @@ export async function switchProtocolToProtocol(board: BoardService, card: Card, 
     await board.refresh();
     await protocolRequest(board.store, card.id, { cmd: 'send', text: handoffPrompt(card.agent!, handoff, interrupted) });
     await verifyProtocolHandoff(board, card.id);
-    for (const message of queued) await protocolRequest(board.store, card.id, { cmd: 'send', ...message });
     await board.refresh(); return board.card(card.id)!;
   } catch (error) {
     await protocolRequest(board.store, card.id, { cmd: 'stop' }).catch(() => {});
@@ -79,7 +78,7 @@ export async function switchProtocolToProtocol(board: BoardService, card: Card, 
   }
 }
 
-export async function switchProtocolToTerminal(board: BoardService, card: Card, targetKind: string, model: string, context = '', queued: { text: string; files?: string[] }[] = [], interrupted = false) {
+export async function switchProtocolToTerminal(board: BoardService, card: Card, targetKind: string, model: string, context = '', interrupted = false) {
   if (card.transport !== 'protocol') throw new Error('conversation unavailable');
   const target = board.config.agents[targetKind], old = board.store.cards[card.id] as StoredCard;
   if (!target || !old.resumeId || !old.resumeHome) throw new Error('conversation unavailable');
@@ -99,8 +98,8 @@ export async function switchProtocolToTerminal(board: BoardService, card: Card, 
     created = (await tmux(board.config, ['new-session', '-d', '-P', '-F', '#{session_id}', '-s', card.id, '-c', cwd, command])).trim();
     await tmux(board.config, ['set-option', '-t', exactSessionTarget(card.id), '@forja_created', '1']);
     await waitForSessionReady(board, card.id, targetKind, card.id);
-    const lines = queued.map(message => [message.text, ...(message.files || []).map(file => `Attached file: ${file}`)].join('\n'));
-    await board.terminalHandoff(card.id, handoffPrompt(card.agent!, handoff, interrupted), lines, false);
+    await board.sendMessageToPane(card.id, handoffPrompt(card.agent!, handoff, interrupted), 0, false, false, true);
+    await verifyTerminalHandoff(board, card.id);
     await board.refresh(); return board.card(card.id)!;
   } catch (error) {
     if (created && error instanceof Error && error.message === 'delivery uncertain') throw error;
@@ -111,7 +110,7 @@ export async function switchProtocolToTerminal(board: BoardService, card: Card, 
   }
 }
 
-export async function switchTerminalToProtocol(board: BoardService, card: Card, targetKind: string, model: string, stopTerminal: () => Promise<void>, context = '', queued: string[] = [], interrupted = false, replayedUserIds: string[] = []) {
+export async function switchTerminalToProtocol(board: BoardService, card: Card, targetKind: string, model: string, stopTerminal: () => Promise<void>, context = '', interrupted = false, replayedUserIds: string[] = []) {
   const pane = board.pane(card.id), old = board.store.cards[card.id] as StoredCard;
   const sessionName = card.session || card.id;
   if (!sessionName || (!pane && card.agentState !== 'gone') || (pane && !card.sessionId)) throw new Error('no pane');
@@ -141,7 +140,6 @@ export async function switchTerminalToProtocol(board: BoardService, card: Card, 
     await board.refresh();
     await protocolRequest(board.store, card.id, { cmd: 'send', text: handoffPrompt(card.agent!, handoff, interrupted) });
     await verifyProtocolHandoff(board, card.id);
-    for (const text of queued) await protocolRequest(board.store, card.id, { cmd: 'send', text });
     await board.refresh(); return board.card(card.id)!;
   } catch (error) {
     if (!stopped) throw error;
@@ -153,7 +151,6 @@ export async function switchTerminalToProtocol(board: BoardService, card: Card, 
       await tmux(board.config, ['new-session', '-d', '-s', card.id, '-c', cwd, `exec env ${previous.homeEnv}=${quote(oldHome)} ${command}`]);
       await tmux(board.config, ['set-option', '-t', exactSessionTarget(card.id), '@forja_created', '1']);
       await waitForSessionReady(board, card.id, card.agent, card.id);
-      for (const text of queued) await board.sendMessageToPane(card.id, text, 0, true, false);
     }
     await board.refresh(); throw error;
   }

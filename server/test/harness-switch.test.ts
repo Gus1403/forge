@@ -517,56 +517,63 @@ test('existing Codex thread accepts an option-like draft', async () => {
   assert.equal((await agentLog('codex', line => line === text)).filter(line => line === text).length, 1);
 });
 
-test('recovery: terminal switch keeps the tail after an uncertain queued message', async t => {
-  const id = 'uncertain-queue';
-  await launchFake(id, 'FAKE_BUSY=1 FAKE_INTERRUPTIBLE=1');
+for (const from of ['claude', 'codex'] as const) test(from + ' switch persists each step and hands the uncertain tail back to the owner', async t => {
+  const id = 'uncertain-' + from, to = from === 'claude' ? 'codex' : 'claude', path = '/api/cards/' + id;
+  await launchFakeKind(id, from, 'FAKE_BUSY=1 FAKE_INTERRUPTIBLE=1');
   const messages = ['first', 'second', 'third'].map(word => id + ' ' + word);
   for (const message of messages) await send(config, board.pane(id)!.id, message);
+  const loaded = async () => { const disk = new Store(board.store.path); await disk.load(); return disk.cards[id].held!; };
+  const stop = board['stopSession'].bind(board);
+  board['stopSession'] = async (...args) => {
+    assert.deepEqual((await loaded()).map(m => [m.text, m.state]), messages.map(text => [text, 'not_sent']));
+    return stop(...args);
+  };
   const deliver = board.sendMessageToPane.bind(board);
-  let blocked = true;
   t.mock.method(board, 'sendMessageToPane', async (...args: Parameters<typeof deliver>) => {
-    if (args[1] === messages[1] && blocked) throw new Error('screen blocked');
+    if (args[1] === messages[1]) {
+      assert.deepEqual((await loaded()).map(m => m.text), messages.slice(1));
+      throw new Error('delivery uncertain');
+    }
     await deliver(...args);
-    if (args[1] === messages[0]) throw new Error('delivery uncertain');
   });
-  const result = await post('/api/cards/' + id + '/harness', { agent: 'codex' });
+  const result = await post(path + '/harness', { agent: to });
+  board['stopSession'] = stop;
   assert.deepEqual([result.status, result.data.error], [409, 'delivery uncertain']);
-  blocked = false;
-  await board.refresh();
+  const held = await loaded();
+  assert.deepEqual(held.map(m => m.state), ['uncertain', 'not_sent']);
+  assert.ok(held[0].attempt?.home && held[0].attempt.id && held[0].attempt.at);
   const matches = (line: string) => messages.includes(line);
-  assert.deepEqual((await agentLog('codex', matches, 3)).filter(matches), messages);
+  await board.refresh();
+  assert.deepEqual((await agentLog(to, matches)).filter(matches), [messages[0]]);
+  assert.equal(board.card(id)?.heldCount, 2);
+  assert.equal((await post(path + '/held', { id: held[0].id, action: 'send' })).status, 409);
+  for (const m of held) assert.equal((await post(path + '/held', { id: m.id, action: 'send', again: true })).status, 200);
+  assert.deepEqual((await agentLog(to, matches, 3)).filter(matches), messages);
+  assert.equal(await loaded(), undefined);
 });
 
-test('last pass: retained messages are visible and survive a switch and back', async t => {
+test('held messages stay separate from the live queue through a switch and back', async () => {
   const id = 'blocked-switch', path = '/api/cards/' + id;
   await launchFake(id, '');
   const messages = ['held first', 'held second'];
-  board.store.cards[id].pendingHarnessMessages = [...messages];
-  const deliver = board.sendMessageToPane.bind(board);
-  let blocked = true;
-  t.mock.method(board, 'sendMessageToPane', async (...args: Parameters<typeof deliver>) => {
-    if (blocked && messages.includes(args[1])) throw new Error('screen blocked');
-    await deliver(...args);
-  });
-  const queued = async () => {
-    const { data } = await api(path + '/conversation/status');
-    return [data.queued, data.queuedCount];
-  };
-  const initial = await queued();
+  const held = board.store.cards[id].held = messages.map((text, i) => ({ id: 'held-line-' + i, text, state: 'not_sent' as const, at: new Date().toISOString() }));
+  const status = async () => (await api(path + '/conversation/status')).data;
   for (const agent of ['codex', 'claude']) {
+    assert.deepEqual((await status()).held, held);
     const result = await post(path + '/harness', { agent });
     assert.equal(result.status, 200, JSON.stringify(result.data));
-    assert.deepEqual(await queued(), [messages, 2]);
+    const data = await status();
+    assert.deepEqual(data.held, held);
+    assert.deepEqual([data.queued, data.queuedCount], [[], 0]);
   }
-  assert.deepEqual(initial, [messages, 2]);
-  blocked = false;
   await board.refresh();
+  for (const line of held) assert.equal((await post(path + '/held', { id: line.id, action: 'send' })).status, 200);
   const matches = (line: string) => messages.includes(line);
   assert.deepEqual((await agentLog('claude', matches, 2)).filter(matches), messages);
-  assert.ok(await until(async () => (await queued())[1] === 0));
+  assert.equal((await status()).held, undefined);
 });
 
-test('retained queue wakes a sleeping thread on a board message and drains first', async () => {
+test('a board message wakes a sleeping thread without sending held lines', async () => {
   const id = 'wake-queue';
   await createSession(board, { name: id, task: 'Original request', agent: 'claude', model: 'claude-test', account: 'auto' });
   await tmux(config, ['kill-session', '-t', id]);
@@ -574,14 +581,15 @@ test('retained queue wakes a sleeping thread on a board message and drains first
   assert.equal(board.card(id)?.agentState, 'gone');
   assert.equal(board.pane(id), undefined);
   const older = 'wake-queue older', newer = 'wake-queue newer';
-  board.store.cards[id].pendingHarnessMessages = [older];
+  board.store.cards[id].held = [{ id: 'held-line', text: older, at: new Date().toISOString(), state: 'not_sent' }];
   await board.store.save();
   const result = await post('/api/cards/' + id + '/message', { text: newer });
   assert.equal(result.status, 200, JSON.stringify(result.data));
   assert.ok(board.pane(id));
+  await board.sendThreadMessage(id, '[de sample] wake-queue other');
   const matches = (line: string) => line.includes('wake-queue ');
-  assert.deepEqual((await agentLog('claude', matches, 2)).filter(matches), [older, '[OWNER] ' + newer]);
-  assert.equal(board.store.cards[id].pendingHarnessMessages, undefined);
+  assert.deepEqual((await agentLog('claude', matches, 2)).filter(matches), ['[OWNER] ' + newer, '[de sample] wake-queue other']);
+  assert.equal(board.store.cards[id].held?.[0].text, older);
 });
 
 test('switch teardown drains an active poll writing state', async t => {
