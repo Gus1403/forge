@@ -1052,6 +1052,10 @@ async function run() {
     await d.goto(base + '/#/');
     await cli('prog-wide','card','done','--reason','Ya con la gráfica por sucursal','--result', join(dir, 'files', 'entrega.html'));
     await until(async () => { const c = await cardOf('prog-wide'); return c.why === 'finished' && c.dot && c.column === 0; });
+    // The test-only CLI shell must not keep this tmux session alive
+    // after its agent exits, or occupy the name on reopen.
+    await tmux('kill-pane', '-t', cliPanes.get('prog-wide'));
+    cliPanes.delete('prog-wide');
     await seenOpen(d, 'prog-wide');
     // Forge: Archivar is in the thread's ⋯
     await threadMenu(d);
@@ -1078,7 +1082,9 @@ async function run() {
     await d.locator(`${rowSel('prog-wide')} a.t`).click();
     await until(async () => (await headGlyph(d)) === 'rest' && !!(await cardOf('prog-wide')).closedAt);
     await threadMenu(d);
+    const reopened = d.waitForResponse(response => response.url().endsWith('/api/cards/prog-wide/reopen'));
     await d.locator('.cmpop [role="menuitem"]', { hasText: tr('Reabrir') }).click();
+    assert.equal((await reopened).status(), 200);
     await until(async () => { const c = await cardOf('prog-wide'); return c.closedAt === null && c.column === 2 && !c.dot; });
     await d.goto(base + '/#/');
     await d.locator(`.fold[data-folder="programas"] > .row[data-id="prog-wide"][data-status="rest"]`).waitFor();
@@ -1249,6 +1255,9 @@ async function run() {
     await snap(d, 'rutas-en-terminal-real');
   });
   await step('upload: a pasted image arrives as pegado-…png', d, async () => {
+    // Both uploads show the same confirmation. Wait for the first to clear
+    // so Enter cannot race the second upload's terminal paste.
+    await d.locator('.toast.show').waitFor({ state: 'hidden' });
     const before = new Set(await uploads());
     await d.evaluate(() => {
       const dt = new DataTransfer();
@@ -2107,14 +2116,24 @@ async function run() {
   });
   await step('routine history: two runs on two days', d, async () => {
     await cli(null, 'routine', 'start', 'daily');
-    await cli(null, 'routine', 'done', 'daily', '--status', 'needs', '--summary', 'Dos cambios sin revisión', '--result', 'https://example.test/dia-dos');
+    const finish = ['routine', 'done', 'daily', '--status', 'needs', '--summary', 'Dos cambios sin revisión', '--result', 'https://example.test/dia-dos'];
+    const refused = await cliRun(null, ...finish);
+    assert.equal(refused.code, 1);
+    assert.match(refused.stdout, /No question on this card\. Use forge ask first/);
+    assert.equal((await api('/api/cards/routine-daily/history')).data.length, 1);
+    const askDaily = (...args) => cmd(join(root, 'cli', 'forja'), ['ask', '--card', 'routine-daily', ...args],
+      { env: { ...env, FORJA_AGENT_SOCKET: join(dir, 'agent.sock') } });
+    const question = (await askDaily('Dos cambios sin revisión', '--context', '¿Cómo revisamos los cambios?',
+      '--option', 'Juntos::Una revisión para ambos', '--option', 'Por separado::Una revisión por cambio')).stdout.trim().split('\n').at(-1);
+    assert.equal((await cardOf('routine-daily')).questions[0].id, question);
+    await cli(null, ...finish);
     const history = (await api('/api/cards/routine-daily/history')).data;
     assert.equal(history.length, 2, JSON.stringify(history));
     assert.notEqual(history[0].date, history[1].date);
     assert.deepEqual(history.map(h => h.status), ['needs', 'ok']);
     assert.equal(history[0].summary, tr('Dos cambios sin revisión'));
-    // "needs" puts it in front of the owner with its summary, until he opens it: opening is its Visto (turns.ts
-    // settles a seen one to rest), so this is checked before the thread opens
+    // The open decision stays in the inbox while the owner reads the history.
+    assert.equal((await cardOf('routine-daily')).lastSummary, 'Dos cambios sin revisión');
     assert.equal((await cardOf('routine-daily')).column, 0);
     assert.equal((await state()).inbox.find(item => item.id === 'c:routine-daily')?.line, 'Dos cambios sin revisión');
     await d.goto(base + '/#/card/routine-daily');
@@ -2124,6 +2143,8 @@ async function run() {
     assert.match(await rows.nth(0).innerText(), /Dos cambios sin revisión/);
     assert.match(await rows.nth(1).innerText(), /Todo al día/);
     assert.equal(await rows.nth(0).locator('a').getAttribute('href'), 'https://example.test/dia-dos');
+    assert.equal((await cardOf('routine-daily')).column, 0);
+    await askDaily('--close', question, '--reason', 'Se revisan por separado');
     await until(async () => (await cardOf('routine-daily')).column === 2);
     await snap(d, 'rutina-historial-real');
   });
@@ -2677,6 +2698,9 @@ async function run() {
     }
     assert.equal((await cardOf(before[1])).pinned, true);
     // agents get the same verb
+    // Finish the drag interaction before observing a different client.
+    // The list holds its positions while the pointer is over it.
+    await d.mouse.move(700, 300);
     const mover = (await state()).lists.folders.programas.ids.find(id => id.startsWith('prog-') && cliPanes.has(id)) ?? 'prog-alpha';
     await cli(mover, 'card', 'move', '--top');
     await until(async () => (await state()).lists.folders.programas.ids[0] === mover, 10000);

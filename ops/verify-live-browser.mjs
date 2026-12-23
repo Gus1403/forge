@@ -52,13 +52,20 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
       // decision page's sandboxed iframe (opaque origin) that throws. It is this script's own probe, not the board.
       page.on('pageerror', error => { if (!/serviceWorker.*sandboxed and lacks the 'allow-same-origin' flag/.test(error.message)) errors.push(error.message); });
       // a service token may not read a session's conversation (docs/ref-api.md: 403 by design); every Claude card asks it
-      const ownerOnly = message => /status of 403/.test(message.text()) && /\/api\/(events\?conversation=|cards\/[^/?]+\/conversation)/.test(message.location()?.url || '');
+      // The list requests recoverable threads on load. A service identity
+      // must be refused, even on an empty board.
+      const deleted = base + '/api/deleted';
+      const ownerOnly = message => /status of 403/.test(message.text()) && (message.location()?.url === deleted || /\/api\/(events\?conversation=|cards\/[^/?]+\/conversation)/.test(message.location()?.url || ''));
       page.on('console', message => { if (message.type() === 'error' && !ownerOnly(message)) errors.push(message.text()); if (/content security policy|violates the following/i.test(message.text())) { const at = message.location(); csp.push(`${message.text()} [source: ${at?.url || 'unknown'}:${at?.lineNumber ?? '?'}]`); } });
       page.on('requestfailed', request => { if (!request.failure()?.errorText?.includes('ERR_ABORTED')) errors.push(`${request.url()} ${request.failure()?.errorText}`); });
       try {
         const stateResponse = await context.request.get(base + '/api/state');
         if (stateResponse.status() !== 200) throw new Error(`state HTTP ${stateResponse.status()}`);
         const state = await stateResponse.json();
+        const deletedResponse = await context.request.get(deleted, { maxRedirects: 0 });
+        if (deletedResponse.status() !== 403 || (await deletedResponse.json()).error !== 'forbidden') {
+          throw new Error(`expected forbidden for deleted threads, got HTTP ${deletedResponse.status()}`);
+        }
         // a terminal session: a protocol one (Texto en vivo) has a Registro tab, not a Terminal to draw
         const sessions = state.cards.filter(card => card.kind === 'session' && card.session && card.transport !== 'protocol');
         if (!sessions.length) throw new Error('no live session card');
