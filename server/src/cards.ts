@@ -2753,20 +2753,36 @@ export class BoardService {
       const context = `Switch preflight: ${preflight.state}. Live background jobs: ${preflight.jobs.map(job => `${job.label} (${job.kind}, ${job.survives ? 'survives' : 'check after switch'})`).join('; ') || 'none'}.`;
       const status = await protocolStatus(this.store, id);
       let interrupted = false;
-      if (!status?.stopped) {
-        const queued: SwitchMessage[] = await protocolRequest(this.store, id, { cmd: 'switchQueue' });
-        await keep(queued);
-        ({ interrupted } = await protocolRequest(this.store, id, { cmd: 'prepareSwitch', queued }));
-        const deadline = Date.now() + 12000;
-        while (Date.now() < deadline && (await protocolStatus(this.store, id))?.state !== 'idle') await new Promise(resolve => setTimeout(resolve, 100));
-        if ((await protocolStatus(this.store, id))?.state !== 'idle') throw new Error('idle: agent did not become idle');
-      }
-      this.switching.add(id); this.switchEpoch.set(id, (this.switchEpoch.get(id) || 0) + 1);
+      let cancel: SwitchMessage[] | undefined;
       try {
+        if (!status?.stopped) {
+          const queued: SwitchMessage[] | null = await protocolRequest(this.store, id, { cmd: 'switchQueue' }).catch(error => {
+            if (error.message !== 'unknown command') throw error;
+            return null;
+          });
+          if (queued === null) {
+            // Older workers detach the queue and stay locked until stopped or cancelled.
+            cancel = [];
+            const prepared = await protocolRequest(this.store, id, { cmd: 'prepareSwitch' });
+            interrupted = prepared.interrupted;
+            cancel = prepared.queued;
+            await keep(prepared.queued);
+            cancel = []; // The saved batch now belongs to the owner.
+          } else {
+            await keep(queued);
+            ({ interrupted } = await protocolRequest(this.store, id, { cmd: 'prepareSwitch', queued }));
+          }
+          const deadline = Date.now() + 12000;
+          while (Date.now() < deadline && (await protocolStatus(this.store, id))?.state !== 'idle') await new Promise(resolve => setTimeout(resolve, 100));
+          if ((await protocolStatus(this.store, id))?.state !== 'idle') throw new Error('idle: agent did not become idle');
+        }
+        this.switching.add(id); this.switchEpoch.set(id, (this.switchEpoch.get(id) || 0) + 1);
         const start = requestedTransport === 'terminal' ? switchProtocolToTerminal : switchProtocolToProtocol;
         return await start(this, protocolCard, targetKind, model, context, interrupted);
-      }
-      finally { this.switching.delete(id); }
+      } catch (error) {
+        if (cancel) await protocolRequest(this.store, id, { cmd: 'cancelSwitch', queued: cancel }).catch(() => {});
+        throw error;
+      } finally { this.switching.delete(id); }
     }
     if (requestedTransport === 'protocol') {
       if (!protocolCard || !['claude', 'codex'].includes(targetKind)) throw new Error('invalid protocol session');

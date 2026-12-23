@@ -939,3 +939,36 @@ test('a switch never clears the owner’s edit to its unsubmitted draft', async 
   assert.deepEqual(store.cards.sample.held?.map(m => [m.text, m.state]), [['first', 'uncertain'], ['next', 'not_sent']]);
   assert.deepEqual(await lines(f.log), []);
 });
+
+for (const failSave of [false, true]) test('legacy worker cancels a failed switch with one queue owner, save failure ' + failSave, async t => {
+  const f = await fixture(t, true);
+  f.config.agents.codex = { ...f.config.agents.claude };
+  const batch = [{ text: 'waiting', files: [join(f.dir, 'sample.txt')] }];
+  let switching = false, fault: ReturnType<typeof writeFault>;
+  const worker = createServer(socket => socket.once('data', data => {
+    const req = JSON.parse(data.toString());
+    const reply = (result: unknown, error?: string) => socket.end(JSON.stringify({ id: req.id, result, error }) + '\n');
+    if (req.cmd === 'status') return reply({ state: 'idle', seq: 4, nativeId: 'native' });
+    if (req.cmd === 'prepareSwitch') {
+      assert.equal(Object.hasOwn(req, 'queued'), false);
+      switching = true;
+      if (failSave) fault.fail();
+      return reply({ interrupted: true, queued: batch.splice(0) });
+    }
+    if (req.cmd === 'cancelSwitch') { switching = false; batch.push(...req.queued); return reply({ ok: true }); }
+    if (req.cmd === 'send') return reply({ queued: false }, switching ? 'switch in progress' : undefined);
+    return reply(null, 'unknown command');
+  }));
+  await new Promise<void>(resolve => worker.listen(join(f.journal, 'control.sock'), resolve));
+  t.after(() => { worker.close(); });
+  const { board, store } = await f.restart();
+  fault = writeFault(t, store);
+  // No resume home, so the handoff must fail before stopping the worker.
+  await assert.rejects(board.switchHarness('sample', 'codex'), failSave ? /EISDIR/ : /conversation unavailable/);
+  const disk = new Store(store.path); await disk.load();
+  const kept = disk.cards.sample.held || [];
+  assert.deepEqual([batch.length, kept.length], failSave ? [1, 0] : [0, 1]);
+  assert.deepEqual([...batch, ...kept].map(({ text, files }) => [text, files]), [['waiting', [join(f.dir, 'sample.txt')]]]);
+  assert.equal(switching, false);
+  await board.sendThreadMessage('sample', 'next');
+});
