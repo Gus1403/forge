@@ -155,7 +155,7 @@ function monitor(page, mode) {
   const errors = [];
   // sandbox: a stored page's own call to /api/state is refused by CORS (opaque origin), on purpose
   // restart: a request in flight when the run stops the server on purpose gets a refused, cut or empty response
-  const record = value => errors.push({ value, allowed: deliberate.sandbox && /\/api\/state|ERR_FAILED/.test(value) || deliberate.conflict && value.includes('409') || deliberate.restart && /ERR_CONNECTION_REFUSED|ERR_INCOMPLETE_CHUNKED_ENCODING|ERR_EMPTY_RESPONSE|WebSocket connection/.test(value) || deliberate.unauthorized && value.includes('401')
+  const record = value => errors.push({ value, allowed: deliberate.sandbox && /\/api\/state|ERR_FAILED/.test(value) || deliberate.conflict && value.includes('409') || deliberate.restart && /ERR_CONNECTION_REFUSED|ERR_CONNECTION_RESET|ERR_INCOMPLETE_CHUNKED_ENCODING|ERR_EMPTY_RESPONSE|WebSocket connection/.test(value) || deliberate.unauthorized && value.includes('401')
     // a server without PATCH {provisional} (a known server gap, said in the run) refuses the new sessions' first words
     || deliberate.provisionalGap && /\/api\/cards\/prog-(new-task-e2e(-\d+)?|cuenta-del-uno-veinte)\)$/.test(value) && /\b(400|500)\b/.test(value)
     // a server without the switch preflight (a known server gap, said in the run): asked once, 404, then the plain confirm
