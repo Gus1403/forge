@@ -942,7 +942,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
               sessionMatches(board, id, input.sessionId);
               board.assertNotSwitching(id);
               if (board.card(id)?.transport === 'protocol') {
-                if (board.card(id)?.agentState === 'gone' || await board.protocolSignInLost(id)) await board.wakeReady(id, `mensaje: ${String(input.text || '').slice(0, 80)}`);
+                if (board.card(id)?.agentState === 'gone' || await board.protocolAccountLost(id)) await board.wakeReady(id, `mensaje: ${String(input.text || '').slice(0, 80)}`);
                 if (input.uploadIds !== undefined && (!Array.isArray(input.uploadIds) || input.uploadIds.length > 20 || input.uploadIds.some((value: unknown) => typeof value !== 'string'))) throw new Error('invalid uploadIds');
                 if (input.files !== undefined && (!Array.isArray(input.files) || input.files.length > 20 || input.files.some((value: unknown) => typeof value !== 'string'))) throw new Error('invalid files');
                 if (typeof input.text !== 'string' || input.text.length > 60000) throw new Error('invalid text');

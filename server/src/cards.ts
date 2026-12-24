@@ -27,7 +27,7 @@ import { isSubswitchHandoff, isUsageLimitError } from '../../shared/transcript.m
 import { currentSetting } from './session-setting.js';
 import { column, place, type Facts } from './turns.js';
 import { checkTerminalDraft, terminalAttempt, protocolAttempt, type Attempt } from './send-recovery.js';
-import { WorkerRefusal, liveProtocolStatus, protocolStatus, protocolRequest, wakeProtocol, protocolDir, waitProtocolStopped, protocolBinding } from './protocol/client.js';
+import { WorkerRefusal, copyCodexRollout, liveProtocolStatus, protocolStatus, protocolRequest, wakeProtocol, protocolDir, waitProtocolStopped, protocolBinding } from './protocol/client.js';
 import { handoffFile, handoffPrompt, switchProtocolToProtocol, switchProtocolToTerminal, switchTerminalToProtocol, verifyTerminalHandoff } from './protocol/switch.js';
 import { codexPrompt, createSession, waitForSessionReady } from './sessions.js';
 import { codexRollout } from './rollouts.js';
@@ -54,6 +54,8 @@ const archivedColumn = (config: Config, card: Card) => config.boards.find(item =
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 const normalized = (path: string) => path.trim().toLowerCase().replace(/\/+$/, '');
 /** Claude's own answer when its account's sign-in is gone (an expired or revoked login): the turn never reached a model. */
+// The wording subswitch uses in a terminal, so every reader already treats it as housekeeping, not as the owner's words.
+const ACCOUNT_MOVED = '[subswitch] The account was moved after a usage wall. Background shells, monitors, and subagents from the old process died; inspect their status and outputs before relaunching. Continue the pending or failed turn and do not repeat completed actions.';
 const signInLost = (text: unknown) => typeof text === 'string' && /^(?:Failed to authenticate\b|OAuth token has expired\b|Invalid API key\b|Not logged in\b|Please run \/login\b)/i.test(text.trim());
 function hideSecrets(value: string) { return /(?:sk-|Bearer\s|password|token=|[a-f0-9]{32,}|[A-Za-z0-9+/=_-]{48,})/i.test(value) ? '' : value; }
 function cleanSummary(value: string) { return hideSecrets(value.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim().slice(0, 140)); }
@@ -1046,6 +1048,7 @@ export class BoardService {
       if (saved.kind === 'session' && saved.transport === 'protocol' && !discovered.has(saved.id)) {
         const board = boardFor(this.config, saved.id, this.customerMembers);
         const status = await this.protocolQueueStatus(saved.id);
+        if (status?.limit && status.state === 'idle') this.leaveLimitedAccount(saved.id);
         const binding = await protocolBinding(this.store, saved.id);
         const kind = binding?.kind;
         if (binding?.home && saved.resumeHome !== binding.home) { saved.resumeHome = binding.home; dirty = true; }
@@ -2169,6 +2172,26 @@ export class BoardService {
     if (!status || status.state !== 'idle' || status.stopped || status.pending || status.queued?.length || !signInLost(status.lastSaid)) return false;
     return await protocolLastTurnStatus(this.store, id) === 'failed';
   }
+  /** The same kind of worker, whose last turn failed at its account's usage limit, while Forge can pick another one. */
+  private async protocolAtLimit(id: string) {
+    const card = this.card(id), home = this.store.cards[id]?.resumeHome;
+    if (card?.transport !== 'protocol' || !card.agent || !home || card.agentState === 'gone') return false;
+    const status = await protocolStatus(this.store, id);
+    if (!status || status.state !== 'idle' || status.stopped || status.pending || status.queued?.length || status.limit?.agent !== card.agent) return false;
+    if (await protocolLastTurnStatus(this.store, id) !== 'failed') return false;
+    return await pickHome(this.config, card.agent, home) !== home;
+  }
+  /** The account cannot serve this worker any more: a message or a wake resumes it on another one. */
+  async protocolAccountLost(id: string) { return await this.protocolSignInLost(id) || await this.protocolAtLimit(id); }
+  private limitMoves = new Map<string, number>();
+  /** Nobody has to notice the limit: the thread moves by itself and goes on with the turn that failed. */
+  private leaveLimitedAccount(id: string) {
+    const now = this.clock().getTime();
+    if (now - (this.limitMoves.get(id) || 0) < 60000 || this.switchJobs.has(id)) return;
+    this.limitMoves.set(id, now);
+    void (async () => { if (await this.protocolAtLimit(id)) await this.messageToSession(id, ACCOUNT_MOVED); })()
+      .catch(() => console.error(`account move of ${id} failed`));
+  }
   async sleepProtocol(id: string) {
     const card = this.card(id), saved = this.store.cards[id];
     if (!card || card.transport !== 'protocol' || !saved) throw new Error('protocol session required');
@@ -2222,17 +2245,26 @@ export class BoardService {
     }
     const card = this.card(id); if (!card) throw new Error('card not found');
     if (card.transport === 'protocol') {
-      // A worker whose account lost its sign-in answers every turn with that error: it is stopped and resumed like a
+      const editState = async (change: (state: Record<string, unknown>) => Record<string, unknown>) => {
+        const path = join(protocolDir(this.store, id), 'state.json');
+        await writeFile(path, JSON.stringify(change(JSON.parse(await readFile(path, 'utf8')))), { mode: 0o600 });
+      };
+      // A worker whose account lost its sign-in or reached its limit answers every turn with that error: it is stopped and resumed like a
       // sleeping one, under the account Forge picks now.
       if (card.agentState !== 'gone') {
-        if (!(await this.protocolSignInLost(id))) throw new Error('session running');
+        if (!(await this.protocolAccountLost(id))) throw new Error('session running');
+        const signedOut = await this.protocolSignInLost(id);
         await protocolRequest(this.store, id, { cmd: 'stop' }); await waitProtocolStopped(this.store, id);
         // The resumed worker starts from state.json: it must not carry the old error as its own last answer.
-        const statePath = join(protocolDir(this.store, id), 'state.json');
-        await writeFile(statePath, JSON.stringify({ ...JSON.parse(await readFile(statePath, 'utf8')), lastSaid: '' }), { mode: 0o600 });
+        await editState(state => ({ ...state, limit: undefined, ...(signedOut ? { lastSaid: '' } : {}) }));
       }
-      const saved = this.store.cards[id];
-      const home = card.agent === 'claude' && saved?.resumeHome ? await pickHome(this.config, 'claude', saved.resumeHome) : saved?.resumeHome;
+      const saved = this.store.cards[id], from = saved?.resumeHome;
+      let home = from && card.agent ? await pickHome(this.config, card.agent, from) : from;
+      if (card.agent === 'codex' && from && home && home !== from) {
+        const status = await protocolStatus(this.store, id);
+        const nativePath = await copyCodexRollout(status?.nativePath, from, home);
+        if (nativePath) await editState(state => ({ ...state, nativePath, limit: undefined })); else home = from;
+      }
       await wakeProtocol(this.store, id, home);
       await this.protocolQueueStatus(id);
       const current = this.store.cards[id]; if (current) await this.store.set({ ...current, resumeHome: home, closedAt: null, goneSince: undefined, sleptAt: undefined, wokeAt: this.clock().toISOString() });
@@ -3714,7 +3746,7 @@ export class BoardService {
     if (this.store.cards[id]?.pendingWakeSwitch) await this.wakeReady(id, `mensaje: ${line.slice(0, 80)}`);
     const card = this.card(id); if (!card) throw new Error('card not found');
     if (card.transport === 'protocol') {
-      if (card.agentState === 'gone' || await this.protocolSignInLost(id)) await this.wakeReady(id, `mensaje: ${line.slice(0, 80)}`);
+      if (card.agentState === 'gone' || await this.protocolAccountLost(id)) await this.wakeReady(id, `mensaje: ${line.slice(0, 80)}`);
       const status = reserve && await protocolStatus(this.store, id);
       const target = reserve && protocolAttempt(status?.nativeId || this.store.cards[id]?.resumeId || id, [], status);
       await reserve?.(target);

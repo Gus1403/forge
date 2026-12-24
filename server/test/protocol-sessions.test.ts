@@ -13,7 +13,8 @@ import { Store } from '../src/store.js';
 import { BoardService } from '../src/cards.js';
 import { startAgentSocket } from '../src/agent-socket.js';
 import { createHttp } from '../src/http.js';
-import { protocolDir, protocolRequest, protocolStatus, waitProtocolStopped } from '../src/protocol/client.js';
+import { WireAgent, allowsAccountSwitch } from '../src/protocol/wire.js';
+import { copyCodexRollout, protocolDir, protocolRequest, protocolStatus, waitProtocolStopped } from '../src/protocol/client.js';
 import { startProtocol, subscribeProtocol, wakeProtocol } from '../src/protocol/client.js';
 import { createSession } from '../src/sessions.js';
 import { tmux } from '../src/tmux.js';
@@ -1016,6 +1017,72 @@ test('a Claude protocol session whose account lost its sign-in resumes on the se
     config.agents.claude.homesGlob = originalHome;
     config.hooks = originalHooks;
   }
+});
+
+test('a Codex protocol session at its usage limit goes on by itself on the account picked now', async () => {
+  const id = 'protocol-codex-limit'; workers.push(id);
+  const originalHome = config.agents.codex.homesGlob, originalHooks = config.hooks;
+  const full = join(dir, 'codex-7'), free = join(dir, 'codex-8');
+  await mkdir(full, { recursive: true }); await mkdir(free, { recursive: true });
+  const chooser = join(dir, 'limit-chooser'), picked = join(dir, 'limit-picked');
+  await writeFile(picked, full);
+  await writeFile(chooser, `#!/bin/sh\ncat '${picked}'\n`); await chmod(chooser, 0o755);
+  config.agents.codex.homesGlob = join(dir, 'codex*');
+  config.hooks = { ...originalHooks, pickAccount: chooser };
+  const events = () => readFile(join(dir, 'protocol', id, 'events.jsonl'), 'utf8');
+  try {
+    assert.equal((await api('/api/sessions', 'POST', { name: id, agent: 'codex', model: 'fake-codex', account: 'codex-7', task: 'context', transport: 'protocol' })).status, 201);
+    await until(async () => { await board.refresh(); return (await protocolStatus(store, id))?.state === 'idle' && board.card(id)?.lastSaid === 'Context kept.'; });
+    const before = (await protocolStatus(store, id))!;
+    await writeFile(join(full, 'limit-reached'), '');
+    assert.equal((await api(`/api/cards/${id}/send`, 'POST', { text: 'context at the limit' })).status, 200);
+    await until(async () => (await protocolStatus(store, id))?.limit?.agent === 'codex' && (await protocolStatus(store, id))?.state === 'idle');
+    await board.refresh();
+    assert.equal(await board.protocolAccountLost(id), false, 'without another account the session stays where it is');
+    assert.equal((await protocolStatus(store, id))?.pid, before.pid);
+    await writeFile(picked, free);
+    (board as any).limitMoves.clear();
+    await until(async () => { await board.refresh(); return (await protocolStatus(store, id))?.pid !== before.pid && (await protocolStatus(store, id))?.state === 'idle' && (await events()).includes('The account was moved after a usage wall'); });
+    await until(async () => { await board.refresh(); const status = await protocolStatus(store, id); return status?.state === 'idle' && !status.limit; });
+    const after = (await protocolStatus(store, id))!;
+    assert.equal(after.nativeId, before.nativeId, 'the same conversation continues');
+    assert.equal(store.cards[id].resumeHome, free);
+    assert.ok(after.nativePath!.startsWith(join(free, 'sessions')), 'the conversation lives in the new account');
+    const rows = await readFile(after.nativePath!, 'utf8');
+    assert.ok(rows.startsWith(await readFile(before.nativePath!, 'utf8')), 'nothing said before was lost');
+    assert.equal(board.card(id)?.limit ?? null, null, 'the limit notice goes away once a turn completes');
+  } finally {
+    config.agents.codex.homesGlob = originalHome;
+    config.hooks = originalHooks;
+  }
+});
+
+test('Claude resumes with the account switch flag only when the installed version has it', async () => {
+  for (const [name, help, expected] of [['new', '--allow-account-switch', true], ['old', '--resume', false]] as const) {
+    const command = join(dir, `claude-${name}-cli`), seen = join(dir, `claude-${name}-args`);
+    await writeFile(command, `#!/bin/sh\nif [ "$1" = --help ]; then echo '  ${help}  help text'; exit 0; fi\nprintf '%s\\n' "$@" > '${seen}'\n`); await chmod(command, 0o755);
+    const accountSwitch = await allowsAccountSwitch(command);
+    assert.equal(accountSwitch, expected);
+    const agent = new WireAgent({ kind: 'claude', command, accountSwitch, cwd: dir, home: dir, homeEnv: 'CLAUDE_CONFIG_DIR', model: 'fake-claude', nativeId: 'kept-id', card: 'flag', token: 'x' }, () => {});
+    void agent.start();
+    await until(async () => (await readFile(seen, 'utf8').catch(() => '')).endsWith('kept-id\n'));
+    assert.equal((await readFile(seen, 'utf8')).includes('--allow-account-switch\n--resume\nkept-id'), expected);
+  }
+});
+
+test('a Codex conversation moves to another home only when it continues the copy left there', async () => {
+  const from = join(dir, 'rollout-from'), to = join(dir, 'rollout-to'), inside = join('sessions', '2026', 'rollout-x.jsonl');
+  await mkdir(join(from, 'sessions', '2026'), { recursive: true }); await mkdir(to, { recursive: true });
+  await writeFile(join(from, inside), 'one\ntwo\n');
+  assert.equal(await copyCodexRollout(join(from, inside), from, to), join(to, inside));
+  await writeFile(join(from, inside), 'one\ntwo\nthree\n');
+  assert.equal(await copyCodexRollout(join(from, inside), from, to), join(to, inside));
+  assert.equal(await readFile(join(to, inside), 'utf8'), 'one\ntwo\nthree\n');
+  await writeFile(join(to, inside), 'another conversation\n');
+  assert.equal(await copyCodexRollout(join(from, inside), from, to), null);
+  assert.equal(await readFile(join(to, inside), 'utf8'), 'another conversation\n', 'a different history is never overwritten');
+  await writeFile(join(from, 'outside.jsonl'), 'x');
+  assert.equal(await copyCodexRollout(join(from, 'outside.jsonl'), from, to), null);
 });
 
 test('a board pass started before terminal handoff cannot publish the old agent after it', async () => {

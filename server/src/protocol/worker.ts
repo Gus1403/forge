@@ -3,7 +3,7 @@ import { createServer, type Socket } from 'node:net';
 import { readFile, writeFile, appendFile, mkdir, rename, stat, chmod, unlink, open } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { WireAgent, type Launch, type WireEvent } from './wire.js';
+import { allowsAccountSwitch, WireAgent, type Launch, type WireEvent } from './wire.js';
 import { reconcile } from './reconcile.js';
 
 type State = { seq: number; nativeId?: string; nativePath?: string; state: 'busy' | 'waiting' | 'idle' | 'gone'; model: string; effort?: string; permissionMode?: Launch['permissionMode']; lastSaid: string; partials: Record<string, string>; partialKinds: Record<string, 'text' | 'thinking'>; pending?: { requestId: string; type: 'permission' | 'question'; params: unknown }; uncertain?: boolean; stopped?: boolean; pid?: number; agentPid?: number; limit?: unknown; background?: number };
@@ -70,6 +70,7 @@ export async function runWorker(dir: string) {
     if (event.type === 'final') { if (event.k === 'text') state.lastSaid = String(event.md || ''); delete state.partials[String(event.eventId)]; delete state.partialKinds[String(event.eventId)]; }
     if (event.type === 'turn-end') {
       for (const [eventId, text] of Object.entries(state.partials)) if (state.partialKinds[eventId] === 'thinking') void append({ type: 'final', eventId, k: 'thinking', text });
+      if (event.status === 'completed') delete state.limit;
       state.uncertain = false; state.partials = {}; state.partialKinds = {}; state.pending = undefined; consecutiveExits = 0;
       if (settingPending) {
         settingPending = false; settingRestart = true;
@@ -87,7 +88,9 @@ export async function runWorker(dir: string) {
   };
   const startAgent = async (resume: boolean) => {
     const uncertain = !!state.uncertain;
-    const launch = { ...config, model: state.model, effort: state.effort, nativeId: resume ? state.nativeId : undefined, nativePath: resume ? state.nativePath : undefined };
+    const launch = { ...config, model: state.model, effort: state.effort, nativeId: resume ? state.nativeId : undefined, nativePath: resume ? state.nativePath : undefined,
+      // Asked before the agent starts: its pid is saved the moment it exists.
+      accountSwitch: resume && config.kind === 'claude' && !config.args && await allowsAccountSwitch(config.command || config.kind) };
     agent = new WireAgent(launch, onEvent);
     try {
       const started = agent.start();

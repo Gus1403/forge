@@ -159,7 +159,7 @@ export async function forgeThreadRequest(board: BoardService, action: string, ar
   if (action === 'reopen') return { ok: true, data: threadShow(board, await board.reopenCard(card.id)) };
   if (action === 'delete') { if (args.yes !== true) throw new Error('delete needs --yes'); await board.deleteCard(card.id, false, expected); return { ok: true, data: { deletedId: card.id } }; }
   if (action === 'switch') return { ok: true, data: threadShow(board, await board.switchHarness(card.id, args.agent, args.model, args.transport)) };
-  if (action === 'wake') { if (card.agentState === 'gone' || await board.protocolSignInLost(card.id) || card.transport !== 'protocol' && !board.pane(card.id)) await board.wakeReady(card.id, 'forge thread wake'); return { ok: true, data: threadShow(board, board.card(card.id)!) }; }
+  if (action === 'wake') { if (card.agentState === 'gone' || await board.protocolAccountLost(card.id) || card.transport !== 'protocol' && !board.pane(card.id)) await board.wakeReady(card.id, 'forge thread wake'); return { ok: true, data: threadShow(board, board.card(card.id)!) }; }
   if (action === 'note') return { ok: true, data: threadShow(board, await board.patch(card.id, { ...(args.work !== undefined ? { work: args.work } : {}), ...(args.touches !== undefined ? { touches: String(args.touches).split(',').map(x => x.trim()).filter(Boolean) } : {}) })) };
   if (action === 'done') return { ok: true, data: threadShow(board, await board.deliver(card.id, args.reason, args.result)) };
   throw new Error('unknown thread action');
