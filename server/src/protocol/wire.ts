@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -7,12 +7,26 @@ import { queuedText } from '../../../shared/transcript.mjs';
 
 export type AgentKind = 'claude' | 'codex';
 export type WireEvent = { type: string; [key: string]: unknown };
-export type Launch = { kind: AgentKind; cwd: string; home: string; homeEnv: string; model: string; effort?: string; permissionMode?: 'bypassPermissions' | 'default' | 'plan' | 'acceptEdits'; nativeId?: string; nativePath?: string; command?: string; args?: string[]; agentSocket?: string; card: string; token: string };
+export type Launch = { accountSwitch?: boolean; kind: AgentKind; cwd: string; home: string; homeEnv: string; model: string; effort?: string; permissionMode?: 'bypassPermissions' | 'default' | 'plan' | 'acceptEdits'; nativeId?: string; nativePath?: string; command?: string; args?: string[]; agentSocket?: string; card: string; token: string };
 type Emit = (event: WireEvent) => void | Promise<void>;
 const asObject = (value: unknown): Record<string, any> => value && typeof value === 'object' ? value as Record<string, any> : {};
 
 export function journalText(text: string, files: string[], kinds: (string | null)[]) {
   return [text, ...files.filter((_, index) => !kinds[index]).map(path => `Attached file: ${basename(path).replace(/^[0-9a-f-]{36}-/i, '')}`)].filter(Boolean).join('\n');
+}
+
+/** Newer Claude versions refuse to resume a conversation under another account without this flag; older ones reject it. */
+const accountSwitch = new Map<string, Promise<boolean>>();
+export function allowsAccountSwitch(executable: string) {
+  let known = accountSwitch.get(executable);
+  if (!known) {
+    known = new Promise(resolve => {
+      const child = execFile(executable, ['--help'], { timeout: 10000, maxBuffer: 1024 * 1024 }, (_error, stdout) => resolve(stdout.includes('--allow-account-switch')));
+      child.stdin?.end();
+    });
+    accountSwitch.set(executable, known);
+  }
+  return known;
 }
 
 export class WireAgent {
@@ -49,7 +63,7 @@ export class WireAgent {
     const permissionMode = this.launch.permissionMode || 'bypassPermissions';
     const executable = command || kind;
     const argv = args || (kind === 'claude'
-      ? ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--forward-subagent-text', '--include-hook-events', '--permission-mode', permissionMode, '--permission-prompt-tool', 'stdio', '--permission-prompts', 'host', '--model', model, ...(effort ? ['--effort', effort] : []), ...(this.resuming ? ['--resume', this.nativeId] : ['--session-id', this.nativeId])]
+      ? ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--forward-subagent-text', '--include-hook-events', '--permission-mode', permissionMode, '--permission-prompt-tool', 'stdio', '--permission-prompts', 'host', '--model', model, ...(effort ? ['--effort', effort] : []), ...(this.resuming ? [...(this.launch.accountSwitch ? ['--allow-account-switch'] : []), '--resume', this.nativeId] : ['--session-id', this.nativeId])]
       : ['-c', 'check_for_update_on_startup=false', 'app-server', '--listen', 'stdio://']);
     const env = { ...process.env, [homeEnv]: home, FORJA_AGENT_SOCKET: agentSocket || '', FORJA_SESSION: card, FORJA_SESSION_TOKEN: token, FORJA_NATIVE_ID: this.nativeId, FORJA_RESUME: this.resuming ? '1' : '0' };
     if (kind === 'claude' && permissionMode === 'bypassPermissions') env.CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS = '1';

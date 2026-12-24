@@ -9,11 +9,11 @@ const home = process.env.CODEX_HOME;
 let threadId = '', turnId = '', active = null, path = '';
 const emit = value => process.stdout.write(JSON.stringify(value) + '\n');
 const row = (type, payload) => appendFileSync(path, JSON.stringify({ timestamp: new Date().toISOString(), type, payload }) + '\n');
-const finish = (text, status = 'completed') => {
+const finish = (text, status = 'completed', error) => {
   if (!active) return;
   clearInterval(active.timer);
   if (text) { emit({ method: 'item/completed', params: { threadId, item: { id: active.itemId, type: 'agentMessage', text } } }); row('event_msg', { type: 'item_completed', item: { id: active.itemId, type: 'AgentMessage', text } }); }
-  emit({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status } } }); active = null;
+  emit({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status, ...(error ? { error } : {}) } } }); active = null;
 };
 readline.createInterface({ input: process.stdin }).on('line', line => {
   const v = JSON.parse(line); if (v.method === 'initialized') return;
@@ -36,6 +36,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   const itemId = randomUUID(); active = { itemId, timer: null };
   if (process.env.FAKE_AUTH_FAIL === '1' && prompt.startsWith('[FORGE_HARNESS_HANDOFF]')) { emit({ id: v.id, result: { turn: { id: turnId } } }); finish('Failed to authenticate: OAuth session expired and could not be refreshed'); return; }
   emit({ id: v.id, result: { turn: { id: turnId } } }); emit({ method: 'turn/started', params: { threadId, turn: { id: turnId } } });
+  if (existsSync(join(home, 'limit-reached'))) { finish('', 'failed', { message: "You've hit your usage limit.", codexErrorInfo: 'usageLimitExceeded' }); return; }
   if (/crash/.test(prompt) && !existsSync(join(home, 'crashed'))) { writeFileSync(join(home, 'crashed'), '1'); process.exit(7); }
   if (/approve/.test(prompt) || /question/.test(prompt)) {
     const requestId = /question/.test(prompt) ? 102 : 101; active.requestId = requestId;

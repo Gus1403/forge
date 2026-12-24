@@ -1,14 +1,14 @@
 import { execFile, spawn } from 'node:child_process';
 import { createConnection, type Socket } from 'node:net';
 import { randomBytes } from 'node:crypto';
-import { chmod, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
-import { basename, dirname, join, resolve } from 'node:path';
+import { chmod, mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { Store } from '../store.js';
 import type { Launch } from './wire.js';
 
-export type ProtocolStatus = { worker?: string; seq: number; nativeId?: string; nativePath?: string; state: 'busy' | 'waiting' | 'idle' | 'gone'; model: string; effort?: string; permissionMode?: Launch['permissionMode']; lastSaid: string; partials: Record<string, string>; partialKinds?: Record<string, 'text' | 'thinking'>; queued?: string[] | null; pending?: { requestId: string; type: 'permission' | 'question'; params: unknown }; uncertain?: boolean; stopped?: boolean; pid?: number; agentPid?: number; background?: number; limit?: unknown };
+export type ProtocolStatus = { worker?: string; seq: number; nativeId?: string; nativePath?: string; state: 'busy' | 'waiting' | 'idle' | 'gone'; model: string; effort?: string; permissionMode?: Launch['permissionMode']; lastSaid: string; partials: Record<string, string>; partialKinds?: Record<string, 'text' | 'thinking'>; queued?: string[] | null; pending?: { requestId: string; type: 'permission' | 'question'; params: unknown }; uncertain?: boolean; stopped?: boolean; pid?: number; agentPid?: number; background?: number; limit?: { agent?: string } };
 export type ProtocolEvent = { seq: number; type: string; [key: string]: unknown };
 const exec = promisify(execFile);
 const workerFile = fileURLToPath(new URL('./worker.ts', import.meta.url));
@@ -213,6 +213,26 @@ export async function startProtocol(store: Store, card: string, launch: Omit<Lau
 export async function wakeProtocol(store: Store, card: string, home?: string) {
   const launch = JSON.parse(await readFile(join(protocolDir(store, card), 'launch.json'), 'utf8')) as Launch;
   return startProtocol(store, card, home ? { ...launch, home } : launch);
+}
+
+/** Codex keeps conversations per account home: give another home this one, under the same relative path. An older
+ * copy left there is replaced only when this conversation continues it. Null when it cannot move. */
+export async function copyCodexRollout(path: string | undefined, from: string, to: string): Promise<string | null> {
+  if (!path) return null;
+  try {
+    const inside = relative(await realpath(join(from, 'sessions')), await realpath(path));
+    if (!inside || inside.startsWith('..') || isAbsolute(inside)) return null;
+    const target = join(to, 'sessions', inside), rows = await readFile(path);
+    const older = await readFile(target).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+    if (older && !rows.subarray(0, older.length).equals(older)) return null;
+    if (older?.length !== rows.length) {
+      await mkdir(dirname(target), { recursive: true, mode: 0o700 });
+      const temporary = `${target}.${randomBytes(4).toString('hex')}.tmp`;
+      await writeFile(temporary, rows, { mode: 0o600 });
+      await rename(temporary, target);
+    }
+    return target;
+  } catch { return null; }
 }
 
 export async function subscribeProtocol(store: Store, card: string, from: number, onEvent: (event: ProtocolEvent) => void, onEnd?: () => void): Promise<() => void> {

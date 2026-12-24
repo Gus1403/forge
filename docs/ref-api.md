@@ -162,6 +162,8 @@ With systemd each start gets a separate user unit named `forja-protocol-<thread>
 
 A Claude protocol session whose last answer is Claude's own sign-in error (`Failed to authenticate…`, `OAuth token has expired…`, `Please run /login`) is treated as asleep: the next message, `/wake` or `forge thread wake` stops its worker and resumes the same conversation under the account `hooks.pickAccount` selects.
 
+A protocol session whose last turn failed at its account's usage limit moves by itself: when `hooks.pickAccount` returns another home, the next board pass resumes the same conversation there and sends one `[subswitch] The account was moved…` line, so the failed turn goes on. It is retried at most once a minute, and nothing happens while no other account can serve. Codex keeps conversations per home, so its rollout is copied to the new home first; if a different history is already there, the session stays where it is. `limit` clears when a turn completes.
+
 The server stores question, page and notification identifiers unchanged when an installation gains or removes an add-on. An external page provider is optional; stored pages remain readable without it. See [ref-addons.md](ref-addons.md) for provider fields.
 
 `Question.via` is `board` for local questions or the configured external channel for imported questions. Existing stored channel strings remain valid. A generic installation uses `external` for imported questions.
