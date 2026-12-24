@@ -77,3 +77,26 @@ test('the last size of a burst lands even when tmux answers late with the size f
     await tmux(config, ['kill-server']).catch(() => {}); await rm(dir, { recursive: true, force: true });
   }
 });
+
+for (const [how, gaps] of [['a held key', [33]], ['steady typing', [120]], ['uneven typing', [80, 240, 130, 300, 90]]] as const) test(`${how} after another screen took the window: this screen hears its size at once`, async () => {
+  const socket = `forja-fit-typing-${process.pid}-${gaps.length}-${gaps[0]}`; process.env.FORJA_TMUX_SOCKET = socket;
+  const config = { tmuxArgs: ['-L', socket] } as unknown as Config, env = { ...process.env } as Record<string, string>; delete env.TMUX; delete env.TMUX_PANE;
+  const heard: { at: number; size: string }[] = [];
+  const ws = Object.assign(new EventEmitter(), { OPEN: 1, readyState: 1, close() {}, send(data: unknown) { if (typeof data === 'string') { const frame = JSON.parse(data); if (frame.type === 'size') heard.push({ at: Date.now(), size: `${frame.cols}x${frame.rows}` }); } } });
+  let other: pty.IPty | undefined;
+  try {
+    await tmux(config, ['new-session', '-d', '-x', '80', '-y', '24', '-s', 'typing', 'cat']);
+    await tmux(config, ['set-window-option', '-t', '=typing:', 'window-size', 'latest']);
+    const [id, sessionId] = (await tmux(config, ['display-message', '-p', '-t', '=typing:', '#{pane_id} #{session_id}'])).trim().split(' ');
+    const board = { config, pane: () => ({ id, sessionId, cols: 80, rows: 24 }), card: () => undefined } as unknown as BoardService;
+    await bridge(board, 'typing', ws as unknown as WebSocket, true, { cols: 120, rows: 40 });
+    other = pty.spawn('tmux', ['-L', socket, 'attach-session', '-t', 'typing'], { cols: 44, rows: 30, name: 'xterm-256color', env });
+    const last = () => heard.at(-1)?.size, wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+    await wait(700); other.write('x');
+    for (let i = 0; i < 100 && last() !== '44x30'; i++) await wait(50);
+    assert.equal(last(), '44x30', 'the other screen has the window'); await wait(700);
+    const from = Date.now();
+    for (let i = 0; last() !== '120x40' && Date.now() - from < 4000; i++) { ws.emit('message', JSON.stringify({ type: 'input', data: 'a' })); await wait(gaps[i % gaps.length]); }
+    assert.equal(last(), '120x40'); assert.ok(heard.at(-1)!.at - from < 2000, `${heard.at(-1)!.at - from} ms`);
+  } finally { ws.emit('close'); other?.kill(); await tmux(config, ['kill-server']).catch(() => {}); }
+});

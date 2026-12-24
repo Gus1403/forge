@@ -98,9 +98,10 @@ export async function bridge(board: BoardService, id: string, ws: WebSocket, fit
     const raw = await tmux(board.config, ['display-message', '-p', '-t', target, '#{window_width} #{window_height}']);
     const [windowCols, windowRows] = raw.trim().split(' ').map(Number);
     if (!Number.isInteger(windowCols) || !Number.isInteger(windowRows)) return;
-    // Our own new size may still be on its way to tmux: what was read is the old one, and applying it would undo it.
-    if (fit && (resizeTimer || readAt - Math.max(askedAt, lastResize) < 600)) return;
     const fullRows = windowRows + statusRows;
+    // Our own new size may still be on its way to tmux: another one read meanwhile is the old one, and applying it
+    // would undo ours. The size we want is always news: it says the window is ours.
+    if (fit && `${windowCols}x${fullRows}` !== `${desired.cols}x${desired.rows}` && (resizeTimer || readAt - Math.max(askedAt, lastResize) < 600)) return;
     const size = `${windowCols}x${fullRows}`;
     if (fit && size === `${desired.cols}x${desired.rows}`) asked = size;
     if (size !== lastSize) {
