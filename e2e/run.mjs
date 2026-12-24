@@ -259,8 +259,9 @@ async function cliRun(session, ...args) {
   await tmux('send-keys', '-t', pane, '-l', command);
   await tmux('send-keys', '-t', pane, 'Enter');
   let output = '';
+  // (the exit code, not only the marker: a pane that still echoes shows the marker in the command as typed)
   // `forge note add` starts the note's session before it answers (up to the server's 30 s readiness wait)
-  await until(async () => { output = await tmux('capture-pane', '-p', '-J', '-S', '-200', '-t', pane); return output.includes(`${marker}_END:`); }, 40000);
+  await until(async () => { output = await tmux('capture-pane', '-p', '-J', '-S', '-200', '-t', pane); return new RegExp(`${marker}_END:\\d`).test(output); }, 40000);
   const start = output.lastIndexOf(`${marker}_BEGIN`) + `${marker}_BEGIN`.length;
   const end = output.lastIndexOf(`${marker}_END:`);
   const code = Number(output.slice(end + `${marker}_END:`.length).split(/\s/)[0]);
