@@ -682,6 +682,12 @@ test('life: CLI edit binds a dedicated session and refuses prepare', async () =>
     await exec(cli, ['automation', 'edit', id, '--session', 'daily-solo'], { env });
     assert.equal(f.config.routines!.find(r => r.id === id)?.session, 'daily-solo');
     await assert.rejects(exec(cli, ['automation', 'edit', id, '--prepare', '/bin/false'], { env }), /config/);
+    // from inside a thread too: the option names the automation's session, not the thread that asks
+    await tmux(f.config, ['new-session', '-d', '-s', 'asker', 'sleep 60']);
+    const pane = (await tmux(f.config, ['display-message', '-p', '-t', '=asker:', '#{pane_id}'])).trim(), where = (await tmux(f.config, ['display-message', '-p', '-t', '=asker:', '#{socket_path},#{pid},0'])).trim();
+    await exec(cli, ['automation', 'edit', id, '--session', 'daily-inside'], { env: { ...env, TMUX: where, TMUX_PANE: pane } });
+    assert.equal(f.config.routines!.find(r => r.id === id)?.session, 'daily-inside');
+    await assert.rejects(exec(cli, ['thread', 'new', 'a-name', '--message', 'the first message'], { env }), /usage: forge thread new/);
   } finally { socket.close(); }
 });
 

@@ -10,9 +10,7 @@ import { questionPriority } from '../../server/src/question-priority.ts';
 const MIN = 60000;
 const DAY = 24 * 60 * MIN;
 const OLD_AFTER = 7 * DAY;
-/** Questions and a waiting customer keep their dot until acted on; seen does not clear them. */
-const STICKY = new Set(['question', 'customer']);
-/** Iteration 10: besides a question and a waiting customer, only a delivery not seen yet ("Terminó: revisa") is the owner's. */
+/** Iteration 10: besides a question (its dot stays until acted on), only a delivery not seen yet ("Terminó: revisa") is the owner's. */
 const DONE = new Set(['finished', 'done']);
 
 /**
@@ -117,11 +115,11 @@ export function createEngine(opts) {
       line = readable(fresh[0].text);
       since = fresh.at(-1).askedAt;
     }
-    // Iteration 10: Para ti holds only a question, a delivery not seen yet and a waiting customer. A session that just
+    // Iteration 10: Para ti holds only a question and a delivery not seen yet: a customer who writes is their session's. A session that just
     // stopped, closed, failed, missed or replied rests. Iteration 11: a note is on no board (it is started at once).
     let dot;
     if (c.closedAt || c.kind === 'note' || turn !== 'you') dot = false;
-    else if (STICKY.has(why)) dot = true;
+    else if (why === 'question') dot = true;
     else if (DONE.has(why)) dot = !c.seenAt || Date.parse(c.seenAt) < Date.parse(since || 0);
     else dot = false;
     const shown = turn === 'you' && !dot ? 'rest' : turn;
@@ -182,14 +180,14 @@ export function createEngine(opts) {
   }
 
   const titleOf = (c) => c.customer?.name || (c.kind === 'session' ? c.work || c.summary : '') || c.title;
-  // Iteration 10: questions first, then deliveries, then waiting customers (the order of the Para ti column).
-  const RANK = { decision: 0, notice: 1, customer: 2 };
+  // Iteration 10: questions first, then deliveries (the order of the Para ti column).
+  const RANK = { decision: 0, notice: 1 };
   const at = (c) => Date.parse(c.kind === 'note' ? c.updatedAt ?? c.createdAt : c.since ?? c.customer?.lastAt ?? c.activityAt ?? c.updatedAt) || 0;
   const groupOf = (c) => (boards.find((b) => b.id === c.board) ?? boards[0]).groups[c.column];
 
   /**
    * Every card in display order: per board and column, the manual order first, then the rest. Para ti: questions,
-   * deliveries, customers, the one waiting longest on top; the other columns newest first.
+   * deliveries, the one waiting longest on top; the other columns newest first.
    */
   function ordered() {
     const shown = eng.cards.filter((c) => c.kind !== 'note').map(out);
@@ -255,10 +253,10 @@ export function createEngine(opts) {
     for (const c of cards) {
       if (c.closedAt) continue;
       const fresh = c.questions;
-      const yours = fresh.length > 0 || (c.dot && (DONE.has(c.why) || c.why === 'customer'));
+      const yours = fresh.length > 0 || (c.dot && DONE.has(c.why));
       if (!yours && !c.questions.length) continue;
       const live = yours;
-      const priority = fresh.length ? 'decision' : c.why === 'customer' ? 'customer' : 'notice';
+      const priority = fresh.length ? 'decision' : 'notice';
       items.push({
         id: `c:${c.id}`,
         cardId: c.id,
@@ -303,7 +301,7 @@ export function createEngine(opts) {
     const of = ({ i, q }) => (q && !isOpen(q) ? 4 : i.priority === 'notice' ? 2 : level[(q?.priority ?? i.computedPriority).level]);
     const compare = (a, b) => of(a) - of(b) || less(ms(a.q?.due), ms(b.q?.due)) || mxn(b.q) - mxn(a.q) || less(waited(a.q), waited(b.q)) || ms(a.q?.askedAt ?? a.i.since) - ms(b.q?.askedAt ?? b.i.since) || a.i.id.localeCompare(b.i.id) || (a.q?.id ?? '').localeCompare(b.q?.id ?? '');
     const best = (i) => i.questions.filter(isOpen).map((q) => ({ i, q })).sort(compare)[0]?.q;
-    for (const i of items) i.computedPriority = i.priority === 'decision' ? best(i)?.priority ?? questionPriority({}, when) : questionPriority(i.priority === 'customer' ? { waits: { who: 'customer', since: i.since } } : {}, when);
+    for (const i of items) i.computedPriority = i.priority === 'decision' ? best(i)?.priority ?? questionPriority({}, when) : questionPriority({}, when);
     // what the owner placed (the server's rule: the top and the bottom hold; in the middle above its neighbour)
     const { anchors, ids } = eng.placedInbox;
     const isPlaced = (i) => ids.includes(i.id) && anchors.includes(i.id);

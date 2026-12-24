@@ -159,14 +159,14 @@ test('an exited program in an open pane gets its conversation from the screen, i
   } finally { await tmux(config, ['kill-session', '-t', '=prog-exit:']).catch(() => {}); }
 });
 
-test('registry customers include asleep sessions, hide synthetic sessions, and keep unanswered chat dotted after seen', async () => {
+test('registry customers include asleep sessions, hide synthetic sessions, and an unanswered chat is not the owner\'s', async () => {
   const waitingSince = new Date(now.getTime() - 11 * 60000).toISOString();
   await writeFile(statusFile, JSON.stringify({ sessions: { 'customer-038': { name: 'Waiting customer', lastFrom: 'customer', lastAt: waitingSince, waitingSince, lastText: 'Please reply' } }, members: ['customer-007', 'customer-038'], hidden: ['customer-018'] }));
   tick(61000); await board.refresh();
   assert.equal(board.card('customer-007')?.board, 'customers'); assert.equal(board.card('customer-007')?.asleep, true);
   assert.equal(board.card('customer-018'), undefined);
-  assert.equal(board.card('customer-038')?.why, 'customer'); assert.equal(board.card('customer-038')?.dot, true);
-  await board.seen('customer-038'); assert.equal(board.card('customer-038')?.dot, true);
+  assert.deepEqual([board.card('customer-038')?.turn, board.card('customer-038')?.why, board.card('customer-038')?.dot], ['rest', null, false]);
+  assert.ok(!board.state.inbox.some(item => item.cardId === 'customer-038'));
   await writeFile(statusFile, JSON.stringify({ sessions: { 'customer-038': { name: 'Waiting customer', lastFrom: 'us', lastAt: now.toISOString(), lastText: 'Answered' } }, members: ['customer-007', 'customer-038'], hidden: ['customer-018'] }));
   tick(61000); await board.refresh();
   assert.equal(board.card('customer-038')?.turn, 'rest'); assert.equal(board.card('customer-038')?.dot, false);

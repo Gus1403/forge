@@ -153,9 +153,10 @@ test('customer placement follows waitingSince, reply, dormancy and rejects movem
   const statusFile = join(dir, 'customers.json');
   config.hooks = { customerStatus: await hook('customer-status', `cat '${statusFile}'`) };
   const put = async (lastFrom: 'customer'|'us', age: number) => { const at = new Date(now.getTime()-age).toISOString(); await writeFile(statusFile, JSON.stringify({ sessions: { 'customer-003': { name: 'Example', lastFrom, lastAt: at, waitingSince: at, lastText: 'One line' } } })); tick(61000); await board.refresh(); };
-  await put('customer', 12 * 60000); assert.equal(board.card('customer-003')?.column, 0); assert.equal(board.card('customer-003')?.why, 'customer');
+  // a customer without an answer is their session's: at rest, no dot, never in Para ti
+  await put('customer', 12 * 60000); assert.deepEqual([board.card('customer-003')?.column, board.card('customer-003')?.why, board.card('customer-003')?.dot, board.card('customer-003')?.customer?.lastText], [2, null, false, 'One line']);
+  assert.ok(!board.state.inbox.some(item => item.cardId === 'customer-003'));
   assert.equal(board.card('customer-003')?.title, 'Example');
-  await board.seen('customer-003'); assert.equal(board.card('customer-003')?.dot, true);
   await put('us', 2 * 60000); assert.equal(board.card('customer-003')?.column, 2);
   await put('us', 4 * 86400000); assert.equal(board.card('customer-003')?.column, 3);
   await board.ask('customer-003', 'Owner decision?'); assert.equal(board.card('customer-003')?.column, 0);
@@ -229,7 +230,7 @@ test('inbox has one item per dotted card and external ask, ordered in the first 
   assert.ok(board.state.inbox.some(item => item.cardId === null));
   assert.equal(board.state.inbox.filter(item => item.cardId === question.id).length, 0);
   assert.ok(board.state.inbox.some(item => item.cardId === 'routine-daily' && item.line === 'Routine needs owner'));
-  assert.ok(board.state.inbox.every(item => ['customer', 'decision', 'notice'].includes(item.priority)));
+  assert.ok(board.state.inbox.every(item => ['decision', 'notice'].includes(item.priority)));
   const controller = new AbortController(); const response = await fetch(base + '/api/events', { signal: controller.signal });
   const first = new TextDecoder().decode((await response.body!.getReader().read()).value);
   assert.match(first, /"inbox":/); controller.abort();

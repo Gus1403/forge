@@ -198,7 +198,8 @@ function seed() {
           { from: 'session', text: 'No: solo cambia cuándo se abre una nueva. Las abiertas se quedan igual.', at: iso(18) },
         ],
       }),
-      cust('customer-026', 'Módulo Norte', { turn: 'you', why: 'customer', since: iso(25), line: '¿Está listo el parche del parser para revisar el viernes?', customer: { name: 'Módulo Norte', lastFrom: 'customer', lastAt: iso(25), lastText: '¿Está listo el parche del parser para revisar el viernes?' } }),
+      // her last message has no answer yet: her session's to answer, never the owner's turn
+      cust('customer-026', 'Módulo Norte', { turn: 'rest', since: iso(25), line: '¿Está listo el parche del parser para revisar el viernes?', customer: { name: 'Módulo Norte', lastFrom: 'customer', lastAt: iso(25), waitingSince: iso(25), lastText: '¿Está listo el parche del parser para revisar el viernes?' } }),
       cust('customer-015', 'Módulo Gamma', { questions: [q('q5', 3 * H, 'gama temas: https://docs.example.test/pages/gama-temas', { page: { url: 'https://docs.example.test/pages/gama-temas', state: 'expired' } })], customer: { name: 'Módulo Gamma', lastFrom: 'customer', lastAt: iso(5 * H), lastText: '¿Ya está el cambio?', waitingSince: iso(5 * H) } }),
       cust('customer-023', 'Módulo Lumen', { turn: 'working', since: iso(2), workingSince: iso(2), customer: { name: 'Módulo Lumen', lastFrom: 'customer', lastAt: iso(3), lastText: 'Ok, ¿y el tema para listas grandes?' } }),
       cust('customer-011', 'Módulo Delta', { turn: 'rest', since: iso(4 * H), customer: { name: 'Módulo Delta', lastFrom: 'us', lastAt: iso(4 * H), lastText: 'Listo, comparto el cambio mañana temprano.' } }),

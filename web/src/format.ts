@@ -253,7 +253,7 @@ export function statusSentence(c: Card, status: ThreadStatus, running: { count: 
     if (c.agentState !== 'busy' && bg) return bg === 1 && running.first ? s.waitingOn(running.first) : s.waitingMany(bg);
     return bg ? s.workingWith(bg) : s.working;
   }
-  if (status === 'done') return c.why === 'customer' ? s.customer(relative(c.since, now)) : s.done;
+  if (status === 'done') return s.done;
   if (status === 'sleep') return c.canWake || c.canMessage ? s.asleep : s.asleepOnly;
   const ago = relative(c.closedAt ?? c.since ?? c.activityAt, now);
   if (c.closedAt) return s.archived(ago);
@@ -262,12 +262,11 @@ export function statusSentence(c: Card, status: ThreadStatus, running: { count: 
 }
 
 /**
- * The line under the title, from `why` and `line` (docs/ref-api.md, "Iteration 7"). `quote` is a
- * second line in the customer's own words. Empty when the card has nothing to say beyond its title.
+ * The line under the title, from `why` and `line` (docs/ref-api.md, "Iteration 7"). Empty when the card has nothing to say beyond its title.
  */
-export function whyText(why: Why | null | undefined, line: string | undefined, since: string | null | undefined, now: number): { text: string; quote: string } {
+export function whyText(why: Why | null | undefined, line: string | undefined): string {
   const said = (line ?? '').replace(/\s+/g, ' ').trim();
-  const join = (prefix: string) => ({ text: said ? `${prefix}: ${said}` : prefix, quote: '' });
+  const join = (prefix: string) => (said ? `${prefix}: ${said}` : prefix);
   switch (why) {
     case 'question':
       return join(m.why.question);
@@ -283,16 +282,12 @@ export function whyText(why: Why | null | undefined, line: string | undefined, s
       return join(m.why.failed);
     case 'done':
       return join(m.why.done);
-    case 'customer': {
-      const ago = relative(since, now);
-      return { text: ago ? `${m.why.customer} · ${ago}` : m.why.customer, quote: said };
-    }
     case 'missed':
-      return { text: m.why.missed, quote: '' };
+      return m.why.missed;
     case 'note':
-      return { text: m.why.note, quote: '' };
+      return m.why.note;
     default:
-      return { text: said, quote: '' };
+      return said;
   }
 }
 

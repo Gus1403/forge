@@ -183,13 +183,11 @@ function WakeView({ card: c, waking, held, wake, error }: { card: Card; waking: 
 
 /** Why the card is where it is, in one quiet line (the board's line under the title). */
 export function WhyLine({ card: c }: { card: Card }) {
-  const now = useNow();
-  const why = whyText(c.why, c.line, c.since, now);
-  if (!why.text) return null;
+  const why = whyText(c.why, c.line);
+  if (!why) return null;
   return (
     <p className="small whyl">
-      {why.text}
-      {why.quote && <span className="q"> {m.quote(why.quote)}</span>}
+      {why}
     </p>
   );
 }

@@ -7,7 +7,7 @@ export type AgentState = 'busy' | 'idle' | 'waiting' | 'gone' | null;
 export type Turn = 'working' | 'you' | 'rest';
 export type Activity = { state: 'turn' | 'agents' | 'command' | 'background' | 'none'; job?: { label: string; since: string; kind: 'shell' | 'monitor' | 'agent' | 'lane'; alive: boolean; quietMs: number | null; cpuPct: number }; count?: number };
 export type NameSource = 'first-words' | 'auto' | 'owner';
-export type Why = 'question' | 'replied' | 'finished' | 'stopped' | 'closed' | 'customer' | 'failed' | 'missed' | 'done' | 'note' | null;
+export type Why = 'question' | 'replied' | 'finished' | 'stopped' | 'closed' | 'failed' | 'missed' | 'done' | 'note' | null;
 /** Iteration 13: who waits for an open question's answer and since when; `rank` orders Decisiones (0 a customer, 1 another
  * card that gave the work, 2 the asking session stopped on it, 3 the asking session still working). */
 export interface QuestionWaits { who: 'customer' | 'card' | 'session'; name: string; since: string; blocked: boolean; rank: 0 | 1 | 2 | 3 }
@@ -36,7 +36,7 @@ export interface CardLine { by: string; text: string; at: string }
 export interface HarnessSegment { agent: string; home: string; id: string; startedAt: string; endedAt: string; model?: string; interrupted?: boolean; replayedUserIds?: string[] }
 export interface ThreadEntry { from: 'owner' | 'session'; text: string; at: string }
 export interface HistoryEntry { date: string; status: 'ok' | 'needs' | 'failed' | 'missed'; summary: string; result: string; startedAt: string | null; endedAt: string }
-export interface InboxItem { id: string; cardId: string | null; title: string; priority: 'customer' | 'decision' | 'notice'; computedPriority: ComputedPriority; group: { key: string; label: string }; placed?: true; why: Why; line: string; questions: Question[]; thread: ThreadEntry[]; awaitingReply: boolean; since: string; url?: string; old?: boolean }
+export interface InboxItem { id: string; cardId: string | null; title: string; priority: 'decision' | 'notice'; computedPriority: ComputedPriority; group: { key: string; label: string }; placed?: true; why: Why; line: string; questions: Question[]; thread: ThreadEntry[]; awaitingReply: boolean; since: string; url?: string; old?: boolean }
 export interface ExternalAsk { id: string; session: string; label: string; text: string; recommendation?: string; context?: string; since: string; url?: string }
 export interface CustomerStatus { name: string; lastFrom: 'customer' | 'us'; lastAt: string; lastText: string; waitingSince?: string }
 export interface DeletedCard {

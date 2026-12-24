@@ -39,7 +39,7 @@ export interface Subject {
 
 export function subjectFromItem(item: InboxItem, card: Card | undefined, name: string): Subject {
   const questions = item.questions.filter((q) => !isHiddenQuestion(q.id));
-  const waitingOnly = item.awaitingReply && !questions.length && item.why !== 'replied' && item.why !== 'customer';
+  const waitingOnly = item.awaitingReply && !questions.length && item.why !== 'replied';
   return {
     cardId: item.cardId,
     item,

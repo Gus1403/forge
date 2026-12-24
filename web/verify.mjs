@@ -356,7 +356,7 @@ async function forgeList(view, scheme) {
   check(rowsById['prog-reporte']?.name === 'Reporte' && rowsById['prog-reporte'].dot, `${tag} finished unread: the blue dot`);
   check(rowsById['prog-sync']?.spin && !rowsById['prog-sync'].ago, `${tag} a working thread shows the spinner and no time`);
   check(rowsById['prog-batches']?.ago === tr('1 d') && rowsById['prog-queue']?.ago === tr('6 min'), `${tag} resting threads show their time: ${rowsById['prog-batches']?.ago} / ${rowsById['prog-queue']?.ago}`);
-  check(rowsById['customer-026']?.name === 'Módulo Norte' && rowsById['customer-026'].dot, `${tag} a waiting customer has the dot`);
+  check(rowsById['customer-026']?.name === 'Módulo Norte' && !rowsById['customer-026'].dot && rowsById['customer-026'].ago === tr('25 min'), `${tag} a customer without an answer is a resting thread, with no dot: ${JSON.stringify(rowsById['customer-026'])}`);
   check(rowsById['customer-027']?.moon && !rowsById['customer-011']?.moon && rowsById['customer-011']?.ago === tr('4 h'), `${tag} the moon only on the asleep one`);
   // Automatizaciones (2026-11-12): an automation's session card is its row in Automatizaciones (checked there), never a
   // thread row; a legacy routine (no automation) keeps its thread row
@@ -537,11 +537,10 @@ async function forgeList(view, scheme) {
   const counts = await page.evaluate(() => ({ nav: document.querySelector('.nav [data-nav="inbox"] .cnt')?.textContent ?? document.querySelector('.tabbar .cnt')?.textContent ?? '0', title: document.title, sub: document.querySelector('.ptv .oh .st')?.textContent }));
   const expected = fresh.filter((i) => i.priority === 'decision').flatMap((i) => (i.questions.length ? i.questions : [{ id: null }])).map((q) => q.id);
   const finished = fresh.filter((i) => i.priority === 'notice' && !i.questions.length).map((i) => i.id);
-  const customers = fresh.filter((i) => i.priority === 'customer').map((i) => i.id);
-  // one count everywhere: the badge and the title are the decisions shown one by one ("1 de N"); a waiting customer is
-  // shown and what finished is folded, neither is counted
+  // one count everywhere: the badge and the title are the decisions shown one by one ("1 de N"); what finished is folded
+  // and not counted; a customer without an answer is their session's, never here (owner 2026-12-24)
   const total = expected.length;
-  check(finished.length > 0 && customers.length > 0 && counts.nav === String(total) && counts.title === `(${total}) Forge`, `${tag} Para ti's badge and the tab title count the ${total} decisions only: ${JSON.stringify(counts)}`);
+  check(finished.length > 0 && !st2.inbox.some((i) => i.cardId === 'customer-026') && counts.nav === String(total) && counts.title === `(${total}) Forge`, `${tag} Para ti's badge and the tab title count the ${total} decisions only: ${JSON.stringify(counts)}`);
   check(counts.sub === L.forge.decisionsN(total), `${tag} the header says the same count: ${counts.sub}`);
   const first = await page.evaluate(() => ({ q: document.querySelector('.dec')?.dataset.q, prog: document.querySelector('.dec .prog span')?.textContent, from: document.querySelector('.dec .from')?.innerText.replace(/\s+/g, ' ').trim(), h2: document.querySelector('.dec h2')?.textContent, button: document.querySelector('.dec .btns [data-page]')?.textContent }));
   check(first.q === expected[0] && first.prog === tr(`1 de ${expected.length}`) && first.h2 === tr('Página para decidir: gama temas') && first.button === tr('Ver página') && first.from === `? Módulo Gamma ${tr('Clientes y leads')}`, `${tag} the first decision: ${JSON.stringify(first)}`);
@@ -618,8 +617,7 @@ async function forgeList(view, scheme) {
   await page.goto(`${WEB}/#/inbox`);
   await page.waitForSelector('.g-done .tg');
   check((await page.locator('.g-done').innerText()).trim() === L.forge.finished && !(await page.locator('.ntc[data-id="c:prog-reporte"]').count()), `${tag} Terminado starts folded, only its name: ${await page.locator('.g-done').innerText()}`);
-  const waitingNow = await page.evaluate(() => [...document.querySelectorAll('.ntcs:not(.g-done) .ntc')].map((n) => n.dataset.id));
-  check(sameSet(waitingNow, customers), `${tag} the waiting customers stay in view: ${waitingNow}`);
+  check(!(await page.locator('.ntcs:not(.g-done), .ntc').count()) && !(await page.locator('.ptv').innerText()).includes('Módulo Norte'), `${tag} nothing but decisions and Terminado: no customer waits here`);
   await openFinished(page);
   await page.waitForSelector('.ntc[data-id="c:prog-reporte"]');
   const done = await page.evaluate(() => ({ ids: [...document.querySelectorAll('.g-done .ntc')].map((n) => n.dataset.id), loud: document.querySelectorAll('.g-done .fdot, .g-done .b.p').length }));
@@ -4518,23 +4516,22 @@ async function aimInbox() {
     await until(async () => !(await p3.locator('.dec .qmic.on').count()), `${tag} the second press stops the recording${long ? ', after more than 15 s' : ''}`);
     await until(async () => (await p3.locator('.dec .qbox textarea').inputValue()).includes('dictado'), `${tag} and what he said is in the box`);
   }
-  // he answers the last question and leaves the pointer there: another one that comes shows at once, a customer waiting or not
-  for (const customer of [false, true]) {
+  // he answers the last question and leaves the pointer there: another one that comes shows at once
+  {
     await p3.goto('about:blank');
     await mock('/__mock/reset');
     await mock('/__mock/scenario', { cards: true });
     for (const k of await cards()) if (k.questions.length) await mock('/__mock/scenario', { patch: { id: k.id, questions: k.id === 'prog-agenda' ? [{ id: 'q-last', text: '¿La última?', askedAt: new Date().toISOString(), via: 'board' }] : [] } });
-    if (customer) await mock('/__mock/scenario', { patch: { id: 'customer-026', why: 'customer', seenAt: null, since: new Date().toISOString() } });
     await p3.goto(`${WEB}/#/inbox`);
     await p3.locator('.dec .yn.p').waitFor();
     const left = (await apiState()).inbox.filter((x) => !x.old && x.priority === 'decision').map((x) => x.id);
     check(left.join() === 'c:prog-agenda', `${tag} (only one decision is left: ${left})`);
-    check((await p3.locator('.ntc').count() > 0) === customer, `${tag} (${customer ? 'a customer waits too' : 'nothing else asks'})`);
+    check(!(await p3.locator('.ntc').count()), `${tag} (nothing else asks)`);
     await p3.locator('.dec .yn.p').click();
     await p3.locator('.dec').waitFor({ state: 'detached' });
     await p3.waitForTimeout(600);
     await mock('/__mock/scenario', { patch: { id: 'prog-export', questions: [{ id: 'q-new', text: '¿Otra?', askedAt: new Date().toISOString(), via: 'board' }] } });
-    await until(async () => (await p3.locator('.dec[data-q="q-new"]').count()) === 1, `${tag} another question shows at once${customer ? ', with a customer waiting' : ''}`, 3000);
+    await until(async () => (await p3.locator('.dec[data-q="q-new"]').count()) === 1, `${tag} another question shows at once`, 3000);
   }
   await s3.close();
 
@@ -8348,7 +8345,7 @@ async function stuckMarks(view) {
   await s.shot('07-lista-sin-avisos');
   // nothing to decide: no number anywhere and a calm line; what finished stays folded under it
   const all = (await apiState()).inbox;
-  for (const i of all.filter((x) => x.cardId && x.priority !== 'notice')) await mock('/__mock/scenario', { patch: { id: i.cardId, questions: [], ...(i.priority === 'customer' ? { closedAt: new Date().toISOString() } : {}) } });
+  for (const i of all.filter((x) => x.cardId && x.priority !== 'notice')) await mock('/__mock/scenario', { patch: { id: i.cardId, questions: [] } });
   for (const i of all.filter((x) => !x.cardId)) await fetch(`${MOCK}/api/inbox/${i.id}/dismiss`, { method: 'POST' });
   await page.goto('about:blank');
   await page.goto(`${WEB}/#/inbox`);

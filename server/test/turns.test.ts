@@ -89,15 +89,12 @@ test('a CLI started through a launcher is identified by its native process, whic
   assert.deepEqual([found.get(201)?.kind, found.get(201)?.pid, found.get(201)?.model], ['codex', 202, 'gpt-6-sol']);
 });
 
-test('Clientes rules 1-4 use unanswered chat age and keep its dot after seen', () => {
+test('Clientes rules 1-4: a question is the owner\'s; a customer without an answer never is', () => {
   const customer = (minutes: number, lastFrom: 'customer' | 'us' = 'customer') => ({ lastFrom, lastAt: ago(minutes), lastText: 'Can you help?', waitingSince: ago(minutes) });
   const cases: [string, Partial<Facts>, string, string | null, boolean, string][] = [
     ['1 question', { question: { text: 'Decision?', at: ago(5) } }, 'you', 'question', true, 'you'],
-    ['2 waiting ten minutes', { customer: customer(10), seenAt: ago(1), workedAt: ago(30) }, 'you', 'customer', true, 'you'],
-    ['2 owner moved that waiting message to rest', { customer: customer(10), dismissedCustomerAt: ago(10), workedAt: ago(30) }, 'rest', null, false, 'rest'],
-    ['2 a newer customer message waits again', { customer: customer(10), dismissedCustomerAt: ago(20), workedAt: ago(30) }, 'you', 'customer', true, 'you'],
-    ['2 the session worked after the message (it read it and chose)', { customer: customer(10), workedAt: ago(5) }, 'rest', null, false, 'rest'],
-    ['2 waiting nine minutes', { customer: customer(9) }, 'rest', null, false, 'rest'],
+    ['2 waiting ten minutes, the session has not worked since', { customer: customer(10), seenAt: ago(60), workedAt: ago(30) }, 'rest', null, false, 'rest'],
+    ['2 waiting a day', { customer: customer(24 * 60), workedAt: null }, 'rest', null, false, 'rest'],
     ['2 no recent unanswered message (hook gave no waitingSince) is not waiting', { customer: { lastFrom: 'customer' as const, lastAt: ago(8 * 24 * 60), lastText: '(message)' }, workedAt: null }, 'rest', null, false, 'archived'],
     ['2 answered', { customer: customer(12, 'us') }, 'rest', null, false, 'rest'],
     ['3 working', { screenWorking: true, customer: customer(1, 'us') }, 'working', null, false, 'working'],

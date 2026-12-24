@@ -24,7 +24,7 @@ const NOTE_TITLE = 'Revisar el cálculo de resultado';
 const NOTE_WORK = 'En la compilación 123 el resultado sale doble.';
 // What the web writes before a card's line (web/src/messages.ts `why`), per iteration-7 `why`.
 // Iteration 8: eight fixed words everywhere (a failed routine "Se detuvo", a finished one "Terminó").
-const PREFIX = { question: tr('Te pregunta'), replied: tr('Te contestó'), finished: tr('Terminó'), stopped: tr('Se detuvo'), closed: tr('Se cerró'), customer: byLang('Cliente esperando · hace', 'Customer waiting · '), failed: tr('Se detuvo'), missed: tr('No corrió hoy'), done: tr('Terminó'), note: tr('Nueva nota') };
+const PREFIX = { question: tr('Te pregunta'), replied: tr('Te contestó'), finished: tr('Terminó'), stopped: tr('Se detuvo'), closed: tr('Se cerró'), failed: tr('Se detuvo'), missed: tr('No corrió hoy'), done: tr('Terminó'), note: tr('Nueva nota') };
 // iteration 8: what the fake agents say back, and the note given to a session
 const REPLY = 'Nadie lo usa desde agosto; lo quito cuando me digas.';
 const ALPHA_SAID = 'Dejé el cálculo listo para revisar.';
@@ -73,16 +73,6 @@ const storedNotes = async () => Object.values(JSON.parse(await readFile(join(dir
 const uploadsDir = () => join(dir, 'uploads', new Date().toISOString().slice(0, 10).replace(/-/g, ''));
 async function uploads() { return existsSync(uploadsDir()) ? (await readdir(uploadsDir())).map(name => join(uploadsDir(), name)) : []; }
 const minutesAgo = (n) => new Date(Date.now() - n * 60000).toISOString();
-function assertCustomerWaitingAge(text, since, suffix = '') {
-  // The browser refreshes its board clock separately from this assertion. Check the exact age in a 30 s observation
-  // window, including the minute-to-hour boundary reached by a long serial browser run.
-  const expected = [-30000, 0, 30000].map(delta => {
-    const seconds = Math.max(0, (Date.now() + delta - Date.parse(since)) / 1000);
-    const age = seconds < 3600 ? byLang(`hace ${Math.floor(seconds / 60)} min`, `${Math.floor(seconds / 60)}m ago`) : byLang(`hace ${Math.floor(seconds / 3600)} h`, `${Math.floor(seconds / 3600)}h ago`);
-    return byLang(`Cliente esperando · ${age}`, `Customer waiting · ${age}`) + suffix;
-  });
-  assert.ok(expected.includes(text), `Customer wait age ${JSON.stringify(text)} must equal one of ${JSON.stringify(expected)}`);
-}
 async function until(fn, ms = 10000) { const stop = Date.now() + ms; let error; while (Date.now() < stop) { try { const value = await fn(); if (value) return value; } catch (e) { error = e; } await new Promise(r => setTimeout(r, 100)); } throw error || new Error('Timed out'); }
 async function api(path, method = 'GET', body, cookie) {
   const response = await fetch(base + path, { method, headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(cookie ? { Cookie: `CF_Authorization=${cookie}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
@@ -433,7 +423,7 @@ async function run() {
   const framesSent = [];
   d.on('websocket', socket => socket.on('framesent', frame => framesSent.push(String(frame.payload))));
   // Forge (iteración 15): the list's rows; Para ti one decision at a time, every decision under Todas (one row per
-  // question) and the waiting customers, in the server's order, and what finished folded in Terminado; a card's or a customer's questions in a row fold into one row,
+  // question), in the server's order, and what finished folded in Terminado; a card's or a customer's questions in a row fold into one row,
   // opened here
   const rowSel = id => `.side .row[data-id="${id}"]`;
   const folderRows = (page, id) => page.locator(`.fold[data-folder="${id}"] > .row[data-id]`).evaluateAll(rs => rs.map(r => r.dataset.id));
@@ -657,14 +647,11 @@ async function run() {
     // without a label each question is its own title; equally important ones of one card show the newest first, the
     // server's order (2026-12-01)
     assert.deepEqual(await r.locator('.itb > span').allInnerTexts(), asked);
-    // importance first (2026-12-01): the waiting customer is urgent and leads the undated internal questions, and Para
-    // ti shows exactly the server's fresh items in the server's order
+    // Para ti shows exactly the server's fresh items in the server's order; a customer without an answer is not one
     await until(async () => {
-      assert.ok((await d.locator('.ntcs .ntc[data-id="c:customer-016"]').count()) === 1, 'the waiting customer is a row');
-      assert.equal(await d.locator('.ntcs .ntc[data-id="c:customer-016"] .lvl').getAttribute('data-level'), 'urgent');
       const order = await shownItems(d);
       assert.deepEqual(order, (await state()).inbox.filter(item => !item.old && item.priority !== 'notice').map(item => item.id), 'the server order');
-      assert.ok(order.indexOf('c:customer-016') < order.indexOf('c:prog-narrow'), 'the urgent customer before later questions');
+      assert.ok(!order.includes('c:customer-016'), 'no customer waits here');
       assert.deepEqual(await freshRows(d), (await state()).inbox.filter(item => !item.old).map(item => item.id).sort());
       return true;
     });
@@ -1373,29 +1360,29 @@ async function run() {
   await step('Review threads: a waiting reviewer is for you, 3 silent days archive, asleep is an icon, hidden never shows', d, async () => {
     await d.goto(base + '/#/');
     await d.locator(rowSel('customer-016')).waitFor();
-    await until(async () => { const s = await state(); const at = id => s.cards.find(c => c.id === id)?.column; return at('customer-008') === 0 && at('customer-016') === 0 && at('customer-014') === 2 && at('customer-027') === 2 && at('customer-011') === 3 && at('customer-039') === 3; });
-    // beta asks (the ? ring), gamma's customer waits (the blue dot), eps rests with its time, orbita sleeps (the moon)
+    await until(async () => { const s = await state(); const at = id => s.cards.find(c => c.id === id)?.column; return at('customer-008') === 0 && at('customer-016') === 2 && at('customer-014') === 2 && at('customer-027') === 2 && at('customer-011') === 3 && at('customer-039') === 3; });
+    // beta asks (the ? ring), eps rests with its time, gamma (its customer has no answer yet: the session's work) and orbita sleep (the moon)
     const statusOf = id => d.locator(rowSel(id)).getAttribute('data-status');
-    await until(async () => [await statusOf('customer-008'), await statusOf('customer-016'), await statusOf('customer-014'), await statusOf('customer-027')].join() === 'ask,done,rest,sleep');
+    await until(async () => [await statusOf('customer-008'), await statusOf('customer-016'), await statusOf('customer-014'), await statusOf('customer-027')].join() === 'ask,sleep,rest,sleep');
     assert.deepEqual(await folderRows(d, 'clientes'), expectedRows(await state(), 'clientes'));
     assert.equal(await d.locator('.fold[data-folder="clientes"] .more[data-archived]').innerText(), tr('Archivados · 2'));
-    // the customer wrote last 40 min ago and its session (asleep) has not worked since: the owner's turn
+    // the customer wrote last 40 min ago and its session (asleep) has not worked since: never the owner's turn
     const gamma = await cardOf('customer-016');
-    assert.deepEqual([gamma.turn, gamma.why, gamma.dot, gamma.asleep, gamma.canWake, gamma.since], ['you', 'customer', true, true, true, JSON.parse(await readFile(join(dir, 'customers.json'), 'utf8')).sessions['customer-016'].waitingSince]);
+    assert.deepEqual([gamma.turn, gamma.why, gamma.dot, gamma.asleep, gamma.canWake, (await state()).inbox.some(item => item.cardId === 'customer-016')], ['rest', null, false, true, true, false]);
     const rowOf = id => d.locator(rowSel(id));
     // a row says two things: the customer's name and its one glyph (or its time at rest)
     assert.equal(await rowOf('customer-016').locator('a.t').innerText(), 'Gamma · Parser');
-    assert.equal(await rowOf('customer-016').locator('.g .fdot').count(), 1);
+    assert.equal(await rowOf('customer-016').locator('.g .fdot').count(), 0);
     assert.equal(await rowOf('customer-008').locator('.g .fq').count(), 1);
     assert.equal(await rowOf('customer-014').locator('.ago').count(), 1);
-    // what waits is the customer's (round 4: no row preview; the row's dot says it waits)
+    // the customer's words stay in the thread's facts (round 4: no row preview)
     assert.equal(gamma.customer?.lastText, tr('¿Está disponible el parche para la rama de prueba?'));
     await rowOf('customer-016').hover();
     await d.waitForTimeout(700);
     assert.equal(await d.locator('.hc').count(), 0, 'no hover preview');
     await d.mouse.move(900, 450);
-    // the moon is the one glyph of a sleeping thread that needs nothing (gamma's waiting customer takes its place)
-    for (const [id, moon] of [['customer-027', 1], ['customer-016', 0], ['customer-014', 0], ['customer-008', 0]]) assert.equal(await rowOf(id).locator('.fmoon').count(), moon, `${id} moon`);
+    // the moon is the one glyph of a sleeping thread that needs nothing
+    for (const [id, moon] of [['customer-027', 1], ['customer-016', 1], ['customer-014', 0], ['customer-008', 0]]) assert.equal(await rowOf(id).locator('.fmoon').count(), moon, `${id} moon`);
     // a hidden synthetic session runs but never shows
     assert.match(await tmux('list-sessions', '-F', '#{session_name}'), /customer-036/);
     assert.equal(await rowOf('customer-036').count(), 0);
@@ -1565,9 +1552,9 @@ async function run() {
         const want = open.length ? open[0].label || open[0].text : null;
         if (open.length ? text !== want : !text.startsWith(PREFIX[item.why])) throw new Error(`${item.id} says "${text}", expected ${open.length ? want : `the prefix ${PREFIX[item.why]}`}`);
       }
-      for (const why of ['question', 'finished', 'customer', 'done']) if (!fresh.some(item => item.why === why)) throw new Error(`no ${why} row`);
-      // one count everywhere: each decision (a question, or a decision item without one); waiting customers and
-      // what finished are not counted
+      for (const why of ['question', 'finished', 'done']) if (!fresh.some(item => item.why === why)) throw new Error(`no ${why} row`);
+      // one count everywhere: each decision (a question, or a decision item without one); what finished is
+      // not counted
       const decisions = fresh.filter(item => item.priority === 'decision').reduce((n, item) => n + Math.max(1, item.questions.length), 0);
       assert.ok(decisions > 0);
       assert.equal(await d.locator('.nav [data-nav="inbox"] .cnt').innerText(), String(decisions));
@@ -1578,10 +1565,8 @@ async function run() {
     const ix = id => d.locator(`.ntcs .ntc[data-id="${id}"] .nb > p`).first().innerText();
     assert.equal(await ix('c:prog-resize'), `${L.why.finished}: Tamaños probados en tres pantallas`);
     assert.equal(await ix('c:routine-daily'), `${L.why.finished}: Todo al día`);
-    for (const id of ['c:prog-sleep', 'c:prog-quiet']) assert.equal(await row(d, id).count(), 0, `${id} is outside Para ti`);
+    for (const id of ['c:prog-sleep', 'c:prog-quiet', 'c:customer-016']) assert.equal(await row(d, id).count(), 0, `${id} is outside Para ti`);
     assert.equal(await qrows(d, 'c:prog-narrow').locator('.itb > span').innerText(), '¿Cierro el pendiente de temas?');
-    assertCustomerWaitingAge(await ix('c:customer-016'), (await cardOf('customer-016')).since);
-    assert.equal(await d.locator('.ntcs .ntc[data-id="c:customer-016"] p.q').innerText(), tr('«¿Está disponible el parche para la rama de prueba?»'));
     await snap(d, 'para-ti-real');
     await d.goto(base + '/#/');
     await d.locator(`${rowSel('prog-sleep')}[data-status="rest"]`).waitFor();
@@ -1628,27 +1613,24 @@ async function run() {
     assert.equal(await d.evaluate(() => window.__sinRecarga === true), true, 'no page reload');
     await d.unroute('**/api/cards/prog-sleep/wake');
   });
-  await step('customer: opening keeps a waiting customer\'s dot and wakes it through the wakeCustomer hook', d, async () => {
+  await step('customer: opening a thread whose customer has no answer wakes it through the wakeCustomer hook', d, async () => {
     // opening it wakes it (the owner 2026-11-19); held until the asleep customer has been looked at
     let release; const held = new Promise(resolve => (release = resolve)); let asked = 0;
     await d.route('**/api/cards/customer-016/wake', async route => { asked++; await held; await route.continue(); });
     await seenOpen(d, 'customer-016');
     const waiting = await cardOf('customer-016');
-    assert.deepEqual([waiting.dot, waiting.why, waiting.asleep], [true, 'customer', true]);
+    assert.deepEqual([waiting.dot, waiting.why, waiting.asleep], [false, null, true]);
     assert.deepEqual((await api('/api/cards/customer-016/screen')).data, { text: '', at: null });
     await d.locator('.lastscreen', { hasText: tr('No hay pantalla guardada.') }).waitFor();
-    // its header: the waiting customer (the dot) and the sentence; the moon is the row's sign only when nothing waits
-    // the waiting customer is its dot beside the name
-    assert.equal(await headGlyph(d), 'done');
-    assert.equal(await d.locator('.thead .hg .fdot').count(), 1);
-    assertCustomerWaitingAge(await d.locator('.wact .whyl').innerText(), waiting.since, byLang(' «¿Está disponible el parche para la rama de prueba?»', ' “¿Está disponible el parche para la rama de prueba?”'));
+    // its header: it sleeps, with no dot
+    assert.equal(await headGlyph(d), 'sleep');
+    assert.equal(await d.locator('.thead .hg .fdot').count(), 0);
     await d.locator('.wact .btn.p[aria-busy="true"]', { hasText: tr('Despertando…') }).waitFor();
     assert.equal(asked, 1, 'opening asks one wake');
     await snap(d, 'cliente-dormido-despertando');
     release();
     await until(async () => (await readFile(join(dir, 'woken.log'), 'utf8').catch(() => '')).trim() === '["customer-016"]');
     await until(async () => (await d.locator('.xterm-screen').count()) > 0 && (await d.locator('.xterm-screen').innerText()).includes('PROMPT:ready'), 20000);
-    // its session acted on the message (it started after it): the customer is no longer waiting
     await until(async () => { const c = await cardOf('customer-016'); return c.session === 'customer-016' && !c.asleep && !c.dot && c.turn === 'rest' && c.column === 2; });
     await until(async () => (await headGlyph(d)) === 'rest');
     assert.equal(await d.locator('.thead .hg .fdot, .thead .hg .fmoon').count(), 0);

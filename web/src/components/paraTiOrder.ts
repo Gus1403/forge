@@ -1,5 +1,5 @@
 // Para ti in the server's order (docs/ref-api.md, "Para ti computed priority"): what the list shows as one row (a
-// question, a folded group, a notice), and the owner moving a row. Nothing here ranks: a move is asked of the server,
+// question, a folded group), and the owner moving a row. Nothing here ranks: a move is asked of the server,
 // which answers with the new order.
 import { useCallback, useRef, useState } from 'react';
 import { api, ApiError } from '../api';
@@ -25,7 +25,7 @@ export function oneByOne(rows: DecisionRowItem[], order: string[] = []): Decisio
 export const decisionRows = (items: InboxItem[]): DecisionRowItem[] =>
   items.filter((i) => i.priority === 'decision').flatMap((item): DecisionRowItem[] => (item.questions.length ? item.questions.map((q) => ({ item, q })) : [{ item, q: null }]));
 
-/** Today's notices (a delivery, a waiting customer, a routine's result). */
+/** Today's notices (a delivery, a routine's result): they ask nothing and are never a row of Todas. */
 export const isNotice = (i: InboxItem) => i.priority !== 'decision' && !i.questions.length;
 
 /** One row of Todas: the items it moves together, and what it shows. */
@@ -33,7 +33,6 @@ export interface Unit {
   key: string;
   ids: string[];
   placed: boolean;
-  notice?: InboxItem;
   /** More than one means a folded group. */
   rows: DecisionRowItem[];
   label: string;
@@ -43,14 +42,10 @@ export interface Unit {
 export function unitsOf(items: InboxItem[]): Unit[] {
   const out: Unit[] = [];
   for (const i of items) {
-    if (isNotice(i)) {
-      out.push({ key: `n:${i.id}`, ids: [i.id], placed: !!i.placed, notice: i, rows: [], label: i.title });
-      continue;
-    }
     const rows = decisionRows([i]);
     if (!rows.length) continue;
     const last = out[out.length - 1];
-    if (last && !last.notice && i.group && last.key === `g:${i.group.key}`) {
+    if (last && i.group && last.key === `g:${i.group.key}`) {
       last.ids.push(i.id);
       last.rows.push(...rows);
       last.placed ||= !!i.placed;

@@ -22,7 +22,7 @@ export interface Board {
 
 /** Iteration 7: whose turn it is. Only three signals on a card: spinner (working), blue dot (`dot`), nothing. */
 export type Turn = 'working' | 'you' | 'rest';
-export type Why = 'question' | 'replied' | 'finished' | 'stopped' | 'closed' | 'customer' | 'failed' | 'missed' | 'done' | 'note';
+export type Why = 'question' | 'replied' | 'finished' | 'stopped' | 'closed' | 'failed' | 'missed' | 'done' | 'note';
 
 /** Iteration 8: a decision page attached to a question. `tablero` = stored by the board under /pages/<questionId>. */
 export interface QuestionPage {
@@ -314,8 +314,8 @@ export interface HistoryEntry {
   endedAt?: string | null;
 }
 
-/** Iteration 8: Para ti orders by urgency: customers waiting, then decisions, then notices. */
-export type Priority = 'customer' | 'decision' | 'notice';
+/** Para ti: a decision is his; a notice (what finished) asks nothing. */
+export type Priority = 'decision' | 'notice';
 
 /** Iteration 8: one item per card (and one per outside question with no card), grouped by session. */
 /** Iteration 13, "Cerradas sin ti": a question closed without the owner's answer in the last 14 days. */

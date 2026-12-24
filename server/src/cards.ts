@@ -1584,7 +1584,6 @@ export class BoardService {
       if (this.emptyLogged.size > 2048) this.emptyLogged.delete(this.emptyLogged.values().next().value!);
       if (mode !== 'on') continue;
       delete this.store.cards[card.id];
-      delete this.store.customerDismissed[card.id];
       for (const key of Object.keys(this.store.order)) this.store.order[key] = this.store.order[key].filter(id => id !== card.id);
       cards.splice(index, 1);
       changed = true;
@@ -1654,7 +1653,7 @@ export class BoardService {
     const placed = place(card.kind, board, {
       ...live, now: this.clock().getTime(), archived: !!card.closedAt, question, workedAt: card.workedAt ?? card.activityAt ?? null, workObserved: !!card.workedAt,
       delivery: card.delivery ? { reason: card.delivery.reason, at: card.delivery.at } : null, seenAt: card.seenAt ?? null,
-      lastSaid: card.lastSaid || card.summary || '', customer: card.customer, dismissedCustomerAt: this.store.customerDismissed[card.id] || null,
+      lastSaid: card.lastSaid || card.summary || '', customer: card.customer,
       routine: card.kind === 'routine' ? { running: !!card.runningSince, status: card.lastStatus ?? null, today: !!routineAt && this.dayOf(routineAt) === this.day(), at: card.runningSince || routineAt || null, summary: card.lastSummary || card.needReason || '' } : null,
       note: card.kind === 'note' ? { title: card.title, createdAt: card.createdAt || card.updatedAt } : null,
     });
@@ -1680,7 +1679,7 @@ export class BoardService {
       const kept = ids.filter(id => this.store.cards[id]?.deletedAt || members.has(id));
       if (kept.length !== ids.length) { if (kept.length) this.store.order[key] = kept; else delete this.store.order[key]; changed = true; }
     }
-    const rank = (card: Card) => card.questionsOpen || card.why === 'question' ? 0 : card.why === 'finished' || card.why === 'done' ? 1 : card.why === 'customer' ? 2 : 3;
+    const rank = (card: Card) => card.questionsOpen || card.why === 'question' ? 0 : card.why === 'finished' || card.why === 'done' ? 1 : 2;
     const compare = (a: Card, b: Card) => {
       if (this.config.boards.find(board => board.id === a.board)?.groups[a.column] === 'you') {
         const priority = rank(a) - rank(b); if (priority) return priority;
@@ -1856,11 +1855,11 @@ export class BoardService {
       questions.sort((x, y) => Number(openForOwner(y)) - Number(openForOwner(x)) || level[x.priority.level] - level[y.priority.level] || (x.due ? Date.parse(x.due) : Infinity) - (y.due ? Date.parse(y.due) : Infinity) || weightedAmount(y) - weightedAmount(x) || Date.parse(y.askedAt) - Date.parse(x.askedAt) || x.id.localeCompare(y.id));
       const questionSignal = questions.some(openForOwner) || !questions.length && inYou && card.why === 'question';
       const repliedSignal = questions.some(q => q.answerPending);
-      if (card.closedAt || !questionSignal && !repliedSignal && !(inYou && ['finished', 'customer', 'done'].includes(card.why || ''))) continue;
-      const priority = questionSignal ? 'decision' : repliedSignal ? 'notice' : card.why === 'customer' ? 'customer' : 'notice';
+      if (card.closedAt || !questionSignal && !repliedSignal && !(inYou && ['finished', 'done'].includes(card.why || ''))) continue;
+      const priority = questionSignal ? 'decision' : 'notice';
       const since = questions.length ? new Date(Math.min(...questions.map(q => Date.parse(q.askedAt)))).toISOString() : card.since || card.updatedAt;
       const pageQuestion = questions.find(q => q.page?.url && q.page.state !== 'expired');
-      items.push({ id: `c:${card.id}`, cardId: card.id, title: name(card), priority, computedPriority: priority === 'customer' ? questionPriority({ waits: { who: 'customer', name: name(card), since: card.since || card.updatedAt, blocked: true, rank: 0 } }, this.clock()) : later, group: group(card, card.id, name(card)), why: questionSignal ? 'question' : repliedSignal ? 'replied' : card.why, line: questions.some(openForOwner) ? questions[0].text : card.line, questions, thread: card.thread, awaitingReply: card.awaitingReply, since, ...(card.why === 'finished' && card.delivery?.result ? { url: card.delivery.result } : pageQuestion?.page?.url ? { url: pageQuestion.page.url } : card.kind === 'routine' && card.resultUrl ? { url: card.resultUrl } : {}) });
+      items.push({ id: `c:${card.id}`, cardId: card.id, title: name(card), priority, computedPriority: later, group: group(card, card.id, name(card)), why: questionSignal ? 'question' : repliedSignal ? 'replied' : card.why, line: questions.some(openForOwner) ? questions[0].text : card.line, questions, thread: card.thread, awaitingReply: card.awaitingReply, since, ...(card.why === 'finished' && card.delivery?.result ? { url: card.delivery.result } : pageQuestion?.page?.url ? { url: pageQuestion.page.url } : card.kind === 'routine' && card.resultUrl ? { url: card.resultUrl } : {}) });
     }
     for (const q of Object.values(this.store.questions)) if (!q.closedAt && !this.store.cards[this.questionCard(q.id) || q.session]?.deletedAt && !this.store.tombstones[q.cardId || q.session] && !cards.some(card => card.id === this.questionCard(q.id))) {
       const question = { ...this.publicQuestion(q), waits: { who: 'session' as const, name: q.label || q.session, since: q.askedAt, blocked: true, rank: 2 as const } };
@@ -1878,7 +1877,7 @@ export class BoardService {
     type Row = { item: InboxItem; q?: Question };
     const level = { urgent: 0, important: 1, later: 3 };
     // what is being answered goes after everything; a notice goes between important and later
-    const rank = ({ item, q }: Row) => q && !openForOwner(q) ? 4 : item.priority === 'decision' || item.priority === 'customer' ? level[(q?.priority || item.computedPriority)?.level || 'later'] : 2;
+    const rank = ({ item, q }: Row) => q && !openForOwner(q) ? 4 : item.priority === 'decision' ? level[(q?.priority || item.computedPriority)?.level || 'later'] : 2;
     const dueAt = ({ q }: Row) => q?.due ? Date.parse(q.due) : Infinity;
     const amount = ({ q }: Row) => q ? this.amountForPriority(q) : 0;
     const waited = ({ q }: Row) => q?.waits?.who === 'customer' ? Date.parse(q.waits.since) : Infinity;
@@ -3229,7 +3228,6 @@ export class BoardService {
     if (before !== null && !this.state.cards.some(other => other.id === before && other.board === card.board && board.groups[other.column] === to)) throw new Error('different column');
     if (to === 'rest' && from === 'you') {
       if (card.questions.length || card.why === 'question') throw new Error('has open questions');
-      if (board.customers && card.customer?.waitingSince) this.store.customerDismissed[id] = card.customer.waitingSince;
       await this.store.set({ ...(this.store.cards[id] || card), seenAt: this.clock().toISOString(), delivery: null, repliedAt: undefined });
       await this.refresh();
     } else if (to === 'archived' && card.kind === 'note') {
@@ -3320,7 +3318,6 @@ export class BoardService {
         try { await rm(protocolDir(this.store, id), { recursive: true, force: true }); }
         catch { continue; } // retain the reservation and retry next pass
       }
-      delete this.store.customerDismissed[id];
       for (const key of Object.keys(this.store.order)) this.store.order[key] = this.store.order[key].filter(item => item !== id);
       await this.removeSessionRecord(id);
     }

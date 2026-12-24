@@ -16,7 +16,7 @@ import { answerable, makeActs, resultOf, subjectFromItem, WaitsLine, type Acts }
 import { Glyph } from './Glyph';
 import { decisionRows, isNotice, oneByOne, placeInbox, rowKey, unitsOf, useUnitDrag, type DecisionRowItem, type Drop, type Unit } from './paraTiOrder';
 import { holdInbox, useParaTiHold } from './listHold';
-import { LevelBadge, PriorityLine, Reason } from './Priority';
+import { LevelBadge, Reason } from './Priority';
 import { answeredHere, optionLabel, QuestionCard, sendFromCard, Unsure, type Toast } from './QuestionCard';
 
 interface Props {
@@ -78,14 +78,9 @@ export function ParaTi({ inbox: latest, questionOrder, cards, boards, touch, ite
   const fresh = inbox.filter((i) => !i.old);
   const old = inbox.filter((i) => i.old);
   const rows = oneByOne(decisionRows(fresh), view.order);
-  // a delivery or a routine's result asks nothing of him; a waiting customer does not wait in there
-  const finished = fresh.filter((i) => isNotice(i) && i.priority !== 'customer');
+  // a delivery or a routine's result asks nothing of him
+  const finished = fresh.filter(isNotice);
   const asking = fresh.filter((i) => !finished.includes(i));
-  const customers = asking.filter(isNotice);
-  // one by one, what the server put before the first decision (a customer waiting now) stays above it
-  const firstDecision = asking.findIndex((i) => i.priority === 'decision');
-  const ahead = firstDecision < 0 ? [] : asking.slice(0, firstDecision).filter(isNotice);
-  const below = customers.filter((i) => !ahead.includes(i));
   const [mode, setMode] = useState<'one' | 'all'>('one');
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   // The decision shown is followed by its id: the order is the server's and changes on its own, and the question under
@@ -177,7 +172,7 @@ export function ParaTi({ inbox: latest, questionOrder, cards, boards, touch, ite
         <div className="tt">
           <h1>{m.forge.paraTi}</h1>
           {/* the badge counts the decisions, shown one by one ("1 de N") */}
-          {(count > 0 || customers.length > 0) && <div className="st">{count ? m.forge.decisionsN(count) : m.forge.customersN(customers.length)}</div>}
+          {count > 0 && <div className="st">{m.forge.decisionsN(count)}</div>}
         </div>
         {rows.length > 0 && (
           <div className="tabs" role="tablist" aria-label={m.forge.paraTi}>
@@ -199,7 +194,6 @@ export function ParaTi({ inbox: latest, questionOrder, cards, boards, touch, ite
               <p>{m.forge.nothingForYou}</p>
             </div>
           )}
-          {mode === 'one' && <Notices items={ahead} byId={byId} acts={acts} />}
           {row && subject && mode === 'one' && (
             <Decision key={q?.id ?? row.item.id} row={row} card={card} folder={folder(card)} index={nth < 0 ? index : nth} total={Math.max(today.length, nth < 0 ? index + 1 : 0)} acts={acts} toast={toast} touch={touch} yesNo={yesNo} onSkip={skip} />
           )}
@@ -221,7 +215,6 @@ export function ParaTi({ inbox: latest, questionOrder, cards, boards, touch, ite
               }}
             />
           )}
-          {(mode === 'one' || !rows.length) && <Notices items={below} byId={byId} acts={acts} head />}
           {finished.length > 0 && <Finished items={finished} byId={byId} acts={acts} item={item} />}
           {mode === 'all' && old.length > 0 && <OldItems items={old} byId={byId} acts={acts} toast={toast} />}
           {mode === 'all' && <ClosedWithoutYou open={fresh} toast={toast} />}
@@ -229,21 +222,6 @@ export function ParaTi({ inbox: latest, questionOrder, cards, boards, touch, ite
       </div>
     </div>
     </Gone.Provider>
-  );
-}
-
-/** The customers who wait for a reply; `head` names them (what is ahead of the decisions speaks for itself). */
-function Notices({ items, byId, acts, head = false }: { items: InboxItem[]; byId: Map<string, Card>; acts: Acts; head?: boolean }) {
-  if (!items.length) return null;
-  return (
-    <section className={cx('ntcs', !head && 'ahead')} aria-label={m.forge.customers}>
-      {head && <h3>{m.forge.customers}</h3>}
-      <ul>
-        {items.map((i) => (
-          <Notice key={inboxKey(i)} item={i} card={i.cardId ? byId.get(i.cardId) : undefined} acts={acts} />
-        ))}
-      </ul>
-    </section>
   );
 }
 
@@ -263,7 +241,7 @@ function Finished({ items, byId, acts, item }: { items: InboxItem[]; byId: Map<s
       {open && (
         <ul>
           {items.map((i) => (
-            <Notice key={inboxKey(i)} item={i} card={i.cardId ? byId.get(i.cardId) : undefined} acts={acts} quiet />
+            <Notice key={inboxKey(i)} item={i} card={i.cardId ? byId.get(i.cardId) : undefined} acts={acts} />
           ))}
         </ul>
       )}
@@ -332,12 +310,11 @@ function All({ items, shown, byId, acts, touch, toast, setInbox, open, setOpen, 
   const row = (u: Unit, i: number) => {
     const props = {
       'data-unit': u.key,
-      className: cx('un', (u.notice ? gone.has(u.notice.id) : u.rows.every((r) => gone.has(rowKey(r)))) && 'left', u.placed && 'placed', drag?.key === u.key && 'dragged', busy === u.key && 'busy'),
+      className: cx('un', u.rows.every((r) => gone.has(rowKey(r))) && 'left', u.placed && 'placed', drag?.key === u.key && 'dragged', busy === u.key && 'busy'),
       title: touch ? undefined : m.forge.prio.dragHint,
       onPointerDown: (e: React.PointerEvent) => begin(e, u.key),
       onKeyDown: (e: React.KeyboardEvent) => onKey(e, i),
     };
-    if (u.notice) return <Notice key={u.key} item={u.notice} card={u.notice.cardId ? byId.get(u.notice.cardId) : undefined} acts={acts} unit={props} tools={tools(u, i)} placed={u.placed} />;
     if (u.rows.length > 1) {
       const shown = open.has(u.key);
       const top = u.rows[0];
@@ -391,26 +368,11 @@ function All({ items, shown, byId, acts, touch, toast, setInbox, open, setOpen, 
       </li>
     );
   };
-  // one list per run of decisions or of notices, in order
-  const runs: { notices: boolean; from: number; units: Unit[] }[] = [];
-  units.forEach((u, i) => {
-    const last = runs[runs.length - 1];
-    if (last && last.notices === !!u.notice) last.units.push(u);
-    else runs.push({ notices: !!u.notice, from: i, units: [u] });
-  });
   return (
     <div className={cx('all', drag && 'dragging')} ref={list}>
-      {runs.map((run) =>
-        run.notices ? (
-          <section key={run.units[0].key} className="ntcs in" aria-label={m.forge.customers}>
-            <ul>{run.units.map((u, k) => row(u, run.from + k))}</ul>
-          </section>
-        ) : (
-          <ul key={run.units[0].key} className="ptl" aria-label={m.forge.allTab}>
-            {run.units.map((u, k) => row(u, run.from + k))}
-          </ul>
-        ),
-      )}
+      <ul className="ptl" aria-label={m.forge.allTab}>
+        {units.map(row)}
+      </ul>
       {drag?.to && <div className="dropline" style={{ top: drag.to.y }} aria-hidden="true" />}
       {drag && dragged && (
         <div className="dghost" style={{ left: drag.x + 12, top: drag.y - 14 }} aria-hidden="true">
@@ -437,7 +399,7 @@ const PlacedMark = () => (
   </em>
 );
 
-const titleOf = ({ item, q }: DecisionRowItem) => (q ? (q.label && q.label !== q.text ? q.label : q.text) : whyText(item.why, item.line, item.since, Date.now()).text);
+const titleOf = ({ item, q }: DecisionRowItem) => (q ? (q.label && q.label !== q.text ? q.label : q.text) : whyText(item.why, item.line));
 
 /** One decision in Todas: how important, whose, what it asks and why it is here; it opens one by one. */
 function Row({ r, card, onOpen, placed, under }: { r: DecisionRowItem; card: Card | undefined; onOpen: (r: DecisionRowItem) => void; placed?: boolean; /** The group it is in: its name is said once. */ under?: string }) {
@@ -509,7 +471,6 @@ function ItemAgo({ at }: { at: string }) {
 
 /** The decision shown: who asks (a link to its thread), the question, who waits, the recommendation, the context. */
 function Decision({ row, card, folder, index, total, acts, toast, touch, yesNo, onSkip }: { row: DecisionRowItem; card: Card | undefined; folder: string; index: number; total: number; acts: Acts; toast: Toast; touch: boolean; yesNo: boolean; onSkip: () => void }) {
-  const now = useNow();
   const name = itemName(row.item, card);
   const s = subjectFromItem(row.item, card, name);
   const q = row.q;
@@ -560,7 +521,7 @@ function Decision({ row, card, folder, index, total, acts, toast, touch, yesNo, 
         />
       ) : (
         <>
-          <h2>{whyText(row.item.why, row.item.line, row.item.since, now).text}</h2>
+          <h2>{whyText(row.item.why, row.item.line)}</h2>
           <div className="btns">
             {resultLink && (
               <a className="b" data-result="" {...linkAttrs(resultLink)}>
@@ -586,32 +547,27 @@ function Decision({ row, card, folder, index, total, acts, toast, touch, yesNo, 
   );
 }
 
-/** A delivery, a waiting customer or a routine's result: what it says, and what to do with it. */
-function Notice({ item, card, acts, unit, tools, placed, quiet }: { item: InboxItem; card: Card | undefined; acts: Acts; /** In Terminado: gray, with no dot and no blue button. */ quiet?: boolean; /** In Todas it is a row like the others: it moves. */ unit?: React.LiHTMLAttributes<HTMLLIElement>; tools?: React.ReactNode; placed?: boolean }) {
+/** A delivery or a routine's result, in Terminado: gray, with no dot and no blue button. */
+function Notice({ item, card, acts }: { item: InboxItem; card: Card | undefined; acts: Acts }) {
   const now = useNow();
   const gone = useContext(Gone);
   useAutomations();
   const name = itemName(item, card);
   const s = subjectFromItem(item, card, name);
-  const said = whyText(item.why, item.line, item.since, now);
+  const said = whyText(item.why, item.line);
   const result = card ? resultOf(card) : item.url;
   const link = result && item.cardId ? linkHref(card ?? item.cardId, result) : null;
   return (
-    <li {...unit} className={cx('ntc', unit?.className ?? (gone.has(item.id) && 'left'))} data-id={item.id}>
-      {!quiet && <span className="g">{s.dot ? <span className="fdot" /> : null}</span>}
+    <li className={cx('ntc', gone.has(item.id) && 'left')} data-id={item.id}>
       <div className="nb">
         <div className="nh">
           {card ? <a href={href.card(card.id)}>{name}</a> : <span>{name}</span>}
-          {placed && <PlacedMark />}
           <time dateTime={item.since}>{since(item.since, now)}</time>
         </div>
-        {/* a waiting customer is as important as a decision; a delivery or a result only waits to be seen */}
-        {item.priority === 'customer' && <PriorityLine q={{ priority: item.computedPriority }} />}
-        {said.text && <p>{said.text}</p>}
-        {said.quote && <p className="q">{m.quote(said.quote)}</p>}
+        {said && <p>{said}</p>}
         <div className="btns">
           {link && (
-            <a className={cx('b sm', !quiet && 'p')} data-result="" {...linkAttrs(link)}>
+            <a className="b sm" data-result="" {...linkAttrs(link)}>
               {linkLabel(link, card?.kind === 'routine' ? m.viewResult : m.openDelivery)}
               {!link.problem && <ExternalLink size={13} aria-hidden="true" />}
             </a>
@@ -622,13 +578,12 @@ function Notice({ item, card, acts, unit, tools, placed, quiet }: { item: InboxI
               {m.open}
             </a>
           )}
-          {s.dot && item.why !== 'customer' && card && (
+          {s.dot && card && (
             <button className="b sm" onClick={() => void acts.seen(s)}>
               {m.seenBtn}
             </button>
           )}
         </div>
-        {tools}
       </div>
     </li>
   );

@@ -25,14 +25,12 @@ export interface Facts {
   seenAt: string | null;
   lastSaid: string;
   customer: { lastFrom: 'customer' | 'us'; lastAt: string; lastText: string; waitingSince?: string } | null;
-  dismissedCustomerAt?: string | null;
   routine: { running: boolean; status: Card['lastStatus']; today: boolean; at: string | null; summary: string } | null;
   note: { title: string; createdAt: string } | null;
 }
 export interface Placement { turn: Turn; dot: boolean; why: Why; line: string; since: string | null; group: Group }
 
 const MIN = 60000;
-const REPLY_AFTER = 10 * MIN;
 const DORMANT_AFTER = 3 * 24 * 60 * MIN;
 const after = (time: string | null, seen: string | null) => !!time && (!seen || Date.parse(time) > Date.parse(seen));
 
@@ -64,10 +62,7 @@ export function place(kind: Card['kind'], board: BoardConfig, f: Facts): Placeme
     if (f.question && f.running && f.workActive) return working(null, '', f.workedAt);
     if (f.question) return you('question', f.question.text, f.question.at, true);
     const c = f.customer;
-    // Waiting needs a recent unanswered message (the hook gives waitingSince only within its window).
-    const waiting = c?.lastFrom === 'customer' ? c.waitingSince || null : null;
-    // Waiting means nobody acted on it: a session that worked after the message read it and chose ("Gracias" needs no reply).
-    if (waiting && (!f.dismissedCustomerAt || Date.parse(waiting) > Date.parse(f.dismissedCustomerAt)) && f.now - Date.parse(waiting) >= REPLY_AFTER && (!f.workedAt || Date.parse(f.workedAt) < Date.parse(waiting))) return you('customer', c!.lastText, waiting, true);
+    // An unanswered customer is their session's to answer: never the owner's turn.
     if (f.running && (f.workActive || f.screenWorking)) return working(null, c?.lastText || '', f.workedAt);
     const last = c?.lastAt || f.workedAt;
     if (!last || f.now - Date.parse(last) >= DORMANT_AFTER) return rest(null, c?.lastText || '', last, 'archived');
