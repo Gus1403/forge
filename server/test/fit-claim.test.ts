@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import pty from 'node-pty';
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { EventEmitter } from 'node:events';
+import { execFileSync } from 'node:child_process';
+import type { BoardService } from '../src/cards.js';
+import type WebSocket from 'ws';
+import { bridge } from '../src/term.js';
 import { claimFitClient, registerFitClient, tmux } from '../src/tmux.js';
 import type { Config } from '../src/config.js';
 
@@ -34,5 +42,38 @@ test('a send claims for the one fit client even when another session has the mos
   } finally {
     for (const client of clients) client.kill();
     await tmux(config, ['kill-server']).catch(() => {});
+  }
+});
+
+test('the last size of a burst lands even when tmux answers late with the size from before it', async () => {
+  const socket = `forja-fit-burst-${process.pid}`, dir = await mkdtemp(join(tmpdir(), 'forja-fit-')), path = process.env.PATH;
+  process.env.FORJA_TMUX_SOCKET = socket;
+  const config = { tmuxArgs: ['-L', socket] } as unknown as Config;
+  const real = execFileSync('/bin/sh', ['-c', 'command -v tmux'], { encoding: 'utf8' }).trim();
+  const ws = Object.assign(new EventEmitter(), { OPEN: 1, readyState: 1, send() {}, close() {} });
+  try {
+    await tmux(config, ['new-session', '-d', '-x', '80', '-y', '24', '-s', 'burst', 'sh', '-c', 'sleep 60']);
+    await tmux(config, ['set-window-option', '-t', '=burst:', 'window-size', 'latest']);
+    const [id, sessionId] = (await tmux(config, ['display-message', '-p', '-t', '=burst:', '#{pane_id} #{session_id}'])).trim().split(' ');
+    const size = async () => (await tmux(config, ['display-message', '-p', '-t', '=burst:', '#{window_width}x#{window_height}'])).trim();
+    const until = async (want: string) => { for (let i = 0; i < 60 && await size() !== want; i++) await new Promise(resolve => setTimeout(resolve, 50)); return size(); };
+    // the answer to a size question is taken at once and handed over 400 ms later, as on a loaded machine
+    await writeFile(join(dir, 'tmux'), `#!/bin/sh\ncase "$*" in *'#{window_width} #{window_height}'*) out=$('${real}' "$@"); rc=$?; sleep .4; printf '%s\\n' "$out"; exit $rc;; *) exec '${real}' "$@";; esac\n`);
+    await chmod(join(dir, 'tmux'), 0o755); process.env.PATH = `${dir}:${path}`;
+    const board = { config, pane: () => ({ id, sessionId, cols: 80, rows: 24 }), card: () => undefined } as unknown as BoardService;
+    await bridge(board, 'burst', ws as unknown as WebSocket, true, { cols: 42, rows: 31 });
+    assert.equal(await until('42x30'), '42x30');
+    const frame = (cols: number, rows: number) => ws.emit('message', JSON.stringify({ type: 'resize', cols, rows }));
+    // several bursts, so that one of them meets a question already on its way
+    for (let round = 0; round < 6; round++) {
+      frame(140, 42); assert.equal(await until('140x41'), '140x41', `round ${round}`);
+      await new Promise(resolve => setTimeout(resolve, 700 + round * 90));
+      frame(100 + round, 40); for (let i = 0; i < 10; i++) frame(141 + i, 43);
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      assert.equal(await size(), '150x42', `round ${round}: the last size asked`);
+    }
+  } finally {
+    process.env.PATH = path; ws.emit('close');
+    await tmux(config, ['kill-server']).catch(() => {}); await rm(dir, { recursive: true, force: true });
   }
 });

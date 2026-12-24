@@ -568,7 +568,8 @@ async function run() {
       };
       await until(async () => (await windowSize()) === '42x30');
       // tmux applies the attached client's size before the bridge finishes registering it for explicit claims.
-      await new Promise(resolve => setTimeout(resolve, 1600));
+      // (its attach and first claim take up to three seconds on a loaded machine)
+      await new Promise(resolve => setTimeout(resolve, 4000));
       second.write('c'); await stableSize('185x55');
       await new Promise(resolve => setTimeout(resolve, 1700));
       fit.send(JSON.stringify({ type: 'claim' })); await until(async () => (await windowSize()) === '42x30').catch(async () => { throw new Error(`fit claim stayed ${await windowSize()}, socket ${fit.readyState}`); });

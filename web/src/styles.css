@@ -107,7 +107,6 @@ a { color: inherit; text-decoration: none; }
 .wact { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
 .wact .btn { min-width: 140px; }
 .wact .whyl, .note .whyl { margin: 0; color: var(--tx2); font-size: 13px; overflow-wrap: anywhere; }
-.whyl .q { color: var(--tx); }
 .werr { margin: 0; flex-basis: 100%; font-size: 13px; color: var(--tx2); }
 .phone .wake { margin: 12px 14px 16px; }
 .phone .lastscreen { flex: none; min-height: 240px; height: calc(var(--full-h, 100vh) - 300px - var(--sat) - var(--sab)); font-size: 11.5px; }

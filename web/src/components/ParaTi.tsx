@@ -1,6 +1,6 @@
 // Forge: Para ti. One decision at a time (who asks, the question, the recommendation, the context, its page), answered
 // with S / N, skipped with →, or all of them in "Todas"; answering shows the next. Everything is in the server's order:
-// urgent, important, later, a waiting customer in its place, with what the owner moved where he put it: question by
+// urgent, important, later, with what the owner moved where he put it: question by
 // question one by one, item by item in Todas (docs/ref-api.md, "Para ti computed priority"). Only what waits for his
 // answer counts; what finished is folded at the end, without a number.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
@@ -250,7 +250,7 @@ function Finished({ items, byId, acts, item }: { items: InboxItem[]; byId: Map<s
 }
 
 /**
- * Todas: every decision in the server's order, a waiting customer among them. Each row says how important it is and why;
+ * Todas: every decision in the server's order. Each row says how important it is and why;
  * questions of the same customer (or card) in a row fold into one. A row moves by dragging it (a desk), with Alt+↑ / ↓
  * on it, or with "Subir arriba"; what the owner put somewhere says so and can go back to the automatic order.
  */

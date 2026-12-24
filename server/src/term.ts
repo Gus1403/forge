@@ -94,9 +94,12 @@ export async function bridge(board: BoardService, id: string, ws: WebSocket, fit
     try {
     const current = board.pane(id);
     if (!current || current.sessionId !== sessionId) { ws.send(JSON.stringify({ type: 'exit' })); ws.close(); return; }
+    const readAt = Date.now();
     const raw = await tmux(board.config, ['display-message', '-p', '-t', target, '#{window_width} #{window_height}']);
     const [windowCols, windowRows] = raw.trim().split(' ').map(Number);
     if (!Number.isInteger(windowCols) || !Number.isInteger(windowRows)) return;
+    // Our own new size may still be on its way to tmux: what was read is the old one, and applying it would undo it.
+    if (fit && (resizeTimer || readAt - Math.max(askedAt, lastResize) < 600)) return;
     const fullRows = windowRows + statusRows;
     const size = `${windowCols}x${fullRows}`;
     if (fit && size === `${desired.cols}x${desired.rows}`) asked = size;

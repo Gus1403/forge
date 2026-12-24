@@ -274,8 +274,8 @@ export const inboxKey = (item: InboxItem) => `${item.id}@${item.since}`;
 /**
  * Para ti's one count, the same in its badge, the tab title, the app's badge and its progress: what waits for the
  * owner's answer, one per open question (or the decision itself when it has none); an answer on its way asks nothing more
- * of him. What finished and a waiting customer
- * are shown but never counted, nor are old questions (Antiguas).
+ * of him. What finished is shown but never counted,
+ * nor are old questions (Antiguas).
  */
 export const paraTiCount = (inbox: InboxItem[]): number => inbox.filter((i) => !i.old && i.priority === 'decision').reduce((n, i) => n + (i.questions.length ? i.questions.filter(isOpen).length : 1), 0);
 

@@ -92,14 +92,3 @@ export function Reason({ p, q, className }: { p: ComputedPriority; q?: Question 
     </em>
   );
 }
-
-/** Both on one line: a decision shown alone, the question pinned in a thread. */
-export function PriorityLine({ q }: { q: Pick<Question, 'priority'> }) {
-  if (!q.priority) return null;
-  return (
-    <div className="prl">
-      <LevelBadge p={q.priority} />
-      <Reason p={q.priority} />
-    </div>
-  );
-}
