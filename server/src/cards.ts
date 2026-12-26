@@ -3040,7 +3040,7 @@ export class BoardService {
         await this.store.set({ ...this.store.cards[id], model }); await this.refresh();
         return { ...this.card(id)!, applied: 'now' } as Card;
       }
-      if ((card.kind !== 'session' && card.kind !== 'routine') || !sessionName || (!pane && card.agentState !== 'gone')) throw new Error('no pane');
+      if ((card.kind !== 'session' && card.kind !== 'routine') || !sessionName || (!pane && !card.asleep && card.agentState !== 'gone')) throw new Error('no pane');
       const preflight = await this.switchPreflight(id, targetKind, model);
       const prepared = preflight.state === 'asleep' ? { interrupted: false, replayedUserIds: [] } : await new ConversationParity(this).prepareSwitch(id, keep);
       const oldKind = card.agent;

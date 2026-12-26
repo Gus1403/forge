@@ -463,6 +463,17 @@ test('a bound routine switches in its persistent card and pane', async () => {
     assert.equal(result.data.sessionId, before.sessionId);
     assert.equal(result.data.agent, 'codex');
     assert.equal(result.data.segments.length, 1);
+    // Asleep it has no tmux session. The switch waits for the next message and starts the other agent then.
+    await board.store.set({ ...board.store.cards['routine-switch'], sleptAt: new Date().toISOString() });
+    await tmux(config, ['kill-session', '-t', 'routine-switch']);
+    await board.refresh();
+    assert.equal(board.card('routine-switch')?.asleep, true);
+    const asleep = await post('/api/cards/routine-switch/harness', { agent: 'claude', model: 'claude-test' });
+    assert.equal(asleep.data.applied, 'on-wake', JSON.stringify(asleep.data));
+    await board.wakeReady('routine-switch', 'test');
+    assert.equal(board.card('routine-switch')?.agent, 'claude');
+    assert.equal(board.card('routine-switch')?.segments?.length, 2);
+    assert.equal(board.pane('routine-switch')?.session, 'routine-switch');
   } finally {
     config.routines = routines;
     config.boards = boards;
