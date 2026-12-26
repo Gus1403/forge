@@ -182,7 +182,7 @@ User conversation events may include `attachments` in message order. Each item h
 
 ## Agent socket
 
-New sessions from `forge thread new` and `forge note start` prefer Codex with `gpt-6.3-astra` in the default work folder and Claude with `claude-sonnet-5-6` in customer folders when configured. When Forge defaults to Claude outside customer folders, it prefers `claude-opus-5-6` if available. Explicit thread options take precedence. Giving a note to an existing session keeps its agent and model.
+New sessions from `forge thread new` and `forge note start` prefer Claude: `claude-sonnet-5-6` in customer folders and `claude-opus-5-6` elsewhere, when configured. With `--agent codex`, a session in the default work folder prefers `gpt-6.3-astra`. Explicit thread options take precedence. Giving a note to an existing session keeps its agent and model.
 
 Use `forge note add --keep` for information. It saves an unassigned note and leaves every card's `pending` list alone. Plain `forge note add` starts work by default. An explicit `forge note start <id>` promotes a saved note to approved work. Use `--to <session>` to assign it to an existing session. Assigning the same note ID again transfers only that obligation and its brief. `forge card done --reason "<summary>"` clears the card's earlier assignments. A merge alone leaves them pending.
 

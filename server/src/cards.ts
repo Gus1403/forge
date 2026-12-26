@@ -2136,9 +2136,7 @@ export class BoardService {
     const explicit = typeof args.model === 'string' ? args.model : undefined;
     const owner = explicit && Object.keys(agents).find(id => agents[id].models.includes(explicit));
     const programModel = 'gpt-6.3-astra';
-    const useCodex = program && agents.codex?.models.includes(programModel);
-    const fallback = agents.claude ? 'claude' : Object.keys(agents)[0];
-    const agent = typeof args.agent === 'string' ? args.agent : owner || (useCodex ? 'codex' : fallback);
+    const agent = typeof args.agent === 'string' ? args.agent : owner || (agents.claude ? 'claude' : Object.keys(agents)[0]);
     const models = agents[agent]?.models;
     if (!models?.length) throw new Error('invalid session options');
     const preferred = agent === 'codex' && program ? programModel
