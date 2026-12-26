@@ -102,6 +102,7 @@ test('Enviar sends the exact text; his own version goes back byte for byte; No e
   assert.equal((await api(`/api/questions/${no.id}/answer`, { optionIds: ['o2'] })).status, 200);
   await until(() => delivered.some(line => line.includes('«Send C?»')));
   assert.equal(delivered.at(-1), '[OWNER] Sobre «Send C?»: No enviar.');
+  await until(() => board.store.answers.find(item => item.questionId === no.id)?.via === 'board');
 
   const words = await board.ask('example', 'Send D?', undefined, undefined, undefined, undefined, { message: { ...message, bubbles: ['Only one'] } });
   await board.answerByNotice(words.id, undefined, 'Si');

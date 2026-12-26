@@ -3989,7 +3989,7 @@ export class BoardService {
     q.closedAt = this.clock().toISOString(); q.closeReason = 'answered'; delete q.pendingAnswer; delete q.answerAttempt;
     this.updateVisibleAnswer(q);
     if (q.externalId && !this.store.dismissed.includes(q.externalId)) this.store.dismissed.push(q.externalId);
-    await this.store.recordAnswer(q.cardId || q.session, id, answerText, pending.routed, pending.relayedBy);
+    await this.store.recordAnswer(q.cardId || q.session, id, answerText, pending.routed, pending.relayedBy, pending.via);
     if (this.config.hooks?.answerQuestion && !q.externalId) void hook(this.config.hooks.answerQuestion, [id, answerText]).catch(() => console.error('answerQuestion hook failed'));
   }
   private retryPendingAnswers() {
@@ -4167,9 +4167,9 @@ export class BoardService {
     if (!ownerSaid(typed, words)) throw new Error(`relay not verified: ${ownerLabel(this.config)} did not type those words in ${name} in the last 12 h; pass his exact words (a fragment is enough), not a summary`);
     return this.answerQuestion(q.id, words, undefined, 'relay', name);
   }
-  async answerByNotice(questionId: unknown, notifyId: unknown, text: unknown) {
+  async answerByNotice(questionId: unknown, notifyId: unknown, text: unknown, fromSession = false) {
     const q = typeof questionId === 'string' ? this.store.questions[questionId] : Object.values(this.store.questions).find(item => !item.closedAt && item.notifyId && item.notifyId === notifyId);
-    if (!q) throw new Error('question not found'); return this.answerQuestion(q.id, text, undefined, this.config.addon?.questions?.channel || 'external');
+    if (!q) throw new Error('question not found'); return this.answerQuestion(q.id, text, undefined, fromSession ? 'session' : this.config.addon?.questions?.channel || 'external');
   }
   openStoredPage(id: string) {
     const q = this.store.questions[id];

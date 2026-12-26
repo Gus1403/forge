@@ -48,7 +48,7 @@ export class Store {
   cards: Record<string, StoredCard> = Object.create(null);
   questions: Record<string, StoredQuestion> = Object.create(null);
   walkPages: Record<string, StoredWalkPage> = Object.create(null);
-  answers: { card: string; questionId: string; text: string; answeredAt: string; relayedBy?: string; routed?: { questionId: string; ok: boolean; reason?: string }[] }[] = [];
+  answers: { card: string; questionId: string; text: string; answeredAt: string; via?: string; relayedBy?: string; routed?: { questionId: string; ok: boolean; reason?: string }[] }[] = [];
   subscriptions: PushSubscriptionRecord[] = [];
   devices: DeviceRecord[] = [];
   pairCodes: PairCode[] = [];
@@ -291,5 +291,5 @@ export class Store {
     this.sendsInFlight.set(key, { fingerprint, uploads, send });
     try { return await send; } finally { this.sendsInFlight.delete(key); }
   }
-  recordAnswer(card: string, questionId: string, value: string, routed?: { questionId: string; ok: boolean; reason?: string }[], relayedBy?: string) { this.answers.push({ card, questionId, text: value, answeredAt: new Date().toISOString(), ...(routed ? { routed } : {}), ...(relayedBy ? { relayedBy } : {}) }); this.answers = this.answers.slice(-500); return this.save(); }
+  recordAnswer(card: string, questionId: string, value: string, routed?: { questionId: string; ok: boolean; reason?: string }[], relayedBy?: string, via?: string) { this.answers.push({ card, questionId, text: value, answeredAt: new Date().toISOString(), ...(routed ? { routed } : {}), ...(relayedBy ? { relayedBy } : {}), ...(via ? { via } : {}) }); this.answers = this.answers.slice(-500); return this.save(); }
 }

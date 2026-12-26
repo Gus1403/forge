@@ -166,7 +166,7 @@ export async function handleAgentRequest(board: BoardService, request: { cmd?: s
     }
     if (typeof args.text !== 'string') throw new Error('questionId or notifyId and text required');
     if (request.session && board.questionCardByNotice(args.questionId, args.notifyId) !== board.cardForSession(await sessionName(board, request.session, request.pane))) throw new Error('question belongs to another card; if the owner answered it here, pass his exact words with: forge answer --question-id <id> --relay "<his words>"');
-    await board.answerByNotice(args.questionId, args.notifyId, args.text); return { ok: true };
+    await board.answerByNotice(args.questionId, args.notifyId, args.text, !!request.session); return { ok: true };
   }
   // The board refreshes on its own; a full pass here made every command wait 6–20 s under load (2026-10-31).
   if (request.cmd === 'board') return { ok: true, state: board.state };

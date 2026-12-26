@@ -81,7 +81,7 @@ test('a relay with words he typed in that session answers the question of anothe
   await until(() => !!board.store.questions[q.id].closedAt, 20000, 'answered');
   assert.equal(board.store.questions[q.id].closeReason, 'answered');
   const answer = board.store.answers.find(item => item.questionId === q.id)!;
-  assert.equal(answer.text, 'Sí a las 3'); assert.equal(answer.relayedBy, 'zz-relay');
+  assert.equal(answer.text, 'Sí a las 3'); assert.equal(answer.relayedBy, 'zz-relay'); assert.equal(answer.via, 'relay');
   await until(async () => (await lines('zz-owner')).some(line => line.includes('Sí a las 3')), 20000, 'delivered');
   assert.deepEqual((await lines('zz-owner')).filter(line => line.includes('Sí a las 3')), ['[OWNER] Sobre «¿Apruebas las tres decisiones?» (lo contestó en zz-relay): Sí a las 3']);
   await board.refresh(); assert.ok(!board.card('zz-owner')!.questions.some(item => item.id === q.id));
@@ -90,6 +90,17 @@ test('a relay with words he typed in that session answers the question of anothe
   assert.equal((await agent({ cmd: 'answer', session: 'zz-relay', args: { questionId: q2.id, relay: 'mándala hoy' } })).ok, true);
   // a question already answered is not answered again
   assert.match((await agent({ cmd: 'answer', session: 'zz-relay', args: { questionId: q.id, relay: 'Sí a las 3' } })).error, /already answered/);
+});
+
+test('an answer a session writes to its own question says so', async () => {
+  const via = async (request: Record<string, unknown>) => {
+    const q = await board.ask('zz-owner', `Own question ${Object.keys(request).length}?`);
+    assert.equal((await agent({ cmd: 'answer', args: { questionId: q.id, text: 'Si' }, ...request })).error, '');
+    await until(() => !!board.store.questions[q.id].closedAt, 20000, 'answered');
+    return board.store.answers.find(item => item.questionId === q.id)!.via;
+  };
+  assert.equal(await via({ session: 'zz-owner' }), 'session');
+  assert.equal(await via({}), 'external');
 });
 
 test('a relay with words he did not type there is refused and the question stays open', async () => {
