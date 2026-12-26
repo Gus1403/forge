@@ -163,15 +163,25 @@ export async function threadSendStatus(board: BoardService, id: string, key: str
     const rows = await journal(store, id);
     // A replacement worker continues the same delivery. Only the latest
     // attempt counts, and a new worker never inherits an open turn.
-    let exited = false;
+    let exited = false, legacyEnd: typeof rows[number] | undefined;
     for (let i = rows.length - 1; i >= 0; i--) {
       const row = rows[i];
-      if (row.type === 'agent-exit' || row.type === 'ready' || row.type === 'reconciled') exited = true;
-      if (row.deliveryId !== evidence.token) continue;
-      if (row.type === 'turn-end') {
-        if (row.status === 'completed') return { state: 'done' };
-        if (row.limited && board.now().getTime() - Date.parse(row.at || '') < LIMIT_RETRY_MS) return { state: 'received' };
-        return failed(row.reason || row.status || 'turn failed');
+      if (row.type === 'agent-exit' || row.type === 'ready' || row.type === 'reconciled') {
+        exited = true;
+        legacyEnd = undefined;
+      }
+      // Pre-upgrade workers tagged the user row only. Match the first
+      // following end without crossing a different turn or worker.
+      if (row.deliveryId !== evidence.token) {
+        if (row.type === 'turn-end') legacyEnd = row.deliveryId ? undefined : row;
+        if (row.type === 'user') legacyEnd = undefined;
+        continue;
+      }
+      const end = row.type === 'turn-end' ? row : row.type === 'user' && legacyEnd;
+      if (end) {
+        if (end.status === 'completed') return { state: 'done' };
+        if (end.limited && board.now().getTime() - Date.parse(end.at || '') < LIMIT_RETRY_MS) return { state: 'received' };
+        return failed(end.reason || end.status || 'turn failed');
       }
       if (row.type === 'user') return exited ? failed('agent exited before completion') : { state: 'working' };
       if (row.type === 'queued') break;

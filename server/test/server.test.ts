@@ -741,8 +741,11 @@ test('replacement tmux identity keeps open questions and rejects old HTTP and WS
   const original = board.card(name)!;
   const question = await board.ask(name, 'Old question?');
   await tmux(config, ['kill-session', '-t', `=${name}:`]);
-  await tmux(config, ['new-session', '-d', '-s', name, '-c', dir, `FAKE_HOME='${account}' '${script}' --model test-model`]);
+  // Hold startup until the board has seen the replacement pane without its agent.
+  await tmux(config, ['new-session', '-d', '-s', name, '-c', dir, `read -r start && FAKE_HOME='${account}' exec '${script}' --model test-model`]);
   await board.refresh();
+  await tmux(config, ['send-keys', '-t', `=${name}:`, 'Enter']);
+  await until(async () => { await board.refresh(); return board.card(name)?.agent === 'fake'; });
   const replacement = board.card(name)!;
   assert.notEqual(replacement.sessionId, original.sessionId);
   assert.deepEqual(replacement.questions.map(q => q.id), [question.id]);

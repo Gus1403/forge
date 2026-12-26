@@ -171,17 +171,19 @@ test('a technical id that is another thread\'s name is ambiguous, never a guess'
 });
 
 for (const kind of ['claude', 'codex']) {
-  for (const mode of ['idle', 'busy', 'asleep', 'limit']) test(`terminal delivery ${kind} ${mode}`, async t => {
+  for (const mode of ['idle', 'busy', 'asleep', 'limit', 'scrollback', 'exit']) test(`terminal delivery ${kind} ${mode}`, async t => {
     const id = 'box-' + kind + '-' + mode, key = 'sample-key';
     const home = join(dir, '.' + kind), agent = config.agents[kind];
     const command = (path: string, flags: string) => `exec env ${agent.homeEnv}='${path}' ${flags} ${agent.launch.replace('{model}', kind + '-test')}`;
-    const flags = mode === 'busy' ? 'FAKE_BUSY=1 FAKE_INTERRUPTIBLE=1' : mode === 'limit' ? 'FAKE_WALL=1' : '';
+    const limited = ['limit', 'scrollback', 'exit'].includes(mode);
+    const flags = mode === 'busy' ? 'FAKE_BUSY=1 FAKE_INTERRUPTIBLE=1' : limited ? 'FAKE_WALL=1' : '';
     await tmux(config, ['new-session', '-d', '-s', id, '-c', dir, command(home, flags)]);
     t.after(async () => { await tmux(config, ['kill-session', '-t', '=' + id]).catch(() => {}); });
     await t.waitFor(async () => {
       await board.refresh();
       assert.equal(board.card(id)?.agent, kind);
       assert.ok(board.store.cards[id].resumeId);
+      assert.ok(board.conversationSource(id)?.pid);
     }, { timeout: 5000 });
     const native = board.store.cards[id].resumeId!;
     if (mode === 'asleep') {
@@ -192,8 +194,26 @@ for (const kind of ['claude', 'codex']) {
     }
     const send = () => cli('forge', ['thread', 'send', id, id, '--key', key, '--json'], 'actor');
     const status = () => cli('forge', ['thread', 'status', id, '--key', key, '--json'], 'actor');
+    const subscription = limited && t.mock.method(board, 'subscribe');
+    if (limited) {
+      await t.waitFor(async () => assert.match(await paneScreen(config, board.pane(id)!.id), /hit your (usage )?limit/));
+      const previous = process.env.FORJA_DRAFT_WAIT_MS;
+      process.env.FORJA_DRAFT_WAIT_MS = '4000';
+      t.after(() => {
+        if (previous === undefined) delete process.env.FORJA_DRAFT_WAIT_MS;
+        else process.env.FORJA_DRAFT_WAIT_MS = previous;
+      });
+    }
     const pending = send();
-    if (mode === 'limit') {
+    if (subscription) await t.waitFor(() => assert.ok(subscription.mock.callCount()), { timeout: 5000 });
+    if (mode === 'exit') {
+      await tmux(config, ['kill-session', '-t', '=' + id]);
+      // A send may also be the first observer of the exit.
+      if (kind === 'claude') {
+        await board.refresh();
+        assert.equal(board.card(id)?.agentState, 'gone');
+      }
+    } else if (limited) {
       // The terminal account mover replaces the process in the same pane.
       const waiting = await t.waitFor(async () => {
         const response = await status();
@@ -202,10 +222,11 @@ for (const kind of ['claude', 'codex']) {
         return response;
       }, { timeout: 2500 });
       assert.equal(waiting.code, 0, waiting.err);
-      const next = join(dir, '.' + kind + '-2');
+      const next = join(dir, '.' + kind + '-' + mode);
       await mkdir(next);
       assert.ok(!(await readFile(join(dir, kind + '.log'), 'utf8').catch(() => '')).includes(id));
-      await tmux(config, ['respawn-pane', '-k', '-t', board.pane(id)!.id, command(next, '') + ' --resume ' + native]);
+      await tmux(config, ['respawn-pane', '-k', '-t', board.pane(id)!.id, command(next, mode === 'scrollback' ? 'FAKE_WALL=1' : '') + ' --resume ' + native]);
+      if (mode === 'scrollback') await t.waitFor(async () => assert.match(await paneScreen(config, board.pane(id)!.id), /hit your (usage )?limit/));
       await t.waitFor(async () => { await board.refresh(); assert.equal(board.conversationSource(id)?.home, next); });
     }
     const sent = await pending;

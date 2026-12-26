@@ -941,8 +941,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
               sessionMatches(board, id, req.headers['x-forja-session-id']);
               sessionMatches(board, id, input.sessionId);
               board.assertNotSwitching(id);
-              if (board.card(id)?.transport === 'protocol') {
-                if (board.card(id)?.agentState === 'gone' || await board.protocolAccountLost(id)) await board.wakeReady(id, `mensaje: ${String(input.text || '').slice(0, 80)}`);
+              if (board.card(id)?.transport === 'protocol') return board.withProtocolReady(id, String(input.text || ''), true, async () => {
                 if (input.uploadIds !== undefined && (!Array.isArray(input.uploadIds) || input.uploadIds.length > 20 || input.uploadIds.some((value: unknown) => typeof value !== 'string'))) throw new Error('invalid uploadIds');
                 if (input.files !== undefined && (!Array.isArray(input.files) || input.files.length > 20 || input.files.some((value: unknown) => typeof value !== 'string'))) throw new Error('invalid files');
                 if (typeof input.text !== 'string' || input.text.length > 60000) throw new Error('invalid text');
@@ -960,7 +959,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
                 await reserve?.(attempt);
                 return protocolRequest(board.store, id, { cmd: 'send', text: input.text, files,
                   ...(reserve && status?.worker ? { deliveryId: attempt.token, worker: status.worker, nativeId } : {}) });
-              }
+              });
               if (board.card(id)?.agent === 'claude' || board.card(id)?.agent === 'codex') await board.ensureLiveTerminal(id, 'conversación');
               const pane = board.pane(id); if (!pane) throw new Error('session not running');
               if (typeof input.text !== 'string') throw new Error('text required');

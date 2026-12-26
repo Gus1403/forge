@@ -11,6 +11,7 @@ import { BoardService } from '../src/cards.js';
 import { validate } from '../src/config.js';
 import { protocolDir, protocolRequest, protocolStatus, waitProtocolStopped } from '../src/protocol/client.js';
 import { journal } from '../src/protocol/tasks.js';
+import { createHttp } from '../src/http.js';
 import { createSession } from '../src/sessions.js';
 import { Store } from '../src/store.js';
 
@@ -208,4 +209,88 @@ test('thread ignores a Codex completion for a different turn', async t => {
   assert.equal(await state(), 'working');
   await protocolRequest(store, 'target', { cmd: 'approve', requestId: (await status())!.pending!.requestId });
   await until(async () => await state() === 'done');
+});
+
+for (const starter of ['owner', 'thread']) test('same home queues behind a recovered ' + starter + ' turn', async t => {
+  const { board, dir, store, status, until, advance, lines } = await sameHome(t);
+  const native = join(dir, 'claude-2', 'native');
+  await mkdir(native, { recursive: true });
+  if (starter === 'owner') await board.message('target', 'model gate');
+  else {
+    advance(4 * 60_000);
+    await board.sendThreadMessage('target', 'model gate', 'probe-key');
+  }
+  assert.equal((await status())?.state, 'busy');
+  assert.equal((await status())?.limit?.agent, 'claude');
+  await board.sendThreadMessage('target', 'next message', 'next-key');
+  assert.equal((await threadSendStatus(board, 'target', 'next-key')).state, 'received');
+  await writeFile(join(native, 'target-model-release'), '');
+  await until(async () => (await threadSendStatus(board, 'target', 'next-key')).state === 'done');
+  assert.equal((await lines()).filter(line => line === 'next message').length, 1);
+});
+
+test('completion notice survives a non-limit refusal before dispatch', async t => {
+  const { board, store, advance, until } = await setup(t, 'codex', 'claude');
+  store.cards.source.delivery = { at: board.now().toISOString(), reason: 'previous', for: ['target'] };
+  const guard = t.mock.method(board, 'assertNotSwitching', () => { throw new Error('switch in progress'); });
+  await board.deliver('source', 'finished sample');
+  await until(async () => guard.mock.callCount() > 0);
+  guard.mock.restore();
+  await store.save();
+  const copy = new Store(store.path);
+  await copy.load();
+  assert.equal(Object.keys(copy.pendingDone).length, 1);
+  advance(61_000);
+  await board.refresh();
+  const notices = async () => (await journal(store, 'target')).filter(row => row.type === 'user' && row.text?.includes('finished sample'));
+  await until(async () => (await notices()).length === 1 && !Object.keys(store.pendingDone).length);
+  await board.refresh();
+  assert.equal((await notices()).length, 1);
+});
+
+test('thread waits for its own Claude result after a background turn', async t => {
+  const { board, store, status, until } = await setup(t, 'codex', 'claude');
+  await protocolRequest(store, 'target', { cmd: 'send', text: 'start notification' });
+  await until(async () => (await status())?.pending?.requestId === 'background');
+  await board.sendThreadMessage('target', 'approve next', 'next-key');
+  if ((await status())?.pending?.requestId === 'background') {
+    await protocolRequest(store, 'target', { cmd: 'approve', requestId: 'background' });
+  }
+  await until(async () => (await status())?.pending?.requestId === 'approval-1');
+  await until(async () => (await journal(store, 'target')).filter(row => row.type === 'permission').length === 2);
+  const state = async () => (await threadSendStatus(board, 'target', 'next-key')).state;
+  assert.equal(await state(), 'working');
+  await protocolRequest(store, 'target', { cmd: 'approve', requestId: 'approval-1' });
+  await until(async () => await state() === 'done');
+});
+
+for (const route of ['board', 'http']) test('owner goes first on a protocol account move via ' + route, async t => {
+  const { dir, board, config, status, store, until, wall } = await setup(t, 'codex', 'claude');
+  await writeFile(wall, '');
+  await board.sendThreadMessage('target', 'original task', 'original-key');
+  await until(async () => (await status())?.limit?.agent === 'claude' && (await status())?.state === 'idle');
+  const free = join(dir, 'claude-3'), chooser = join(dir, 'choose');
+  await mkdir(free);
+  await writeFile(chooser, `#!/bin/sh\necho '${free}'\n`, { mode: 0o755 });
+  config.hooks = { pickAccount: chooser };
+  if (route === 'board') await board.message('target', 'approve change');
+  else {
+    const http = createHttp(board);
+    await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
+    t.after(() => http.close());
+    const { port } = http.address() as import('node:net').AddressInfo;
+    const response = await fetch(`http://127.0.0.1:${port}/api/cards/target/send`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'approve change', idempotencyKey: 'owner-key' }),
+    });
+    assert.equal(response.status, 200);
+  }
+  await until(async () => !!(await status())?.pending);
+  const turns = async () => (await journal(store, 'target')).filter(row => row.type === 'user').map(row => row.text);
+  await until(async () => (await turns()).some(line => line?.endsWith('approve change')));
+  assert.equal(store.cards.target.resumeHome, free);
+  assert.deepEqual((await turns()).slice(2), [route === 'board' ? '[OWNER] approve change' : 'approve change']);
+  await protocolRequest(store, 'target', { cmd: 'approve', requestId: (await status())!.pending!.requestId });
+  await until(async () => (await threadSendStatus(board, 'target', 'original-key')).state === 'done');
+  assert.equal((await turns()).filter(line => line?.startsWith('[subswitch]')).length, 1);
 });

@@ -23,6 +23,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   if (v.type === 'control_response' && request) { const pending = request; request = null; if (v.response?.response?.behavior === 'deny') finish('Denied.'); else if (pending === 'question') finish(Object.values(v.response?.response?.updatedInput?.answers || {}).includes('A') ? 'Answer received.' : 'Wrong answer.'); else finish('Approved.'); return; }
   if (v.type === 'control_request' && v.request?.subtype === 'interrupt') { finish('', true); emit({ type: 'control_response', response: { subtype: 'success', request_id: v.request_id } }); return; }
   if (v.type !== 'user') return;
+  if (request === 'background') finish('Background finished.');
   const content = v.message?.content, prompt = typeof content === 'string' ? content : content?.map(part => part.text || '').join('\n') || '';
   if (Array.isArray(content) && content.some(part => part.type === 'image')) writeFileSync(join(home, 'image-received.json'), JSON.stringify(content.map(part => ({ type: part.type, media_type: part.source?.media_type, bytes: part.source?.data?.length || 0 }))));
   if (Array.isArray(content) && content.some(part => part.type === 'text' && part.text?.startsWith('Attached file: '))) writeFileSync(join(home, 'file-received.json'), JSON.stringify(content.filter(part => part.type === 'text' && part.text?.startsWith('Attached file: '))));
@@ -31,6 +32,15 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   const messageId = `msg-${randomUUID()}`;
   active = { messageId, timer: null };
   if (existsSync(join(home, 'limit-reached'))) { finish("You've hit your usage limit.", true); return; }
+  if (prompt === 'start notification') {
+    finish('Task started.');
+    emit({ type: 'user', message: { content: [{ type: 'text', text: '<task-notification><task-id>sample</task-id></task-notification>' }] } });
+    active = { messageId: randomUUID(), timer: null };
+    emit({ type: 'stream_event', event: { type: 'message_start', message: { id: active.messageId } } });
+    request = 'background';
+    emit({ type: 'control_request', request_id: 'background', request: { subtype: 'can_use_tool', tool_name: 'Write' } });
+    return;
+  }
   if (/sample failure/.test(prompt)) { finish('test rejection', true); return; }
   if (/auth prose/.test(prompt)) { finish('Failed to authenticate with the example CRM: its key was rejected.'); return; }
   // An account home whose sign-in is gone answers every turn the way the CLI does.

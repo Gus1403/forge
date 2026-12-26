@@ -101,8 +101,7 @@ export class WireAgent {
       await this.emit({ type: 'queued', text, files, deliveryId });
       return { queued: true };
     }
-    this.deliveryId = deliveryId;
-    this.busy = true; this.text = ''; this.messageId = ''; this.lastTextEventId = ''; this.finalized.clear(); this.block = 0; this.blockTools.clear();
+    this.beginTurn(deliveryId);
     // Mark the narrow window between dispatch and the user journal row.
     if (dequeued) await this.emit({ type: 'status', state: 'busy', dequeued });
     else this.emit({ type: 'status', state: 'busy' });
@@ -131,6 +130,10 @@ export class WireAgent {
     this.earlyCompletions = undefined;
     for (const frame of early || []) this.onLine(frame);
     return { queued: false };
+  }
+  private beginTurn(deliveryId?: string) {
+    this.deliveryId = deliveryId;
+    this.busy = true; this.text = ''; this.messageId = ''; this.lastTextEventId = ''; this.finalized.clear(); this.block = 0; this.blockTools.clear();
   }
   private final(eventId: string, md: string) { if (!this.finalized.has(eventId)) { this.finalized.add(eventId); this.emit({ type: 'final', eventId, k: 'text', md }); } }
   private finished(status = 'completed', error?: unknown, limited = false) {
@@ -181,12 +184,21 @@ export class WireAgent {
     if (frame.method === 'account/rateLimits/updated') this.emit({ type: 'limit', value: p });
   }
   private claude(frame: Record<string, any>) {
+    // Claude may start a parent turn on a background notification. Queue
+    // new input until its result, just as for a turn started by send().
+    let started = frame.type === 'assistant' || frame.type === 'stream_event' && frame.event?.type === 'message_start';
     if (frame.type === 'user') {
-      const notice = (frame.message?.content || []).map((part: any) => typeof part === 'string' ? part : part?.type === 'text' ? part.text : '').join('\n');
+      const content = frame.message?.content || [];
+      const notice = typeof content === 'string' ? content : content.map((part: any) => typeof part === 'string' ? part : part?.type === 'text' ? part.text : '').join('\n');
       if (notice.includes('<task-notification>')) {
+        started = true;
         const field = (name: string) => new RegExp(`<${name}>([\\s\\S]*?)<\\/${name}>`).exec(notice)?.[1]?.trim();
         this.emit({ type: 'task-notification', taskId: field('task-id'), status: field('status'), text: field('result') || field('summary') || '' });
       }
+    }
+    if (started && !this.busy && !frame.parent_tool_use_id) {
+      this.beginTurn();
+      this.emit({ type: 'status', state: 'busy' });
     }
     if (frame.type === 'user' && (frame.parent_tool_use_id || frame.message?.content?.some?.((part: any) => part.type === 'tool_result'))) {
       this.emit({ type: 'task-result', parentToolUseId: frame.parent_tool_use_id, content: frame.message?.content, result: frame.toolUseResult });

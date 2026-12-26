@@ -44,6 +44,7 @@ import { finishedCardDecision } from './finished-cleanup.js';
 import { parseQuestionFacts, questionPriority } from './question-priority.js';
 import { messageAnswerText, messageOptions, parseBubbles, parseQuestionMessage, sameBubbles, sendsMessage } from './question-message.js';
 
+type DeferredContinuation = { send?: () => Promise<unknown> };
 type ReserveAnswer = (target?: Attempt, check?: () => Promise<void>) => Promise<void | (() => Promise<void>)>;
 type SwitchMessage = Pick<HeldMessage, 'text' | 'files'> & { deliveryId?: string };
 type KeepQueue = (batch: SwitchMessage[]) => Promise<void>;
@@ -2115,9 +2116,9 @@ export class BoardService {
   }
   /** One start per card, whoever asks (Despertar, opening the thread, a message, `forge wake`). It answers when the
    * tmux pane exists, or a protocol worker accepted the resume; it never waits for a board pass. */
-  private startWakeOnce(id: string): Promise<Card> {
+  private startWakeOnce(id: string, deferred?: DeferredContinuation): Promise<Card> {
     let running = this.wakeStarts.get(id);
-    if (!running) { running = this.startWake(id).finally(() => this.wakeStarts.delete(id)); this.wakeStarts.set(id, running); }
+    if (!running) { running = this.startWake(id, deferred).finally(() => this.wakeStarts.delete(id)); this.wakeStarts.set(id, running); }
     return running;
   }
   private async showWoken(id: string, name: string): Promise<Card> {
@@ -2211,7 +2212,7 @@ export class BoardService {
     try { const file = join(dirname(this.store.path), 'sleeper.jsonl'); await mkdir(dirname(file), { recursive: true, mode: 0o700 }); await appendFile(file, JSON.stringify(row) + '\n', { mode: 0o600 }); }
     catch { console.error('sleeper log failed'); }
   }
-  private async startWake(id: string): Promise<Card> {
+  private async startWake(id: string, afterOwner?: DeferredContinuation): Promise<Card> {
     if (this.store.cards[id]?.restoredAt && this.reservedSession(id) && (await panes(this.config)).some(pane => pane.session === id)) {
       throw new Error(SESSION_CONFLICT);
     }
@@ -2241,7 +2242,7 @@ export class BoardService {
           ]);
         }
         await this.refresh();
-        return await this.startWake(id);
+        return await this.startWake(id, afterOwner);
       } catch (error) { await restoreProtocolFiles?.(); await this.store.set(original); await this.refresh(); throw error; }
     }
     const card = this.card(id); if (!card) throw new Error('card not found');
@@ -2275,8 +2276,10 @@ export class BoardService {
       if (home !== from && continuation?.status === 'failed') {
         // The replacement has a fresh receipt table. Continue the failed
         // delivery under its original token without replaying the input.
-        await protocolRequest(this.store, id, { cmd: 'send', text: ACCOUNT_MOVED, worker: resumed.worker,
+        const resume = () => protocolRequest(this.store, id, { cmd: 'send', text: ACCOUNT_MOVED, worker: resumed.worker,
           nativeId: resumed.nativeId, deliveryId: continuation.deliveryId });
+        if (afterOwner) afterOwner.send = resume;
+        else await resume();
       }
       const next: Card = { ...card, heldCount: current?.held?.length || undefined, session: card.session || id, agentState: null, asleep: false, canWake: false, closedAt: null };
       this.state = { ...this.state, cards: this.state.cards.map(item => item.id === id ? next : item) }; this.publish();
@@ -2376,9 +2379,9 @@ export class BoardService {
       if (job) await job.promise.catch(() => {});
       const requester = this.card(id);
       if (requester && !requester.closedAt) await this.sendThreadMessage(id, line, key);
-    } catch (error) {
+    } catch {
       // Only a refusal before dispatch is safe to retry automatically.
-      if (error instanceof Error && error.message === NO_ACCOUNT) {
+      if (!this.store.sentWith(id + '\0' + key) && this.store.refusalReason(id, key) !== undefined) {
         this.store.pendingDone[key] = { id, line, nextAt: this.clock().getTime() + 60_000 };
         await this.store.save().catch(() => console.error('done notice save failed'));
         return;
@@ -3784,6 +3787,16 @@ export class BoardService {
     }
     if (requireSource && (kind === 'claude' || kind === 'codex')) await this.assertLiveTerminal(id).catch(error => { throw switching ? new Error('delivery uncertain') : error; });
   }
+  // The owner who triggers an account move goes first. Keep the failed
+  // turn's token on the continuation, even when the owner send is refused.
+  async withProtocolReady<T>(id: string, line: string, owner: boolean, send: () => Promise<T>) {
+    const afterOwner: DeferredContinuation | undefined = owner ? {} : undefined;
+    if (this.card(id)?.agentState === 'gone' || await this.protocolAccountLost(id)) {
+      await this.wakeReady(id, `mensaje: ${line.slice(0, 80)}`, afterOwner);
+    }
+    try { return await send(); }
+    finally { await afterOwner?.send?.().catch(() => console.error(`account continuation of ${id} failed`)); }
+  }
   private limitProbes = new Set<string>();
   private async messageToSession(id: string, line: string, waitMs = 0, replace = false, allowRoutineStart = true, reserve?: ReserveAnswer) {
     const running = this.switchJobs.get(id);
@@ -3791,16 +3804,15 @@ export class BoardService {
     this.assertNotSwitching(id);
     if (this.store.cards[id]?.pendingWakeSwitch) await this.wakeReady(id, `mensaje: ${line.slice(0, 80)}`);
     const card = this.card(id); if (!card) throw new Error('card not found');
-    if (card.transport === 'protocol') {
-      if (card.agentState === 'gone' || await this.protocolAccountLost(id)) await this.wakeReady(id, `mensaje: ${line.slice(0, 80)}`);
+    if (card.transport === 'protocol') return this.withProtocolReady(id, line, replace, async () => {
       const status = reserve && await protocolStatus(this.store, id);
       // Only thread sends reserve without replacing the owner's draft.
       // Permit a single probe after a transient limit on the same home.
       let probe = false;
-      if (!replace && status?.limit && status.limit.agent === card.agent) {
+      if (!replace && status?.state === 'idle' && status.limit && status.limit.agent === card.agent) {
         const last = await protocolLastTurn(this.store, id);
         if (last?.status === 'failed') {
-          if (status.state !== 'idle' || this.limitProbes.has(id) ||
+          if (this.limitProbes.has(id) ||
               this.clock().getTime() - Date.parse(last.at || '') < LIMIT_RETRY_MS) throw new Error(NO_ACCOUNT);
           this.limitProbes.add(id);
           probe = true;
@@ -3812,7 +3824,7 @@ export class BoardService {
         return await protocolRequest(this.store, id, { cmd: 'send', text: line, ...(target?.worker ?
           { worker: target.worker, nativeId: target.nativeId, deliveryId: target.token } : {}) });
       } finally { if (probe) this.limitProbes.delete(id); }
-    }
+    });
     // Keep the original route through readiness. A sleeping customer with
     // both hooks needs the wake to finish before the message hook runs.
     let route = this.messageRoute(card);
@@ -3833,31 +3845,35 @@ export class BoardService {
     const id = card.id, pane = this.pane(id), source = this.conversationSource(id);
     if (!pane || pane.dead || !source?.pid || !usageWall(await paneScreen(this.config, pane.id))) return;
     if (!source.id) throw new Error('usage limit: conversation not bound');
-    const moved = await new Promise<boolean>((resolve, reject) => {
+    await new Promise<void>((resolve, reject) => {
       const finish = () => { off(); clearTimeout(timer); clearTimeout(grace); };
+      let gracePassed = false;
       const check = () => {
         const next = this.conversationSource(id);
-        if (!next?.pid || next.pid === source.pid) return;
+        if (!next?.pid && !(gracePassed && this.card(id)?.agentState === 'gone')) return;
+        if (next?.pid === source.pid && !gracePassed) return;
         finish();
-        if (next.id !== source.id || this.card(id)?.agent !== card.agent) reject(new Error('stale session'));
-        else resolve(true);
+        if (next?.id !== source.id || this.card(id)?.agent !== card.agent) reject(new Error('stale session'));
+        else resolve();
       };
       const off = this.subscribe(check);
       const timeout = routineDraftWait();
       // Old limits remain in the scrollback after the account resets. Give a
       // mover time to start, then let automaticSend check the live composer.
       const grace = setTimeout(async () => {
-        if (await this.liveTerminalAgent(id).catch(() => false)) {
-          check();
-          if (this.conversationSource(id)?.pid === source.pid) { finish(); resolve(false); }
+        if (!await this.liveTerminalAgent(id).catch(() => false)) {
+          try { await this.refresh(); }
+          catch (error) { finish(); reject(error); return; }
         }
+        gracePassed = true;
+        check();
       }, Math.min(1500, timeout / 2));
       const timer = setTimeout(() => { finish(); reject(new Error('usage limit: account did not move')); }, timeout);
       check();
     });
+    if (this.card(id)?.agentState === 'gone') await this.ensureLiveTerminal(id);
     const current = this.pane(id);
     if (!current || this.card(id)?.agent !== card.agent || (await terminalAttempt(this, id, current, '')).nativeId !== source.id) throw new Error('stale session');
-    if (moved && usageWall(await paneScreen(this.config, current.id))) throw new Error('usage limit after account move');
   }
   async sendThreadMessage(id: string, line: string, key: string = randomUUID()) {
     const card = this.card(id); if (!card || !['session', 'routine'].includes(card.kind)) throw new Error('card not found');
@@ -3876,7 +3892,7 @@ export class BoardService {
     return this.card(id)!;
   }
   /** Wakes a gone program or routine and waits until it is ready; lines for the same card share one wake. */
-  async wakeReady(id: string, reason = 'mensaje') {
+  async wakeReady(id: string, reason = 'mensaje', afterOwner?: DeferredContinuation) {
     let running = this.waking.get(id);
     if (!running) {
       running = (async () => {
@@ -3885,7 +3901,7 @@ export class BoardService {
         const started = Date.now(), slept = !!this.store.cards[id]?.sleptAt;
         let woken: Card;
         try {
-          try { woken = await this.startWakeOnce(id); }
+          try { woken = await this.startWakeOnce(id, afterOwner); }
           catch (error) { if ((error as Error).message !== 'session running') throw error; woken = this.card(id)!; }
           const kind = woken.agent || card.agent || routine?.agent || Object.keys(this.config.agents)[0];
           if (woken.transport !== 'protocol') await waitForSessionReady(this, id, kind, routine?.session || id);

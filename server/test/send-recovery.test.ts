@@ -1345,3 +1345,23 @@ test('thread prunes expired uncertain reservations and keeps recent ones', async
   assert.ok(saved.sentWith('sample\0recent-key')?.attempt);
   assert.equal(saved.sendKeys['sample\0expired-key'], undefined);
 });
+
+for (const outcome of ['completed', 'failed']) test('thread reads legacy ' + outcome + ' before a worker restart', async t => {
+  const f = await fixture(t, true);
+  const { board, store } = await f.restart();
+  const at = Date.now(), path = join(f.journal, 'events.jsonl');
+  store.sendKeys['sample\0' + key] = { at, evidence: { at, digest: 'example', token: 'turn-one' }, result: {} };
+  const rows = [
+    { type: 'user', deliveryId: 'turn-one' },
+    { type: 'queued', deliveryId: 'turn-two' },
+    { type: 'turn-end', status: outcome },
+    { type: 'user', deliveryId: 'turn-two' },
+    { type: 'turn-end', status: outcome === 'completed' ? 'failed' : 'completed' },
+  ];
+  await writeFile(path, rows.map((row, seq) => JSON.stringify({ ...row, seq: seq + 1 }) + '\n').join(''));
+  const state = async () => (await threadSendStatus(board, 'sample', key)).state;
+  const before = await state();
+  await appendFile(path, JSON.stringify({ seq: 6, type: 'ready' }) + '\n');
+  const expected = outcome === 'completed' ? 'done' : 'failed';
+  assert.deepEqual([before, await state()], [expected, expected]);
+});
