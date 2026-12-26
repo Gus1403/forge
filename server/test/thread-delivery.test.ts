@@ -355,7 +355,7 @@ for (const prompt of ['notice only', 'stray assistant', 'stray assistant silent'
   const next = await agent.send('approve next', [], 'next');
   assert.equal(next.queued, prompt !== 'notice only');
   if (next.queued) await agent.interrupt();
-  await t.waitFor(() => assert.ok(events.some(e => e.requestId === 'approval-1')), { timeout: 3000 });
+  await t.waitFor(() => assert.ok(events.some(e => e.requestId === 'approval-1')), { timeout: 15_000 });
   assert.equal(agent.queued.length, 0);
   const ends = () => events.filter(e => e.type === 'turn-end' && e.deliveryId === 'next').map(e => e.status);
   assert.deepEqual(ends(), []);

@@ -249,11 +249,12 @@ export class WireAgent {
     if (this.launch.kind === 'claude') {
       this.write({ type: 'control_request', request_id: randomUUID(), request: { subtype: 'interrupt', cancel_queued: true } });
       // An acknowledgement may precede the interrupted result. Give it time
-      // to arrive, but don't leave the queue stuck on a stray assistant frame.
+      // to arrive on a loaded host, or it would close the next queued turn,
+      // but don't leave the queue stuck on a stray assistant frame.
       const turn = this.backgroundTurn;
       if (turn) setTimeout(() => {
         if (this.backgroundTurn === turn && this.running) this.finished('interrupted');
-      }, 1000).unref();
+      }, 10_000).unref();
     } else if (this.turnId) await this.call('turn/interrupt', { threadId: this.nativeId, turnId: this.turnId });
   }
   get switchQueue() { return this.queue; }
