@@ -696,3 +696,11 @@ test('completion notice waits for a running switch, even when it fails', async t
   assert.ok(await until(() => send.mock.callCount() === 1));
   assert.equal(send.mock.calls[0].arguments[1], '[FORGE] sender terminó lo que pediste: done');
 });
+
+test('thread hides the switch offer when Codex has resumed past a limit', async () => {
+  const id = 'switch-resumed';
+  await launchFakeKind(id, 'codex', 'FAKE_WALL=1 FAKE_BUSY=1 FAKE_INTERRUPTIBLE=1');
+  assert.ok(await until(async () => { await board.refresh(); return !!board.card(id)?.workActive; }));
+  const card = board.card(id)!;
+  assert.deepEqual([card.harness?.canSwitch, card.limit], [false, null]);
+});

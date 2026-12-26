@@ -36,10 +36,11 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   const itemId = randomUUID(); active = { itemId, timer: null };
   if (process.env.FAKE_AUTH_FAIL === '1' && prompt.startsWith('[FORGE_HARNESS_HANDOFF]')) { emit({ id: v.id, result: { turn: { id: turnId } } }); finish('Failed to authenticate: OAuth session expired and could not be refreshed'); return; }
   emit({ id: v.id, result: { turn: { id: turnId } } }); emit({ method: 'turn/started', params: { threadId, turn: { id: turnId } } });
+  if (prompt === 'approve with foreign completion') emit({ method: 'turn/completed', params: { threadId, turn: { id: 'previous', status: 'completed' } } });
   if (existsSync(join(home, 'limit-reached'))) { finish('', 'failed', { message: "You've hit your usage limit.", codexErrorInfo: 'usageLimitExceeded' }); return; }
   if (/sample failure/.test(prompt)) { finish('', 'failed', { message: 'test rejection' }); return; }
   if (/crash/.test(prompt) && !existsSync(join(home, 'crashed'))) { writeFileSync(join(home, 'crashed'), '1'); process.exit(7); }
-  if (/approve/.test(prompt) || /question/.test(prompt)) {
+  if (prompt.startsWith('[subswitch]') && existsSync(join(home, 'pause-continuation')) || /approve/.test(prompt) || /question/.test(prompt)) {
     const requestId = /question/.test(prompt) ? 102 : 101; active.requestId = requestId;
     emit({ id: requestId, method: /question/.test(prompt) ? 'item/tool/requestUserInput' : 'item/commandExecution/requestApproval', params: { threadId, turnId, itemId, questions: [{ question: 'Which one?' }] } }); return;
   }

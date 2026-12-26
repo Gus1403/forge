@@ -38,7 +38,13 @@ Forge generates a key if omitted. For a retry after a lost response, choose the 
 
 A status check never types into the session. A refusal before submission frees the key for retry. For uncertain delivery, a held message, or an expired key, inspect the conversation before starting a new send. Forge can only report progress while it has matching journal or transcript evidence. A terminal without a matching completion marker may stay at `received` or `working`.
 
-Sending wakes a sleeping thread automatically. Older commands with `--wake` still work. Protocol workers keep a FIFO queue. A worker already at a usage limit follows the configured account picker before dispatch. If no other account can take the conversation, send again with the same key once one is available. Terminals use their own queues. At a visible usage limit Forge waits for the external account mover to resume the same native conversation, up to the draft wait timeout (ten minutes by default).
+Sending wakes a sleeping thread automatically. Older commands with `--wake` still work. If a remote send loses its response, the CLI prints the key and a status command. Check that key before retrying.
+
+Protocol workers keep a FIFO queue. If the message itself hits a limit, its receipt stays at `received` for up to three minutes while Forge looks for another account. When the same conversation moves, the receipt follows the continuation through `working` and its final outcome. A worker restart without a matching completion ends an interrupted turn with `failed`. Inspect the conversation before sending more work.
+
+If the picker keeps returning the same account, Forge refuses new thread messages for three minutes after the failure. Retry with the same key. After that pause one message can test the account. Owner messages and answers bypass the pause. Forge saves completion notices refused during the pause and retries them on later board passes.
+
+Terminals use their own queues. A visible limit gives the external account mover 1.5 seconds to start. If the same process is still live, the usual composer and draft checks apply. During a move Forge waits for the original conversation to resume, up to the draft wait timeout (ten minutes by default). Inside a thread send, one guarded Enter retry can recognize a wrapped or folded draft. Receipt checks follow the original user row even through long tool output.
 
 `forge thread new` already selects protocol for both agents. The web form remembers the live-text choice. Protocol provides a conversation and a read-only log. Choose `--transport terminal` at creation for an interactive terminal alongside the conversation. Changing agents with `forge card harness` starts a new native conversation from a bounded text handoff. The card keeps earlier history as segments. In-memory state and live tools do not transfer. Check interrupted tasks before resuming them.
 

@@ -35,6 +35,7 @@ export type SendEntry = { at: number; fingerprint?: string; uploads?: [id: strin
 
 export class Store {
   restoredWakes: Record<string, { token: string; home: string }> = Object.create(null);
+  pendingDone: Record<string, { id: string; line: string; nextAt: number }> = Object.create(null);
   /** `uploads`: the ids a message's files had and what each file was, so the same files uploaded again are the same message. */
   sendKeys: Record<string, SendEntry> = Object.create(null);
   private keysSince: number;
@@ -66,7 +67,7 @@ export class Store {
   readonly path: string;
   private pending: Promise<void> = Promise.resolve();
   constructor(path = statePath(), startedAt = Date.now()) { this.path = path; this.keysSince = startedAt; }
-  async load() { try { const data = JSON.parse(await readFile(this.path, 'utf8')); this.cards = Object.assign(Object.create(null), data.cards || {}); this.questions = Object.assign(Object.create(null), data.questions || {}); this.walkPages = Object.assign(Object.create(null), data.walkPages || {}); this.answers = data.answers || []; this.subscriptions = Array.isArray(data.subscriptions) ? data.subscriptions.slice(-20) : []; this.devices = Array.isArray(data.devices) ? data.devices : []; this.pairCodes = Array.isArray(data.pairCodes) ? data.pairCodes : []; this.routineDay = data.routineDay || ''; this.dismissed = Array.isArray(data.dismissed) ? data.dismissed : []; this.sessionAliases = Object.assign(Object.create(null), data.sessionAliases || {}); this.order = Object.assign(Object.create(null), data.order || {}); this.recheckEvents = Array.isArray(data.recheckEvents) ? data.recheckEvents : []; this.listModes = Object.assign(Object.create(null), data.listModes || {}); this.tombstones = Object.assign(Object.create(null), data.tombstones || {}); this.automations = Object.assign(Object.create(null), data.automations || {}); this.automationRuns = Object.assign(Object.create(null), data.automationRuns || {}); this.deletedAutomations = Array.isArray(data.deletedAutomations) ? data.deletedAutomations : []; this.restoredWakes = Object.assign(Object.create(null), data.restoredWakes || {}); this.sendKeys = Object.assign(Object.create(null), data.sendKeys || {}); this.lastHost = typeof data.lastHost === 'string' ? data.lastHost : 'local';
+  async load() { try { const data = JSON.parse(await readFile(this.path, 'utf8')); this.cards = Object.assign(Object.create(null), data.cards || {}); this.questions = Object.assign(Object.create(null), data.questions || {}); this.walkPages = Object.assign(Object.create(null), data.walkPages || {}); this.answers = data.answers || []; this.subscriptions = Array.isArray(data.subscriptions) ? data.subscriptions.slice(-20) : []; this.devices = Array.isArray(data.devices) ? data.devices : []; this.pairCodes = Array.isArray(data.pairCodes) ? data.pairCodes : []; this.routineDay = data.routineDay || ''; this.dismissed = Array.isArray(data.dismissed) ? data.dismissed : []; this.sessionAliases = Object.assign(Object.create(null), data.sessionAliases || {}); this.order = Object.assign(Object.create(null), data.order || {}); this.recheckEvents = Array.isArray(data.recheckEvents) ? data.recheckEvents : []; this.listModes = Object.assign(Object.create(null), data.listModes || {}); this.tombstones = Object.assign(Object.create(null), data.tombstones || {}); this.automations = Object.assign(Object.create(null), data.automations || {}); this.automationRuns = Object.assign(Object.create(null), data.automationRuns || {}); this.deletedAutomations = Array.isArray(data.deletedAutomations) ? data.deletedAutomations : []; this.restoredWakes = Object.assign(Object.create(null), data.restoredWakes || {}); this.sendKeys = Object.assign(Object.create(null), data.sendKeys || {}); this.pendingDone = Object.assign(Object.create(null), data.pendingDone || {}); this.lastHost = typeof data.lastHost === 'string' ? data.lastHost : 'local';
     this.keysSince = Date.now();
     this.refused.clear();
     // A restart cannot distinguish a crash before Enter from a lost receipt.
@@ -129,7 +130,7 @@ export class Store {
     }
     const order = edit.order ? { ...this.order, ...edit.order } : this.order;
     const listModes = mode ? { ...this.listModes, [mode.list]: mode.manual ? 'manual' : undefined } : this.listModes;
-    return JSON.stringify({ cards, questions, walkPages, answers: this.answers, subscriptions: this.subscriptions, devices: this.devices, pairCodes: this.pairCodes, routineDay: this.routineDay, dismissed, sessionAliases: this.sessionAliases, order, recheckEvents: this.recheckEvents, listModes, tombstones: this.tombstones, automations, automationRuns, deletedAutomations: this.deletedAutomations, lastHost: this.lastHost, restoredWakes: this.restoredWakes, sendKeys: this.sendKeys, keysSince: this.keysSince, keysStamp: this.keysStamp() });
+    return JSON.stringify({ cards, questions, walkPages, answers: this.answers, subscriptions: this.subscriptions, devices: this.devices, pairCodes: this.pairCodes, routineDay: this.routineDay, dismissed, sessionAliases: this.sessionAliases, order, recheckEvents: this.recheckEvents, listModes, tombstones: this.tombstones, automations, automationRuns, deletedAutomations: this.deletedAutomations, lastHost: this.lastHost, restoredWakes: this.restoredWakes, sendKeys: this.sendKeys, pendingDone: this.pendingDone, keysSince: this.keysSince, keysStamp: this.keysStamp() });
   }
   // Serialize at the head of the queue. A later write sees a preceding edit
   // only if its rename succeeded. Never rewind live delivery or run state.
@@ -195,7 +196,7 @@ export class Store {
   delete(id: string) { delete this.cards[id]; return this.save(); }
   sentWith(key: string, now = Date.now()) {
     const seen = this.sendKeys[key];
-    return seen && (seen.attempt || now - seen.at < SEND_KEY_MS) ? seen : undefined;
+    return seen && (now - seen.at < SEND_KEY_MS || this.sendsInFlight.has(key)) ? seen : undefined;
   }
   refusalReason(card: string, key: string) { return this.refused.get(card + '\0' + key)?.reason; }
   async sendStatus(card: string, clientKey: string, inspect: (attempt: Attempt, at: number) => Promise<unknown>): Promise<{ state: string; keysSince: string; held?: boolean }> {
@@ -239,6 +240,9 @@ export class Store {
     }
     if (running) return running.send;
     if (seen && !seen.attempt) return seen.result;
+    // Also prune when every new attempt loses its response.
+    const now = Date.now();
+    for (const old of Object.keys(this.sendKeys)) if (old !== key && !this.sentWith(old, now)) delete this.sendKeys[old];
     const send = (async () => {
       let result: unknown;
       if (seen?.attempt) {
@@ -279,7 +283,6 @@ export class Store {
         }
       }
       const at = Date.now();
-      for (const [old, entry] of Object.entries(this.sendKeys)) if (!entry.attempt && at - entry.at >= SEND_KEY_MS) delete this.sendKeys[old];
       this.refused.delete(key);
       this.sendKeys[key] = { at, fingerprint, uploads, result, evidence: this.sendKeys[key]?.evidence };
       await this.save().catch(() => { throw new Error('delivery uncertain'); });

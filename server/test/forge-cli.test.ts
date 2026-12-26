@@ -1,3 +1,4 @@
+import { createServer } from 'node:net';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { appendFile, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -10,7 +11,7 @@ import { Store } from '../src/store.js';
 import { validate, type Config } from '../src/config.js';
 import { createSession } from '../src/sessions.js';
 import { startAgentSocket } from '../src/agent-socket.js';
-import { tmux } from '../src/tmux.js';
+import { paneScreen, tmux } from '../src/tmux.js';
 
 process.env.FORJA_TMUX_SOCKET = `forja-test-cli-${process.pid}`;
 process.env.FORJA_ALLOW_NO_AUTH = '1';
@@ -218,3 +219,41 @@ for (const kind of ['claude', 'codex']) {
     assert.equal(board.store.cards[id].resumeId, native);
   });
 }
+
+test('thread sends through an old limit line with an empty composer', async t => {
+  const id = 'old-wall', agent = config.agents.claude;
+  const previous = process.env.FORJA_DRAFT_WAIT_MS;
+  process.env.FORJA_DRAFT_WAIT_MS = '3000';
+  t.after(async () => {
+    if (previous === undefined) delete process.env.FORJA_DRAFT_WAIT_MS;
+    else process.env.FORJA_DRAFT_WAIT_MS = previous;
+    await tmux(config, ['kill-session', '-t', '=' + id]).catch(() => {});
+  });
+  const command = "exec env CLAUDE_CONFIG_DIR='" + join(dir, '.claude') + "' FAKE_WALL=1 " + agent.launch.replace('{model}', 'claude-test');
+  await tmux(config, ['new-session', '-d', '-s', id, '-c', dir, command]);
+  await t.waitFor(async () => {
+    await board.refresh();
+    assert.ok(board.conversationSource(id)?.id);
+    assert.match(await paneScreen(config, board.pane(id)!.id), /hit your limit/);
+  }, { timeout: 5000 });
+  const result = await cli('forge', ['thread', 'send', id, 'after reset', '--json'], 'actor');
+  assert.equal(result.code, 0, result.out || result.err);
+  assert.match(await readFile(join(dir, 'claude.log'), 'utf8'), /after reset/);
+});
+
+test('thread reports the generated key and status command on remote abort', async t => {
+  const saved = config.agentSocket;
+  const path = join(dir, 'remote.sock');
+  let key = '';
+  const remote = createServer(socket => socket.once('data', data => {
+    key = JSON.parse(data.toString()).args.key;
+    socket.end(JSON.stringify({ ok: false, error: 'The operation was aborted' }) + '\n');
+  }));
+  await new Promise<void>(resolve => remote.listen(path, resolve));
+  t.after(() => { config.agentSocket = saved; remote.close(); });
+  config.agentSocket = path;
+  const sent = await cli('forge', ['thread', 'send', 'remote-sample', 'check this', '--json']);
+  assert.equal(sent.code, 1);
+  assert.match(sent.err, /operation was aborted/);
+  assert.ok(key && sent.err.includes('forge thread status remote-sample --key ' + key), sent.err);
+});

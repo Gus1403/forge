@@ -7,7 +7,7 @@ import { processes, type Process } from '../agents.js';
 import { liveOutputOwner, stopVerifiedOutput, stopVerifiedProcess } from '../work-active.js';
 import { waitTargetFromCommand } from '../stuck.js';
 
-type Event = { reason?: string; state?: string; queuedCount?: number; dequeued?: boolean; deliveryId?: string; files?: string[]; seq: number; at?: string; type: string; phase?: string; item?: Record<string, any>; parentToolUseId?: string; taskId?: string; status?: string; text?: string; result?: Record<string, any>; content?: any[]; threadId?: string };
+type Event = { limited?: boolean; reason?: string; state?: string; queuedCount?: number; dequeued?: boolean; deliveryId?: string; files?: string[]; seq: number; at?: string; type: string; phase?: string; item?: Record<string, any>; parentToolUseId?: string; taskId?: string; status?: string; text?: string; result?: Record<string, any>; content?: any[]; threadId?: string };
 type Task = { id: string; kind: 'shell' | 'monitor' | 'agent' | 'lane'; toolEventId: string | null; label: string; status: 'running' | 'done' | 'failed' | 'stopped' | 'ended'; startedAt: string | null; endedAt: string | null; durationMs: number | null; elapsedMs: number | null; outputBytes: number | null; quietMs?: number | null; alive?: boolean; childId: string | null; processId?: number; outputPath?: string; outputUpdatedAt?: string; outputText?: string; header: string; result: string; updates: { seq: number; text: string }[]; childThreads: string[]; truncatedRuns: number; startedSeq: number };
 const valid = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(value);
 const title = (item: Record<string, any>) => [item.input?.description, item.description, item.input?.command, item.command, item.input?.prompt, item.prompt, item.input?.name, item.agent_name, typeof item.agentPath === 'string' ? item.agentPath.split('/').filter(Boolean).at(-1) : null].find(value => typeof value === 'string' && value.trim())?.replace(/\s+/g, ' ').trim().slice(0, 60) || '';
@@ -98,8 +98,11 @@ export async function protocolLastTurnAt(store: Store, card: string): Promise<st
   return (await journal(store, card)).filter(event => event.type === 'turn-end' && event.at).at(-1)?.at || null;
 }
 /** How the worker's last turn ended ('completed', 'failed', …), or null before any. */
+export async function protocolLastTurn(store: Store, card: string) {
+  return (await journal(store, card)).filter(event => event.type === 'turn-end').at(-1);
+}
 export async function protocolLastTurnStatus(store: Store, card: string): Promise<string | null> {
-  const last = (await journal(store, card)).filter(event => event.type === 'turn-end').at(-1);
+  const last = await protocolLastTurn(store, card);
   return typeof last?.status === 'string' ? last.status : null;
 }
 /** Conversation blocks share the task inventory's native item ids, including completion notifications with new ids. */

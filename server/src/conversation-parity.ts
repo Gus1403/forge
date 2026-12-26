@@ -234,8 +234,8 @@ async function detailRows(handle: Awaited<ReturnType<typeof open>>, path: string
   return result;
 }
 
-async function readWindow(handle: Awaited<ReturnType<typeof open>>, end: number, minimum = 0, partial?: Buffer | null) {
-  let start = Math.max(minimum, end - DETAIL_BYTES);
+async function readWindow(handle: Awaited<ReturnType<typeof open>>, end: number, minimum = 0, partial?: Buffer | null, bytes = DETAIL_BYTES) {
+  let start = Math.max(minimum, end - bytes);
   let oversizedAtEdge = false;
   if (start > minimum) {
     // Seek back to the start of the record crossing the window edge. A 150 KB Read result must not erase its call.
@@ -1374,14 +1374,27 @@ export function userText(row: any, kind: string) {
 
 // A dialog can appear on the very first frame after Enter. Look only in the
 // bound session, and only for fresh user input, never a reply or an old echo.
-export async function submissionRows(config: Config, source: SendSource, kind: 'claude' | 'codex') {
+export async function submissionRows(config: Config, source: SendSource, kind: 'claude' | 'codex', since?: number) {
   const { home, pid, id } = source;
   const file = kind === 'codex' ? await codexRollout(home, pid, id) : (await conversationFiles(config, home, pid, id)).at(-1);
   if (!file) return;
   const handle = await open(file.path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const { size } = await handle.stat();
-    return (await readRows(handle, Math.max(0, size - LONG_LINE), size)).rows;
+    if (since === undefined) return (await readRows(handle, Math.max(0, size - LONG_LINE), size)).rows;
+    // For a receipt, walk back to the earliest competing send. Keep only
+    // user and completion boundaries, not the intervening tool output.
+    const windows: DetailRow[][] = [];
+    for (let end = size; end > 0;) {
+      const { rows, start } = await readWindow(handle, end, 0, Buffer.alloc(0), LONG_LINE);
+      windows.push(rows.filter(({ row }) => typeof userText(row, kind) === 'string' ||
+        (kind === 'codex' ? row.type === 'event_msg' && ['task_complete', 'turn_aborted'].includes(row.payload?.type)
+          : row.type === 'system' && row.subtype === 'turn_duration' ||
+            row.type === 'assistant' && (row.isApiErrorMessage || row.message?.stop_reason === 'end_turn'))));
+      if (rows.some(({ row }) => Date.parse(row.timestamp) < since)) break;
+      end = start;
+    }
+    return windows.reverse().flat();
   } finally { await handle.close(); }
 }
 
@@ -1442,7 +1455,7 @@ async function localSlashMenu(config: Config, source: SendSource) {
   return !pending.size;
 }
 
-export async function confirmedSubmission(config: Config, pane: string, text: string, kind: 'claude' | 'codex', at: number, retryEnter: boolean | (() => Promise<void>) = false, source?: SendSource | null) {
+export async function confirmedSubmission(config: Config, pane: string, text: string, kind: 'claude' | 'codex', at: number, retryEnter: boolean | (() => Promise<void>) = false, source?: SendSource | null, matches = (draft: string) => draft === text) {
   const end = Date.now() + SUBMIT_SHOW_MS;
   const slash = /^\/[\w:-]+(?:[ \t].*)?$/.test(text.trim());
   let dialog = false, approval = false;
@@ -1459,7 +1472,7 @@ export async function confirmedSubmission(config: Config, pane: string, text: st
           await localSlashMenu(config, source).catch(() => false)) return true;
       if (dialog || !retryEnter) throw new Error('delivery uncertain');
       if (typeof retryEnter === 'function') {
-        if (screen?.draft !== text) throw new Error('delivery uncertain');
+        if (!screen?.draft || !matches(screen.draft)) throw new Error('delivery uncertain');
         await retryEnter();
         return false;
       }
@@ -1529,7 +1542,7 @@ export async function automaticSend(config: Config, pane: string, text: string, 
   const submitted = (at: number) => {
     const check = retry;
     retry = undefined;
-    return confirmedSubmission(config, pane, text, kind, at, check || !reserve && !switching, source);
+    return confirmedSubmission(config, pane, text, kind, at, check || !reserve && !switching, source, matches);
   };
   const beforeEnter = async (verify: () => Promise<void>) => {
     if (reserve) retry = await reserve(verify);

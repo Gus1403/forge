@@ -80,15 +80,21 @@ await test('two disposable threads', async t => {
           await writeFile(slot, '2')
           await board.wakeReady('target')
           assert.equal(store.cards.target.resumeHome, root + '/' + receiver + '-2')
-          await prompt('Use no tools. Reply only ready.')
-          await idle('target')
-          assert.equal((await status()).limit?.agent, receiver)
-          await writeFile(slot, '1')
         }
         const key = randomUUID(), text = 'Use no tools. Reply only ' + key
         const call = async action => JSON.parse((await promisify(execFile)(process.execPath,
           ['../cli/forge','thread',action,'target',...(action === 'send' ? [text] : []),'--key',key,'--json'], { env })).stdout)
         assert.equal((await call('send')).key, key)
+        if (mode === 'limit') {
+          await idle('target')
+          assert.equal((await status()).limit?.agent, receiver)
+          const events = await journal(store, 'target')
+          const original = events.find(row => row.type === 'user' && row.text?.endsWith(text))
+          assert.ok(original?.deliveryId)
+          assert.ok(events.some(row => row.type === 'turn-end' && row.deliveryId === original.deliveryId && row.status === 'failed'))
+          await writeFile(slot, '1')
+          await board.refresh()
+        }
         await call('send')
         await t.waitFor(async () => assert.equal((await call('status')).state, 'done'), { timeout: 120000, interval: 1000 })
         const rows = (await journal(store, 'target')).filter(row => row.text?.endsWith(text))

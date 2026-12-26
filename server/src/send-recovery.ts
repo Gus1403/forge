@@ -19,6 +19,7 @@ export type Attempt =
   | { transport: 'protocol'; text?: string; token: string; worker?: string; nativeId: string; seq: number; files: string[] }
   | { transport: 'terminal'; uploadPaths?: string[]; pane: string; pid: number; session: string; created: string; kind?: string; home?: string; nativeId?: string; composed: string };
 const uncertain = () => new Error('delivery uncertain');
+export const LIMIT_RETRY_MS = 3 * 60_000;
 
 export async function terminalAttempt(board: BoardService, id: string, pane: Pane, composed: string): Promise<Extract<Attempt, { transport: 'terminal' }>> {
   const source = board.conversationSource(id), kind = board.card(id)?.agent || undefined;
@@ -114,7 +115,7 @@ export async function inspectSend(board: BoardService, id: string, attempt: Atte
 }
 
 // Keep the capture last. The pane queue can now press Enter without any intervening I/O.
-export async function checkTerminalDraft(board: BoardService, id: string, attempt: Extract<Attempt, { transport: 'terminal' }>) {
+export async function checkTerminalDraft(board: BoardService, id: string, attempt: Extract<Attempt, { transport: 'terminal' }>, matches = (draft: string, text: string) => draft === text) {
   const { home, nativeId, kind, composed } = attempt;
   if (kind !== 'claude' && kind !== 'codex' || !composed) throw uncertain();
   const pane = board.pane(id);
@@ -124,7 +125,7 @@ export async function checkTerminalDraft(board: BoardService, id: string, attemp
   const current = await terminalAttempt(board, id, pane, composed);
   if (current.pid !== attempt.pid || current.home !== home || current.nativeId !== nativeId) throw uncertain();
   const screen = (kind === 'claude' ? parseClaudeScreen : parseCodexScreen)(await paneScreen(board.config, pane.id));
-  if (!['composer', 'running'].includes(screen.screen.kind) || screen.draft !== composed) throw uncertain();
+  if (!['composer', 'running'].includes(screen.screen.kind) || !screen.draft || !matches(screen.draft, composed)) throw uncertain();
 }
 
 // Only an exact draft in the same live box authorizes another Enter.
@@ -160,20 +161,28 @@ export async function threadSendStatus(board: BoardService, id: string, key: str
   const evidence = store.sentWith(id + '\0' + key)?.evidence;
   if (evidence?.token) {
     const rows = await journal(store, id);
-    const end = rows.find(row => row.type === 'turn-end' && row.deliveryId === evidence.token);
-    if (end) return end.status === 'completed' ? { state: 'done' } : failed(end.reason || end.status || 'turn failed');
-    const start = rows.findIndex(row => row.type === 'user' && row.deliveryId === evidence.token);
-    if (start >= 0) {
-      if (rows.slice(start + 1).some(row => row.type === 'agent-exit')) return failed('agent exited before completion');
-      return { state: 'working' };
+    // A replacement worker continues the same delivery. Only the latest
+    // attempt counts, and a new worker never inherits an open turn.
+    let exited = false;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const row = rows[i];
+      if (row.type === 'agent-exit' || row.type === 'ready' || row.type === 'reconciled') exited = true;
+      if (row.deliveryId !== evidence.token) continue;
+      if (row.type === 'turn-end') {
+        if (row.status === 'completed') return { state: 'done' };
+        if (row.limited && board.now().getTime() - Date.parse(row.at || '') < LIMIT_RETRY_MS) return { state: 'received' };
+        return failed(row.reason || row.status || 'turn failed');
+      }
+      if (row.type === 'user') return exited ? failed('agent exited before completion') : { state: 'working' };
+      if (row.type === 'queued') break;
     }
   } else if (evidence?.home && evidence.nativeId && (evidence.kind === 'claude' || evidence.kind === 'codex')) {
     const { home, nativeId, kind, digest } = evidence;
-    const rows = await submissionRows(board.config, { home, id: nativeId }, kind) || [];
     // A native transcript has no token. Give identical submissions distinct
     // user rows, ignoring the earlier enqueue and duplicate rollout formats.
     const group = Object.entries(store.sendKeys).filter(([k, e]) => k.startsWith(id + '\0') &&
       e.evidence?.nativeId === nativeId && e.evidence.digest === digest).map(([, e]) => e.evidence!).sort((a, b) => a.at - b.at);
+    const rows = await submissionRows(board.config, { home, id: nativeId }, kind, group[0].at) || [];
     let active = false;
     for (const { row } of rows) {
       if (row.isSidechain || row.isMeta || row.type === 'queue-operation') continue;

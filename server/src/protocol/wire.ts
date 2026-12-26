@@ -34,6 +34,7 @@ export class WireAgent {
   private pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
   private nextId = 0;
   private turnId = '';
+  private earlyCompletions?: Record<string, any>[];
   private messageId = '';
   private lastTextEventId = '';
   private finalized = new Set<string>();
@@ -119,17 +120,24 @@ export class WireAgent {
         if (kinds[index]) input.push({ type: 'localImage', path });
         else input.push({ type: 'text', text: `Attached file: ${path}`, text_elements: [] });
       }
+      // The reply and notifications can arrive in one stdout chunk. Bind
+      // the turn to the RPC result before processing any completion.
+      this.earlyCompletions = [];
       const result = await this.call('turn/start', { threadId: this.nativeId, input, model: this.launch.model, ...(this.launch.effort ? { effort: this.launch.effort } : {}) });
-      this.turnId = result.turn?.id || this.turnId;
+      this.turnId = result.turn?.id || '';
     }
     this.emit({ type: 'user', deliveryId, text: journalText(text, files, kinds), images: kinds.filter(Boolean).length, files });
+    const early = this.earlyCompletions;
+    this.earlyCompletions = undefined;
+    for (const frame of early || []) this.onLine(frame);
     return { queued: false };
   }
   private final(eventId: string, md: string) { if (!this.finalized.has(eventId)) { this.finalized.add(eventId); this.emit({ type: 'final', eventId, k: 'text', md }); } }
-  private finished(status = 'completed', error?: unknown) {
+  private finished(status = 'completed', error?: unknown, limited = false) {
     if (this.lastTextEventId && this.text) this.final(this.lastTextEventId, this.text);
     const reason = typeof error === 'string' ? redact(error).slice(0, 400) : undefined;
-    this.emit({ type: 'turn-end', status, deliveryId: this.deliveryId, reason });
+    this.emit({ type: 'turn-end', status, deliveryId: this.deliveryId, reason, limited: limited || undefined });
+    if (limited) this.emit({ type: 'limit', value: { agent: this.launch.kind } });
     this.deliveryId = undefined;
     this.busy = false; this.turnId = ''; this.text = '';
     this.emit({ type: 'status', state: 'idle' });
@@ -149,7 +157,14 @@ export class WireAgent {
       this.emit({ type: frame.method.includes('requestUserInput') ? 'question' : 'permission', requestId, method: frame.method, params: p });
       return;
     }
-    if (frame.method === 'turn/started') { this.turnId = p.turn?.id || this.turnId; this.emit({ type: 'status', state: 'busy' }); }
+    if (frame.method === 'turn/completed') {
+      if (!this.busy || p.threadId && p.threadId !== this.nativeId) return;
+      if (this.earlyCompletions) { this.earlyCompletions.push(frame); return; }
+      if (!this.turnId || p.turn?.id !== this.turnId) return;
+      this.finished(p.turn.status || 'completed', p.turn.error?.message,
+        /(?:usage|rate)[ _-]?limit/i.test(JSON.stringify(p.turn.error || '')));
+      return;
+    }
     if (frame.method === 'item/agentMessage/delta' || frame.method === 'item/reasoning/textDelta') {
       const k = frame.method.includes('reasoning') ? 'thinking' : 'text';
       const eventId = String(p.itemId || p.item?.id || `${this.turnId}:${k}`);
@@ -163,9 +178,7 @@ export class WireAgent {
       if ((item.type === 'agentMessage' || item.type === 'AgentMessage') && typeof item.text === 'string') this.final(item.id, item.text);
       else this.emit({ type: 'item', phase: 'end', item, threadId: p.threadId });
     }
-    if (frame.method === 'turn/completed') this.finished(p.turn?.status || 'completed', p.turn?.error?.message);
     if (frame.method === 'account/rateLimits/updated') this.emit({ type: 'limit', value: p });
-    if (frame.method === 'turn/completed' && /(?:usage|rate)[ _-]?limit/i.test(JSON.stringify(p.turn?.error || ''))) this.emit({ type: 'limit', value: { agent: 'codex' } });
   }
   private claude(frame: Record<string, any>) {
     if (frame.type === 'user') {
@@ -203,8 +216,7 @@ export class WireAgent {
     }
     if (frame.type === 'result') {
       const error = frame.is_error ? frame.result || frame.error?.message || frame.error || frame.errors?.[0] : undefined;
-      if (/(?:usage|rate)[ _-]?limit|you.ve hit your limit/i.test(String(error || ''))) this.emit({ type: 'limit', value: { agent: 'claude' } });
-      this.finished(frame.is_error ? 'failed' : 'completed', error);
+      this.finished(frame.is_error ? 'failed' : 'completed', error, /(?:usage|rate)[ _-]?limit|you.ve hit your limit/i.test(String(error || '')));
     }
   }
   async decide(requestId: string, value: 'approve' | 'deny' | 'answer', answers?: unknown) {

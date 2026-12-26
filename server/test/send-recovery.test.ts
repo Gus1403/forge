@@ -1,3 +1,4 @@
+import { threadSendStatus } from '../src/send-recovery.js';
 import { chunkedUpload } from './upload.js';
 import { writeFault } from './write-fault.js';
 import { test, type TestContext } from 'node:test';
@@ -1289,4 +1290,58 @@ test('send coverage survives ordinary restarts and resets after key loss or a le
     const restored = new Store(path); await restored.load();
     assert.ok(await since(restored) >= time);
   }
+});
+
+for (const display of ['folded', 'wrapped']) test('thread retries swallowed Enter with ' + display + ' draft', async t => {
+  const f = await fixture(t, false, 'FAKE_SWALLOW_ENTER=1' + (display === 'wrapped' ? ' FAKE_CLIP_ROWS=2' : ''));
+  const { board } = await f.restart();
+  const line = '[de sample] ' + 'sample text '.repeat(30) + 'end';
+  await board.sendThreadMessage('sample', line, key);
+  const keys = await readFile(f.log, 'utf8');
+  assert.match(keys, /enter:swallowed/);
+  assert.deepEqual(keys.match(/^line:.*$/gm), ['line:' + line]);
+});
+
+test('thread keeps terminal evidence across a turn larger than 1 MiB', async t => {
+  const f = await fixture(t);
+  const { board, store } = await f.restart();
+  await board.sendThreadMessage('sample', text, key);
+  const timestamp = new Date().toISOString();
+  const row = (value: object) => JSON.stringify({ timestamp, ...value }) + '\n';
+  const bulk = row({ type: 'progress', detail: 'x'.repeat(65536) }).repeat(17);
+  await appendFile(f.transcript, row({ type: 'user', message: { content: text } }) + bulk);
+  const state = async () => (await threadSendStatus(board, 'sample', key)).state;
+  const during = await state();
+  await appendFile(f.transcript, row({ type: 'assistant', message: { stop_reason: 'end_turn' } }));
+  assert.deepEqual([during, await state()], ['working', 'done']);
+  assert.ok(store.sentWith('sample\0' + key));
+});
+
+for (const boundary of ['ready', 'reconciled']) test('thread stops working on worker ' + boundary, async t => {
+  const f = await fixture(t, true);
+  const { board, store } = await f.restart();
+  const at = Date.now();
+  store.sendKeys['sample\0' + key] = { at, evidence: { at, digest: 'example', token: 'turn-one' }, result: {} };
+  const path = join(f.journal, 'events.jsonl');
+  await writeFile(path, JSON.stringify({ seq: 1, type: 'user', deliveryId: 'turn-one' }) + '\n');
+  const state = async () => (await threadSendStatus(board, 'sample', key)).state;
+  assert.equal(await state(), 'working');
+  await appendFile(path, JSON.stringify({ seq: 2, type: boundary, status: 'abandoned' }) + '\n');
+  assert.equal(await state(), 'failed');
+});
+
+test('thread prunes expired uncertain reservations and keeps recent ones', async t => {
+  const { store } = await (await fixture(t, true)).restart();
+  for (const id of ['expired-key', 'recent-key']) {
+    await assert.rejects(store.sendOnce('sample', id, { text }, async () => null, async reserve => {
+      await reserve!({ transport: 'external' });
+      throw new Error('lost response');
+    }), /delivery uncertain/);
+  }
+  store.sendKeys['sample\0expired-key'].at -= 86400001;
+  await store.sendOnce('sample', key, { text }, async () => null, async () => ({}));
+  const saved = new Store(store.path);
+  await saved.load();
+  assert.ok(saved.sentWith('sample\0recent-key')?.attempt);
+  assert.equal(saved.sendKeys['sample\0expired-key'], undefined);
 });

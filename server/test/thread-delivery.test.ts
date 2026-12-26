@@ -1,4 +1,5 @@
-import { test } from 'node:test';
+import { threadSendStatus } from '../src/send-recovery.js';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -20,50 +21,57 @@ const fixture = (kind: string) => join(import.meta.dirname, 'fixtures', kind ===
 process.env.FORJA_ALLOW_NO_AUTH = '1';
 process.env.FORJA_PROTOCOL_NO_SYSTEMD = '1';
 
+async function setup(t: TestContext, sender: string, receiver: string) {
+  let elapsed = 0;
+  const dir = await mkdtemp(join(tmpdir(), 'msg-'));
+  process.env.FORJA_TMUX_SOCKET = 'test-' + dir.split('/').pop();
+  const config = validate({
+    listen: { host: '127.0.0.1', port: 0 }, auth: { mode: 'none' }, conversation: { enabled: true }, naming: { enabled: false },
+    agentSocket: join(dir, 'agent.sock'), sessionCwd: dir,
+    boards: [{ id: 'work', name: 'Work', columns: ['You', 'Working', 'Rest'], groups: ['you', 'working', 'rest'], default: true }],
+    agents: Object.fromEntries(agents.map(kind => [kind, { label: kind, process: 'fake' + kind, protocolCommand: fixture(kind),
+      models: ['test'], homesGlob: join(dir, kind + '-*'), homeEnv: kind === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME', launch: 'false' }])),
+  });
+  const until = (check: () => Promise<boolean>) => t.waitFor(async () => assert.ok(await check()), { timeout: 5000 });
+  const store = new Store(join(dir, 'state.json'));
+  await store.load();
+  const board = new BoardService(config, store, () => new Date(Date.now() + elapsed));
+  const socket = await startAgentSocket(board);
+  t.after(async () => {
+    await new Promise<void>(resolve => socket.close(() => resolve()));
+    for (const id of ['source', 'target']) {
+      await protocolRequest(store, id, { cmd: 'stop' }).catch(() => {});
+      await waitProtocolStopped(store, id);
+    }
+    await rm(dir, { recursive: true, force: true });
+  });
+  for (const [name, agent] of [['source', sender], ['target', receiver]]) {
+    const account = agent + (name === 'source' ? '-1' : '-2');
+    await mkdir(join(dir, account));
+    await createSession(board, { name, agent, account, model: 'test', task: 'context', transport: 'protocol' });
+    await until(async () => (await protocolStatus(store, name))?.state === 'idle');
+  }
+  await board.refresh();
+  const launch = JSON.parse(await readFile(join(protocolDir(store, 'source'), 'launch.json'), 'utf8'));
+  const env = { ...process.env, FORJA_AGENT_SOCKET: config.agentSocket, FORJA_SESSION: 'source', FORJA_SESSION_TOKEN: launch.token };
+  const call = async (...args: string[]) => {
+    const result = await exec(process.execPath, [cli, 'thread', ...args, '--json'], { env }).catch(error => {
+      if (error.code !== 1 || !error.stdout || JSON.parse(error.stdout).state !== 'failed') throw error;
+      return error;
+    });
+    return JSON.parse(result.stdout);
+  };
+  const status = () => protocolStatus(store, 'target');
+  const wall = join(dir, receiver + '-2', 'limit-reached');
+  return { dir, config, store, board, call, until, status, wall, advance: (ms: number) => { elapsed += ms; } };
+}
+
 for (const sender of agents) for (const receiver of agents) for (const mode of ['idle', 'busy', 'asleep', 'limit']) {
   test(`delivery ${sender} -> ${receiver} ${mode}`, async t => {
-    const dir = await mkdtemp(join(tmpdir(), 'msg-'));
-    process.env.FORJA_TMUX_SOCKET = 'test-' + dir.split('/').pop();
-    const config = validate({
-      listen: { host: '127.0.0.1', port: 0 }, auth: { mode: 'none' }, conversation: { enabled: true }, naming: { enabled: false },
-      agentSocket: join(dir, 'agent.sock'), sessionCwd: dir,
-      boards: [{ id: 'work', name: 'Work', columns: ['You', 'Working', 'Rest'], groups: ['you', 'working', 'rest'], default: true }],
-      agents: Object.fromEntries(agents.map(kind => [kind, { label: kind, process: 'fake' + kind, protocolCommand: fixture(kind),
-        models: ['test'], homesGlob: join(dir, kind + '-*'), homeEnv: kind === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME', launch: 'false' }])),
-    });
-    const until = (check: () => Promise<boolean>) => t.waitFor(async () => assert.ok(await check()), { timeout: 5000 });
-    const store = new Store(join(dir, 'state.json'));
-    await store.load();
-    const board = new BoardService(config, store);
-    const socket = await startAgentSocket(board);
-    t.after(async () => {
-      await new Promise<void>(resolve => socket.close(() => resolve()));
-      for (const id of ['source', 'target']) {
-        await protocolRequest(store, id, { cmd: 'stop' }).catch(() => {});
-        await waitProtocolStopped(store, id);
-      }
-      await rm(dir, { recursive: true, force: true });
-    });
-    for (const [name, agent] of [['source', sender], ['target', receiver]]) {
-      const account = agent + (name === 'source' ? '-1' : '-2');
-      await mkdir(join(dir, account));
-      await createSession(board, { name, agent, account, model: 'test', task: 'context', transport: 'protocol' });
-      await until(async () => (await protocolStatus(store, name))?.state === 'idle');
-    }
-    await board.refresh();
-    const launch = JSON.parse(await readFile(join(protocolDir(store, 'source'), 'launch.json'), 'utf8'));
-    const env = { ...process.env, FORJA_AGENT_SOCKET: config.agentSocket, FORJA_SESSION: 'source', FORJA_SESSION_TOKEN: launch.token };
-    const call = async (...args: string[]) => {
-      const result = await exec(process.execPath, [cli, 'thread', ...args, '--json'], { env }).catch(error => {
-        if (error.code !== 1 || !error.stdout || JSON.parse(error.stdout).state !== 'failed') throw error;
-        return error;
-      });
-      return JSON.parse(result.stdout);
-    };
+    const { dir, config, store, board, call, until, status, wall } = await setup(t, sender, receiver);
     const key = 'sample-key';
     const send = () => call('send', 'target', 'approve sample', '--key', key);
     const receipt = () => call('status', 'target', '--key', key);
-    const status = () => protocolStatus(store, 'target');
     const before = (await status())!;
     const approve = async () => {
       await until(async () => !!(await status())?.pending);
@@ -79,13 +87,8 @@ for (const sender of agents) for (const receiver of agents) for (const mode of [
       assert.equal(board.card('target')?.agentState, 'gone');
     } else if (mode === 'limit') {
       await mkdir(free);
-      await writeFile(join(dir, receiver + '-2', 'limit-reached'), '');
-      await protocolRequest(store, 'target', { cmd: 'send', text: 'probe' });
-      await until(async () => (await status())?.limit?.agent === receiver && (await status())?.state === 'idle');
-      const refused = await send();
-      assert.equal(refused.state, 'failed');
-      assert.equal(refused.reason, 'usage limit: no account available');
-      assert.equal((await receipt()).reason, refused.reason);
+      await writeFile(wall, '');
+      await writeFile(join(free, 'pause-continuation'), '');
       const chooser = join(dir, 'choose');
       await writeFile(chooser, `#!/bin/sh\necho '${free}'\n`, { mode: 0o755 });
       config.hooks = { pickAccount: chooser };
@@ -100,13 +103,26 @@ for (const sender of agents) for (const receiver of agents) for (const mode of [
     }
     await until(async () => (await addressed()).some(row => row.type === 'user'));
     assert.equal((await status())?.nativeId, before.nativeId);
-    if (mode === 'limit') assert.equal(store.cards.target.resumeHome, free);
+    if (mode === 'limit') {
+      await until(async () => (await status())?.limit?.agent === receiver && (await status())?.state === 'idle');
+      const rows = await journal(store, 'target');
+      const original = (await addressed()).find(row => row.type === 'user')!;
+      assert.ok(original.deliveryId);
+      assert.ok(rows.some(row => row.type === 'turn-end' && row.deliveryId === original.deliveryId && row.status === 'failed'));
+      await board.refresh();
+      await until(async () => !!(await status())?.pending);
+      assert.equal(store.cards.target.resumeHome, free);
+      assert.equal((await status())?.nativeId, before.nativeId);
+      assert.equal((await journal(store, 'target')).filter(row => row.type === 'user' && row.text?.startsWith('[subswitch]')).length, 1);
+    }
     if (mode === 'asleep' || mode === 'limit') assert.notEqual((await status())?.worker, before.worker);
     assert.equal(first.key, key);
-    assert.equal((await receipt()).state, 'working');
+    const working = (await receipt()).state;
     await approve();
     await until(async () => (await status())?.state === 'idle');
-    assert.equal((await receipt()).state, 'done');
+    assert.deepEqual([working, (await receipt()).state], ['working', 'done']);
+    assert.notEqual(first.state, 'failed');
+    assert.notEqual(duplicate.state, 'failed');
     assert.equal((await send()).state, 'done');
     assert.equal((await addressed()).filter(row => row.type === 'user').length, 1);
     await assert.rejects(call('send', 'target', 'changed', '--key', key), /key reused/);
@@ -120,3 +136,76 @@ for (const sender of agents) for (const receiver of agents) for (const mode of [
     }
   });
 }
+
+async function sameHome(t: TestContext) {
+  const f = await setup(t, 'codex', 'claude');
+  const chooser = join(f.dir, 'choose');
+  await writeFile(chooser, `#!/bin/sh\necho '${join(f.dir, 'claude-2')}'\n`, { mode: 0o755 });
+  f.config.hooks = { pickAccount: chooser };
+  await writeFile(f.wall, '');
+  await protocolRequest(f.store, 'target', { cmd: 'send', text: 'exhaust' });
+  await f.until(async () => (await f.status())?.limit?.agent === 'claude' && (await f.status())?.state === 'idle');
+  await rm(f.wall);
+  const lines = async () => (await journal(f.store, 'target')).filter(row => row.type === 'user').map(row => row.text);
+  return { ...f, lines };
+}
+
+test('same home accepts the owner answer immediately after a limit', async t => {
+  const { board, until, lines, store } = await sameHome(t);
+  const q = await board.ask('target', 'Proceed?', undefined, undefined, undefined, undefined, { silent: true });
+  await board.answer('target', q.id, 'Yes');
+  await until(async () => !!store.questions[q.id].closedAt || !!store.questions[q.id].pendingAnswer?.attempts);
+  assert.deepEqual((await lines()).filter(line => line?.includes('[OWNER]')), ['[OWNER] Sobre «Proceed?»: Yes']);
+  assert.equal(store.answers.filter(answer => answer.questionId === q.id).length, 1);
+});
+
+test('same home accepts the direct owner message immediately after a limit', async t => {
+  const { board, until, lines } = await sameHome(t);
+  await board.message('target', 'Proceed');
+  await until(async () => (await lines()).includes('[OWNER] Proceed'));
+  assert.equal((await lines()).filter(line => line === '[OWNER] Proceed').length, 1);
+});
+
+test('same home refuses a thread briefly then accepts the same key once', async t => {
+  const { call, advance, until, lines } = await sameHome(t);
+  const send = () => call('send', 'target', 'retry sample', '--key', 'sample-key');
+  const refused = await send();
+  assert.equal(refused.state, 'failed');
+  assert.equal(refused.reason, 'usage limit: no account available');
+  assert.equal((await call('status', 'target', '--key', 'sample-key')).reason, refused.reason);
+  advance(5 * 60000);
+  assert.notEqual((await send()).state, 'failed');
+  await send();
+  await until(async () => (await lines()).filter(line => line?.endsWith('retry sample')).length === 1);
+});
+
+test('same home retries a refused done notice on a later pass once', async t => {
+  const { board, store, advance, until, lines } = await sameHome(t);
+  const notices = async () => (await lines()).filter(line => line?.includes('finished sample'));
+  store.cards.source.delivery = { at: board.now().toISOString(), reason: 'previous', for: ['target'] };
+  const send = board.sendThreadMessage.bind(board);
+  let refused = false;
+  board.sendThreadMessage = async (...args) => {
+    try { return await send(...args); }
+    catch (error) { refused = true; throw error; }
+  };
+  await board.deliver('source', 'finished sample');
+  await until(async () => refused);
+  assert.equal((await notices()).length, 0);
+  advance(5 * 60000);
+  await board.refresh();
+  await until(async () => (await notices()).length === 1);
+  await board.refresh();
+  assert.equal((await notices()).length, 1);
+});
+
+test('thread ignores a Codex completion for a different turn', async t => {
+  const { board, store, status, until } = await setup(t, 'claude', 'codex');
+  await board.sendThreadMessage('target', 'approve with foreign completion', 'turn-key');
+  await until(async () => !!(await status())?.pending);
+  const state = async () => (await threadSendStatus(board, 'target', 'turn-key')).state;
+  await until(async () => (await journal(store, 'target')).some(row => row.type === 'permission'));
+  assert.equal(await state(), 'working');
+  await protocolRequest(store, 'target', { cmd: 'approve', requestId: (await status())!.pending!.requestId });
+  await until(async () => await state() === 'done');
+});

@@ -216,6 +216,12 @@ else if (head === 'note' && action === 'close') {
 else { fail('usage: forge card…, automation list|show|create|edit|pause|resume|run|runs|delete|start|done|dir, routine start|run|done, note add|start'); process.exit(); }
 
 const socketPath = process.env.FORJA_AGENT_SOCKET || path.join(os.homedir(), '.local/state/forja/agent.sock');
+function sendHint() {
+  if (cmd !== 'forge-thread' || action !== 'send') return '';
+  const quote = value => /^[\w.:-]+$/.test(value) ? value : "'" + value.replaceAll("'", "'\\''") + "'";
+  const ref = args.ref || process.env.FORJA_SESSION;
+  return ' Check with forge thread status ' + (ref ? quote(ref) : '<ref>') + ' --key ' + quote(args.key);
+}
 const socket = net.createConnection(socketPath);
 let finished = false;
 socket.on('connect', () => socket.write(JSON.stringify({ cmd, args, session: process.env.FORJA_SESSION || process.env.TMUX || '', pane: process.env.TMUX_PANE || '', token: process.env.FORJA_SESSION_TOKEN || '' }) + '\n'));
@@ -232,7 +238,7 @@ socket.on('end', () => {
         else { console.error(response.error); for (const item of response.candidates || []) console.error(`${item.id}\t${item.name}\t${item.why}`); }
         process.exitCode = response.code; return;
       }
-      fail(response.error || 'server error', ['routine not found', 'routine has no session', 'automation not found'].includes(response.error) ? 2 : ['routine already running', 'automation already running'].includes(response.error) ? 3 : response.error === 'automation paused' ? 4 : 1); return;
+      fail((response.error || 'server error') + sendHint(), ['routine not found', 'routine has no session', 'automation not found'].includes(response.error) ? 2 : ['routine already running', 'automation already running'].includes(response.error) ? 3 : response.error === 'automation paused' ? 4 : 1); return;
     }
     // the hint first on stderr, the id last on stdout: a caller reading stdout, or the last line of both, gets the id
     if (cmd === 'forge-thread') {
@@ -296,11 +302,12 @@ socket.on('end', () => {
         console.log([board?.name || card.board, board?.columns[card.column] || '', card.title, card.need || '', work, (card.touches || []).join(', ')].join('\t'));
       }
     } else if (response.card) console.log(`${response.card.title}: ${response.card.need || response.card.column}`);
-  } catch { fail('invalid server response' + (cmd === 'forge-thread' && action === 'send' ? ' --key ' + args.key : '')); }
+  } catch { fail('invalid server response' + sendHint()); }
 });
 socket.on('error', error => {
   finished = true;
-  if (cmd === 'forge-thread' && ['send', 'status'].includes(action)) return fail(`${error.message} --key ${args.key}`);
+  if (cmd === 'forge-thread' && action === 'send') return fail(error.message + sendHint());
+  if (cmd === 'forge-thread' && action === 'status') return fail(`${error.message} --key ${args.key}`);
   if (error.code === 'ENOENT' && process.env.FORJA_STRICT !== '1' && cmd !== 'automation' && !(cmd === 'routine' && action === 'run') && !['wake', 'questions', 'close-stale'].includes(cmd) && !cmd?.startsWith('card-')) return;
   fail(error.message);
 });
