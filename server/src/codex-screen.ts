@@ -2,17 +2,22 @@ import { createHash } from 'node:crypto';
 import type { ClaudeScreen, ScreenKind } from './claude-screen.js';
 
 const ANSI = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()][0-9A-Za-z])/g;
+const SCROLLED = /^((?:\x1b\[[\d;]*m)*›.*?) +\x1b\[2m[↑↓] *(?:\x1b\[0?m)? *\n(?:\x1b\[0?m)?/gm;
+const RULE = /^─{3,}$/;
 const DIM = /\x1b\[2m[\s\S]*?(?=\x1b\[(?:0|22)?m|$)/g;
 
 /** Codex's last prompt line, followed by its footer. A selected startup or approval option is not a composer. */
 export function parseCodexScreen(screen: string): ClaudeScreen {
-  const raw = screen.replace(/\r/g, '').split('\n');
+  // A box taller than the pane keeps its last rows, with a dim arrow ending the first one shown.
+  const raw = screen.replace(/\r/g, '').replace(SCROLLED, '$1\n').split('\n');
   const lines = raw.map(line => line.replace(ANSI, '').trimEnd());
   let prompt = -1;
   for (let i = lines.length - 1; i >= 0; i--) if (/^›(?: |$)/.test(lines[i])) { prompt = i; break; }
   const tail = prompt < 0 ? [] : lines.slice(prompt + 1).filter(line => line.trim());
   const footerLine = (line: string) => /(?:\bf2\b|\b(?:gpt|o\d|codex)[-\s\d]|\b(?:tokens|context)\b|handoff)/i.test(line);
-  const footer = tail.some(footerLine);
+  // That box pushes the footer off the pane: the rules right above and below it tell it apart.
+  const boxed = prompt > 0 && RULE.test(lines[prompt - 1]) && RULE.test(tail.at(-1) || '') && tail.filter(line => RULE.test(line)).length === 1;
+  const footer = boxed || tail.some(footerLine);
   const option = prompt >= 0 && /^(?:Yes\b|No\b|Allow\b|Deny\b|Continue\b|Trust\b|Cancel\b|\d+\.\s)/i.test(lines[prompt].slice(1).trim());
   // /status can leave a previous prompt above its own model and context lines.
   const hint = lines.filter(line => line.trim()).at(-1)?.trim() || '';

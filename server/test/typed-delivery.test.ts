@@ -138,3 +138,20 @@ test('a Codex box with a blank line inside the message is the whole message, nev
   const empty = parseCodexScreen(screen.replace(/\x1b\[1m›\x1b\[0m Línea uno de prueba\n  Línea dos con más texto\n\n  Línea cuatro tras una vacía\n  Responde solo OK\./, '\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m'));
   assert.equal(empty.draft, '');
 });
+
+test('a Codex box taller than its pane, with no footer left, still shows what Forge typed', async () => {
+  const { parseCodexScreen } = await import('../src/codex-screen.js');
+  const { ownTyped } = await import('../src/conversation-parity.js');
+  const rule = '\x1b[38;5;244m' + '─'.repeat(80);
+  const box = (first: string) => ['\x1b[2m◦\x1b[0m \x1b[2mWorking\x1b[0m \x1b[2m(15m 14s • \x1b[0;1mesc\x1b[0;2m to interrupt)', '\x1b[0m', rule, first,
+    '  second row of the sample text that is long enough to fill the visible box', '  third row and the end of it.', '', rule].join('\n');
+  const text = 'A first line that no longer fits.\nfirst row still shown\nsecond row of the sample text that is long enough to fill the visible box third row and the end of it.\n';
+  const tall = parseCodexScreen(box('\x1b[1m\x1b[39m›\x1b[0m first row still shown                    \x1b[2m↑\n\x1b[0m').replace('\x1b[0m\n  second', '\x1b[0m  second'));
+  assert.equal(tall.screen.kind, 'running');
+  assert.equal(tall.draft, 'first row still shown\nsecond row of the sample text that is long enough to fill the visible box\nthird row and the end of it.');
+  assert.ok(ownTyped(tall.draft!, text));
+  assert.ok(!ownTyped(tall.draft!, text + 'something else'));
+  // An arrow the message itself ends with is text, and a selected option is still not a box.
+  assert.match(parseCodexScreen(box('\x1b[1m\x1b[39m›\x1b[0m go up ↑')).draft!, /^go up ↑\n/);
+  assert.equal(parseCodexScreen(box('\x1b[7m› 1. Yes, proceed')).screen.kind, 'unknown');
+});
