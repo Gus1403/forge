@@ -9,7 +9,7 @@ const home = process.env.CLAUDE_CONFIG_DIR, id = process.env.FORJA_NATIVE_ID;
 const dir = join(home, 'projects', 'fake'); mkdirSync(dir, { recursive: true });
 const transcript = join(dir, `${id}.jsonl`);
 const promptTarget = process.argv[process.argv.indexOf('--permission-prompts') + 1];
-let active = null, request = null;
+let active = null, request = null, silentInterrupt = false;
 const emit = value => process.stdout.write(JSON.stringify(value) + '\n');
 const row = value => appendFileSync(transcript, JSON.stringify({ uuid: randomUUID(), sessionId: id, cwd: process.cwd(), timestamp: new Date().toISOString(), ...value }) + '\n');
 const finish = (text, error = false) => {
@@ -21,7 +21,13 @@ const finish = (text, error = false) => {
 readline.createInterface({ input: process.stdin }).on('line', line => {
   const v = JSON.parse(line);
   if (v.type === 'control_response' && request) { const pending = request; request = null; if (v.response?.response?.behavior === 'deny') finish('Denied.'); else if (pending === 'question') finish(Object.values(v.response?.response?.updatedInput?.answers || {}).includes('A') ? 'Answer received.' : 'Wrong answer.'); else finish('Approved.'); return; }
-  if (v.type === 'control_request' && v.request?.subtype === 'interrupt') { finish('', true); emit({ type: 'control_response', response: { subtype: 'success', request_id: v.request_id } }); return; }
+  if (v.type === 'control_request' && v.request?.subtype === 'interrupt') {
+    if (silentInterrupt) return;
+    if (request !== 'background') finish('', true);
+    emit({ type: 'control_response', response: { subtype: 'success', request_id: v.request_id } });
+    if (request === 'background') finish('', true);
+    return;
+  }
   if (v.type !== 'user') return;
   if (request === 'background') finish('Background finished.');
   const content = v.message?.content, prompt = typeof content === 'string' ? content : content?.map(part => part.text || '').join('\n') || '';
@@ -32,9 +38,16 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   const messageId = `msg-${randomUUID()}`;
   active = { messageId, timer: null };
   if (existsSync(join(home, 'limit-reached'))) { finish("You've hit your usage limit.", true); return; }
-  if (prompt === 'start notification') {
+  if (prompt.startsWith('stray assistant')) {
+    silentInterrupt = prompt.endsWith('silent');
+    finish('Task started.');
+    emit({ type: 'assistant', message: { id: randomUUID(), content: [] } });
+    return;
+  }
+  if (prompt === 'start notification' || prompt === 'notice only') {
     finish('Task started.');
     emit({ type: 'user', message: { content: [{ type: 'text', text: '<task-notification><task-id>sample</task-id></task-notification>' }] } });
+    if (prompt === 'notice only') return;
     active = { messageId: randomUUID(), timer: null };
     emit({ type: 'stream_event', event: { type: 'message_start', message: { id: active.messageId } } });
     request = 'background';

@@ -10,6 +10,7 @@ import { startAgentSocket } from '../src/agent-socket.js';
 import { BoardService } from '../src/cards.js';
 import { validate } from '../src/config.js';
 import { protocolDir, protocolRequest, protocolStatus, waitProtocolStopped } from '../src/protocol/client.js';
+import { WireAgent, type WireEvent } from '../src/protocol/wire.js';
 import { journal } from '../src/protocol/tasks.js';
 import { createHttp } from '../src/http.js';
 import { createSession } from '../src/sessions.js';
@@ -264,15 +265,33 @@ test('thread waits for its own Claude result after a background turn', async t =
   await until(async () => await state() === 'done');
 });
 
-for (const route of ['board', 'http']) test('owner goes first on a protocol account move via ' + route, async t => {
+for (const route of ['board', 'http', 'failed readiness']) test(route === 'failed readiness'
+  ? 'continuation survives a failed readiness check after resume'
+  : 'owner goes first on a protocol account move via ' + route, async t => {
   const { dir, board, config, status, store, until, wall } = await setup(t, 'codex', 'claude');
   await writeFile(wall, '');
   await board.sendThreadMessage('target', 'original task', 'original-key');
   await until(async () => (await status())?.limit?.agent === 'claude' && (await status())?.state === 'idle');
+  // The worker can report idle before the failed turn is durable. The
+  // owner's send checks both before it starts a move.
+  await until(async () => (await journal(store, 'target')).some(row => row.type === 'turn-end' && row.status === 'failed'));
   const free = join(dir, 'claude-3'), chooser = join(dir, 'choose');
   await mkdir(free);
   await writeFile(chooser, `#!/bin/sh\necho '${free}'\n`, { mode: 0o755 });
   config.hooks = { pickAccount: chooser };
+  if (route === 'failed readiness') {
+    const wake = board.wakeReady.bind(board);
+    t.mock.method(board, 'wakeReady', async (...args: Parameters<typeof wake>) => {
+      await wake(...args);
+      throw new Error('session not running');
+    });
+    await assert.rejects(board.message('target', 'approve change'), /session not running/);
+    await until(async () => (await threadSendStatus(board, 'target', 'original-key')).state === 'done');
+    const users = (await journal(store, 'target')).filter(row => row.type === 'user');
+    assert.equal(users.filter(row => row.text?.startsWith('[subswitch]')).length, 1);
+    assert.ok(!users.some(row => row.text?.endsWith('approve change')));
+    return;
+  }
   if (route === 'board') await board.message('target', 'approve change');
   else {
     const http = createHttp(board);
@@ -293,4 +312,54 @@ for (const route of ['board', 'http']) test('owner goes first on a protocol acco
   await protocolRequest(store, 'target', { cmd: 'approve', requestId: (await status())!.pending!.requestId });
   await until(async () => (await threadSendStatus(board, 'target', 'original-key')).state === 'done');
   assert.equal((await turns()).filter(line => line?.startsWith('[subswitch]')).length, 1);
+});
+
+test('completion notice expires once after 24 hours of refusals', async t => {
+  const { board, store, advance, until } = await setup(t, 'codex', 'claude');
+  store.cards.source.delivery = { at: board.now().toISOString(), reason: 'previous', for: ['target'] };
+  const refuse = t.mock.method(board, 'assertNotSwitching', () => { throw new Error('cannot wake'); });
+  const errors = t.mock.method(console, 'error', () => {});
+  await board.deliver('source', 'finished sample');
+  await until(async () => Object.keys(store.pendingDone).length === 1);
+  advance(23 * 3600_000);
+  await board.refresh();
+  await until(async () => refuse.mock.callCount() === 2);
+  await store.save();
+  const copy = new Store(store.path);
+  await copy.load();
+  assert.equal(Object.keys(copy.pendingDone).length, 1);
+  store.pendingDone = copy.pendingDone;
+  advance(3600_000);
+  await board.refresh();
+  advance(9 * 24 * 3600_000);
+  await board.refresh();
+  assert.equal(refuse.mock.callCount(), 2);
+  assert.equal(Object.keys(store.pendingDone).length, 0);
+  assert.equal(errors.mock.calls.filter(call => /done notice.*expired/.test(String(call.arguments[0]))).length, 1);
+  await store.save();
+  await copy.load();
+  assert.equal(Object.keys(copy.pendingDone).length, 0);
+});
+
+for (const prompt of ['notice only', 'stray assistant', 'stray assistant silent', 'start notification']) test('Claude background frames: ' + prompt, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'wire-'));
+  const events: WireEvent[] = [];
+  const agent = new WireAgent({ kind: 'claude', command: fixture('claude'), cwd: dir, home: dir,
+    homeEnv: 'CLAUDE_CONFIG_DIR', model: 'test', card: 'target', token: 'test' }, event => { events.push(event); });
+  t.after(async () => { agent.stop(); await rm(dir, { recursive: true, force: true }); });
+  await agent.start();
+  await agent.send(prompt, [], 'first');
+  await t.waitFor(() => assert.ok(prompt === 'notice only' ? events.some(e => e.type === 'task-notification')
+    : events.filter(e => e.state === 'busy').length === 2));
+  assert.equal(agent.working, prompt !== 'notice only');
+  const next = await agent.send('approve next', [], 'next');
+  assert.equal(next.queued, prompt !== 'notice only');
+  if (next.queued) await agent.interrupt();
+  await t.waitFor(() => assert.ok(events.some(e => e.requestId === 'approval-1')), { timeout: 3000 });
+  assert.equal(agent.queued.length, 0);
+  const ends = () => events.filter(e => e.type === 'turn-end' && e.deliveryId === 'next').map(e => e.status);
+  assert.deepEqual(ends(), []);
+  await agent.decide('approval-1', 'approve');
+  await t.waitFor(() => assert.deepEqual(ends(), ['completed']));
+  assert.equal(agent.working, false);
 });

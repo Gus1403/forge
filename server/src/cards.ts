@@ -4,7 +4,7 @@ import { hostname } from 'node:os';
 import type { Config, BoardConfig } from './config.js';
 import { claudeBypassEnabled, detectAgents, pickHome, processes, type Detected, type Process } from './agents.js';
 import { backgroundShells, liveChildren, openCodexTurn, ownedLaneActive, ownedUnitLive, screenWork } from './work-active.js';
-import { panes, paneScreen, paneText, send, tmux } from './tmux.js';
+import { atShell, launchAtShell, panes, paneScreen, paneText, send, tmux } from './tmux.js';
 import { automaticSend, ownTyped, recordedLine, ConversationParity, parseClaudeScreen, routineDraftWait } from './conversation-parity.js';
 import { parseCodexScreen } from './codex-screen.js';
 import { interruptedQueue, journal, protocolLastTurn, protocolLastTurnAt, protocolLastTurnStatus, protocolTasks } from './protocol/tasks.js';
@@ -20,7 +20,7 @@ import type { AskFormat } from './ask-format.js';
 import { parseQuestionOptions } from './question-options.js';
 import type { ExternalAsk, CustomerStatus, InboxItem, HistoryEntry } from './types.js';
 import { conversationCheck, purgeAt, resumeAgent, SESSION_CONFLICT } from './thread-life.js';
-import { Store, sendDigest, type BoardEdit } from './store.js';
+import { Store, SEND_KEY_MS, sendDigest, type BoardEdit } from './store.js';
 import { HookRefusal, runHook } from './hooks.js';
 import { addLink, conversationFiles, lastSentence, linkTitle as defaultLinkTitle, ownerSaid, ownerTyped, sessionId as claudeSessionId, transcriptActivity, transcriptById, transcriptFacts, codexTranscriptFacts, validManualLink } from './links.js';
 import { isSubswitchHandoff, isUsageLimitError } from '../../shared/transcript.mjs';
@@ -2312,7 +2312,18 @@ export class BoardService {
       // The program exited in a pane that is still open (a shell prompt): resume it there, as the owner would type it.
       // A pane kept open after its program exited (tmux remain-on-exit) takes no input: the program starts again in it.
       if (pane?.dead) await tmux(this.config, ['respawn-pane', '-t', pane.id, '-c', cwd, `exec env ${agent.homeEnv}=${quote(home)} ${command}`]);
-      if (pane) { if (!pane.dead) await send(this.config, pane.id, `cd ${quote(cwd)} && exec env ${agent.homeEnv}=${quote(home)} ${command}`); this.resume.set(id, { id: saved.resumeId, home, cwd }); await this.store.set({ ...saved, resumeHome: home, closedAt: null, goneSince: undefined, sleptAt: undefined, wokeAt: this.clock().toISOString() }); return this.showWoken(id, name); }
+      if (pane) {
+        if (!pane.dead) {
+          try { await launchAtShell(this.config, pane, `cd ${quote(cwd)} && exec env ${agent.homeEnv}=${quote(home)} ${command}`); }
+          catch (error) {
+            if ((error as Error).message !== 'screen blocked') throw error;
+            throw new Error('session running');
+          }
+        }
+        this.resume.set(id, { id: saved.resumeId, home, cwd });
+        await this.store.set({ ...saved, resumeHome: home, closedAt: null, goneSince: undefined, sleptAt: undefined, wokeAt: this.clock().toISOString() });
+        return this.showWoken(id, name);
+      }
       // The new tmux session has a new identity; the card keeps its history and follows it. The old identity goes first:
       // a board pass that sees the new pane before this write would take it for another conversation and drop the card.
       // A restored thread must retain its reservation if external creation wins the race.
@@ -2373,16 +2384,24 @@ export class BoardService {
   }
   private async sendDoneNotice(key: string, id: string, line: string) {
     const pending = this.store.pendingDone[key];
-    if (pending) pending.nextAt = this.clock().getTime() + 60_000;
+    const now = this.clock().getTime();
+    // Older entries only recorded the next retry, one minute after refusal.
+    const firstAt = pending ? pending.firstAt ??= pending.nextAt - 60_000 : now;
+    const expires = firstAt + SEND_KEY_MS;
+    if (pending) pending.nextAt = Math.min(now + 60_000, expires);
     try {
       const job = this.switchJobs.get(id);
-      if (job) await job.promise.catch(() => {});
+      if (job && now < expires) await job.promise.catch(() => {});
       const requester = this.card(id);
-      if (requester && !requester.closedAt) await this.sendThreadMessage(id, line, key);
+      if (this.clock().getTime() >= expires) {
+        if (this.store.pendingDone[key] !== pending) return;
+        console.error(`done notice to ${id} expired`);
+      } else if (requester && !requester.closedAt) await this.sendThreadMessage(id, line, key);
     } catch {
+      if (this.store.pendingDone[key] !== pending) return;
       // Only a refusal before dispatch is safe to retry automatically.
       if (!this.store.sentWith(id + '\0' + key) && this.store.refusalReason(id, key) !== undefined) {
-        this.store.pendingDone[key] = { id, line, nextAt: this.clock().getTime() + 60_000 };
+        this.store.pendingDone[key] = { id, line, firstAt, nextAt: Math.min(this.clock().getTime() + 60_000, expires) };
         await this.store.save().catch(() => console.error('done notice save failed'));
         return;
       }
@@ -3747,7 +3766,7 @@ export class BoardService {
     return createSession(this, { name: routine.session, task, agent: agentId, model: routine.model ?? this.config.agents[agentId].models[0], account: 'auto', ...(this.automations.has(id) ? { dir: this.automations.directory(id) } : {}) }, `routine-${routine.id}`);
   }
   private async sendToUnboundPane(pane: Pane, line: string) {
-    if (['sh', 'bash', 'zsh', 'fish', 'dash', 'ksh', 'nu', 'pwsh', 'powershell'].includes(pane.command)) await send(this.config, pane.id, line);
+    if (atShell(pane)) await send(this.config, pane.id, line);
     else await automaticSend(this.config, pane.id, line);
   }
   /** The board snapshot can lag an exited CLI. Recheck the bound process before any terminal delivery. */
@@ -3791,11 +3810,12 @@ export class BoardService {
   // turn's token on the continuation, even when the owner send is refused.
   async withProtocolReady<T>(id: string, line: string, owner: boolean, send: () => Promise<T>) {
     const afterOwner: DeferredContinuation | undefined = owner ? {} : undefined;
-    if (this.card(id)?.agentState === 'gone' || await this.protocolAccountLost(id)) {
-      await this.wakeReady(id, `mensaje: ${line.slice(0, 80)}`, afterOwner);
-    }
-    try { return await send(); }
-    finally { await afterOwner?.send?.().catch(() => console.error(`account continuation of ${id} failed`)); }
+    try {
+      if (this.card(id)?.agentState === 'gone' || await this.protocolAccountLost(id)) {
+        await this.wakeReady(id, `mensaje: ${line.slice(0, 80)}`, afterOwner);
+      }
+      return await send();
+    } finally { await afterOwner?.send?.().catch(() => console.error(`account continuation of ${id} failed`)); }
   }
   private limitProbes = new Set<string>();
   private async messageToSession(id: string, line: string, waitMs = 0, replace = false, allowRoutineStart = true, reserve?: ReserveAnswer) {
@@ -3850,7 +3870,10 @@ export class BoardService {
       let gracePassed = false;
       const check = () => {
         const next = this.conversationSource(id);
-        if (!next?.pid && !(gracePassed && this.card(id)?.agentState === 'gone')) return;
+        if (!next?.pid) {
+          const current = this.pane(id);
+          if (!gracePassed || this.card(id)?.agentState !== 'gone' || current && !current.dead && !atShell(current)) return;
+        }
         if (next?.pid === source.pid && !gracePassed) return;
         finish();
         if (next?.id !== source.id || this.card(id)?.agent !== card.agent) reject(new Error('stale session'));

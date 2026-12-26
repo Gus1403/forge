@@ -7,7 +7,7 @@ import type { BoardService } from './cards.js';
 import { boardNamePrefix, homeBoard, normalizeSessionName, socketPath } from './config.js';
 import { conversationFiles } from './links.js';
 import { codexRollout } from './rollouts.js';
-import { send, tmux } from './tmux.js';
+import { launchAtShell, send, tmux } from './tmux.js';
 import { automaticSend, routineDraftWait } from './conversation-parity.js';
 import { pickHome } from './agents.js';
 import { createSession, waitForSessionReady } from './sessions.js';
@@ -69,7 +69,7 @@ export async function runRoutine(board: BoardService, id: unknown, context: unkn
           const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
           const command = `exec env ${agent.homeEnv}=${quote(home)} ${agent.launch.replaceAll('{model}', quote(item.model))}`;
           if (pane.dead) await tmux(board.config, ['respawn-pane', '-t', pane.id, '-c', item.dir, command]);
-          else await send(board.config, pane.id, `cd ${quote(item.dir)} && ${command}`);
+          else await launchAtShell(board.config, pane, `cd ${quote(item.dir)} && ${command}`);
         }
         board.automations.clearConversation(routine.id);
         await board.store.save();

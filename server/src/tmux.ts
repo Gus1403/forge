@@ -133,10 +133,29 @@ async function enter(config: Config, pane: string, submitted?: (at: number) => P
   await claimFitClient(config, pane);
   if (!done) throw new Error('draft in composer');
 }
-async function pasteBuffer(config: Config, pane: string, value: string) {
+const shells = ['sh', 'bash', 'zsh', 'fish', 'dash', 'ksh', 'nu', 'pwsh', 'powershell'];
+export const atShell = (pane: Pane) => shells.includes(pane.command);
+export function launchAtShell(config: Config, pane: Pane, value: string) {
+  return enqueuePane(pane.id, async () => {
+    if (!atShell(pane) || !/^%\d+$/.test(pane.id) || !Number.isSafeInteger(pane.pid)) throw new Error('screen blocked');
+    await leaveMode(config, pane.id);
+    await pasteBuffer(config, pane.id, value, pane.pid);
+  });
+}
+async function pasteBuffer(config: Config, pane: string, value: string, shellPid?: number) {
   const buffer = `forja-${Math.random().toString(36).slice(2)}`;
   await tmux(config, ['load-buffer', '-b', buffer, '-'], value);
-  try { await tmux(config, ['paste-buffer', '-p', '-r', '-d', '-b', buffer, '-t', pane]); }
+  try {
+    if (shellPid === undefined) await tmux(config, ['paste-buffer', '-p', '-r', '-d', '-b', buffer, '-t', pane]);
+    else {
+      // The chooser and the pane queue can both outlive the shell. Check in
+      // tmux at paste time and keep the launch text out of tmux's parser.
+      const guard = `#{&&:#{==:#{pane_pid},${shellPid}},#{m/r:^(${shells.join('|')})$,#{pane_current_command}}}`;
+      const blocked = await tmux(config, ['if-shell', '-F', '-t', pane, guard,
+        `paste-buffer -p -r -d -b ${buffer} -t ${pane} ; send-keys -t ${pane} Enter`, 'display-message -p blocked']);
+      if (blocked.trim()) throw new Error('screen blocked');
+    }
+  }
   catch (error) { await tmux(config, ['delete-buffer', '-b', buffer]).catch(() => {}); throw error; }
 }
 const keys: Record<string, string> = { Escape: 'Escape', Up: 'Up', Down: 'Down', Left: 'Left', Right: 'Right', Enter: 'Enter', Tab: 'Tab', BTab: 'BTab', 'C-c': 'C-c', 'C-o': 'C-o', 'C-t': 'C-t', 'C-b': 'C-b', 'C-d': 'C-d', 'C-x C-s': 'C-x C-s', BSpace: 'BSpace' };

@@ -930,7 +930,7 @@ test('life: pause cancels a durable retry and resume does not resurrect it', asy
   assert.equal(prompts.length, 0);
 });
 
-for (const state of ['missing', 'dead', 'shell']) test(`fresh automation after lost rollout with ${state} pane`, async () => {
+for (const state of ['missing', 'dead', 'shell', 'replaced']) test(`fresh automation after lost rollout with ${state} pane`, async () => {
   const { config, board, dir } = await fixture('fresh-' + state);
   config.agents.codex = { ...config.agents.fake, readyPattern: 'READY', resume: 'false {id}' };
   config.agents.fake.process = 'different';
@@ -947,6 +947,17 @@ for (const state of ['missing', 'dead', 'shell']) test(`fresh automation after l
   }
   await mkdir(join(dir, 'sessions'));
   await board.store.set({ ...board.store.cards[card], agent: 'codex', resumeHome: dir, resumeId: '00000000-0000-0000-0000-000000000001' });
+  if (state === 'replaced') {
+    const chooser = join(dir, 'chooser');
+    await writeFile(chooser, `#!/bin/sh\ntmux -L "$FORJA_TMUX_SOCKET" respawn-pane -k -t '=${session}:' '${fake}'\nsleep 0.5\necho '${account}'\n`, { mode: 0o755 });
+    config.hooks = { pickAccount: chooser };
+    const result = await board.automations.run(id).catch(error => error);
+    const screen = await tmux(config, ['capture-pane', '-p', '-J', '-t', session]);
+    assert.doesNotMatch(screen, /exec env/);
+    assert.match(screen, /READY/);
+    assert.match(String(result), /screen blocked/);
+    return;
+  }
   await board.automations.run(id);
   assert.equal(board.store.cards[card].resumeId, undefined);
   // (-J: a word that the pane's edge wrapped is still that word)

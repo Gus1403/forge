@@ -42,6 +42,7 @@ export class WireAgent {
   private blockTools = new Map<number, Record<string, unknown>>();
   private text = '';
   private busy = false;
+  private backgroundTurn?: symbol;
   private deliveryId?: string;
   private queue: { text: string; files?: string[]; deliveryId?: string }[] = [];
   private switching = false;
@@ -137,6 +138,7 @@ export class WireAgent {
   }
   private final(eventId: string, md: string) { if (!this.finalized.has(eventId)) { this.finalized.add(eventId); this.emit({ type: 'final', eventId, k: 'text', md }); } }
   private finished(status = 'completed', error?: unknown, limited = false) {
+    this.backgroundTurn = undefined;
     if (this.lastTextEventId && this.text) this.final(this.lastTextEventId, this.text);
     const reason = typeof error === 'string' ? redact(error).slice(0, 400) : undefined;
     this.emit({ type: 'turn-end', status, deliveryId: this.deliveryId, reason, limited: limited || undefined });
@@ -186,18 +188,18 @@ export class WireAgent {
   private claude(frame: Record<string, any>) {
     // Claude may start a parent turn on a background notification. Queue
     // new input until its result, just as for a turn started by send().
-    let started = frame.type === 'assistant' || frame.type === 'stream_event' && frame.event?.type === 'message_start';
+    const started = frame.type === 'assistant' || frame.type === 'stream_event' && frame.event?.type === 'message_start';
     if (frame.type === 'user') {
       const content = frame.message?.content || [];
       const notice = typeof content === 'string' ? content : content.map((part: any) => typeof part === 'string' ? part : part?.type === 'text' ? part.text : '').join('\n');
       if (notice.includes('<task-notification>')) {
-        started = true;
         const field = (name: string) => new RegExp(`<${name}>([\\s\\S]*?)<\\/${name}>`).exec(notice)?.[1]?.trim();
         this.emit({ type: 'task-notification', taskId: field('task-id'), status: field('status'), text: field('result') || field('summary') || '' });
       }
     }
     if (started && !this.busy && !frame.parent_tool_use_id) {
       this.beginTurn();
+      this.backgroundTurn = Symbol();
       this.emit({ type: 'status', state: 'busy' });
     }
     if (frame.type === 'user' && (frame.parent_tool_use_id || frame.message?.content?.some?.((part: any) => part.type === 'tool_result'))) {
@@ -244,8 +246,15 @@ export class WireAgent {
     this.emit({ type: 'resolved', requestId, decision: value, requestType: this.launch.kind === 'claude' ? pending.request?.tool_name === 'AskUserQuestion' ? 'question' : 'permission' : String(pending.method || '').includes('requestUserInput') ? 'question' : 'permission' });
   }
   async interrupt() {
-    if (this.launch.kind === 'claude') this.write({ type: 'control_request', request_id: randomUUID(), request: { subtype: 'interrupt', cancel_queued: true } });
-    else if (this.turnId) await this.call('turn/interrupt', { threadId: this.nativeId, turnId: this.turnId });
+    if (this.launch.kind === 'claude') {
+      this.write({ type: 'control_request', request_id: randomUUID(), request: { subtype: 'interrupt', cancel_queued: true } });
+      // An acknowledgement may precede the interrupted result. Give it time
+      // to arrive, but don't leave the queue stuck on a stray assistant frame.
+      const turn = this.backgroundTurn;
+      if (turn) setTimeout(() => {
+        if (this.backgroundTurn === turn && this.running) this.finished('interrupted');
+      }, 1000).unref();
+    } else if (this.turnId) await this.call('turn/interrupt', { threadId: this.nativeId, turnId: this.turnId });
   }
   get switchQueue() { return this.queue; }
   async prepareSwitch(expected: unknown) {

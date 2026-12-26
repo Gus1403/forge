@@ -35,7 +35,7 @@ export type SendEntry = { at: number; fingerprint?: string; uploads?: [id: strin
 
 export class Store {
   restoredWakes: Record<string, { token: string; home: string }> = Object.create(null);
-  pendingDone: Record<string, { id: string; line: string; nextAt: number }> = Object.create(null);
+  pendingDone: Record<string, { id: string; line: string; nextAt: number; firstAt?: number }> = Object.create(null);
   /** `uploads`: the ids a message's files had and what each file was, so the same files uploaded again are the same message. */
   sendKeys: Record<string, SendEntry> = Object.create(null);
   private keysSince: number;

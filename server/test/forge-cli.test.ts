@@ -11,7 +11,7 @@ import { Store } from '../src/store.js';
 import { validate, type Config } from '../src/config.js';
 import { createSession } from '../src/sessions.js';
 import { startAgentSocket } from '../src/agent-socket.js';
-import { paneScreen, tmux } from '../src/tmux.js';
+import { enqueuePane, paneScreen, tmux } from '../src/tmux.js';
 
 process.env.FORJA_TMUX_SOCKET = `forja-test-cli-${process.pid}`;
 process.env.FORJA_ALLOW_NO_AUTH = '1';
@@ -171,11 +171,11 @@ test('a technical id that is another thread\'s name is ambiguous, never a guess'
 });
 
 for (const kind of ['claude', 'codex']) {
-  for (const mode of ['idle', 'busy', 'asleep', 'limit', 'scrollback', 'exit']) test(`terminal delivery ${kind} ${mode}`, async t => {
+  for (const mode of ['idle', 'busy', 'asleep', 'limit', 'scrollback', 'exit', 'placeholder', 'delayed', 'shell']) test(`terminal delivery ${kind} ${mode}`, async t => {
     const id = 'box-' + kind + '-' + mode, key = 'sample-key';
     const home = join(dir, '.' + kind), agent = config.agents[kind];
     const command = (path: string, flags: string) => `exec env ${agent.homeEnv}='${path}' ${flags} ${agent.launch.replace('{model}', kind + '-test')}`;
-    const limited = ['limit', 'scrollback', 'exit'].includes(mode);
+    const limited = ['limit', 'scrollback', 'exit', 'placeholder', 'delayed', 'shell'].includes(mode);
     const flags = mode === 'busy' ? 'FAKE_BUSY=1 FAKE_INTERRUPTIBLE=1' : limited ? 'FAKE_WALL=1' : '';
     await tmux(config, ['new-session', '-d', '-s', id, '-c', dir, command(home, flags)]);
     t.after(async () => { await tmux(config, ['kill-session', '-t', '=' + id]).catch(() => {}); });
@@ -204,6 +204,9 @@ for (const kind of ['claude', 'codex']) {
         else process.env.FORJA_DRAFT_WAIT_MS = previous;
       });
     }
+    const log = join(dir, kind + '.log');
+    const before = (await readFile(log, 'utf8').catch(() => '')).length;
+    const wake = t.mock.method(board, 'wakeReady');
     const pending = send();
     if (subscription) await t.waitFor(() => assert.ok(subscription.mock.callCount()), { timeout: 5000 });
     if (mode === 'exit') {
@@ -212,6 +215,35 @@ for (const kind of ['claude', 'codex']) {
       if (kind === 'claude') {
         await board.refresh();
         assert.equal(board.card(id)?.agentState, 'gone');
+      }
+    } else if (['placeholder', 'delayed', 'shell'].includes(mode)) {
+      const pane = board.pane(id)!.id;
+      await tmux(config, ['respawn-pane', '-k', '-t', pane, mode === 'placeholder' ? 'exec sleep 30' : 'exec bash --norc -i']);
+      if (mode === 'placeholder') {
+        // Keep the mover's placeholder past the grace period, then let it resume.
+        await wait(2200);
+        const screen = await paneScreen(config, pane);
+        await tmux(config, ['respawn-pane', '-k', '-t', pane, command(home, '') + ' --resume ' + native]);
+        await t.waitFor(async () => { await board.refresh(); assert.ok(board.conversationSource(id)?.pid); });
+        await pending;
+        assert.doesNotMatch(screen, /exec env/);
+        assert.equal(wake.mock.callCount(), 0);
+      } else if (mode === 'delayed') {
+        // Another process takes the shell while Claude picks an account or Codex waits in the pane queue.
+        const marker = join(dir, 'picking'), chooser = join(dir, 'choose');
+        const hooks = config.hooks;
+        await writeFile(chooser, `#!/bin/sh\n: > '${marker}'\nsleep 0.5\necho '${home}'\n`, { mode: 0o755 });
+        config.hooks = { pickAccount: chooser };
+        let release!: () => void;
+        const held = enqueuePane(pane, () => new Promise<void>(resolve => { release = resolve; }));
+        try {
+          await t.waitFor(async () => {
+            assert.ok(wake.mock.callCount());
+            if (kind === 'claude') await readFile(marker);
+          }, { timeout: 5000 });
+          await tmux(config, ['respawn-pane', '-k', '-t', pane, command(home, '') + ' --resume ' + native]);
+          await t.waitFor(async () => assert.match(await paneScreen(config, pane), /READY/));
+        } finally { release(); await held; config.hooks = hooks; }
       }
     } else if (limited) {
       // The terminal account mover replaces the process in the same pane.
@@ -230,6 +262,7 @@ for (const kind of ['claude', 'codex']) {
       await t.waitFor(async () => { await board.refresh(); assert.equal(board.conversationSource(id)?.home, next); });
     }
     const sent = await pending;
+    if (mode === 'delayed') assert.doesNotMatch((await readFile(log, 'utf8')).slice(before), /exec env/);
     assert.equal(sent.code, 0, sent.err || sent.out);
     assert.equal((await send()).code, 0);
     const lines = (await readFile(join(dir, kind + '.log'), 'utf8')).split('\n').filter(line => line.endsWith(' ' + id));
