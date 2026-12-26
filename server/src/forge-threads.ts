@@ -1,3 +1,7 @@
+import { randomUUID } from 'node:crypto';
+import { sendDigest } from './store.js';
+import { threadSendStatus } from './send-recovery.js';
+import { redact } from '../../shared/transcript.mjs';
 import type { BoardService } from './cards.js';
 import type { Card } from './types.js';
 import { conversationRead } from './conversation.js';
@@ -75,7 +79,7 @@ export async function forgeFolderRequest(board: BoardService, action: string, ar
 export function threadShow(board: BoardService, card: Card) {
   return { ...(card.sessionConflict ? { sessionConflict: card.sessionConflict } : {}), id: card.id, host: card.host || 'local', name: label(card), nameSource: card.nameSource, activity: card.activity, state: threadState(board, card), folder: board.state.boards.find(item => item.id === card.board)?.name || card.board, agent: card.agent, model: card.model, effort: card.effort ?? null, transport: card.transport || 'terminal', work: card.work, questions: card.questions.filter(q => !q.old), lastSaid: card.lastSaid, links: card.links, delivery: card.delivery, segments: card.segments || [], automation: Object.values(board.store.automations).find(item => item.session === card.session)?.id || null, asleep: card.asleep, canWake: card.canWake, pinned: card.pinned };
 }
-export async function forgeThreadRequest(board: BoardService, action: string, args: Record<string, unknown>, own?: string, sender?: Card) {
+export async function forgeThreadRequest(board: BoardService, action: string, args: Record<string, unknown>, own?: string, sender?: Card, forwarded?: { id: string; label: string }) {
   if (action === 'list' && args.deleted === true) return { ok: true, data: await board.deletedCards() };
   if (action === 'restore') {
     if (typeof args.ref !== 'string' || !args.ref.trim()) throw new Error('thread reference required');
@@ -130,17 +134,25 @@ export async function forgeThreadRequest(board: BoardService, action: string, ar
     const read = card.host && card.host !== 'local' && board.hosts ? await board.hosts.call(card.host, 'POST', `/api/host/thread-read/${card.id}`, { maxBytes, last, since }) as Awaited<ReturnType<typeof conversationRead>> : await conversationRead(board, card.id, maxBytes, { last, since });
     return { ok: true, data: { id: card.id, ...read, ...(read.truncated ? { notice: 'Truncated. Use --full for older turns, raise --max-bytes, or narrow --since.' } : {}) } };
   }
-  if (action === 'send') {
-    if (typeof args.text !== 'string' || !args.text.trim()) throw new Error('message required');
-    const from = sender ? `${label(sender)} (${sender.id})` : 'outside Forge';
+  if (action === 'send' || action === 'status') {
+    const key = action === 'send' && args.key === undefined ? randomUUID() : args.key;
+    if (typeof key !== 'string' || !/^[A-Za-z0-9._:-]{8,100}$/.test(key)) throw new Error('invalid key');
+    const source = sender ? { id: sender.id, label: label(sender) } : forwarded;
     if (card.host && card.host !== 'local') {
       if (!board.hosts) throw new Error('host registry unavailable');
-      if (args.wake === true) await board.hosts.call(card.host, 'POST', `/api/cards/${card.id}/wake`, {});
-      await board.hosts.call(card.host, 'POST', `/api/cards/${card.id}/send`, { text: `[de ${from}] ${args.text}` });
-      return { ok: true, data: { id: card.id, delivered: true } };
+      return board.hosts.call(card.host, 'POST', '/api/host/thread-action', { action, args: { ...args, ref: card.id, key }, source });
     }
-    await board.sendThreadMessage(card.id, `[de ${from}] ${args.text}`, args.wake === true);
-    return { ok: true, data: { id: card.id, delivered: true } };
+    const id = card.id, scoped = 'thread:' + sendDigest(source?.id, key);
+    if (action === 'send') {
+      if (typeof args.text !== 'string' || !args.text.trim()) throw new Error('message required');
+      const from = source ? `${source.label} (${source.id})` : 'outside Forge';
+      try { await board.sendThreadMessage(id, `[de ${from}] ${args.text}`, scoped); }
+      catch (error) {
+        if (!(error instanceof Error) || error.message === 'key reused') throw error;
+        return { ok: true, data: { id, key, state: 'failed', reason: redact(error.message) } };
+      }
+    }
+    return { ok: true, data: { id, key, ...await threadSendStatus(board, id, scoped) } };
   }
   if (action === 'move') {
     if (args.host !== undefined) {

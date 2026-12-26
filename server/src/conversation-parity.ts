@@ -1374,7 +1374,7 @@ export function userText(row: any, kind: string) {
 
 // A dialog can appear on the very first frame after Enter. Look only in the
 // bound session, and only for fresh user input, never a reply or an old echo.
-async function submissionRows(config: Config, source: SendSource, kind: 'claude' | 'codex') {
+export async function submissionRows(config: Config, source: SendSource, kind: 'claude' | 'codex') {
   const { home, pid, id } = source;
   const file = kind === 'codex' ? await codexRollout(home, pid, id) : (await conversationFiles(config, home, pid, id)).at(-1);
   if (!file) return;

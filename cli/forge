@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { randomUUID } from 'node:crypto';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,7 +22,7 @@ async function questionDescription() {
 const hints = { 'no account home': 'No logged-in account home for this agent. Log in once in a terminal (claude, or codex login), then try again.', 'agent startup blocked: not logged in': 'The agent is not logged in on this machine. Log in once in a terminal (claude, or codex login), then try again.' };
 function fail(message, code = 1) { const text = String(message).replace(/\s+/g, ' ').trim(); console.error(hints[text] ? `${text}: ${hints[text]}` : text); process.exitCode = code; }
 const commands = {
-  thread: ['list', 'find', 'show', 'read', 'send', 'new', 'rename', 'pin', 'move', 'archive', 'reopen', 'delete', 'restore', 'switch', 'wake', 'note', 'done'],
+  thread: ['list', 'find', 'show', 'read', 'send', 'status', 'new', 'rename', 'pin', 'move', 'archive', 'reopen', 'delete', 'restore', 'switch', 'wake', 'note', 'done'],
   folder: ['list', 'mode'],
   routine: ['start', 'run', 'done'],
   automation: ['list', 'show', 'create', 'edit', 'pause', 'resume', 'run', 'runs', 'delete', 'start', 'done', 'dir'],
@@ -29,7 +30,7 @@ const commands = {
   page: ['publish', 'answers', 'close'], account: ['list'],
 };
 const runHelp = 'A paused run exits 4. Use the page for a manual run. Use done --run N with the number from the prompt. For done --status needs, use forge ask on this card first or finish with --status ok.';
-const notes = { thread: 'forge thread delete <ref> --yes can be restored for 30 days.\nforge thread list --deleted\nforge thread restore <ref>', routine: runHelp, automation: `edit <id> --session <name> assigns a dedicated session. prepare and escalateTo are config-only.\n${runHelp}`, ask: '--due: a date alone lasts until that day ends, and a time without an offset is local, both in the owner\'s time zone (config ownerTimeZone, default UTC). An offset or Z is kept.' };
+const notes = { thread: 'forge thread send <ref> <text> [--key <key>]\nforge thread status <ref> --key <key>\nforge thread delete <ref> --yes can be restored for 30 days.\nforge thread list --deleted\nforge thread restore <ref>', routine: runHelp, automation: `edit <id> --session <name> assigns a dedicated session. prepare and escalateTo are config-only.\n${runHelp}`, ask: '--due: a date alone lasts until that day ends, and a time without an offset is local, both in the owner\'s time zone (config ownerTimeZone, default UTC). An offset or Z is kept.' };
 function help(noun) {
   if (noun && commands[noun]) console.log(`forge ${noun} ${['ask', 'questions', 'answer'].includes(noun) ? '[options]' : '<verb>'}\n${['ask', 'questions', 'answer'].includes(noun) ? 'Forms' : 'Verbs'}: ${commands[noun].join(', ')}\nRead verbs accept --json.${notes[noun] ? `\n${notes[noun]}` : ''}`);
   else console.log(`forge <noun> <verb>\nNouns: ${Object.keys(commands).join(', ')}\nAlso: whoami, board\nUse forge <noun> --help for verbs.`);
@@ -71,6 +72,11 @@ if (head === 'thread') {
       args.ref = values.length === 2 ? values[0] : undefined; args.text = values.at(-1);
     }
     delete args['from-file'];
+    args.key ??= randomUUID();
+  }
+  else if (action === 'status') {
+    if (values.length !== 1 || !args.key) { fail('usage: forge thread status <ref> --key <key>'); process.exit(); }
+    args.ref = values[0];
   }
   else if (action === 'rename') {
     if (!values.length || values.length > 2) { fail('thread rename needs a name and optionally a reference'); process.exit(); }
@@ -231,13 +237,17 @@ socket.on('end', () => {
     // the hint first on stderr, the id last on stdout: a caller reading stdout, or the last line of both, gets the id
     if (cmd === 'forge-thread') {
       const data = response.data;
-      if (flags.json) console.log(JSON.stringify(data));
+      if (action === 'send' || action === 'status') {
+        if (flags.json) console.log(JSON.stringify(data));
+        else console.log([data.id, data.state, data.reason, '--key', data.key].filter(Boolean).join(' '));
+        if (data.state === 'failed') process.exitCode = 1;
+      }
+      else if (flags.json) console.log(JSON.stringify(data));
       else if (action === 'list' && flags.deleted) for (const item of data) console.log([item.name, item.id, item.board, item.deletedAt, item.purgeAt].join('\t'));
       else if (action === 'list') for (const item of data) console.log([item.name, item.id, item.folder, item.state, [item.agent, item.model, item.effort].filter(Boolean).join('·'), item.lastActivity || '-', item.work].join('\t'));
       else if (action === 'find') for (const item of data) console.log([item.id, item.name, item.why].join('\t'));
       else if (action === 'read') { if (data.text) console.log(data.text); if (data.notice) console.error(data.notice); }
       else if (action === 'show') console.log([`${data.name} (${data.id})`, `${data.state} · ${data.folder} · ${data.host || 'local'} · ${[data.agent, data.model, data.effort].filter(Boolean).join('·')}`, data.work && `Work: ${data.work}`, data.lastSaid && `Last: ${data.lastSaid}`, ...(data.questions || []).map(q => `Question: ${q.text}`), ...(data.links || []).map(link => `Link: ${link.title} ${link.url}`), data.delivery && `Delivery: ${JSON.stringify(data.delivery)}`, ...(data.segments || []).map(segment => `Segment: ${segment.agent} ${segment.id}`), data.automation && `Automation: ${data.automation}`].filter(Boolean).join('\n'));
-      else if (action === 'send') console.log(`delivered to ${data.id}`);
       else if (action === 'rename') console.log(JSON.stringify(response.card));
       else if (action === 'delete') console.log(`deleted ${data.deletedId}, can be restored for 30 days with forge thread restore ${data.deletedId}`);
       else if (action === 'restore' && data.sessionConflict) console.log(`Restored ${data.name} (${data.id}). ${data.sessionConflict}`);
@@ -286,10 +296,11 @@ socket.on('end', () => {
         console.log([board?.name || card.board, board?.columns[card.column] || '', card.title, card.need || '', work, (card.touches || []).join(', ')].join('\t'));
       }
     } else if (response.card) console.log(`${response.card.title}: ${response.card.need || response.card.column}`);
-  } catch { fail('invalid server response'); }
+  } catch { fail('invalid server response' + (cmd === 'forge-thread' && action === 'send' ? ' --key ' + args.key : '')); }
 });
 socket.on('error', error => {
   finished = true;
+  if (cmd === 'forge-thread' && ['send', 'status'].includes(action)) return fail(`${error.message} --key ${args.key}`);
   if (error.code === 'ENOENT' && process.env.FORJA_STRICT !== '1' && cmd !== 'automation' && !(cmd === 'routine' && action === 'run') && !['wake', 'questions', 'close-stale'].includes(cmd) && !cmd?.startsWith('card-')) return;
   fail(error.message);
 });

@@ -47,7 +47,7 @@ const record = (text) => {
   const at = new Date().toISOString();
   if (claude) {
     appendFileSync(fd, JSON.stringify({ type: 'user', uuid: randomUUID(), timestamp: at, message: { content: text } }) + '\n');
-    appendFileSync(fd, JSON.stringify({ type: 'assistant', uuid: randomUUID(), timestamp: at, message: { content: [{ type: 'text', text: 'Ready' }] } }) + '\n');
+    appendFileSync(fd, JSON.stringify({ type: 'assistant', uuid: randomUUID(), timestamp: at, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Ready' }] } }) + '\n');
   } else {
     appendFileSync(fd, JSON.stringify({ type: 'event_msg', timestamp: at, payload: { type: 'item_completed', item: { type: 'UserMessage', id: `u${++count}`, content: [{ type: 'text', text }] } } }) + '\n');
     appendFileSync(fd, JSON.stringify({ type: 'event_msg', timestamp: at, payload: { type: 'item_completed', item: { type: 'AgentMessage', id: `a${count}`, content: [{ type: 'text', text: 'Ready' }] } } }) + '\n');
@@ -59,14 +59,14 @@ const render = () => {
   let lines;
   if (!trusted && process.env.FAKE_TRUST_DEFAULT_NO === '1') lines = ['Quick safety check: do you trust this folder?', trustYes ? '  No, exit' : ' ❯ No, exit', trustYes ? ' ❯ Yes, I trust this folder' : '   Yes, I trust this folder', 'Enter to confirm · Esc to cancel'];
   else if (!trusted) lines = ['Do you trust the contents of this directory?', '› Yes, continue', '  No, exit'];
-  else if (process.env.FAKE_WALL === '1') lines = ['READY', "You've hit your limit", 'Your limit resets at 2026-11-13T00:00:00Z', rule, `❯ ${input}`, rule, `  ${selectedModel} | ctx: 1k/200k (1%)`, '  ⏵⏵ accept edits on'];
+  else if (claude && process.env.FAKE_WALL === '1') lines = ['READY', "You've hit your limit", 'Your limit resets at 2026-11-13T00:00:00Z', rule, `❯ ${input}`, rule, `  ${selectedModel} | ctx: 1k/200k (1%)`, '  ⏵⏵ accept edits on'];
   else if (dialogOpen) lines = ['READY', rule, ' Do you want to proceed?', ' ❯ 1. Yes', '   2. No', ' Esc to cancel · Tab to amend'];
   else if (process.env.FAKE_QUESTION === '1') lines = ['READY', rule, ' Which option?', ' ❯ 1. First', '   2. Second', 'Enter to select · ↑/↓ to navigate · Esc to cancel'];
   else if (claude) lines = ['READY', ...(busy ? ['✻ Working… (1s)'] : []), rule, `❯ ${input.length > 76 ? '[Pasted text #1 +2 lines]' : input}`, rule, `  ${selectedModel} | ctx: 1k/200k (1%)`, '  ⏵⏵ accept edits on'];
   else {
     const parts = input.match(new RegExp(`.{1,${Math.max(20, (process.stdout.columns || 80) - 4)}}`, 'g')) || [];
     const prompt = parts.length ? [`\x1b[1m›\x1b[0m ${parts[0]}`, ...parts.slice(1).map(part => `  ${part}`)] : [`\x1b[1m›\x1b[0m ${process.env.FAKE_PLACEHOLDER_NESTED === '1' ? '\x1b[2m\x1b[3mAsk Codex to do anything\x1b[0m' : '\x1b[2mAsk Codex to do anything\x1b[0m'}`];
-    lines = ['READY', ...(busy ? ['esc to interrupt'] : []), ...(queue.length ? ['Messages to be submitted after next tool call', ...queue.map(text => `  ↳ ${text}`), ''] : []), ...prompt, '', `  ${selectedModel} · f2 to view`];
+    lines = ['READY', ...(process.env.FAKE_WALL === '1' ? ["■ You've hit your usage limit."] : []), ...(busy ? ['esc to interrupt'] : []), ...(queue.length ? ['Messages to be submitted after next tool call', ...queue.map(text => `  ↳ ${text}`), ''] : []), ...prompt, '', `  ${selectedModel} · f2 to view`];
   }
   process.stdout.write('\x1b[2J\x1b[H' + lines.join('\r\n'));
 };

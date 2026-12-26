@@ -16,7 +16,7 @@ const finish = (text, error = false) => {
   if (!active) return;
   clearInterval(active.timer);
   if (text) { emit({ type: 'assistant', message: { id: active.messageId, content: [{ type: 'text', text }] } }); row({ type: 'assistant', message: { id: active.messageId, role: 'assistant', content: [{ type: 'text', text }] } }); }
-  emit({ type: 'result', is_error: error, session_id: id }); active = null;
+  emit({ type: 'result', is_error: error, session_id: id, ...(error ? { result: text } : {}) }); active = null;
 };
 readline.createInterface({ input: process.stdin }).on('line', line => {
   const v = JSON.parse(line);
@@ -30,6 +30,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   row({ type: 'user', message: { role: 'user', content: Array.isArray(content) && content.some(part => part.type !== 'text') ? content : prompt } });
   const messageId = `msg-${randomUUID()}`;
   active = { messageId, timer: null };
+  if (existsSync(join(home, 'limit-reached'))) { finish("You've hit your usage limit.", true); return; }
+  if (/sample failure/.test(prompt)) { finish('test rejection', true); return; }
   if (/auth prose/.test(prompt)) { finish('Failed to authenticate with the example CRM: its key was rejected.'); return; }
   // An account home whose sign-in is gone answers every turn the way the CLI does.
   if (existsSync(join(home, 'signed-out'))) { finish('Failed to authenticate: this login reached its time limit and cannot be renewed.', true); return; }

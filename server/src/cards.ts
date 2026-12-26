@@ -26,7 +26,7 @@ import { addLink, conversationFiles, lastSentence, linkTitle as defaultLinkTitle
 import { isSubswitchHandoff, isUsageLimitError } from '../../shared/transcript.mjs';
 import { currentSetting } from './session-setting.js';
 import { column, place, type Facts } from './turns.js';
-import { checkTerminalDraft, terminalAttempt, protocolAttempt, type Attempt } from './send-recovery.js';
+import { recoverSend, checkTerminalDraft, terminalAttempt, protocolAttempt, type Attempt } from './send-recovery.js';
 import { WorkerRefusal, copyCodexRollout, liveProtocolStatus, protocolStatus, protocolRequest, wakeProtocol, protocolDir, waitProtocolStopped, protocolBinding } from './protocol/client.js';
 import { handoffFile, handoffPrompt, switchProtocolToProtocol, switchProtocolToTerminal, switchTerminalToProtocol, verifyTerminalHandoff } from './protocol/switch.js';
 import { codexPrompt, createSession, waitForSessionReady } from './sessions.js';
@@ -56,6 +56,8 @@ const normalized = (path: string) => path.trim().toLowerCase().replace(/\/+$/, '
 /** Claude's own answer when its account's sign-in is gone (an expired or revoked login): the turn never reached a model. */
 // The wording subswitch uses in a terminal, so every reader already treats it as housekeeping, not as the owner's words.
 const ACCOUNT_MOVED = '[subswitch] The account was moved after a usage wall. Background shells, monitors, and subagents from the old process died; inspect their status and outputs before relaunching. Continue the pending or failed turn and do not repeat completed actions.';
+const usageWall = (screen: string) => /(?:^|\n)\s*(?:[■∷]\s*)?(?:You've (?:hit|reached) your (?:usage )?limit|Usage limit reached|Claude usage limit reached)\b/i.test(
+  screen.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').split('\n').filter(line => line.trim()).slice(-16).join('\n'));
 const signInLost = (text: unknown) => typeof text === 'string' && /^(?:Failed to authenticate\b|OAuth token has expired\b|Invalid API key\b|Not logged in\b|Please run \/login\b)/i.test(text.trim());
 function hideSecrets(value: string) { return /(?:sk-|Bearer\s|password|token=|[a-f0-9]{32,}|[A-Za-z0-9+/=_-]{48,})/i.test(value) ? '' : value; }
 function cleanSummary(value: string) { return hideSecrets(value.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim().slice(0, 140)); }
@@ -322,9 +324,9 @@ export class BoardService {
     if (!live && cached === undefined) return { harness: { canSwitch: true, targets }, limit: null };
     const screen = live ? await paneScreen(this.config, pane.id).catch(() => '') : cached!;
     const tail = screen.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').split('\n').filter(line => line.trim()).slice(-16).join('\n');
-    const wall = card.agent === 'claude' && /(?:^|\n)\s*(?:You've hit your limit|You've reached your usage limit|Usage limit reached|Claude usage limit reached)\b/i.test(tail);
+    const wall = (card.agent === 'claude' || card.agent === 'codex') && usageWall(tail);
     const reset = wall ? /\b(?:resets?|try again)\s+(?:at|on)\s+(\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?Z)/i.exec(tail)?.[1] : undefined;
-    const limit = wall ? { agent: 'claude', ...(reset ? { resetsAt: reset } : {}) } : null;
+    const limit = wall ? { agent: card.agent!, ...(reset ? { resetsAt: reset } : {}) } : null;
     if (wall) return { harness: { canSwitch: true, targets }, limit };
     const codex = card.agent === 'codex' ? this.liveAgents.get(card.id) : undefined;
     const active = codex && live ? card.background > 0 || await openCodexTurn(codex.pid) || screenWork(screen, this.config.agents.codex?.workingPattern) || await ownedLaneActive(codex.pid, [], new Map(), this.config, codex.home) : card.workActive;
@@ -2256,7 +2258,7 @@ export class BoardService {
         const signedOut = await this.protocolSignInLost(id);
         await protocolRequest(this.store, id, { cmd: 'stop' }); await waitProtocolStopped(this.store, id);
         // The resumed worker starts from state.json: it must not carry the old error as its own last answer.
-        await editState(state => ({ ...state, limit: undefined, ...(signedOut ? { lastSaid: '' } : {}) }));
+        if (signedOut) await editState(state => ({ ...state, limit: undefined, lastSaid: '' }));
       }
       const saved = this.store.cards[id], from = saved?.resumeHome;
       let home = from && card.agent ? await pickHome(this.config, card.agent, from) : from;
@@ -2265,6 +2267,7 @@ export class BoardService {
         const nativePath = await copyCodexRollout(status?.nativePath, from, home);
         if (nativePath) await editState(state => ({ ...state, nativePath, limit: undefined })); else home = from;
       }
+      if (card.agent === 'claude' && home !== from) await editState(state => ({ ...state, limit: undefined }));
       await wakeProtocol(this.store, id, home);
       await this.protocolQueueStatus(id);
       const current = this.store.cards[id]; if (current) await this.store.set({ ...current, resumeHome: home, closedAt: null, goneSince: undefined, sleptAt: undefined, wokeAt: this.clock().toISOString() });
@@ -2350,7 +2353,7 @@ export class BoardService {
     const requester = id && id !== card.id ? this.card(id) : undefined;
     const route = requester && !requester.closedAt ? this.messageRoute(requester) : null;
     if (!route || route === 'routine') return;
-    void this.messageToSession(id, `[FORGE] ${card.id} terminó lo que pediste: ${reason}${result ? ` Resultado: ${result}` : ''}`, routineDraftWait()).catch(() => console.error(`done notice ${card.id} to ${id} failed`));
+    void this.sendThreadMessage(id, `[FORGE] ${card.id} terminó lo que pediste: ${reason}${result ? ` Resultado: ${result}` : ''}`).catch(() => console.error(`done notice ${card.id} to ${id} failed`));
   }
   /** Every local file a card links to or delivered: its links, its result, its delivery and its runs' results. */
   private referencedFiles(card: Card | StoredCard) {
@@ -2735,6 +2738,13 @@ export class BoardService {
       }
       const fields = { held: held.length ? held : undefined };
       if (!proof) return { card: { id, fields }, publish: () => this.publishHeld(id) };
+      // A transfer gets a fresh dispatch token. Keep the sender's original
+      // receipt attached to the new turn without reopening the key.
+      const entry = line.sendKey?.startsWith('thread:') && this.store.sentWith(id + '\0' + line.sendKey);
+      if (entry && entry.evidence && line.attempt) {
+        const { home, kind, id: nativeId, at, token } = line.attempt;
+        entry.evidence = { digest: entry.evidence.digest, home, kind, nativeId, at, token };
+      }
       Object.assign(this.store.cards[id], fields);
       this.publishHeld(id);
       return {};
@@ -3748,10 +3758,15 @@ export class BoardService {
     if (card.transport === 'protocol') {
       if (card.agentState === 'gone' || await this.protocolAccountLost(id)) await this.wakeReady(id, `mensaje: ${line.slice(0, 80)}`);
       const status = reserve && await protocolStatus(this.store, id);
+      // A chooser can return the same home again, or a divergent rollout
+      // can prevent the move. Refuse before consuming the sender's key.
+      if (status?.limit?.agent === card.agent && status?.state === 'idle' && await protocolLastTurnStatus(this.store, id) === 'failed') {
+        throw new Error('usage limit: no account available');
+      }
       const target = reserve && protocolAttempt(status?.nativeId || this.store.cards[id]?.resumeId || id, [], status);
       await reserve?.(target);
-      await protocolRequest(this.store, id, { cmd: 'send', text: line, ...(target?.worker ?
-        { worker: target.worker, nativeId: target.nativeId, deliveryId: target.token } : {}) }); return;
+      return protocolRequest(this.store, id, { cmd: 'send', text: line, ...(target?.worker ?
+        { worker: target.worker, nativeId: target.nativeId, deliveryId: target.token } : {}) });
     }
     // Keep the original route through readiness. A sleeping customer with
     // both hooks needs the wake to finish before the message hook runs.
@@ -3766,11 +3781,43 @@ export class BoardService {
     if (route === 'routine' && allowRoutineStart) { await reserve?.(); await this.startRoutineSession(id.slice('routine-'.length), line); return; }
     throw new Error('session not running');
   }
-  async sendThreadMessage(id: string, line: string, wake = false) {
+  // The terminal account mover owns the process. Keep the send in flight
+  // until the same conversation is bound to the replacement, without typing
+  // into a usage prompt or starting a competing resume.
+  private async followTerminalMove(card: Card) {
+    const id = card.id, pane = this.pane(id), source = this.conversationSource(id);
+    if (!pane || pane.dead || !source?.pid || !usageWall(await paneScreen(this.config, pane.id))) return;
+    if (!source.id) throw new Error('usage limit: conversation not bound');
+    await new Promise<void>((resolve, reject) => {
+      const check = () => {
+        const next = this.conversationSource(id);
+        if (!next?.pid || next.pid === source.pid) return;
+        off(); clearTimeout(timer);
+        if (next.id !== source.id || this.card(id)?.agent !== card.agent) reject(new Error('stale session'));
+        else resolve();
+      };
+      const off = this.subscribe(check);
+      const timer = setTimeout(() => { off(); reject(new Error('usage limit: account did not move')); }, routineDraftWait());
+      check();
+    });
+    const current = this.pane(id);
+    if (!current || (await terminalAttempt(this, id, current, '')).nativeId !== source.id) throw new Error('stale session');
+    if (usageWall(await paneScreen(this.config, current.id))) throw new Error('usage limit after account move');
+  }
+  async sendThreadMessage(id: string, line: string, key: string = randomUUID()) {
     const card = this.card(id); if (!card || !['session', 'routine'].includes(card.kind)) throw new Error('card not found');
-    if ((card.agentState === 'gone' || card.transport !== 'protocol' && !this.pane(id)) && !wake && !this.store.cards[id]?.pendingWakeSwitch) throw new Error('session asleep; use --wake');
-    this.assertNotSwitching(id);
-    await this.messageToSession(id, line, routineDraftWait());
+    if (line.length > 60000) throw new Error('invalid text');
+    await this.store.sendOnce(id, key, { text: line },
+      (attempt, at) => recoverSend(this, id, line, attempt, at),
+      async reserve => {
+        this.assertNotSwitching(id);
+        if (card.transport !== 'protocol' && (card.agent === 'claude' || card.agent === 'codex')) await this.followTerminalMove(card);
+        const result = await this.messageToSession(id, line, routineDraftWait(), false, true, async (attempt, check) => {
+          await reserve!(attempt ?? { transport: 'external' }, check);
+          if (attempt?.transport === 'terminal' && check) return () => checkTerminalDraft(this, id, attempt);
+        });
+        return result ?? { ok: true };
+      });
     return this.card(id)!;
   }
   /** Wakes a gone program or routine and waits until it is ready; lines for the same card share one wake. */
@@ -3825,7 +3872,7 @@ export class BoardService {
     const attempt = q.answerAttempt;
     if (attempt) {
       const { target, at, session } = attempt;
-      if (!target) return false;
+      if (!target || target.transport === 'external') return false;
       if (target.transport === 'protocol') {
         const rows = await journal(this.store, session).catch(() => []);
         if (!rows.some(row => (row.type === 'user' || row.type === 'queued') && Date.parse(row.at || '') >= at &&

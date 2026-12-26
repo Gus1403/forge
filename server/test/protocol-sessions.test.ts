@@ -1650,3 +1650,21 @@ test('a peer gets a refusal during a switch that fails and can send afterwards',
   await board.sendThreadMessage(id, 'later');
   assert.deepEqual((await protocolStatus(store, id))?.queued, ['waiting', 'later']);
 });
+
+test('a queued thread receipt follows the message through a harness switch', async () => {
+  const id = 'receipt-switch', key = 'sample-switch';
+  workers.push(id);
+  await createSession(board, { name: id, agent: 'claude', account: 'claude-1', model: 'fake-claude', task: 'approve', transport: 'protocol' });
+  await until(async () => (await protocolStatus(store, id))?.state === 'waiting');
+  const call = async (action: string) => JSON.parse((await exec(process.execPath, [join(root, 'cli/forge'), 'thread', action, id,
+    ...(action === 'send' ? ['context transfer'] : []), '--key', key, '--json'], {
+    env: { ...process.env, FORJA_AGENT_SOCKET: config.agentSocket, FORJA_SESSION: '', TMUX: '', TMUX_PANE: '' },
+  })).stdout);
+  assert.equal((await call('send')).state, 'received');
+  await board.switchHarness(id, 'codex', 'fake-codex');
+  await until(async () => (await protocolStatus(store, id))?.state === 'idle');
+  assert.equal((await call('status')).state, 'done');
+  assert.equal((await call('send')).state, 'done');
+  const rows = (await readFile(join(protocolDir(store, id), 'events.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(rows.filter(row => row.type === 'user' && row.text.endsWith('context transfer')).length, 1);
+});

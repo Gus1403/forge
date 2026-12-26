@@ -168,3 +168,53 @@ test('a technical id that is another thread\'s name is ambiguous, never a guess'
   const more = [card('routine-seo', { name: 'SEO diario' }), card('seo-geo-coordinator', { name: 'shell-1' })];
   assert.equal(resolveThread({ state: { cards: more }, card: (id: string) => more.find(item => item.id === id) } as never, 'seo').id, 'routine-seo');
 });
+
+for (const kind of ['claude', 'codex']) {
+  for (const mode of ['idle', 'busy', 'asleep', 'limit']) test(`terminal delivery ${kind} ${mode}`, async t => {
+    const id = 'box-' + kind + '-' + mode, key = 'sample-key';
+    const home = join(dir, '.' + kind), agent = config.agents[kind];
+    const command = (path: string, flags: string) => `exec env ${agent.homeEnv}='${path}' ${flags} ${agent.launch.replace('{model}', kind + '-test')}`;
+    const flags = mode === 'busy' ? 'FAKE_BUSY=1 FAKE_INTERRUPTIBLE=1' : mode === 'limit' ? 'FAKE_WALL=1' : '';
+    await tmux(config, ['new-session', '-d', '-s', id, '-c', dir, command(home, flags)]);
+    t.after(async () => { await tmux(config, ['kill-session', '-t', '=' + id]).catch(() => {}); });
+    await t.waitFor(async () => {
+      await board.refresh();
+      assert.equal(board.card(id)?.agent, kind);
+      assert.ok(board.store.cards[id].resumeId);
+    }, { timeout: 5000 });
+    const native = board.store.cards[id].resumeId!;
+    if (mode === 'asleep') {
+      await tmux(config, ['kill-session', '-t', '=' + id]);
+      await board.store.set({ ...board.store.cards[id], sleptAt: new Date().toISOString() });
+      await board.refresh();
+      assert.ok(board.card(id)?.asleep);
+    }
+    const send = () => cli('forge', ['thread', 'send', id, id, '--key', key, '--json'], 'actor');
+    const status = () => cli('forge', ['thread', 'status', id, '--key', key, '--json'], 'actor');
+    const pending = send();
+    if (mode === 'limit') {
+      // The terminal account mover replaces the process in the same pane.
+      const waiting = await t.waitFor(async () => {
+        const response = await status();
+        if (response.err === 'unknown thread verb') return response;
+        assert.equal(response.code, 0);
+        return response;
+      }, { timeout: 2500 });
+      assert.equal(waiting.code, 0, waiting.err);
+      const next = join(dir, '.' + kind + '-2');
+      await mkdir(next);
+      assert.ok(!(await readFile(join(dir, kind + '.log'), 'utf8').catch(() => '')).includes(id));
+      await tmux(config, ['respawn-pane', '-k', '-t', board.pane(id)!.id, command(next, '') + ' --resume ' + native]);
+      await t.waitFor(async () => { await board.refresh(); assert.equal(board.conversationSource(id)?.home, next); });
+    }
+    const sent = await pending;
+    assert.equal(sent.code, 0, sent.err || sent.out);
+    assert.equal((await send()).code, 0);
+    const lines = (await readFile(join(dir, kind + '.log'), 'utf8')).split('\n').filter(line => line.endsWith(' ' + id));
+    assert.deepEqual(lines, ['[de actor (actor)] ' + id]);
+    const receipt = await status();
+    assert.equal(receipt.code, 0, receipt.err);
+    assert.equal(JSON.parse(receipt.out).state, mode === 'busy' ? 'received' : 'done');
+    assert.equal(board.store.cards[id].resumeId, native);
+  });
+}

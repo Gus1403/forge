@@ -18,6 +18,32 @@ The owner inbox orders questions using due date, amount, impact, and who waits. 
 
 An asking session can add two to four numbered options, optionally recommend one, and allow several selections for independent choices. The owner answers directly on the question card with options, free text, or both. Forge sends the card answer to the owning session at once as one answer line; an answer not yet delivered survives a server restart. Sent conversation messages keep image and file attachments visible through private, card-scoped links; removed files show as unavailable. A message to a terminal Claude Code thread is entered the way typing is: each line as short pastes with Ctrl+J between lines, so Claude Code keeps it as the owner's own message instead of folding it into a pasted-text block; upload paths still arrive as their own pastes and become attachments. Codex threads and shells receive one paste.
 
+## Messages between threads
+
+Send from either agent and check the receipt from the same thread.
+
+```sh
+forge thread send review "Check the sample" --key review-001 --json
+forge thread status review --key review-001 --json
+```
+
+Forge generates a key if omitted. For a retry after a lost response, choose the key **before** the first send. Reuse it with the same sender, destination and text. A new request needs a new key even when its text is identical. The [composer receipt rules](ref-api.md) apply, including the 24-hour window. A key contains 8–100 letters, digits or characters from `._:-`. A changed message on an accepted key fails with `key reused`. The destination stores the receipt, including for sends across Forge hosts.
+
+| Sender state | Evidence |
+| --- | --- |
+| `received` | Forge accepted the request. It can still be waiting for a wake, an account move or a turn in the queue. |
+| `working` | The worker or native history records the input. A permission prompt can still be pending. |
+| `done` | The corresponding turn completed. This says nothing about whether an assigned project is finished. Use `forge card done` for that. |
+| `failed` | Read `reason`. The CLI exits with code 1. A failure after submission can still have side effects. |
+
+A status check never types into the session. A refusal before submission frees the key for retry. For uncertain delivery, a held message, or an expired key, inspect the conversation before starting a new send. Forge can only report progress while it has matching journal or transcript evidence. A terminal without a matching completion marker may stay at `received` or `working`.
+
+Sending wakes a sleeping thread automatically. Older commands with `--wake` still work. Protocol workers keep a FIFO queue. A worker already at a usage limit follows the configured account picker before dispatch. If no other account can take the conversation, send again with the same key once one is available. Terminals use their own queues. At a visible usage limit Forge waits for the external account mover to resume the same native conversation, up to the draft wait timeout (ten minutes by default).
+
+`forge thread new` already selects protocol for both agents. The web form remembers the live-text choice. Protocol provides a conversation and a read-only log. Choose `--transport terminal` at creation for an interactive terminal alongside the conversation. Changing agents with `forge card harness` starts a new native conversation from a bounded text handoff. The card keeps earlier history as segments. In-memory state and live tools do not transfer. Check interrupted tasks before resuming them.
+
+See the [optional two-thread check](check-thread-delivery.md) for a disposable real-agent test.
+
 ## Multiple hosts
 
 A primary server can list remote Forge hosts through `hosts` in private config. The primary remains the browser entry point and forwards remote card actions through a bearer token held on the server. `localHostLabel` names the primary. A remote server uses `hostMode`, listens on a configured Tailscale address, and requires the same token. Cards expose their host in state.

@@ -1,3 +1,4 @@
+import { redact } from '../../shared/transcript.mjs';
 import { uploadHash } from './uploads.js';
 import { sendDigest, type SendEntry } from './store.js';
 import { randomUUID } from 'node:crypto';
@@ -9,11 +10,12 @@ import { sessionId } from './links.js';
 import { codexRollout } from './rollouts.js';
 import { protocolRequest } from './protocol/client.js';
 import { guardedEnter, paneScreen, type Pane } from './tmux.js';
-import { confirmedSubmission, recordedLine } from './conversation-parity.js';
+import { confirmedSubmission, recordedLine, submissionRows, userText } from './conversation-parity.js';
 import { parseClaudeScreen } from './claude-screen.js';
 import { parseCodexScreen } from './codex-screen.js';
 
 export type Attempt =
+  | { transport: 'external'; nativeId?: never; files?: never }
   | { transport: 'protocol'; text?: string; token: string; worker?: string; nativeId: string; seq: number; files: string[] }
   | { transport: 'terminal'; uploadPaths?: string[]; pane: string; pid: number; session: string; created: string; kind?: string; home?: string; nativeId?: string; composed: string };
 const uncertain = () => new Error('delivery uncertain');
@@ -59,6 +61,7 @@ function matchingRows(board: BoardService, id: string, attempt: Attempt, at: num
 async function verifyUploads(attempt: Attempt, entry?: SendEntry) {
   const uploads = entry?.uploads;
   if (!uploads?.length) return;
+  if (attempt.transport === 'external') throw uncertain();
   const paths = attempt.transport === 'protocol' ? attempt.files.slice(-uploads.length) : attempt.uploadPaths;
   if (!paths || paths.length !== uploads.length) throw uncertain();
   for (const [i, [, content]] of uploads.entries()) {
@@ -68,6 +71,7 @@ async function verifyUploads(attempt: Attempt, entry?: SendEntry) {
 
 // This is also the read path. It must never enter or retype a draft.
 export async function inspectSend(board: BoardService, id: string, attempt: Attempt, at: number, text?: string) {
+  if (attempt.transport === 'external') return;
   if (attempt.transport === 'protocol') {
     const input = attempt.text ?? text;
     const rows = matchingRows(board, id, attempt, at, sendDigest(input, attempt.files));
@@ -127,7 +131,7 @@ export async function checkTerminalDraft(board: BoardService, id: string, attemp
 export async function recoverSend(board: BoardService, id: string, text: string, attempt: Attempt, at: number) {
   const proof = await inspectSend(board, id, attempt, at, text);
   if (proof !== undefined) return proof;
-  if (attempt.transport === 'protocol') throw uncertain();
+  if (attempt.transport !== 'terminal') throw uncertain();
   const { home, nativeId, kind, composed } = attempt;
   if (kind !== 'claude' && kind !== 'codex' || !composed) throw uncertain();
   await verifyUploads(attempt, Object.values(board.store.sendKeys).find(entry => entry.attempt === attempt));
@@ -141,3 +145,57 @@ export async function recoverSend(board: BoardService, id: string, text: string,
 
 export const protocolAttempt = (nativeId: string, files: string[], status?: { worker?: string; seq: number } | null) =>
   ({ transport: 'protocol' as const, nativeId, files, token: randomUUID(), worker: status?.worker, seq: status?.seq ?? 0 });
+
+// A send receipt proves acceptance only. Never infer completion from an idle
+// card or its last reply, which can belong to a different queued turn.
+export async function threadSendStatus(board: BoardService, id: string, key: string) {
+  const { store } = board;
+  const receipt = await store.sendStatus(id, key, (attempt, at) => inspectSend(board, id, attempt, at));
+  const failed = (reason: string) => ({ state: 'failed', reason: redact(reason).slice(0, 400) });
+  if (receipt.state === 'sending') return { state: 'received' };
+  if (receipt.state === 'refused') return failed(store.refusalReason(id, key) || 'send refused');
+  if (receipt.state === 'unknown') return failed('unknown or expired key');
+  if (receipt.state === 'uncertain') return failed('delivery uncertain');
+  if (receipt.held) return failed('message held for review');
+  const evidence = store.sentWith(id + '\0' + key)?.evidence;
+  if (evidence?.token) {
+    const rows = await journal(store, id);
+    const end = rows.find(row => row.type === 'turn-end' && row.deliveryId === evidence.token);
+    if (end) return end.status === 'completed' ? { state: 'done' } : failed(end.reason || end.status || 'turn failed');
+    const start = rows.findIndex(row => row.type === 'user' && row.deliveryId === evidence.token);
+    if (start >= 0) {
+      if (rows.slice(start + 1).some(row => row.type === 'agent-exit')) return failed('agent exited before completion');
+      return { state: 'working' };
+    }
+  } else if (evidence?.home && evidence.nativeId && (evidence.kind === 'claude' || evidence.kind === 'codex')) {
+    const { home, nativeId, kind, digest } = evidence;
+    const rows = await submissionRows(board.config, { home, id: nativeId }, kind) || [];
+    // A native transcript has no token. Give identical submissions distinct
+    // user rows, ignoring the earlier enqueue and duplicate rollout formats.
+    const group = Object.entries(store.sendKeys).filter(([k, e]) => k.startsWith(id + '\0') &&
+      e.evidence?.nativeId === nativeId && e.evidence.digest === digest).map(([, e]) => e.evidence!).sort((a, b) => a.at - b.at);
+    let active = false;
+    for (const { row } of rows) {
+      if (row.isSidechain || row.isMeta || row.type === 'queue-operation') continue;
+      const text = userText(row, kind);
+      if (typeof text === 'string') {
+        if (active && sendDigest(text) !== digest) break;
+        if (!active && group.length && Date.parse(row.timestamp) >= group[0].at && sendDigest(text) === digest) {
+          active = group.shift() === evidence;
+        }
+      }
+      if (!active) continue;
+      if (kind === 'codex' && row.type === 'event_msg') {
+        if (row.payload?.type === 'task_complete') return { state: 'done' };
+        if (row.payload?.type === 'turn_aborted') return failed('turn aborted');
+      }
+      if (kind === 'claude' && row.type === 'system' && row.subtype === 'turn_duration') return { state: 'done' };
+      if (kind === 'claude' && row.type === 'assistant') {
+        if (row.isApiErrorMessage) return failed(row.message?.content?.[0]?.text || row.error || 'agent API error');
+        if (row.message?.stop_reason === 'end_turn') return { state: 'done' };
+      }
+    }
+    if (active) return { state: 'working' };
+  }
+  return { state: 'received' };
+}

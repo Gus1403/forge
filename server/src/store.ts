@@ -1,6 +1,7 @@
 import { mkdir, readFile, rename, stat, utimes, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { Attempt } from './send-recovery.js';
+import { HookRefusal } from './hooks.js';
 import { WorkerRefusal } from './protocol/client.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { statePath } from './config.js';
@@ -29,7 +30,7 @@ export type BoardEdit = {
 // Receipts keep a digest, not a second copy of the message.
 export const sendDigest = (text: unknown, files: unknown = []) =>
   createHash('sha256').update(JSON.stringify([text, files])).digest('hex');
-type SendEvidence = { files?: string[]; at: number; digest: string; nativeId?: string; token?: string; row?: string };
+type SendEvidence = { home?: string; kind?: string; files?: string[]; at: number; digest: string; nativeId?: string; token?: string; row?: string };
 export type SendEntry = { at: number; fingerprint?: string; uploads?: [id: string, file: string | null][]; result?: unknown; attempt?: Attempt; evidence?: SendEvidence };
 
 export class Store {
@@ -41,7 +42,7 @@ export class Store {
   // An ordinary copy can have equal creation and modification times. Mark our
   // atomic writes one millisecond earlier so a copy or rewrite breaks coverage.
   private coverageTime(birthtime: Date) { return new Date(birthtime.getTime() - 1); }
-  private refused = new Map<string, number>();
+  private refused = new Map<string, { at: number; reason: string }>();
   private sendsInFlight = new Map<string, { fingerprint: string; uploads: [string, string | null][]; send: Promise<unknown> }>();
   cards: Record<string, StoredCard> = Object.create(null);
   questions: Record<string, StoredQuestion> = Object.create(null);
@@ -196,13 +197,14 @@ export class Store {
     const seen = this.sendKeys[key];
     return seen && (seen.attempt || now - seen.at < SEND_KEY_MS) ? seen : undefined;
   }
+  refusalReason(card: string, key: string) { return this.refused.get(card + '\0' + key)?.reason; }
   async sendStatus(card: string, clientKey: string, inspect: (attempt: Attempt, at: number) => Promise<unknown>): Promise<{ state: string; keysSince: string; held?: boolean }> {
     const key = card + '\0' + clientKey;
     const entry = this.sentWith(key);
     const status = (state: string) => ({ state, keysSince: new Date(Math.max(this.keysSince, Date.now() - SEND_KEY_MS)).toISOString(),
       ...(state === 'delivered' && this.cards[card]?.held?.some(line => line.sendKey === clientKey) ? { held: true } : {}) });
     if (this.sendsInFlight.has(key)) return status('sending');
-    if (!entry) return status(Date.now() - (this.refused.get(key) ?? 0) < SEND_KEY_MS ? 'refused' : 'unknown');
+    if (!entry) return status(Date.now() - (this.refused.get(key)?.at ?? 0) < SEND_KEY_MS ? 'refused' : 'unknown');
     if (!entry.attempt) return status('delivered');
     const result = await inspect(entry.attempt, entry.at).catch(() => undefined);
     if (this.sendsInFlight.has(key)) return status('sending');
@@ -257,18 +259,18 @@ export class Store {
             if (held) Object.assign(held, { state: 'uncertain', attempt: { at, kind: saved.agent, id: attempt.nativeId,
               home: attempt.transport === 'terminal' ? attempt.home : saved.resumeHome, token: attempt.transport === 'protocol' ? attempt.token : undefined } });
             const digest = attempt.transport === 'terminal' ? sendDigest(attempt.composed) : sendDigest(input.text, attempt.files);
-            const evidence = { at, digest, nativeId: attempt.nativeId, files: attempt.transport === 'protocol' && attempt.files.length ? attempt.files : undefined, token: attempt.transport === 'protocol' ? attempt.token : undefined };
+            const evidence = { at, digest, ...(attempt.transport === 'terminal' ? { home: attempt.home, kind: attempt.kind } : {}), nativeId: attempt.nativeId, files: attempt.transport === 'protocol' && attempt.files.length ? attempt.files : undefined, token: attempt.transport === 'protocol' ? attempt.token : undefined };
             this.sendKeys[key] = { at, fingerprint, uploads, attempt, evidence };
             await this.save();
             if (check) await check();
             dispatching = true;
           });
         } catch (error) {
-          if (dispatching && !(error instanceof WorkerRefusal)) throw new Error('delivery uncertain');
+          if (dispatching && !(error instanceof WorkerRefusal || error instanceof HookRefusal)) throw new Error('delivery uncertain');
           if (held) Object.assign(held, prior);
           const now = Date.now();
-          for (const [k, time] of this.refused) if (now - time >= SEND_KEY_MS) this.refused.delete(k);
-          this.refused.set(key, now);
+          for (const [k, time] of this.refused) if (now - time.at >= SEND_KEY_MS) this.refused.delete(k);
+          this.refused.set(key, { at: now, reason: error instanceof Error ? error.message : 'send refused' });
           if (this.sendKeys[key]) {
             delete this.sendKeys[key];
             await this.save().catch(() => console.error('send key release failed'));

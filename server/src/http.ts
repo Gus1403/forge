@@ -247,7 +247,7 @@ export function createHttp(board: BoardService, keySource?: JWTVerifyGetKey, pus
         if (req.method === 'POST' && abortImport) { await abortImportedMove(board, abortImport[1]); json(res, 200, { ok: true }); return; }
         if (req.method === 'POST' && threadRead) { const input = JSON.parse((await body(req)).toString()); json(res, 200, await conversationRead(board, threadRead[1], input.maxBytes, { last: input.last, since: input.since })); return; }
         if (req.method === 'POST' && started) { json(res, 200, await board.patch(started[1], JSON.parse((await body(req)).toString()))); return; }
-        if (req.method === 'POST' && path === '/api/host/thread-action') { const input = JSON.parse((await body(req)).toString()); json(res, 200, await forgeThreadRequest(board, input.action, input.args)); return; }
+        if (req.method === 'POST' && path === '/api/host/thread-action') { const input = JSON.parse((await body(req)).toString()); json(res, 200, await forgeThreadRequest(board, input.action, input.args, undefined, undefined, input.source)); return; }
         if (req.method === 'GET' && importPath) { const dir = join(dirname(board.store.path), 'host-uploads'); const name = new URL(req.url || '/', 'http://localhost').searchParams.get('name') || 'file'; if (!/^[\w. -]{1,160}$/.test(name) || name.includes('..')) throw new Error('invalid name'); await mkdir(dir, { recursive: true, mode: 0o700 }); json(res, 200, { path: join(dir, `${importPath[1]}-${name}`) }); return; }
         if (req.method === 'POST' && path === '/api/host/create-session') {
           const input = JSON.parse((await body(req)).toString());

@@ -220,3 +220,16 @@ test('move-all skips a thread archived while an earlier one was moving', async (
   assert.ok(remoteBoard.store.cards[other].closedAt);
   assert.equal(primaryBoard.store.cards[`${other}-on-local`], undefined);
 });
+
+test('remote thread send and status share one attributed receipt', async () => {
+  const created = await forgeThreadRequest(primaryBoard, 'new', { text: 'ready', name: 'parcel', agent: 'claude', host: 'vps' });
+  const ref = (created.data as { id: string }).id, key = 'parcel-1234';
+  workers.push(['remote', ref]);
+  const sender = { ...primaryBoard.card(ref)!, id: 'source', name: 'Source' };
+  const call = (action: string) => forgeThreadRequest(primaryBoard, action, { ref, key, text: 'inspect' }, sender.id, sender);
+  await call('send');
+  await call('send');
+  await until(async () => ((await call('status')).data as { state: string }).state === 'done');
+  const log = await readFile(join(remoteRoot, 'protocol', ref, 'events.jsonl'), 'utf8');
+  assert.equal(log.split('\n').filter(line => line && JSON.parse(line).type === 'user' && JSON.parse(line).text === '[de Source (source)] inspect').length, 1);
+});

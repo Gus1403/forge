@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
 import { createInterface } from 'node:readline';
 import { claudeImage, imageType } from './attachments.js';
-import { queuedText } from '../../../shared/transcript.mjs';
+import { queuedText, redact } from '../../../shared/transcript.mjs';
 
 export type AgentKind = 'claude' | 'codex';
 export type WireEvent = { type: string; [key: string]: unknown };
@@ -41,6 +41,7 @@ export class WireAgent {
   private blockTools = new Map<number, Record<string, unknown>>();
   private text = '';
   private busy = false;
+  private deliveryId?: string;
   private queue: { text: string; files?: string[]; deliveryId?: string }[] = [];
   private switching = false;
   private requests = new Map<string, Record<string, any>>();
@@ -99,6 +100,7 @@ export class WireAgent {
       await this.emit({ type: 'queued', text, files, deliveryId });
       return { queued: true };
     }
+    this.deliveryId = deliveryId;
     this.busy = true; this.text = ''; this.messageId = ''; this.lastTextEventId = ''; this.finalized.clear(); this.block = 0; this.blockTools.clear();
     // Mark the narrow window between dispatch and the user journal row.
     if (dequeued) await this.emit({ type: 'status', state: 'busy', dequeued });
@@ -124,9 +126,11 @@ export class WireAgent {
     return { queued: false };
   }
   private final(eventId: string, md: string) { if (!this.finalized.has(eventId)) { this.finalized.add(eventId); this.emit({ type: 'final', eventId, k: 'text', md }); } }
-  private finished(status = 'completed') {
+  private finished(status = 'completed', error?: unknown) {
     if (this.lastTextEventId && this.text) this.final(this.lastTextEventId, this.text);
-    this.emit({ type: 'turn-end', status });
+    const reason = typeof error === 'string' ? redact(error).slice(0, 400) : undefined;
+    this.emit({ type: 'turn-end', status, deliveryId: this.deliveryId, reason });
+    this.deliveryId = undefined;
     this.busy = false; this.turnId = ''; this.text = '';
     this.emit({ type: 'status', state: 'idle' });
     const next = this.switching ? undefined : this.queue.shift(); if (next) void this.send(next.text, next.files, next.deliveryId, true).catch(() => {});
@@ -159,7 +163,7 @@ export class WireAgent {
       if ((item.type === 'agentMessage' || item.type === 'AgentMessage') && typeof item.text === 'string') this.final(item.id, item.text);
       else this.emit({ type: 'item', phase: 'end', item, threadId: p.threadId });
     }
-    if (frame.method === 'turn/completed') this.finished(p.turn?.status || 'completed');
+    if (frame.method === 'turn/completed') this.finished(p.turn?.status || 'completed', p.turn?.error?.message);
     if (frame.method === 'account/rateLimits/updated') this.emit({ type: 'limit', value: p });
     if (frame.method === 'turn/completed' && /(?:usage|rate)[ _-]?limit/i.test(JSON.stringify(p.turn?.error || ''))) this.emit({ type: 'limit', value: { agent: 'codex' } });
   }
@@ -197,7 +201,11 @@ export class WireAgent {
       if (block.type === 'text' && !frame.parent_tool_use_id) this.final(`${frame.message?.id || this.messageId}:${index}`, String(block.text || ''));
       if (block.type === 'tool_use' && block.id) this.emit({ type: 'item', phase: 'detail', item: block });
     }
-    if (frame.type === 'result') { if (frame.is_error && /(?:usage|rate)[ _-]?limit|you.ve hit your limit/i.test(String(frame.result || frame.error || ''))) this.emit({ type: 'limit', value: { agent: 'claude' } }); this.finished(frame.is_error ? 'failed' : 'completed'); }
+    if (frame.type === 'result') {
+      const error = frame.is_error ? frame.result || frame.error?.message || frame.error || frame.errors?.[0] : undefined;
+      if (/(?:usage|rate)[ _-]?limit|you.ve hit your limit/i.test(String(error || ''))) this.emit({ type: 'limit', value: { agent: 'claude' } });
+      this.finished(frame.is_error ? 'failed' : 'completed', error);
+    }
   }
   async decide(requestId: string, value: 'approve' | 'deny' | 'answer', answers?: unknown) {
     const pending = this.requests.get(requestId);
