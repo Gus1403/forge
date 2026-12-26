@@ -18,7 +18,7 @@ const finish = (text, status = 'completed', error) => {
 readline.createInterface({ input: process.stdin }).on('line', line => {
   const v = JSON.parse(line); if (v.method === 'initialized') return;
   if (v.id !== undefined && !v.method && active?.requestId === v.id) { finish(v.result?.decision === 'decline' ? 'Denied.' : v.result?.answers ? Object.values(v.result.answers).includes('A') ? 'Answer received.' : 'Wrong answer.' : 'Approved.'); return; }
-  if (v.method === 'initialize') { emit({ id: v.id, result: { userAgent: 'fake' } }); return; }
+  if (v.method === 'initialize') { setTimeout(() => emit({ id: v.id, result: { userAgent: 'fake' } }), existsSync(join(home, 'slow-start')) ? 700 : 0); return; }
   if (v.method === 'thread/start' || v.method === 'thread/resume') {
     threadId = v.params?.threadId || randomUUID();
     const day = new Date().toISOString().slice(0, 10).split('-'); const dir = join(home, 'sessions', ...day); mkdirSync(dir, { recursive: true });

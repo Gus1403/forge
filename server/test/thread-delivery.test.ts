@@ -68,6 +68,27 @@ async function setup(t: TestContext, sender: string, receiver: string) {
   return { dir, config, store, board, call, until, status, wall, advance: (ms: number) => { elapsed += ms; } };
 }
 
+for (const receiver of agents) for (const saved of ['idle', 'busy']) test(`a ${receiver} thread killed while ${saved} takes a message only once it is ready`, async t => {
+  const { dir, store, board, call, until, status } = await setup(t, 'claude', receiver);
+  await writeFile(join(dir, receiver + '-2', 'slow-start'), '');
+  if (saved === 'busy') {
+    await protocolRequest(store, 'target', { cmd: 'send', text: 'approve first' });
+    await until(async () => !!(await status())?.pending);
+  }
+  const before = (await status())!;
+  process.kill(before.pid!, 'SIGKILL');
+  await until(async () => (await status())?.state === 'gone');
+  await board.refresh();
+  const first = await call('send', 'target', 'approve sample');
+  assert.notEqual(first.state, 'failed', first.reason);
+  await until(async () => !!(await status())?.pending);
+  await protocolRequest(store, 'target', { cmd: 'approve', requestId: (await status())!.pending!.requestId });
+  await until(async () => (await call('status', 'target', '--key', first.key)).state === 'done');
+  const rows = await journal(store, 'target');
+  assert.ok(rows.map(row => row.type).lastIndexOf('ready') < rows.findIndex(row => row.deliveryId && row.text?.endsWith('approve sample')));
+  assert.equal((await status())?.state, 'idle');
+});
+
 for (const sender of agents) for (const receiver of agents) for (const mode of ['idle', 'busy', 'asleep', 'limit']) {
   test(`delivery ${sender} -> ${receiver} ${mode}`, async t => {
     const { dir, config, store, board, call, until, status, wall } = await setup(t, sender, receiver);

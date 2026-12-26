@@ -36,6 +36,9 @@ export async function runWorker(dir: string) {
   }
   state.uncertain = !!state.uncertain || state.state === 'busy' || state.state === 'waiting';
   state.pending = undefined; // Only the original agent could answer that request.
+  // A killed worker leaves its last state behind. Until the agent is ready
+  // again, that must not pass for one that can take a message.
+  if (state.nativeId) state.state = 'gone';
   state.stopped = false; state.pid = process.pid; state.permissionMode = config.permissionMode || 'bypassPermissions';
   let settingPending = false;
   const peers = new Set<Socket>();
