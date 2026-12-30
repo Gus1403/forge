@@ -5,6 +5,7 @@ import type { Config, BoardConfig } from './config.js';
 import { claudeBypassEnabled, detectAgents, pickHome, processes, type Detected, type Process } from './agents.js';
 import { backgroundShells, liveChildren, openCodexTurn, ownedLaneActive, ownedUnitLive, screenWork } from './work-active.js';
 import { atShell, launchAtShell, panes, paneScreen, paneText, send, tmux } from './tmux.js';
+import { exitStopsTasks } from './claude-screen.js';
 import { automaticSend, ownTyped, recordedLine, ConversationParity, parseClaudeScreen, routineDraftWait } from './conversation-parity.js';
 import { parseCodexScreen } from './codex-screen.js';
 import { interruptedQueue, journal, protocolLastTurn, protocolLastTurnAt, protocolLastTurnStatus, protocolTasks } from './protocol/tasks.js';
@@ -2527,11 +2528,16 @@ export class BoardService {
         }
       }
     }
-    const deadline = Date.now() + 10000;
+    let deadline = Date.now() + 10000, confirmed = false;
     while (Date.now() < deadline) {
       const current = await same(); if (!current) return;
       const found = await detectAgents(this.config, [{ pid: current.pid, command: current.command, session: current.session, id: current.id }], await processes([current.pid]));
       if (!found.has(current.pid)) break;
+      // Claude asks before it exits with background work. The switch or archive already said these jobs end.
+      if (!confirmed && card.agent === 'claude' && exitStopsTasks(await paneScreen(this.config, pane.id).catch(() => ''))) {
+        confirmed = true; deadline = Date.now() + 10000;
+        await tmux(this.config, ['send-keys', '-t', pane.id, 'Enter']);
+      }
       await new Promise(resolve => setTimeout(resolve, 200));
     }
     if (await same()) {

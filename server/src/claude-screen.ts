@@ -227,3 +227,12 @@ export function signedOutScreen(screen: string): boolean {
   return tail.some(line => line.trim() === 'Select login method:') && tail.some(line => /^\s*❯\s*\d+\.\s/.test(line))
     || tail.some(line => /^∷ Login (?:expired|reached its time limit) · (?:Please run \/login|Sign in again to continue)$/.test(line));
 }
+
+/** Claude's question after /exit while background work runs, with "Exit and stop tasks" already selected. */
+export function exitStopsTasks(screen: string) {
+  const lines = screen.replace(/\x1b\[[0-9;:?]*[A-Za-z]/g, '').split('\n').map(line => line.trim()).filter(Boolean);
+  const title = lines.lastIndexOf('Background work is running');
+  if (title < 0) return false;
+  const dialog = lines.slice(title + 1);
+  return dialog.some(line => /^❯\s*1\.\s*Exit and stop tasks$/.test(line)) && /^enter to confirm\b/i.test(dialog.at(-1)!);
+}

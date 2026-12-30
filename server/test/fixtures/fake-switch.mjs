@@ -35,6 +35,7 @@ let trusted = process.env.FAKE_TRUST !== '1';
 let trustYes = false;
 let busy = process.env.FAKE_BUSY === '1';
 let dialogOpen = process.env.FAKE_DIALOG === '1';
+let exitAsked = false;
 const interruptible = process.env.FAKE_INTERRUPTIBLE === '1';
 const queuedTurn = process.env.FAKE_QUEUE_TURN === '1';
 let firstInterrupt = true;
@@ -60,6 +61,7 @@ const render = () => {
   if (!trusted && process.env.FAKE_TRUST_DEFAULT_NO === '1') lines = ['Quick safety check: do you trust this folder?', trustYes ? '  No, exit' : ' ❯ No, exit', trustYes ? ' ❯ Yes, I trust this folder' : '   Yes, I trust this folder', 'Enter to confirm · Esc to cancel'];
   else if (!trusted) lines = ['Do you trust the contents of this directory?', '› Yes, continue', '  No, exit'];
   else if (claude && process.env.FAKE_WALL === '1') lines = ['READY', "You've hit your limit", 'Your limit resets at 2026-11-13T00:00:00Z', rule, `❯ ${input}`, rule, `  ${selectedModel} | ctx: 1k/200k (1%)`, '  ⏵⏵ accept edits on'];
+  else if (exitAsked) lines = ['READY', rule, '  Background work is running', '  The following will stop when you exit:', '  shell · Watch a build', '  ❯ 1. Exit and stop tasks', '    2. Move to background and exit', '    3. Stay', '  enter to confirm · esc to cancel'];
   else if (dialogOpen) lines = ['READY', rule, ' Do you want to proceed?', ' ❯ 1. Yes', '   2. No', ' Esc to cancel · Tab to amend'];
   else if (process.env.FAKE_QUESTION === '1') lines = ['READY', rule, ' Which option?', ' ❯ 1. First', '   2. Second', 'Enter to select · ↑/↓ to navigate · Esc to cancel'];
   else if (claude) lines = ['READY', ...(busy ? ['✻ Working… (1s)'] : []), rule, `❯ ${input.length > 76 ? '[Pasted text #1 +2 lines]' : input}`, rule, `  ${selectedModel} | ctx: 1k/200k (1%)`, '  ⏵⏵ accept edits on'];
@@ -78,7 +80,8 @@ const submit = () => {
     process.stdout.write('\x1b[2J\x1b[H');
     return setTimeout(() => text === '/exit' ? process.exit(0) : render(), Number(process.env.FAKE_BLANK));
   }
-  if (text === '/exit') { render(); try { rmSync(join(home, 'sessions', `${process.pid}.json`), { force: true }); } catch {} process.exit(0); }
+  if (text === '/exit' && process.env.FAKE_EXIT_TASKS === '1') { exitAsked = true; return render(); }
+  if (text === '/exit' || exitAsked) { render(); try { rmSync(join(home, 'sessions', `${process.pid}.json`), { force: true }); } catch {} process.exit(0); }
   if (busy && interruptible) { queue.push(text); if (claude) {
     const at = new Date().toISOString();
     appendFileSync(fd, JSON.stringify({ type: 'queue-operation', operation: 'enqueue', content: text, timestamp: at }) + '\n');

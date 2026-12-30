@@ -16,6 +16,7 @@ import { ConversationService, conversationText } from '../src/conversation.js';
 import { createHttp } from '../src/http.js';
 import { startAgentSocket } from '../src/agent-socket.js';
 import { tmux } from '../src/tmux.js';
+import { exitStopsTasks } from '../src/claude-screen.js';
 import { send } from '../src/tmux.js';
 
 delete process.env.TMUX; delete process.env.TMUX_PANE;
@@ -516,6 +517,26 @@ test('a new thread stays open when his second message arrives before the first i
     board.refresh = refresh;
     assert.ok(second); assert.ok(board.pane('quick-second'));
   } finally { board.refresh = refresh; agent.process = name; agent.launch = launch; }
+});
+
+test('a Claude terminal with background work confirms its exit and switches', async () => {
+  const name = 'exit-with-tasks', log = join(dir, name + '.log');
+  await launchFake(name, `FAKE_EXIT_TASKS=1 FAKE_LOG='${log}'`);
+  await send(config, board.pane(name)!.id, 'Ready for exit');
+  await board.refresh();
+  const reply = await post(`/api/cards/${name}/harness`, { agent: 'codex' });
+  assert.equal(reply.status, 200, JSON.stringify(reply.data));
+  assert.equal(board.card(name)?.agent, 'codex');
+  // One Enter: the exit question takes it, and nothing else is typed into the old agent.
+  assert.deepEqual((await readFile(log, 'utf8')).split('\n').filter(line => line === '/exit').length, 1);
+});
+
+test('only the exit question with its stop option selected is confirmed', () => {
+  const ask = (first: string, second: string, end = 'enter to confirm · esc to cancel') => ['Done.', '────', '  Background work is running', '  The following will stop when you exit:', '  shell · Watch a build', first, second, '    3. Stay', '', `  ${end}`, ''].join('\n');
+  assert.equal(exitStopsTasks(ask('  \x1b[1m❯ 1. Exit and stop tasks\x1b[0m', '    2. Move to background and exit')), true);
+  assert.equal(exitStopsTasks(ask('    1. Exit and stop tasks', '  ❯ 2. Move to background and exit')), false);
+  assert.equal(exitStopsTasks(ask('  ❯ 1. Exit and stop tasks', '    2. Move to background and exit', '❯ next message')), false);
+  assert.equal(exitStopsTasks('Do you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel'), false);
 });
 
 for (const action of ['archive', 'switch']) test('slow Claude /exit during ' + action, async () => {
