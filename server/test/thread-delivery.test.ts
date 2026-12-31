@@ -228,7 +228,8 @@ test('thread ignores a Codex completion for a different turn', async t => {
   await until(async () => !!(await status())?.pending);
   const state = async () => (await threadSendStatus(board, 'target', 'turn-key')).state;
   await until(async () => (await journal(store, 'target')).some(row => row.type === 'permission'));
-  assert.equal(await state(), 'working');
+  // The permission row can land while the send's own receipt is still being saved.
+  await until(async () => await state() === 'working');
   await protocolRequest(store, 'target', { cmd: 'approve', requestId: (await status())!.pending!.requestId });
   await until(async () => await state() === 'done');
 });
