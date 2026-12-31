@@ -5,7 +5,7 @@ import type { Config, BoardConfig } from './config.js';
 import { claudeBypassEnabled, detectAgents, pickHome, processes, type Detected, type Process } from './agents.js';
 import { backgroundShells, liveChildren, openCodexTurn, ownedLaneActive, ownedUnitLive, screenWork } from './work-active.js';
 import { atShell, launchAtShell, panes, paneScreen, paneText, send, tmux } from './tmux.js';
-import { exitStopsTasks } from './claude-screen.js';
+import { exitStopsTasks, ownerMoveKey } from './claude-screen.js';
 import { automaticSend, ownTyped, recordedLine, ConversationParity, parseClaudeScreen, routineDraftWait } from './conversation-parity.js';
 import { parseCodexScreen } from './codex-screen.js';
 import { interruptedQueue, journal, protocolLastTurn, protocolLastTurnAt, protocolLastTurnStatus, protocolTasks } from './protocol/tasks.js';
@@ -30,7 +30,7 @@ import { column, place, type Facts } from './turns.js';
 import { recoverSend, checkTerminalDraft, terminalAttempt, protocolAttempt, LIMIT_RETRY_MS, type Attempt } from './send-recovery.js';
 import { WorkerRefusal, copyCodexRollout, liveProtocolStatus, protocolStatus, protocolRequest, wakeProtocol, protocolDir, waitProtocolStopped, protocolBinding } from './protocol/client.js';
 import { handoffFile, handoffPrompt, switchProtocolToProtocol, switchProtocolToTerminal, switchTerminalToProtocol, verifyTerminalHandoff } from './protocol/switch.js';
-import { codexPrompt, createSession, waitForSessionReady } from './sessions.js';
+import { codexPrompt, createSession, passAccountChoice, waitForSessionReady } from './sessions.js';
 import { codexRollout } from './rollouts.js';
 import { boardNamePrefix, homeBoard } from './config.js';
 import { appendFile, mkdir, open, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
@@ -2112,7 +2112,13 @@ export class BoardService {
   /** Despertar, `forge wake` for a customer, reopening: starts it and logs the wake (iteration 12, sleeper.jsonl). */
   async wake(id: string, reason = 'despertar') {
     const started = Date.now(), slept = !!this.store.cards[id]?.sleptAt;
-    try { const card = await this.startWakeOnce(id); void this.logWake(id, reason, slept, started); return card; }
+    try {
+      const card = await this.startWakeOnce(id); void this.logWake(id, reason, slept, started);
+      // Nobody waits for this start to be ready, so its account choice is answered behind the reply.
+      const pane = this.answersAccountChoice(id) && this.pane(id);
+      if (pane) void passAccountChoice(this.config, pane.id).catch(() => {});
+      return card;
+    }
     catch (error) { void this.logWake(id, reason, slept, started, error); throw error; }
   }
   /** One start per card, whoever asks (Despertar, opening the thread, a message, `forge wake`). It answers when the
@@ -3791,8 +3797,18 @@ export class BoardService {
     if (agent.home) this.conversationAgents.set(id, { home: agent.home, pid: agent.pid });
     return true;
   }
+  /** A customer's session is woken by its own hook, which answers the account choice itself. */
+  private answersAccountChoice(id: string) {
+    const card = this.card(id);
+    return card?.agent === 'claude' && card.transport !== 'protocol' && !this.config.boards.find(item => item.id === card.board)?.customers;
+  }
   async ensureLiveTerminal(id: string, reason = 'mensaje') {
-    if (await this.liveTerminalAgent(id)) return;
+    if (await this.liveTerminalAgent(id)) {
+      // Whoever resumed it may have left it on the account choice, which refuses every message.
+      const pane = this.answersAccountChoice(id) && this.pane(id);
+      if (pane && ownerMoveKey(await paneText(this.config, pane.id).catch(() => ''))) await passAccountChoice(this.config, pane.id, 30000);
+      return;
+    }
     const card = this.card(id);
     if (card?.agentState === 'gone' || !this.pane(id)) await this.wakeReady(id, reason);
     else throw new Error('session not running');

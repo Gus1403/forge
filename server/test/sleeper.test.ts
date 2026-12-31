@@ -78,7 +78,7 @@ before(async () => {
   // written before any board reads them (a transcript index is cached for up to 2 minutes)
   const at = Date.now() - 13 * HOUR;
   // Registry-only fakes need the native files a real resume would open.
-  for (const id of ['conv-msg', 'conv-retry', 'conv-cli', 'conv-dead', 'conv-rt']) await transcript(id, [user('test', at)]);
+  for (const id of ['conv-msg', 'conv-retry', 'conv-cli', 'conv-dead', 'conv-rt', 'conv-acct', 'conv-acct-both', 'conv-acct-left', 'conv-acct-customer']) await transcript(id, [user('test', at)]);
   await transcript('conv-zz-on', [user('termina', at), said('Terminado.', at + 1000)]);
   await transcript('conv-zz-on-2', [user('termina', at), said('Terminado.', at + 1000)]);
   await transcript('conv-zz-on-busy', [user('termina', at)]);
@@ -376,6 +376,57 @@ test('item 3: an exited program that nobody reaped (a zombie) is not a live proc
     assert.ok(found.some(proc => proc.pid === parent.pid));
     assert.ok(!found.some(proc => proc.pid === zombie));
   } finally { parent.kill(); }
+});
+
+// Claude shows this choice with "Exit" selected: left there, the next Enter closes the thread.
+const COPIED = ['account:Copy to ops@example.com and continue', 'account:Continue'];
+const choices = (log: string) => log.split('\n').filter(line => line.startsWith('account:'));
+const askingAccount = () => ({ agents: { claude: { ...config.agents.claude, resume: `env FAKE_ACCOUNT_CHOICE=1 ${config.agents.claude.resume}` } } });
+
+test('Despertar takes a thread resumed under another account past its choice, though nobody waits for it', async () => {
+  const board = await makeBoard('wake-account', askingAccount());
+  const server = createHttp(board);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    await launch('zz-acct', 'conv-acct'); await seen(board, 'zz-acct');
+    await kill('zz-acct'); await gone(board, 'zz-acct');
+    const answer = await fetch(`http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}/api/cards/zz-acct/wake`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    assert.equal(answer.status, 200);
+    await until(async () => choices(await resumedLog('conv-acct')).length >= 2, 15000, 'account choice answered');
+    await sleep(2500);
+    assert.deepEqual(choices(await resumedLog('conv-acct')), COPIED);
+    assert.match(await tmux(config, ['capture-pane', '-p', '-t', '=zz-acct:']), /accept edits on/, 'on its composer');
+  } finally { await new Promise<void>(resolve => server.close(() => resolve())); await kill('zz-acct'); }
+});
+
+test('Despertar and a message at once press one set of keys on the account choice, and the line arrives once', async () => {
+  const board = await makeBoard('wake-account-both', askingAccount());
+  try {
+    await launch('zz-acct-both', 'conv-acct-both'); await seen(board, 'zz-acct-both');
+    await kill('zz-acct-both'); await gone(board, 'zz-acct-both');
+    await Promise.all([board.wake('zz-acct-both'), board.message('zz-acct-both', 'sigue')]);
+    await until(async () => times(await resumedLog('conv-acct-both'), '[OWNER] sigue') === 1, 20000, 'message delivered');
+    await sleep(1500);
+    const log = await resumedLog('conv-acct-both');
+    assert.deepEqual(choices(log), COPIED);
+    assert.equal(log.split('\n').filter(line => line === 'key:"\\u001b[B"').length, 2, 'two steps down, no more');
+    assert.equal(times(log, '[OWNER] sigue'), 1, 'never twice');
+  } finally { await kill('zz-acct-both'); }
+});
+
+test('a message to a running thread that someone else left on the account choice takes it to its composer first; a customer is left to its own hook', async () => {
+  const board = await makeBoard('left-on-account');
+  const log = (name: string) => readFile(join(dir, `${name}.log`), 'utf8').catch(() => '');
+  try {
+    await launch('zz-acct-left', 'conv-acct-left', 'FAKE_ACCOUNT_CHOICE=1'); await seen(board, 'zz-acct-left');
+    await board.message('zz-acct-left', 'hola');
+    await until(async () => times(await log('zz-acct-left'), '[OWNER] hola') === 1, 20000, 'message delivered');
+    assert.deepEqual(choices(await log('zz-acct-left')), COPIED);
+    await launch('customer-acct', 'conv-acct-customer', 'FAKE_ACCOUNT_CHOICE=1'); await seen(board, 'customer-acct');
+    await board.ensureLiveTerminal('customer-acct');
+    await sleep(1000);
+    assert.equal((await log('customer-acct')).includes('key:'), false);
+  } finally { await kill('zz-acct-left'); await kill('customer-acct'); }
 });
 
 test('item 3: a program that exited in a pane kept open (remain-on-exit) wakes in that same pane', async () => {

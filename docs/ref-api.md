@@ -122,6 +122,8 @@ Uploads use `POST /api/cards/:id/uploads` to announce a file, `PUT /api/cards/:i
 
 `automations.scheduler` decides who starts scheduled runs: `on` starts them; `log` (the default) only moves `nextRunAt` and writes a `would-start` row to `automations.jsonl`, creating no run; `off` does nothing. `automations.external` lists automation ids that another timer starts through the CLI: with `on` they are only logged, so they do not start twice.
 
+A Claude thread resumed under another account asks whether to copy it to the signed-in account, with "Exit" selected. Every wake answers it (copy the thread and continue), including a `/wake` that does not wait for the session to be ready. A message to a running thread left on that choice answers it first. A customer's session is left to its own wake hook.
+
 A run types its prompt into the automation's session. A Claude session that was resumed in its pane under another account home stops on Claude's folder-trust or account choice; the run answers them as a wake does (trust the folder, copy the thread to the signed-in account and continue) and then sends. A session whose account lost its sign-in, before or during a run, is closed when `hooks.pickAccount` selects another account and it has no work of its own running; the same conversation wakes there and gets the run's prompt again. Any other screen, a draft in the box or a working session makes a scheduled or agent run wait and retry every ten minutes until `maxRunMinutes` after its slot; it then fails with what the last attempt met: `No inició: la sesión quedó en una pantalla que no es el chat`, `… había texto sin enviar en la caja` or `… la sesión siguió ocupada`.
 
 ### Preparation and recovery

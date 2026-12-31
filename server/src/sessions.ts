@@ -21,10 +21,36 @@ export async function options(board: BoardService) {
   // `transports`: what POST /api/sessions accepts (docs/ref-api.md "Protocol sessions"); the web offers Texto en vivo by it
   return { agents: await Promise.all(Object.entries(board.config.agents).map(async ([id, agent]) => ({ id, label: agent.label, models: agent.models, accounts: (await homes(agent.homesGlob)).map(path => ({ id: basename(path), label: accountLabel(path)! })) }))), transports: ['terminal', 'protocol'] };
 }
+// When each pane last got a key for the account choice: whoever watches it, one key per look.
+const accountKeys = new Map<string, number>();
+/** Presses the next key that walks Claude's account choice toward copying the thread; false on any other screen. */
+async function answerAccountChoice(config: BoardService['config'], paneId: string, screen: string): Promise<boolean> {
+  const key = ownerMoveKey(screen);
+  if (!key) return false;
+  if (Date.now() - (accountKeys.get(paneId) || 0) >= 700) {
+    accountKeys.set(paneId, Date.now());
+    setTimeout(() => accountKeys.delete(paneId), 1000).unref();
+    await tmux(config, ['send-keys', '-t', paneId, key]);
+  }
+  return true;
+}
+/** Takes a resumed Claude past its account choice, where "Exit" comes selected and the next Enter would close the
+ * thread. It answers nothing else, and returns once the composer stays, the pane is gone or the time is up. */
+export async function passAccountChoice(config: BoardService['config'], paneId: string, timeout = 60000) {
+  const deadline = Date.now() + timeout;
+  let composerSince = 0;
+  while (Date.now() < deadline) {
+    const screen = await paneText(config, paneId).catch(() => null);
+    if (screen === null) return;
+    if (await answerAccountChoice(config, paneId, screen) || parseClaudeScreen(screen).screen.kind !== 'composer') composerSince = 0;
+    else if (Date.now() - (composerSince ||= Date.now()) >= 1500) return;
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+}
 export async function waitForSessionReady(board: BoardService, cardId: string, kind: string, sessionName = cardId, createdPaneId?: string) {
   const agent = board.config.agents[kind];
   const deadline = Date.now() + 30000;
-  let card; let lastOutput = ''; let quietSince = 0; let trustAttempts = 0; let lastTrustAt = 0; let moves = 0; let lastMoveAt = 0; let readySince = 0; let blocked = '';
+  let card; let lastOutput = ''; let quietSince = 0; let trustAttempts = 0; let lastTrustAt = 0; let readySince = 0; let blocked = '';
   let lastRefresh = 0;
   const readyPattern = agent.readyPattern ? new RegExp(agent.readyPattern) : null;
   while (Date.now() < deadline) {
@@ -75,12 +101,7 @@ export async function waitForSessionReady(board: BoardService, cardId: string, k
       }
       // A thread resumed under another account's sign-in asks whether to copy it to the signed-in account: copy and
       // continue, one key per look so each move is read back before the next.
-      const move = ownerMoveKey(output);
-      if (move) {
-        blocked = 'account choice'; readySince = 0;
-        if (moves < 8 && Date.now() - lastMoveAt >= 700) { moves++; lastMoveAt = Date.now(); await tmux(board.config, ['send-keys', '-t', pane.id, move]); }
-        continue;
-      }
+      if (await answerAccountChoice(board.config, pane.id, output)) { blocked = 'account choice'; readySince = 0; continue; }
       const parsed = parseClaudeScreen(output);
       if (parsed.screen.kind === 'composer') { readySince ||= Date.now(); if (Date.now() - readySince >= 1500) return card; continue; }
       readySince = 0;

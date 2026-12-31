@@ -30,8 +30,11 @@ const MODELS = [['Default (recommended)', 'Opus 5.5 · Best for everyday, comple
 const EFFORTS = [['○', 'Low'], ['◐', 'Medium'], ['●', 'High'], ['◉', 'xHigh'], ['◈', 'Max']];
 const log = (line) => { if (process.env.FAKE_CLAUDE_LOG) appendFileSync(process.env.FAKE_CLAUDE_LOG, line + '\n'); };
 
-const state = { mode: startMode, model: process.env.FAKE_START_MODEL || 'Opus 5.5', effort: 2, screen: process.env.FAKE_START_PERMISSION ? 'permission' : 'idle', input: '', history: [], row: 1, level: 2, confirm: 0, started: 0, timer: null, last: null };
+const state = { mode: startMode, model: process.env.FAKE_START_MODEL || 'Opus 5.5', effort: 2, screen: process.env.FAKE_START_PERMISSION ? 'permission' : process.env.FAKE_ACCOUNT_CHOICE ? 'account' : 'idle', choice: 0, input: '', history: [], row: 1, level: 2, confirm: 0, started: 0, timer: null, last: null };
 
+// FAKE_ACCOUNT_CHOICE: a thread resumed under another account asks before anything else, with "Exit" selected, and then
+// confirms with "Go Back" selected (2.1.353)
+const ACCOUNT = { account: ['Exit Claude Code', 'Change login', 'Copy to ops@example.com and continue'], copy: ['Continue', 'Go Back'] };
 function footerMode() {
   const working = state.screen === 'working' && state.mode !== 'bypassPermissions';
   const line = { default: '⏸ manual mode on', acceptEdits: '⏵⏵ accept edits on (shift+tab to cycle)', plan: '⏸ plan mode on (shift+tab to cycle)', auto: '⏵⏵ auto mode on (shift+tab to cycle)', bypassPermissions: '⏵⏵ bypass permissions on (shift+tab to cycle)' }[state.mode];
@@ -42,7 +45,10 @@ function render() {
   const cols = Math.min(process.stdout.columns || 100, 100);
   const rule = '─'.repeat(cols);
   let bottom;
-  if (state.screen === 'permission') {
+  if (ACCOUNT[state.screen]) {
+    bottom = ['▔'.repeat(cols), ...(state.screen === 'account' ? ['  This session belongs to another account', '', '  Logged in as  ops@example.com'] : ['  Copy this session to ops@example.com?']), '',
+      ...ACCOUNT[state.screen].map((row, i) => `  ${i === state.choice ? '❯' : ' '} ${row}`), '', '  enter to confirm · esc to cancel'];
+  } else if (state.screen === 'permission') {
     bottom = [rule, ' Bash command', ' Create empty file made3.txt', '╌'.repeat(cols), ' touch made3.txt', '╌'.repeat(cols), ' Permission rule Bash requires confirmation for this command.', ' Do you want to proceed?', ' ❯ 1. Yes', '   2. No', ' Esc to cancel · Tab to amend'];
   } else if (state.screen === 'settings') {
     bottom = ['▔'.repeat(cols), '  Settings  Status   Config   Usage   Stats', '', ' ❯ Auto-compact                 true', '   Show tips                    true', '   Theme                        Dark mode', '', ' ↓ to navigate · ↑ to switch tabs · esc to go back'];
@@ -121,6 +127,17 @@ function apply(scope) {
 }
 function key(k) {
   log(`key:${JSON.stringify(k)}`);
+  if (ACCOUNT[state.screen]) {
+    if (k === '\x1b[A') state.choice = Math.max(0, state.choice - 1);
+    else if (k === '\x1b[B') state.choice = Math.min(ACCOUNT[state.screen].length - 1, state.choice + 1);
+    else if (k === '\r') {
+      const picked = ACCOUNT[state.screen][state.choice];
+      log(`account:${picked}`);
+      if (picked === 'Exit Claude Code' || picked === 'Change login') process.exit(0);
+      [state.screen, state.choice] = picked === 'Continue' ? ['idle', 0] : picked === 'Go Back' ? ['account', 0] : ['copy', 1];
+    }
+    return render();
+  }
   if (state.screen === 'permission') { if (k === '\r') log('permission:answered'); return; }
   if (state.screen === 'settings') { if (k === '\x1b') { state.screen = 'idle'; render(); } return; }
   if (state.screen === 'question') { if (k === '\r') { log('answered:Apple'); state.screen = 'idle'; render(); } return; }
